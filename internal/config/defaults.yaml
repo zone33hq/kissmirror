@@ -1,0 +1,26 @@
+# KissMirror built-in defaults. The user's file is merged over this one:
+# maps merge key by key, scalars replace, lists replace whole.
+listen: ":8080"
+admin_listen: "127.0.0.1:8081"
+dashboard: true
+shutdown_drain: 10s
+builtin_repos: true
+log: { level: info, format: json }
+cleanup: { max_size: 0, unused_days: 0, min_free: 5%, at: "03:00" }
+
+# Upstream presets: what the project tests against. A preset carries the URL
+# and everything learned in testing. Names are frozen once released.
+presets:
+  pypi.org:
+    format: pypi
+    url: https://pypi.org/simple/
+    file_hosts: [files.pythonhosted.org]
+    ttl: 10m
+
+# Built-in repos, enabled by default. Names are frozen once released, because
+# they appear in client URLs.
+repos:
+  pypi:
+    format: pypi
+    upstreams:
+      - preset: pypi.org

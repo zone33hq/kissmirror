@@ -1,0 +1,86 @@
+package config
+
+import (
+	"bytes"
+	_ "embed"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+
+	"gopkg.in/yaml.v3"
+)
+
+//go:embed defaults.yaml
+var defaultsYAML []byte
+
+// Options selects what Load reads.
+type Options struct {
+	Path   string                      // the user's file; "" loads the built-in defaults alone
+	Data   string                      // when not empty, overrides `data` (the --data flag)
+	Getenv func(string) (string, bool) // nil means os.LookupEnv
+}
+
+// Load reads the embedded defaults and the user's file, merges them, and
+// returns the resolved configuration.
+func Load(opts Options) (*Config, error) {
+	var user []byte
+	if opts.Path != "" {
+		b, err := os.ReadFile(opts.Path)
+		if err != nil {
+			return nil, err
+		}
+		user = b
+	}
+	cfg, err := load(defaultsYAML, user, opts)
+	if err != nil && opts.Path != "" {
+		return nil, fmt.Errorf("%s: %w", opts.Path, err)
+	}
+	return cfg, err
+}
+
+func load(defaults, user []byte, opts Options) (*Config, error) {
+	droot, err := parseRoot(defaults)
+	if err != nil {
+		return nil, fmt.Errorf("embedded defaults: %w", err)
+	}
+	uroot, err := parseRoot(user)
+	if err != nil {
+		return nil, err
+	}
+	// Unknown keys are caught on the user's own text, so that the line
+	// numbers of the error are the lines of the user's file.
+	if err := strictCheck(user); err != nil {
+		return nil, err
+	}
+	if mapIndex(uroot, "presets") >= 0 {
+		return nil, errors.New("presets: presets cannot be defined in a configuration file")
+	}
+	if v := mapGet(uroot, "builtin_repos"); v != nil {
+		var builtin bool
+		if err := v.Decode(&builtin); err == nil && !builtin {
+			mapDelete(droot, "repos")
+		}
+	}
+	var raw rawConfig
+	if merged := mergeNodes(droot, uroot); merged != nil {
+		if err := merged.Decode(&raw); err != nil {
+			return nil, err
+		}
+	}
+	if opts.Data != "" {
+		raw.Data = opts.Data
+	}
+	return resolve(&raw, opts)
+}
+
+// strictCheck decodes one document with unknown keys refused.
+func strictCheck(data []byte) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	var raw rawConfig
+	if err := dec.Decode(&raw); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}

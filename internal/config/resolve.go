@@ -1,0 +1,284 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+const (
+	defaultNotFoundTTL  = Duration(10 * time.Minute)
+	defaultMaxDownloads = 32
+)
+
+// defaultTTL is the freshness of pages (pypi) or files (raw) when neither
+// the upstream entry nor its preset sets one (spec §5.3).
+var defaultTTL = map[string]TTL{
+	FormatPyPI: {D: 30 * time.Second},
+	FormatRaw:  {D: 24 * time.Hour},
+}
+
+// resolve validates the decoded file and builds the Config.
+func resolve(raw *rawConfig, opts Options) (*Config, error) {
+	getenv := opts.Getenv
+	if getenv == nil {
+		getenv = os.LookupEnv
+	}
+	cfg := &Config{
+		Listen: raw.Listen, AdminListen: raw.AdminListen, Data: raw.Data, TLS: raw.TLS,
+		Dashboard: raw.Dashboard, ShutdownDrain: raw.ShutdownDrain, BuiltinRepos: raw.BuiltinRepos,
+		Log: raw.Log, Egress: raw.Egress, Cleanup: raw.Cleanup,
+	}
+	switch {
+	case cfg.Data == "":
+		return nil, errors.New("data: required (set `data` in the configuration file, or pass --data)")
+	case cfg.Listen == "":
+		return nil, errors.New("listen: must not be empty")
+	case cfg.AdminListen == "":
+		return nil, errors.New("admin_listen: must not be empty")
+	case (cfg.TLS.Cert == "") != (cfg.TLS.Key == ""):
+		return nil, errors.New("tls: cert and key must be set together")
+	case !slices.Contains([]string{"debug", "info", "warn", "error"}, cfg.Log.Level):
+		return nil, fmt.Errorf("log.level: %q is not one of debug, info, warn, error", cfg.Log.Level)
+	case !slices.Contains([]string{"json", "text"}, cfg.Log.Format):
+		return nil, fmt.Errorf("log.format: %q is not one of json, text", cfg.Log.Format)
+	case cfg.Cleanup.UnusedDays < 0:
+		return nil, errors.New("cleanup.unused_days: must not be negative")
+	}
+	abs, err := filepath.Abs(cfg.Data)
+	if err != nil {
+		return nil, fmt.Errorf("data: %w", err)
+	}
+	cfg.Data = abs
+	if err := checkEgress(cfg.Egress); err != nil {
+		return nil, err
+	}
+
+	names := make([]string, 0, len(raw.Repos))
+	for name := range raw.Repos {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		rr := raw.Repos[name]
+		if err := store.ValidateRepo(name); err != nil {
+			return nil, fmt.Errorf("repos: %w", err)
+		}
+		if rr == nil {
+			return nil, fmt.Errorf("repos.%s: empty definition", name)
+		}
+		if rr.Enabled != nil && !*rr.Enabled {
+			continue
+		}
+		repo, err := resolveRepo(name, rr, raw.Presets, getenv)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Repos = append(cfg.Repos, repo)
+	}
+	return cfg, nil
+}
+
+func checkEgress(e Egress) error {
+	if e.Proxy != "" {
+		u, err := url.Parse(e.Proxy)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return fmt.Errorf("egress.proxy: %q is not an absolute URL", e.Proxy)
+		}
+	}
+	if e.CAFile != "" {
+		if _, err := os.Stat(e.CAFile); err != nil {
+			return fmt.Errorf("egress.ca_file: %w", err)
+		}
+	}
+	return nil
+}
+
+func resolveRepo(name string, rr *rawRepo, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Repo, error) {
+	where := "repos." + name
+	if rr.Format != FormatPyPI && rr.Format != FormatRaw {
+		return nil, fmt.Errorf("%s: format must be %q or %q, not %q", where, FormatPyPI, FormatRaw, rr.Format)
+	}
+	if len(rr.Upstreams) == 0 {
+		return nil, fmt.Errorf("%s: at least one upstream is required", where)
+	}
+	if err := checkGlobs(where+".deny", rr.Deny); err != nil {
+		return nil, err
+	}
+	repo := &Repo{Name: name, Format: rr.Format, Deny: rr.Deny}
+	seen := map[string]bool{}
+	for i := range rr.Upstreams {
+		u, err := resolveUpstream(fmt.Sprintf("%s.upstreams[%d]", where, i), &rr.Upstreams[i], rr.Format, presets, getenv)
+		if err != nil {
+			return nil, err
+		}
+		if seen[u.Name] {
+			return nil, fmt.Errorf("%s: duplicate upstream name %q", where, u.Name)
+		}
+		seen[u.Name] = true
+		repo.Upstreams = append(repo.Upstreams, u)
+	}
+	return repo, nil
+}
+
+func resolveUpstream(where string, ru *rawUpstream, format string, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Upstream, error) {
+	u := &Upstream{Preset: ru.Preset, Name: ru.Name, URL: ru.URL, Names: ru.Names, FileHosts: ru.FileHosts}
+	ttl, notFound, maxDownloads := ru.TTL, ru.NotFoundTTL, ru.MaxDownloads
+	if ru.Preset != "" {
+		p, ok := presets[ru.Preset]
+		if !ok {
+			return nil, fmt.Errorf("%s: unknown preset %q", where, ru.Preset)
+		}
+		if p.Format != format {
+			return nil, fmt.Errorf("%s: preset %q is for format %q, the repo is %q", where, ru.Preset, p.Format, format)
+		}
+		if u.Name == "" {
+			u.Name = ru.Preset
+		}
+		if u.URL == "" {
+			u.URL = p.URL
+		}
+		if u.FileHosts == nil {
+			u.FileHosts = p.FileHosts
+		}
+		if ttl == nil {
+			ttl = p.TTL
+		}
+		if notFound == nil {
+			notFound = p.NotFoundTTL
+		}
+		if maxDownloads == nil {
+			maxDownloads = p.MaxDownloads
+		}
+	}
+	if u.Name == "" {
+		return nil, fmt.Errorf("%s: name is required (or use a preset)", where)
+	}
+	if err := store.ValidateUpstream(u.Name); err != nil {
+		return nil, fmt.Errorf("%s: %w", where, err)
+	}
+	normalised, err := normaliseURL(u.URL)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", where, err)
+	}
+	u.URL = normalised
+
+	u.TTL = defaultTTL[format]
+	if ttl != nil {
+		u.TTL = *ttl
+	}
+	if u.TTL.Forever && format != FormatRaw {
+		return nil, fmt.Errorf("%s: ttl \"forever\" is only allowed for raw repos", where)
+	}
+	u.NotFoundTTL = defaultNotFoundTTL
+	if notFound != nil {
+		u.NotFoundTTL = *notFound
+	}
+	u.MaxDownloads = defaultMaxDownloads
+	if maxDownloads != nil {
+		u.MaxDownloads = *maxDownloads
+	}
+	if u.MaxDownloads < 1 {
+		return nil, fmt.Errorf("%s: max_downloads must be at least 1", where)
+	}
+	if len(u.FileHosts) > 0 && format != FormatPyPI {
+		return nil, fmt.Errorf("%s: file_hosts only applies to pypi repos", where)
+	}
+	if err := checkGlobs(where+".names", u.Names); err != nil {
+		return nil, err
+	}
+	if u.Auth, err = resolveAuth(where+".auth", ru.Auth, getenv); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+// normaliseURL checks an upstream URL and makes it end in "/".
+func normaliseURL(s string) (string, error) {
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("url %q must be an absolute http or https URL, without credentials, query or fragment", s)
+	}
+	if !strings.HasSuffix(u.Path, "/") {
+		u.Path += "/"
+	}
+	return u.String(), nil
+}
+
+func checkGlobs(where string, globs []string) error {
+	for _, g := range globs {
+		if g == "" {
+			return fmt.Errorf("%s: empty pattern", where)
+		}
+	}
+	return nil
+}
+
+// resolveAuth checks that exactly one form of credentials is given and reads
+// the secret.
+func resolveAuth(where string, ra *rawAuth, getenv func(string) (string, bool)) (*Auth, error) {
+	if ra == nil {
+		return nil, nil
+	}
+	a := &Auth{
+		Username: ra.Username, PasswordEnv: ra.PasswordEnv, PasswordFile: ra.PasswordFile,
+		TokenEnv: ra.TokenEnv, TokenFile: ra.TokenFile,
+	}
+	passwords := count(a.PasswordEnv, a.PasswordFile)
+	tokens := count(a.TokenEnv, a.TokenFile)
+	var err error
+	switch {
+	case a.Username != "" && passwords == 1 && tokens == 0:
+		a.password, err = readSecret(a.PasswordEnv, a.PasswordFile, getenv)
+	case a.Username == "" && passwords == 0 && tokens == 1:
+		a.token, err = readSecret(a.TokenEnv, a.TokenFile, getenv)
+	default:
+		err = errors.New("auth needs either username with one of password_env or password_file, or one of token_env or token_file")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", where, err)
+	}
+	return a, nil
+}
+
+func count(values ...string) int {
+	n := 0
+	for _, v := range values {
+		if v != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// readSecret reads a secret from an environment variable or from a file.
+// The error never contains the secret.
+func readSecret(env, file string, getenv func(string) (string, bool)) (string, error) {
+	var secret string
+	if env != "" {
+		v, ok := getenv(env)
+		if !ok {
+			return "", fmt.Errorf("environment variable %s is not set", env)
+		}
+		secret = v
+	} else {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return "", err
+		}
+		secret = strings.TrimRight(string(b), "\r\n")
+	}
+	if secret == "" {
+		return "", fmt.Errorf("the secret from %s%s is empty", env, file)
+	}
+	return secret, nil
+}

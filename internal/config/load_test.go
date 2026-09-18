@@ -1,0 +1,230 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+)
+
+// loadString writes text to a temporary file and loads it with a fake
+// environment.
+func loadString(t *testing.T, text string, env map[string]string) (*Config, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "kissmirror.yaml")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return Load(Options{Path: path, Getenv: func(k string) (string, bool) {
+		v, ok := env[k]
+		return v, ok
+	}})
+}
+
+func TestEmbeddedDefaultsAreStrict(t *testing.T) {
+	if err := strictCheck(defaultsYAML); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDefaultsOnly(t *testing.T) {
+	cfg, err := Load(Options{Data: "/srv/kissmirror"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Listen != ":8080" || cfg.AdminListen != "127.0.0.1:8081" || cfg.Data != "/srv/kissmirror" {
+		t.Errorf("listeners or data: %+v", cfg)
+	}
+	if !cfg.Dashboard || !cfg.BuiltinRepos || cfg.TLS.Enabled() || cfg.ShutdownDrain != Duration(10*time.Second) {
+		t.Errorf("flags: %+v", cfg)
+	}
+	if cfg.Log != (Log{Level: "info", Format: "json"}) {
+		t.Errorf("log: %+v", cfg.Log)
+	}
+	wantCleanup := Cleanup{MinFree: MinFree{Percent: 5}, At: ClockTime{Hour: 3}}
+	if cfg.Cleanup != wantCleanup {
+		t.Errorf("cleanup: %+v", cfg.Cleanup)
+	}
+	if len(cfg.Repos) != 1 {
+		t.Fatalf("repos: %+v", cfg.Repos)
+	}
+	want := &Repo{Name: "pypi", Format: FormatPyPI, Upstreams: []*Upstream{{
+		Preset: "pypi.org", Name: "pypi.org", URL: "https://pypi.org/simple/",
+		TTL: TTL{D: 10 * time.Minute}, NotFoundTTL: Duration(10 * time.Minute),
+		FileHosts: []string{"files.pythonhosted.org"}, MaxDownloads: 32,
+	}}}
+	if !reflect.DeepEqual(cfg.Repos[0], want) {
+		t.Errorf("pypi repo:\n got %+v\nwant %+v", cfg.Repos[0].Upstreams[0], want.Upstreams[0])
+	}
+	if cfg.Repo("pypi") != cfg.Repos[0] || cfg.Repo("nope") != nil {
+		t.Error("Repo lookup is wrong")
+	}
+}
+
+func TestDataIsRequired(t *testing.T) {
+	if _, err := Load(Options{}); err == nil {
+		t.Fatal("want an error")
+	}
+}
+
+const companyFile = `
+data: /srv/kissmirror
+cleanup: { max_size: 500GiB, unused_days: 90 }
+repos:
+  pypi:
+    upstreams:
+      - name: internal
+        url: https://nexus.corp/repository/pypi-hosted/simple
+        auth: { username: ci, password_env: NEXUS_PASSWORD }
+        names: ["acme-*", "corp-utils"]
+      - preset: pypi.org
+`
+
+func TestCompanyFile(t *testing.T) {
+	cfg, err := loadString(t, companyFile, map[string]string{"NEXUS_PASSWORD": "s3cret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCleanup := Cleanup{MaxSize: 500 << 30, UnusedDays: 90, MinFree: MinFree{Percent: 5}, At: ClockTime{Hour: 3}}
+	if cfg.Cleanup != wantCleanup {
+		t.Errorf("cleanup: %+v", cfg.Cleanup)
+	}
+	ups := cfg.Repo("pypi").Upstreams
+	if len(ups) != 2 || ups[0].Name != "internal" || ups[1].Name != "pypi.org" {
+		t.Fatalf("upstreams: %+v", ups)
+	}
+	in := ups[0]
+	if in.URL != "https://nexus.corp/repository/pypi-hosted/simple/" {
+		t.Errorf("url: %q (a trailing slash must be added)", in.URL)
+	}
+	if in.TTL != (TTL{D: 30 * time.Second}) || in.NotFoundTTL != Duration(10*time.Minute) || in.MaxDownloads != 32 {
+		t.Errorf("defaults of a custom pypi upstream: %+v", in)
+	}
+	if !reflect.DeepEqual(in.Names, []string{"acme-*", "corp-utils"}) || in.FileHosts != nil {
+		t.Errorf("names or file hosts: %+v", in)
+	}
+	if in.Auth == nil || in.Auth.Username != "ci" || in.Auth.Password() != "s3cret" || in.Auth.Token() != "" {
+		t.Errorf("auth: %+v", in.Auth)
+	}
+	if ups[1].Auth != nil || ups[1].TTL != (TTL{D: 10 * time.Minute}) {
+		t.Errorf("preset upstream: %+v", ups[1])
+	}
+}
+
+func TestBuiltinReposFalse(t *testing.T) {
+	cfg, err := loadString(t, "data: /d\nbuiltin_repos: false\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Repos) != 0 || cfg.BuiltinRepos {
+		t.Fatalf("repos: %+v", cfg.Repos)
+	}
+}
+
+func TestDisableBuiltinRepo(t *testing.T) {
+	cfg, err := loadString(t, "data: /d\nrepos: { pypi: { enabled: false } }\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Repos) != 0 {
+		t.Fatalf("repos: %+v", cfg.Repos)
+	}
+}
+
+func TestRawRepoAndOrder(t *testing.T) {
+	cfg, err := loadString(t, `
+data: /d
+dashboard: false
+shutdown_drain: 0s
+repos:
+  tools:
+    format: raw
+    deny: ["*.exe"]
+    upstreams:
+      - { name: nodejs, url: "https://nodejs.org/dist" }
+      - { name: archive, url: "http://archive.example/pub/", ttl: forever, not_found_ttl: 1m, max_downloads: 4 }
+`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Dashboard || cfg.ShutdownDrain != 0 {
+		t.Errorf("dashboard %v, drain %v", cfg.Dashboard, cfg.ShutdownDrain)
+	}
+	if len(cfg.Repos) != 2 || cfg.Repos[0].Name != "pypi" || cfg.Repos[1].Name != "tools" {
+		t.Fatalf("repos must be sorted by name: %+v", cfg.Repos)
+	}
+	tools := cfg.Repos[1]
+	if tools.Format != FormatRaw || !reflect.DeepEqual(tools.Deny, []string{"*.exe"}) {
+		t.Errorf("tools: %+v", tools)
+	}
+	a, b := tools.Upstreams[0], tools.Upstreams[1]
+	if a.URL != "https://nodejs.org/dist/" || a.TTL != (TTL{D: 24 * time.Hour}) {
+		t.Errorf("first upstream: %+v", a)
+	}
+	if !b.TTL.Forever || b.NotFoundTTL != Duration(time.Minute) || b.MaxDownloads != 4 {
+		t.Errorf("second upstream: %+v", b)
+	}
+}
+
+func TestPresetOverrides(t *testing.T) {
+	cfg, err := loadString(t, `
+data: /d
+repos:
+  pypi:
+    upstreams:
+      - { preset: pypi.org, name: mirror, ttl: 1m, max_downloads: 4, file_hosts: [files.example] }
+`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := cfg.Repo("pypi").Upstreams[0]
+	if u.Name != "mirror" || u.Preset != "pypi.org" || u.URL != "https://pypi.org/simple/" ||
+		u.TTL != (TTL{D: time.Minute}) || u.MaxDownloads != 4 || !reflect.DeepEqual(u.FileHosts, []string{"files.example"}) {
+		t.Fatalf("got %+v", u)
+	}
+}
+
+func TestDataFlagOverridesFileAndBecomesAbsolute(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.yaml")
+	if err := os.WriteFile(path, []byte("data: /from-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(Options{Path: path, Data: "relative/dir"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(cfg.Data) || filepath.Base(cfg.Data) != "dir" {
+		t.Fatalf("data = %q", cfg.Data)
+	}
+}
+
+func TestSecretsFromFiles(t *testing.T) {
+	dir := t.TempDir()
+	pw := filepath.Join(dir, "pw")
+	tok := filepath.Join(dir, "tok")
+	os.WriteFile(pw, []byte("from-file\n"), 0o600)
+	os.WriteFile(tok, []byte("tok-123\r\n"), 0o600)
+	cfg, err := loadString(t, `
+data: /d
+repos:
+  tools:
+    format: raw
+    upstreams:
+      - { name: a, url: "https://a.example/", auth: { username: u, password_file: `+pw+` } }
+      - { name: b, url: "https://b.example/", auth: { token_file: `+tok+` } }
+`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ups := cfg.Repo("tools").Upstreams
+	if ups[0].Auth.Password() != "from-file" || ups[1].Auth.Token() != "tok-123" {
+		t.Fatalf("secrets: %q, %q", ups[0].Auth.Password(), ups[1].Auth.Token())
+	}
+}
+
+func TestMissingFile(t *testing.T) {
+	if _, err := Load(Options{Path: filepath.Join(t.TempDir(), "absent.yaml")}); err == nil {
+		t.Fatal("want an error")
+	}
+}
