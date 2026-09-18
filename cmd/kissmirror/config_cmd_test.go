@@ -29,6 +29,16 @@ func TestConfigCheck(t *testing.T) {
 	if code != 0 || out != "ok: no repo enabled\n" {
 		t.Fatalf("code %d, out %q", code, out)
 	}
+	// Two or more repos: the count and the names, in order.
+	code, out, _ = runCLI("config", "check", writeConfig(t, `
+data: /d
+repos:
+  tools: { format: raw, upstreams: [ { name: a, url: "https://x/" } ] }
+  alpha: { format: raw, upstreams: [ { name: a, url: "https://x/" } ] }
+`))
+	if code != 0 || out != "ok: 3 repos enabled: alpha, pypi, tools\n" {
+		t.Fatalf("code %d, out %q", code, out)
+	}
 }
 
 func TestConfigCheckReportsErrors(t *testing.T) {

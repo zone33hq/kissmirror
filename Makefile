@@ -3,7 +3,7 @@ export CGO_ENABLED = 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -X github.com/jonhicks/kissmirror/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build test vet fuzz tidy e2e e2e-live bench
+.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-live bench
 
 build:
 	$(GO) build -ldflags "$(LDFLAGS)" -o bin/kissmirror ./cmd/kissmirror
@@ -27,8 +27,12 @@ fuzz:
 tidy:
 	$(GO) mod tidy
 
-# Filled in by Plan C and Plan D.
+# Filled in by Plan C and Plan D. e2e is the full offline client matrix;
+# e2e-quick is the subset pull requests run (spec §3 and §13).
 e2e: build
+	@echo "no end-to-end suite yet"
+
+e2e-quick: build
 	@echo "no end-to-end suite yet"
 
 e2e-live: build
