@@ -4493,7 +4493,7 @@ git commit -m "feat(store): walk, orphans with a grace period, disk usage"
 
 ### Task 12: Open the index, with schema versions instead of migrations
 
-The index is disposable (spec §2, §9.1). `objects` and `stats` each have a version in the `schema` table; a table whose version differs is dropped and recreated. Dropping `objects` makes the index not ready until a rebuild; dropping `stats` only loses history. A file that SQLite cannot use is replaced.
+The index is disposable (spec §2, §9.1). `objects` and `stats` each have a version in the `schema` table; a table whose version differs is dropped and recreated. Dropping `objects` makes the index not ready until a rebuild; dropping `stats` only loses history. A file that SQLite cannot read as a database (not a database, or corrupt) is replaced, and `Replaced` tells the caller, because the statistics are lost with it. **Every other failure to open is returned and the file is left alone**: a lock held by another program, a full disk or a permission problem must never destroy a good index.
 
 **Files:**
 - Create: `internal/index/index.go`
@@ -4504,7 +4504,7 @@ The index is disposable (spec §2, §9.1). `objects` and `stats` each have a ver
 - Produces:
   - `const FileName = "index.sqlite"`
   - `type Index struct` with package-private handles `w` (one writer connection) and `r` (a pool of readers)
-  - `Open(path string) (*Index, error)`, `(*Index).Ready() bool`, `(*Index).Close() error`
+  - `Open(path string) (*Index, error)`, `(*Index).Ready() bool`, `(*Index).Replaced() error` (the error that made `Open` replace the file it found, or nil), `(*Index).Close() error`; package-private `unusable(err error) bool`
   - the test helper `newIndex(t) *Index`
 
 - [ ] **Step 1: Add the SQLite dependency**
@@ -4629,6 +4629,58 @@ func TestUnusableFileIsReplaced(t *testing.T) {
 	if ix.Ready() || tableCount(t, ix, "objects") != 0 {
 		t.Fatal("want a fresh, not ready index")
 	}
+	if ix.Replaced() == nil {
+		t.Error("Replaced must tell the caller that a file was replaced")
+	}
+	if fresh := newIndex(t); fresh.Replaced() != nil {
+		t.Errorf("a new index replaced nothing: %v", fresh.Replaced())
+	}
+}
+
+// Only a file that SQLite cannot read as a database is replaced. Any other
+// failure leaves the file alone: a good index must survive a bad moment,
+// here a file that lost its permissions (a restore made as another user).
+func TestOpenLeavesAGoodFileAlone(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens every file")
+	}
+	path := filepath.Join(t.TempDir(), FileName)
+	ix, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ix.w.Exec(`INSERT INTO stats (repo, hour, hits) VALUES ('r', 1, 5)`); err != nil {
+		t.Fatal(err)
+	}
+	ix.Close()
+
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	ix, err = Open(path)
+	if err == nil {
+		ix.Close()
+	}
+	if chmodErr := os.Chmod(path, 0o600); chmodErr != nil {
+		t.Fatalf("the file is gone: %v", chmodErr)
+	}
+	if err == nil {
+		t.Fatal("opening a file that cannot be opened: want an error")
+	}
+	ix, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+	if ix.Replaced() != nil || tableCount(t, ix, "stats") != 1 {
+		t.Fatalf("the good file was destroyed: replaced %v, stats rows %d", ix.Replaced(), tableCount(t, ix, "stats"))
+	}
+}
+
+func TestOpenInAMissingDirectory(t *testing.T) {
+	if _, err := Open(filepath.Join(t.TempDir(), "missing", FileName)); err == nil {
+		t.Fatal("want an error")
+	}
 }
 ```
 
@@ -4655,7 +4707,8 @@ import (
 	"os"
 	"sync/atomic"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // FileName is the name of the index inside the data directory.
@@ -4710,30 +4763,57 @@ CREATE TABLE stats (
 // connection (SQLite has one writer anyway), and r, a pool of readers. WAL
 // lets the readers run beside the writer without blocking either way.
 type Index struct {
-	w, r  *sql.DB
-	ready atomic.Bool
+	w, r     *sql.DB
+	ready    atomic.Bool
+	replaced error
 }
 
 func dsn(path string) string {
 	return "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)"
 }
 
-// Open opens or creates the index. A file that SQLite cannot use is a lost
-// cache, not a failure: it is removed and a new one is created.
+// Open opens or creates the index. A file that SQLite cannot read as a
+// database is a lost cache, not a failure: it is removed and a new one is
+// created, and Replaced tells the caller. Every other failure (a lock held by
+// another program, a full disk, a permission problem) is returned, and the
+// file is left alone: a good index must not be destroyed because the moment
+// was bad.
 func Open(path string) (*Index, error) {
 	ix, err := open(path)
 	if err == nil {
 		return ix, nil
+	}
+	if !unusable(err) {
+		return nil, fmt.Errorf("index: %w", err)
 	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		os.Remove(path + suffix)
 	}
 	ix, retryErr := open(path)
 	if retryErr != nil {
-		return nil, fmt.Errorf("index: %w (first attempt: %v)", retryErr, err)
+		return nil, fmt.Errorf("index: %w (after removing an unusable file: %v)", retryErr, err)
 	}
+	ix.replaced = err
 	return ix, nil
 }
+
+// unusable reports whether err says that the file is not a database that
+// SQLite can read: not a database at all, or a corrupt one.
+func unusable(err error) bool {
+	var se *sqlite.Error
+	if !errors.As(err, &se) {
+		return false
+	}
+	switch se.Code() & 0xff { // the primary result code
+	case sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT:
+		return true
+	}
+	return false
+}
+
+// Replaced returns the error that made Open replace the file it found, or
+// nil. The caller reports it: a replaced index has lost its statistics.
+func (ix *Index) Replaced() error { return ix.replaced }
 
 func open(path string) (*Index, error) {
 	w, err := sql.Open("sqlite", dsn(path))
@@ -5861,7 +5941,7 @@ git commit -m "feat(index): hourly and all-time statistics per repo"
 - Test: `internal/index/rebuild_test.go`, `cmd/kissmirror/index_cmd_test.go`
 
 **Interfaces:**
-- Consumes: `store.Store`, `store.OpenFS`, `store.Meta` (Tasks 8 to 11); `Index`, `RowFromMeta`, `upsertAll`, `Reset` (Tasks 12 and 13); `register` (Task 1).
+- Consumes: `store.Store`, `store.OpenFS`, `store.Meta` (Tasks 8 to 11); `Index`, `Replaced`, `RowFromMeta`, `upsertAll`, `Reset` (Tasks 12 and 13); `register` (Task 1). The command reports on stderr when `Open` had to replace an unreadable index.
 - Produces: `(*Index).Rebuild(ctx context.Context, st store.Store, now time.Time) (int, error)` — returns the number of objects indexed and marks the index ready; the command `kissmirror index rebuild --data dir [--allow-case-insensitive-fs]` (exit 0 on success, 1 on failure, 2 on a usage error).
 
 - [ ] **Step 1: Write the failing tests**
@@ -5983,6 +6063,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -6042,6 +6123,18 @@ func TestIndexRebuild(t *testing.T) {
 	}
 	if total, _ := ix.Totals("tools"); total.Hits != 9 {
 		t.Errorf("the statistics were lost: %+v", total)
+	}
+}
+
+func TestIndexRebuildReportsAReplacedIndex(t *testing.T) {
+	dir := seedDataDir(t, "a")
+	garbage := []byte("this is not a database, it is a sentence that is long enough to look like one")
+	if err := os.WriteFile(filepath.Join(dir, index.FileName), garbage, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runCLI("index", "rebuild", "--data", dir, "--allow-case-insensitive-fs")
+	if code != 0 || out != "indexed 1 objects\n" || !strings.Contains(errs, "was replaced") {
+		t.Fatalf("code %d, out %q, stderr %q", code, out, errs)
 	}
 }
 
@@ -6178,7 +6271,7 @@ func runIndex(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	if err := rebuildIndex(*data, *allow, stdout); err != nil {
+	if err := rebuildIndex(*data, *allow, stdout, stderr); err != nil {
 		fmt.Fprintln(stderr, "kissmirror:", err)
 		return 1
 	}
@@ -6187,7 +6280,7 @@ func runIndex(args []string, stdout, stderr io.Writer) int {
 
 // rebuildIndex empties the objects table and fills it again from the store.
 // The statistics are kept. The store's lock makes sure no server is running.
-func rebuildIndex(dir string, allowCaseInsensitive bool, stdout io.Writer) error {
+func rebuildIndex(dir string, allowCaseInsensitive bool, stdout, stderr io.Writer) error {
 	if _, err := os.Stat(filepath.Join(dir, "kissmirror.json")); err != nil {
 		return fmt.Errorf("%s is not a KissMirror data directory (no kissmirror.json)", dir)
 	}
@@ -6201,6 +6294,9 @@ func rebuildIndex(dir string, allowCaseInsensitive bool, stdout io.Writer) error
 		return err
 	}
 	defer ix.Close()
+	if err := ix.Replaced(); err != nil {
+		fmt.Fprintf(stderr, "kissmirror: the index file could not be read and was replaced; its statistics are lost: %v\n", err)
+	}
 	if err := ix.Reset(); err != nil {
 		return err
 	}
