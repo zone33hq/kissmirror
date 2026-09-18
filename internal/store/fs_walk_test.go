@@ -1,17 +1,32 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
 
-var _ Store = (*FS)(nil)
-
 func rawID(key string) ID { return ID{Repo: "tools", Upstream: "up", Key: key} }
+
+// must fails the test when a step of its setup fails.
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// age sets the modification time of a file two hours back, past OrphanGrace.
+func age(t *testing.T, path string) {
+	t.Helper()
+	old := time.Now().Add(-2 * time.Hour)
+	must(t, os.Chtimes(path, old, old))
+}
 
 func walkKeys(t *testing.T, s *FS) []string {
 	t.Helper()
@@ -36,10 +51,11 @@ func TestWalk(t *testing.T) {
 	put(t, s, rawID("a/b.tar.gz"), "abc")
 	put(t, s, rawID("gone"), "abc")
 	put(t, s, rawID("restamped"), "abc")
-	os.Remove(s.objectPath(rawID("gone")))
+	must(t, os.Remove(s.objectPath(rawID("gone"))))
 	old := time.Now().Add(-time.Hour)
-	os.Chtimes(s.objectPath(rawID("restamped")), old, old)
-	os.WriteFile(filepath.Join(s.Root(), "meta", "tools", "up", "junk.json"), []byte("{"), 0o644)
+	must(t, os.Chtimes(s.objectPath(rawID("restamped")), old, old))
+	must(t, os.WriteFile(filepath.Join(s.Root(), "meta", "tools", "up", "junk.json"), []byte("{"), 0o644))
+	must(t, os.WriteFile(filepath.Join(s.Root(), "meta", "tools", "up", "README"), []byte("stray"), 0o644))
 
 	want := []string{wheel.String(), "tools/up/a/b.tar.gz"}
 	sort.Strings(want)
@@ -78,9 +94,9 @@ func TestOrphans(t *testing.T) {
 	put(t, s, rawID("healthy"), "abc")
 	put(t, s, rawID("no-object"), "abc")
 	put(t, s, rawID("no-sidecar"), "abc")
-	os.Remove(s.objectPath(rawID("no-object")))
-	os.Remove(s.metaPath(rawID("no-sidecar")))
-	os.WriteFile(filepath.Join(s.Root(), "meta", "tools", "up", "junk.json"), []byte("{"), 0o644)
+	must(t, os.Remove(s.objectPath(rawID("no-object"))))
+	must(t, os.Remove(s.metaPath(rawID("no-sidecar"))))
+	must(t, os.WriteFile(filepath.Join(s.Root(), "meta", "tools", "up", "junk.json"), []byte("{"), 0o644))
 
 	// Everything is young: a commit may be in progress.
 	if found := orphans(t, s, OrphanGrace); len(found) != 0 {
@@ -116,12 +132,27 @@ func TestOrphans(t *testing.T) {
 func TestRemoveOrphanStaysInside(t *testing.T) {
 	s := newFS(t)
 	outside := filepath.Join(t.TempDir(), "precious")
-	os.WriteFile(outside, []byte("x"), 0o644)
-	if err := s.RemoveOrphan(Orphan{Path: outside}); err == nil {
-		t.Fatal("want an error")
+	must(t, os.WriteFile(outside, []byte("x"), 0o644))
+	format := filepath.Join(s.Root(), "kissmirror.json")
+	put(t, s, rawID("dir/file"), "abc")
+	for _, path := range []string{
+		outside,
+		format,
+		filepath.Join(s.Root(), "objects", "..", "kissmirror.json"),
+		filepath.Join(s.Root(), "objects") + "/../kissmirror.json",
+		filepath.Join(s.Root(), "objects", "tools", "up", "dir"), // a directory
+	} {
+		if err := s.RemoveOrphan(Orphan{Path: path}); err == nil {
+			t.Errorf("RemoveOrphan(%q): want an error", path)
+		}
 	}
-	if _, err := os.Stat(outside); err != nil {
-		t.Fatalf("the file outside the store was touched: %v", err)
+	for _, path := range []string{outside, format} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("a file outside the trees was touched: %v", err)
+		}
+	}
+	if _, err := s.Stat(ctx, rawID("dir/file")); err != nil {
+		t.Errorf("dir/file must survive: %v", err)
 	}
 	if err := s.RemoveOrphan(Orphan{Path: filepath.Join(s.Root(), "objects", "gone")}); err != nil {
 		t.Errorf("a missing orphan is not an error: %v", err)
@@ -133,5 +164,73 @@ func TestDiskUsage(t *testing.T) {
 	free, total, err := s.DiskUsage()
 	if err != nil || total == 0 || free > total {
 		t.Fatalf("free %d, total %d, %v", free, total, err)
+	}
+}
+
+// A sidecar that cannot be examined is never an orphan: what Orphans
+// reports gets deleted.
+func TestOrphansNeverReportWhatTheyCannotExamine(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	s := newFS(t)
+	put(t, s, rawID("locked"), "abc")
+	sidecar := s.metaPath(rawID("locked"))
+	age(t, sidecar)
+	must(t, os.Chmod(sidecar, 0o000))
+	t.Cleanup(func() { os.Chmod(sidecar, 0o600) })
+
+	var reported []Orphan
+	err := s.Orphans(ctx, OrphanGrace, func(o Orphan) error {
+		reported = append(reported, o)
+		return nil
+	})
+	if len(reported) != 0 {
+		t.Fatalf("reported %v", reported)
+	}
+	if err == nil || !strings.Contains(err.Error(), "1 entries could not be examined") {
+		t.Fatalf("got %v, want an error that counts the entry", err)
+	}
+	if keys := walkKeys(t, s); len(keys) != 0 {
+		t.Errorf("Walk must skip what it cannot examine: %v", keys)
+	}
+}
+
+// A sidecar written by a later version of the format is not garbage.
+func TestNewerSidecarsAreLeftAlone(t *testing.T) {
+	s := newFS(t)
+	put(t, s, rawID("future"), "abc")
+	sidecar := s.metaPath(rawID("future"))
+	b, err := os.ReadFile(sidecar)
+	must(t, err)
+	newer := strings.Replace(string(b), `"v": 1`, `"v": 2`, 1)
+	if newer == string(b) {
+		t.Fatal("the sidecar does not hold \"v\": 1")
+	}
+	must(t, os.WriteFile(sidecar, []byte(newer), 0o600))
+	age(t, sidecar)
+	age(t, s.objectPath(rawID("future")))
+
+	if found := orphans(t, s, OrphanGrace); len(found) != 0 {
+		t.Fatalf("a newer sidecar or its object was reported: %v", found)
+	}
+	if keys := walkKeys(t, s); len(keys) != 0 {
+		t.Errorf("this version cannot describe it, so Walk skips it: %v", keys)
+	}
+	if _, err := s.Stat(ctx, rawID("future")); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Stat: %v, want ErrNotFound", err)
+	}
+}
+
+func TestWalkAndOrphansStopWhenCancelled(t *testing.T) {
+	s := newFS(t)
+	put(t, s, rawID("a"), "abc")
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := s.Walk(cancelled, func(*Meta) error { return nil }); !errors.Is(err, context.Canceled) {
+		t.Errorf("Walk: %v", err)
+	}
+	if err := s.Orphans(cancelled, 0, func(Orphan) error { return nil }); !errors.Is(err, context.Canceled) {
+		t.Errorf("Orphans: %v", err)
 	}
 }

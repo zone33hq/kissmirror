@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -10,26 +12,55 @@ import (
 	"time"
 )
 
-// sidecarAt reads the sidecar at path and checks that it sits where its
-// content says and that its object is complete. reason is empty for a
-// healthy pair.
-func (s *FS) sidecarAt(path string) (m *Meta, reason string) {
+var _ Store = (*FS)(nil)
+
+// sidecarAt examines the sidecar at path. Exactly one of four things comes
+// back: the sidecar of a healthy pair (m); a reason, when the file is
+// positively an orphan; nothing at all, when the entry must be left alone
+// (it vanished, or a newer version wrote it); or an error, when it could
+// not be examined. "I could not read this" never becomes a reason: what is
+// reported as an orphan gets deleted.
+func (s *FS) sidecarAt(path string) (m *Meta, reason string, err error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, ReasonUnreadable
+		if absent(err) {
+			return nil, "", nil
+		}
+		return nil, "", err
 	}
 	m, err = DecodeMeta(b)
-	if err != nil || s.metaPath(m.ID()) != path {
-		return nil, ReasonUnreadable
+	if err != nil {
+		if newerSidecar(b) {
+			return nil, "", nil
+		}
+		return nil, ReasonUnreadable, nil
 	}
-	if s.checkObject(m.ID(), m) != nil {
-		return nil, ReasonNoObject
+	if s.metaPath(m.ID()) != path {
+		return nil, ReasonUnreadable, nil
 	}
-	return m, ""
+	switch err := s.checkObject(m.ID(), m); {
+	case err == nil:
+		return m, "", nil
+	case errors.Is(err, ErrNotFound):
+		return nil, ReasonNoObject, nil
+	default:
+		return nil, "", err
+	}
 }
 
-// Walk calls fn for every complete, described object. Entries that vanish
-// during the walk are skipped.
+// newerSidecar reports whether b is a sidecar written by a later version of
+// the format. Such a file is not garbage: this version leaves it alone.
+func newerSidecar(b []byte) bool {
+	var probe struct {
+		V int `json:"v"`
+	}
+	return json.Unmarshal(b, &probe) == nil && probe.V > MetaVersion
+}
+
+// Walk calls fn for every complete, described object. It is a best-effort
+// enumeration for the index: entries that vanish during the walk, and
+// entries that cannot be examined, are skipped. Orphans is where the latter
+// are reported.
 func (s *FS) Walk(ctx context.Context, fn func(*Meta) error) error {
 	return filepath.WalkDir(s.meta, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -44,18 +75,28 @@ func (s *FS) Walk(ctx context.Context, fn func(*Meta) error) error {
 		if d.IsDir() || !strings.HasSuffix(path, ".json") {
 			return nil
 		}
-		if m, reason := s.sidecarAt(path); reason == "" {
+		if m, _, _ := s.sidecarAt(path); m != nil {
 			return fn(m)
 		}
 		return nil
 	})
 }
 
-// Orphans calls fn for every file of meta/ and objects/ that is not part of
-// a complete, described object and is older than olderThan.
+// Orphans calls fn for every file of meta/ and objects/ that is positively
+// not part of a complete, described object and is older than olderThan.
+// Files that could not be examined are never reported; the walk goes on, and
+// Orphans returns an error that counts them once it is over.
+//
+// The age is the file's modification time. For a sidecar that is when it
+// was written, so the grace period protects a commit in progress. For an
+// object it is the fetched_at stamp, which says nothing about when the file
+// arrived; that is sound here, because the sidecar is always written first:
+// an object without a sidecar is never a commit in progress.
 func (s *FS) Orphans(ctx context.Context, olderThan time.Duration, fn func(Orphan) error) error {
 	cutoff := time.Now().Add(-olderThan)
-	visit := func(root string, check func(path string) string) error {
+	var unexamined int
+	var first error
+	visit := func(root string, check func(path string) (string, error)) error {
 		return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				if absent(err) {
@@ -73,48 +114,76 @@ func (s *FS) Orphans(ctx context.Context, olderThan time.Duration, fn func(Orpha
 			if err != nil || info.ModTime().After(cutoff) {
 				return nil
 			}
-			if reason := check(path); reason != "" {
+			reason, err := check(path)
+			if err != nil {
+				if unexamined++; first == nil {
+					first = err
+				}
+				return nil
+			}
+			if reason != "" {
 				return fn(Orphan{Path: path, Reason: reason})
 			}
 			return nil
 		})
 	}
-	if err := visit(s.meta, func(path string) string {
-		_, reason := s.sidecarAt(path)
-		return reason
+	if err := visit(s.meta, func(path string) (string, error) {
+		_, reason, err := s.sidecarAt(path)
+		return reason, err
 	}); err != nil {
 		return err
 	}
-	return visit(s.objects, func(path string) string {
+	if err := visit(s.objects, func(path string) (string, error) {
 		rel, err := filepath.Rel(s.objects, path)
 		if err != nil {
-			return ReasonNoSidecar
+			return "", err
 		}
 		parts := strings.SplitN(filepath.ToSlash(rel), "/", 3)
 		if len(parts) < 3 {
-			return ReasonNoSidecar
+			return ReasonNoSidecar, nil
 		}
 		id := ID{Repo: parts[0], Upstream: parts[1], Key: parts[2]}
-		if _, err := os.Lstat(s.metaPath(id)); err != nil {
-			return ReasonNoSidecar
-		}
 		// A sidecar that does not describe this object is reported from the
 		// meta tree; once it is gone, the object is reported here.
-		return ""
-	})
+		if _, err := os.Lstat(s.metaPath(id)); err != nil {
+			if absent(err) {
+				return ReasonNoSidecar, nil
+			}
+			return "", err
+		}
+		return "", nil
+	}); err != nil {
+		return err
+	}
+	if unexamined > 0 {
+		return fmt.Errorf("store: orphans: %d entries could not be examined and were left alone, the first: %w", unexamined, first)
+	}
+	return nil
 }
 
 // RemoveOrphan removes a file that Orphans reported, and the directories
-// that became empty. It refuses any path outside objects/ and meta/.
+// that became empty. It refuses any path outside objects/ and meta/, and
+// anything that is not a file.
 func (s *FS) RemoveOrphan(o Orphan) error {
 	for _, root := range []string{s.objects, s.meta} {
-		if strings.HasPrefix(o.Path, root+string(filepath.Separator)) && filepath.Clean(o.Path) == o.Path {
-			if err := os.Remove(o.Path); err != nil && !absent(err) {
-				return fmt.Errorf("store: remove orphan: %w", err)
-			}
-			s.prune(filepath.Dir(o.Path), root)
-			return nil
+		if !strings.HasPrefix(o.Path, root+string(filepath.Separator)) || filepath.Clean(o.Path) != o.Path {
+			continue
 		}
+		fi, err := os.Lstat(o.Path)
+		if err != nil {
+			if absent(err) {
+				return nil
+			}
+			return fmt.Errorf("store: remove orphan: %w", err)
+		}
+		if fi.IsDir() {
+			return fmt.Errorf("store: remove orphan: %s is a directory", o.Path)
+		}
+		if err := os.Remove(o.Path); err != nil && !absent(err) {
+			return fmt.Errorf("store: remove orphan: %w", err)
+		}
+		s.prune(filepath.Dir(o.Path), root)
+		return nil
 	}
 	return fmt.Errorf("store: remove orphan: %s is outside the store", o.Path)
 }
