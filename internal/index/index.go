@@ -11,7 +11,8 @@ import (
 	"os"
 	"sync/atomic"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // FileName is the name of the index inside the data directory.
@@ -66,30 +67,57 @@ CREATE TABLE stats (
 // connection (SQLite has one writer anyway), and r, a pool of readers. WAL
 // lets the readers run beside the writer without blocking either way.
 type Index struct {
-	w, r  *sql.DB
-	ready atomic.Bool
+	w, r     *sql.DB
+	ready    atomic.Bool
+	replaced error
 }
 
 func dsn(path string) string {
 	return "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)"
 }
 
-// Open opens or creates the index. A file that SQLite cannot use is a lost
-// cache, not a failure: it is removed and a new one is created.
+// Open opens or creates the index. A file that SQLite cannot read as a
+// database is a lost cache, not a failure: it is removed and a new one is
+// created, and Replaced tells the caller. Every other failure (a lock held by
+// another program, a full disk, a permission problem) is returned, and the
+// file is left alone: a good index must not be destroyed because the moment
+// was bad.
 func Open(path string) (*Index, error) {
 	ix, err := open(path)
 	if err == nil {
 		return ix, nil
+	}
+	if !unusable(err) {
+		return nil, fmt.Errorf("index: %w", err)
 	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		os.Remove(path + suffix)
 	}
 	ix, retryErr := open(path)
 	if retryErr != nil {
-		return nil, fmt.Errorf("index: %w (first attempt: %v)", retryErr, err)
+		return nil, fmt.Errorf("index: %w (after removing an unusable file: %v)", retryErr, err)
 	}
+	ix.replaced = err
 	return ix, nil
 }
+
+// unusable reports whether err says that the file is not a database that
+// SQLite can read: not a database at all, or a corrupt one.
+func unusable(err error) bool {
+	var se *sqlite.Error
+	if !errors.As(err, &se) {
+		return false
+	}
+	switch se.Code() & 0xff { // the primary result code
+	case sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT:
+		return true
+	}
+	return false
+}
+
+// Replaced returns the error that made Open replace the file it found, or
+// nil. The caller reports it: a replaced index has lost its statistics.
+func (ix *Index) Replaced() error { return ix.replaced }
 
 func open(path string) (*Index, error) {
 	w, err := sql.Open("sqlite", dsn(path))

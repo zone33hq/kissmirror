@@ -110,4 +110,56 @@ func TestUnusableFileIsReplaced(t *testing.T) {
 	if ix.Ready() || tableCount(t, ix, "objects") != 0 {
 		t.Fatal("want a fresh, not ready index")
 	}
+	if ix.Replaced() == nil {
+		t.Error("Replaced must tell the caller that a file was replaced")
+	}
+	if fresh := newIndex(t); fresh.Replaced() != nil {
+		t.Errorf("a new index replaced nothing: %v", fresh.Replaced())
+	}
+}
+
+// Only a file that SQLite cannot read as a database is replaced. Any other
+// failure leaves the file alone: a good index must survive a bad moment,
+// here a file that lost its permissions (a restore made as another user).
+func TestOpenLeavesAGoodFileAlone(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens every file")
+	}
+	path := filepath.Join(t.TempDir(), FileName)
+	ix, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ix.w.Exec(`INSERT INTO stats (repo, hour, hits) VALUES ('r', 1, 5)`); err != nil {
+		t.Fatal(err)
+	}
+	ix.Close()
+
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	ix, err = Open(path)
+	if err == nil {
+		ix.Close()
+	}
+	if chmodErr := os.Chmod(path, 0o600); chmodErr != nil {
+		t.Fatalf("the file is gone: %v", chmodErr)
+	}
+	if err == nil {
+		t.Fatal("opening a file that cannot be opened: want an error")
+	}
+	ix, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+	if ix.Replaced() != nil || tableCount(t, ix, "stats") != 1 {
+		t.Fatalf("the good file was destroyed: replaced %v, stats rows %d", ix.Replaced(), tableCount(t, ix, "stats"))
+	}
+}
+
+func TestOpenInAMissingDirectory(t *testing.T) {
+	if _, err := Open(filepath.Join(t.TempDir(), "missing", FileName)); err == nil {
+		t.Fatal("want an error")
+	}
 }
