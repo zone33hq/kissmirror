@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -75,6 +76,38 @@ repos:
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("merged:\n%#v\nwant:\n%#v", got, want)
+	}
+}
+
+// A null in the user's file must not erase the defaults under the key: a
+// `cleanup:` whose children are all commented out is a mapping with a null
+// value, and it used to switch the disk protection off in silence.
+func TestNullNeverOverridesTheDefaults(t *testing.T) {
+	cfg, err := loadString(t, "data: /d\ncleanup:\nrepos:\nlisten:\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Cleanup.MinFree.Percent != 5 || cfg.Cleanup.At.Hour != 3 {
+		t.Errorf("cleanup: %+v", cfg.Cleanup)
+	}
+	if cfg.Listen != ":8080" {
+		t.Errorf("listen: %q", cfg.Listen)
+	}
+	if len(cfg.Repos) != 1 || cfg.Repos[0].Name != "pypi" {
+		t.Errorf("repos: %+v", cfg.Repos)
+	}
+	// A null for a repo the defaults define keeps the built-in repo.
+	cfg, err = loadString(t, "data: /d\nrepos: { pypi: ~ }\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Repos) != 1 || cfg.Repos[0].Name != "pypi" {
+		t.Fatalf("repos: %+v", cfg.Repos)
+	}
+	// A null for a key the defaults do not have is still an empty definition.
+	if _, err := loadString(t, "data: /d\nrepos: { tools: ~ }\n", nil); err == nil ||
+		!strings.Contains(err.Error(), "repos.tools: empty definition") {
+		t.Fatalf("repos: { tools: ~ }: %v", err)
 	}
 }
 

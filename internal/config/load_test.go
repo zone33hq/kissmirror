@@ -42,14 +42,14 @@ func TestDefaultsOnly(t *testing.T) {
 	if cfg.Log != (Log{Level: "info", Format: "json"}) {
 		t.Errorf("log: %+v", cfg.Log)
 	}
-	wantCleanup := Cleanup{MinFree: MinFree{Percent: 5}, At: ClockTime{Hour: 3}}
+	wantCleanup := Cleanup{UnusedDays: 90, MinFree: MinFree{Percent: 5}, At: ClockTime{Hour: 3}}
 	if cfg.Cleanup != wantCleanup {
 		t.Errorf("cleanup: %+v", cfg.Cleanup)
 	}
 	if len(cfg.Repos) != 1 {
 		t.Fatalf("repos: %+v", cfg.Repos)
 	}
-	want := &Repo{Name: "pypi", Format: FormatPyPI, Upstreams: []*Upstream{{
+	want := &Repo{Name: "pypi", Format: FormatPyPI, UnusedDays: 90, Upstreams: []*Upstream{{
 		Preset: "pypi.org", Name: "pypi.org", URL: "https://pypi.org/simple/",
 		TTL: TTL{D: 10 * time.Minute}, NotFoundTTL: Duration(10 * time.Minute),
 		FileHosts: []string{"files.pythonhosted.org"}, MaxDownloads: 32,
@@ -59,6 +59,32 @@ func TestDefaultsOnly(t *testing.T) {
 	}
 	if cfg.Repo("pypi") != cfg.Repos[0] || cfg.Repo("nope") != nil {
 		t.Error("Repo lookup is wrong")
+	}
+}
+
+// A repo takes cleanup.unused_days unless it sets its own; 0 keeps forever
+// (spec §5.3 and §10, cleanup rule 1).
+func TestUnusedDaysPerRepo(t *testing.T) {
+	cfg, err := loadString(t, `
+data: /d
+cleanup: { unused_days: 30 }
+repos:
+  tools:
+    format: raw
+    unused_days: 0
+    upstreams: [ { name: a, url: "https://x/" } ]
+  keep:
+    format: raw
+    unused_days: 7
+    upstreams: [ { name: a, url: "https://x/" } ]
+`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]int{"pypi": 30, "tools": 0, "keep": 7} {
+		if got := cfg.Repo(name).UnusedDays; got != want {
+			t.Errorf("%s: unused_days = %d, want %d", name, got, want)
+		}
 	}
 }
 

@@ -44,6 +44,30 @@ func TestShowRoundTrips(t *testing.T) {
 	}
 }
 
+// An explicit empty file_hosts narrows a preset. Show must write it, or a
+// reload of its own output would widen the upstream back to the preset's
+// hosts.
+func TestExplicitEmptyFileHostsSurvivesShow(t *testing.T) {
+	cfg, err := loadString(t, "data: /d\nrepos: { pypi: { upstreams: [ { preset: pypi.org, file_hosts: [] } ] } }\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hosts := cfg.Repo("pypi").Upstreams[0].FileHosts; len(hosts) != 0 {
+		t.Fatalf("file_hosts: %v", hosts)
+	}
+	out := show(t, cfg)
+	if !strings.Contains(out, "file_hosts: []") {
+		t.Fatalf("Show dropped the empty file_hosts:\n%s", out)
+	}
+	again, err := loadString(t, out, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hosts := again.Repo("pypi").Upstreams[0].FileHosts; len(hosts) != 0 {
+		t.Fatalf("the preset's hosts came back after a reload: %v", hosts)
+	}
+}
+
 func TestShowNeverPrintsSecrets(t *testing.T) {
 	cfg, err := loadString(t, companyFile+"egress: { proxy: \"http://user:hunter2@proxy.corp:3128\" }\n",
 		map[string]string{"NEXUS_PASSWORD": "s3cret"})

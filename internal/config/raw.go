@@ -28,10 +28,11 @@ type rawPreset struct {
 }
 
 type rawRepo struct {
-	Format    string        `yaml:"format"`
-	Enabled   *bool         `yaml:"enabled"`
-	Deny      []string      `yaml:"deny"`
-	Upstreams []rawUpstream `yaml:"upstreams"`
+	Format     string        `yaml:"format"`
+	Enabled    *bool         `yaml:"enabled"`
+	UnusedDays *int          `yaml:"unused_days"`
+	Deny       []string      `yaml:"deny"`
+	Upstreams  []rawUpstream `yaml:"upstreams"`
 }
 
 type rawUpstream struct {

@@ -1,6 +1,15 @@
 package config
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -14,7 +23,7 @@ func TestValidationFailures(t *testing.T) {
 	}{
 		{"unknown key", "data: /d\nlisen: x\n", "lisen"},
 		{"presets in a user file", "data: /d\npresets: { x: { format: raw, url: \"https://x/\" } }\n", "presets cannot be defined"},
-		{"bad repo name", "data: /d\nrepos: { Bad_Name: { format: raw, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", "invalid repo name"},
+		{"bad repo name", "data: /d\nrepos: { Bad_Name: { format: raw, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", "repos.Bad_Name: invalid repo name"},
 		{"empty repo", "data: /d\nrepos: { tools: ~ }\n", "repos.tools: empty definition"},
 		{"no format", "data: /d\nrepos: { tools: { upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi" or "raw"`},
 		{"unknown format", "data: /d\nrepos: { tools: { format: maven, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi" or "raw"`},
@@ -43,7 +52,8 @@ func TestValidationFailures(t *testing.T) {
 		{"bad size", "data: /d\ncleanup: { max_size: 12XB }\n", "invalid size"},
 		{"bad min_free", "data: /d\ncleanup: { min_free: 100% }\n", "invalid percentage"},
 		{"bad clock", "data: /d\ncleanup: { at: \"25:00\" }\n", "invalid time"},
-		{"negative unused_days", "data: /d\ncleanup: { unused_days: -1 }\n", "unused_days"},
+		{"negative unused_days", "data: /d\ncleanup: { unused_days: -1 }\n", "cleanup.unused_days"},
+		{"negative repo unused_days", "data: /d\nrepos: { pypi: { unused_days: -1 } }\n", "repos.pypi.unused_days"},
 		{"bad duration", raw(`{ name: a, url: "https://x/", not_found_ttl: soon }`), "invalid duration"},
 		{"bad ttl", raw(`{ name: a, url: "https://x/", ttl: soon }`), "invalid ttl"},
 		{"bad drain", "data: /d\nshutdown_drain: -5s\n", "invalid duration"},
@@ -52,6 +62,11 @@ func TestValidationFailures(t *testing.T) {
 		{"bad proxy", "data: /d\negress: { proxy: \"not a url\" }\n", "egress.proxy"},
 		{"missing ca_file", "data: /d\negress: { ca_file: /no/such/ca.pem }\n", "egress.ca_file"},
 		{"empty listen", "data: /d\nlisten: \"\"\n", "listen"},
+		{"listen without a port", "data: /d\nlisten: \"0.0.0.0\"\n", "listen"},
+		{"listen with an empty port", "data: /d\nlisten: \"0.0.0.0:\"\n", "listen"},
+		{"listen with a bad port", "data: /d\nlisten: \"0.0.0.0:http server\"\n", "listen"},
+		{"listen with a port out of range", "data: /d\nlisten: \":70000\"\n", "listen"},
+		{"bad admin_listen", "data: /d\nadmin_listen: \"127.0.0.1\"\n", "admin_listen"},
 		{"top level is a list", "- a\n", "mapping"},
 	}
 	env := map[string]string{"EMPTY": ""}
@@ -68,6 +83,65 @@ func TestValidationFailures(t *testing.T) {
 				t.Errorf("error %q does not name the file", err)
 			}
 		})
+	}
+}
+
+// The proxy URL can hold a password, so an error about it names the field
+// and says what is wrong, never the value.
+func TestProxyErrorNeverEchoesTheURL(t *testing.T) {
+	_, err := loadString(t, "data: /d\negress: { proxy: \"ci:hunter2@egress.internal:3128\" }\n", nil)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), "egress.internal") {
+		t.Fatalf("the error echoes the proxy URL: %v", err)
+	}
+	if !strings.Contains(err.Error(), "egress.proxy") {
+		t.Errorf("the error does not name the field: %v", err)
+	}
+}
+
+// ca_file must be a PEM bundle, not merely a file that exists: a wrong path
+// to a text file would otherwise be found only when a fetch fails.
+func TestCAFileMustHoldACertificate(t *testing.T) {
+	dir := t.TempDir()
+	junk := filepath.Join(dir, "junk.pem")
+	if err := os.WriteFile(junk, []byte("-----BEGIN CERTIFICATE-----\nnot base64\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadString(t, "data: /d\negress: { ca_file: "+junk+" }\n", nil); err == nil ||
+		!strings.Contains(err.Error(), "egress.ca_file") {
+		t.Fatalf("a file that is not PEM: %v", err)
+	}
+	good := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(good, testCertPEM(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadString(t, "data: /d\negress: { ca_file: "+good+" }\n", nil); err != nil {
+		t.Fatalf("a real PEM bundle: %v", err)
+	}
+}
+
+// testCertPEM makes a throw-away self-signed certificate in PEM form.
+func testCertPEM(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test"}, IsCA: true}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+func TestListenAddresses(t *testing.T) {
+	for _, addr := range []string{":8080", "127.0.0.1:8081", "[::1]:8080", ":0", ":http", "0.0.0.0:65535"} {
+		if _, err := loadString(t, "data: /d\nlisten: \""+addr+"\"\n", nil); err != nil {
+			t.Errorf("listen %q: %v", addr, err)
+		}
 	}
 }
 

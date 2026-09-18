@@ -1,13 +1,17 @@
 package config
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,10 +44,6 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 	switch {
 	case cfg.Data == "":
 		return nil, errors.New("data: required (set `data` in the configuration file, or pass --data)")
-	case cfg.Listen == "":
-		return nil, errors.New("listen: must not be empty")
-	case cfg.AdminListen == "":
-		return nil, errors.New("admin_listen: must not be empty")
 	case (cfg.TLS.Cert == "") != (cfg.TLS.Key == ""):
 		return nil, errors.New("tls: cert and key must be set together")
 	case !slices.Contains([]string{"debug", "info", "warn", "error"}, cfg.Log.Level):
@@ -52,6 +52,11 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 		return nil, fmt.Errorf("log.format: %q is not one of json, text", cfg.Log.Format)
 	case cfg.Cleanup.UnusedDays < 0:
 		return nil, errors.New("cleanup.unused_days: must not be negative")
+	}
+	for _, l := range []struct{ field, addr string }{{"listen", cfg.Listen}, {"admin_listen", cfg.AdminListen}} {
+		if err := checkListen(l.field, l.addr); err != nil {
+			return nil, err
+		}
 	}
 	abs, err := filepath.Abs(cfg.Data)
 	if err != nil {
@@ -70,7 +75,7 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 	for _, name := range names {
 		rr := raw.Repos[name]
 		if err := store.ValidateRepo(name); err != nil {
-			return nil, fmt.Errorf("repos: %w", err)
+			return nil, fmt.Errorf("repos.%s: %w", name, err)
 		}
 		if rr == nil {
 			return nil, fmt.Errorf("repos.%s: empty definition", name)
@@ -78,7 +83,7 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 		if rr.Enabled != nil && !*rr.Enabled {
 			continue
 		}
-		repo, err := resolveRepo(name, rr, raw.Presets, getenv)
+		repo, err := resolveRepo(name, rr, cfg.Cleanup.UnusedDays, raw.Presets, getenv)
 		if err != nil {
 			return nil, err
 		}
@@ -87,22 +92,54 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 	return cfg, nil
 }
 
+// serviceRE matches a port given as a service name, as /etc/services spells
+// it.
+var serviceRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
+
+// checkListen accepts a "host:port" listen address. An empty host means
+// every interface; the port is a number or a service name.
+func checkListen(field, addr string) error {
+	bad := fmt.Errorf("%s: %q is not a listen address (want host:port, such as \":8080\" or \"127.0.0.1:8081\")", field, addr)
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return bad
+	}
+	if n, err := strconv.Atoi(port); err == nil {
+		if n < 0 || n > 65535 {
+			return bad
+		}
+		return nil
+	}
+	if !serviceRE.MatchString(port) {
+		return bad
+	}
+	return nil
+}
+
 func checkEgress(e Egress) error {
+	// The proxy URL can hold a password, so the error names the field and
+	// says what is wrong; it never echoes the value.
 	if e.Proxy != "" {
 		u, err := url.Parse(e.Proxy)
 		if err != nil || u.Scheme == "" || u.Host == "" {
-			return fmt.Errorf("egress.proxy: %q is not an absolute URL", e.Proxy)
+			return errors.New("egress.proxy: must be an absolute URL with a scheme and a host, such as http://proxy.corp:3128")
 		}
 	}
+	// A bundle that holds no certificate would be found only when a fetch
+	// fails, so it is read and parsed here.
 	if e.CAFile != "" {
-		if _, err := os.Stat(e.CAFile); err != nil {
+		b, err := os.ReadFile(e.CAFile)
+		if err != nil {
 			return fmt.Errorf("egress.ca_file: %w", err)
+		}
+		if !x509.NewCertPool().AppendCertsFromPEM(b) {
+			return fmt.Errorf("egress.ca_file: %s holds no PEM certificate", e.CAFile)
 		}
 	}
 	return nil
 }
 
-func resolveRepo(name string, rr *rawRepo, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Repo, error) {
+func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Repo, error) {
 	where := "repos." + name
 	if rr.Format != FormatPyPI && rr.Format != FormatRaw {
 		return nil, fmt.Errorf("%s: format must be %q or %q, not %q", where, FormatPyPI, FormatRaw, rr.Format)
@@ -113,7 +150,15 @@ func resolveRepo(name string, rr *rawRepo, presets map[string]rawPreset, getenv 
 	if err := checkGlobs(where+".deny", rr.Deny); err != nil {
 		return nil, err
 	}
-	repo := &Repo{Name: name, Format: rr.Format, Deny: rr.Deny}
+	// The repo's own unused_days wins over cleanup.unused_days; 0 keeps
+	// its objects forever.
+	if rr.UnusedDays != nil {
+		if *rr.UnusedDays < 0 {
+			return nil, fmt.Errorf("%s.unused_days: must not be negative", where)
+		}
+		unusedDays = *rr.UnusedDays
+	}
+	repo := &Repo{Name: name, Format: rr.Format, UnusedDays: unusedDays, Deny: rr.Deny}
 	seen := map[string]bool{}
 	for i := range rr.Upstreams {
 		u, err := resolveUpstream(fmt.Sprintf("%s.upstreams[%d]", where, i), &rr.Upstreams[i], rr.Format, presets, getenv)

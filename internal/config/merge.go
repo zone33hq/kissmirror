@@ -27,7 +27,11 @@ func parseRoot(data []byte) (*yaml.Node, error) {
 }
 
 // mergeNodes merges src into dst and returns the result: mappings merge key
-// by key, anything else (scalars, lists) is replaced by src.
+// by key, anything else (scalars, lists) is replaced by src. A null in src
+// never overrides a value dst already has: "cleanup:" with its children
+// commented out is a key with a null value, and it must not switch the disk
+// protection off in silence. A null for a key dst lacks is still appended,
+// so that an empty repo definition keeps failing.
 func mergeNodes(dst, src *yaml.Node) *yaml.Node {
 	if src == nil {
 		return dst
@@ -37,13 +41,21 @@ func mergeNodes(dst, src *yaml.Node) *yaml.Node {
 	}
 	for i := 0; i+1 < len(src.Content); i += 2 {
 		key, value := src.Content[i], src.Content[i+1]
-		if j := mapIndex(dst, key.Value); j >= 0 {
-			dst.Content[j+1] = mergeNodes(dst.Content[j+1], value)
-		} else {
+		j := mapIndex(dst, key.Value)
+		switch {
+		case j < 0:
 			dst.Content = append(dst.Content, key, value)
+		case isNull(value):
+		default:
+			dst.Content[j+1] = mergeNodes(dst.Content[j+1], value)
 		}
 	}
 	return dst
+}
+
+// isNull reports whether n is a null scalar: "~", "null" or nothing at all.
+func isNull(n *yaml.Node) bool {
+	return n != nil && n.Kind == yaml.ScalarNode && n.Tag == "!!null"
 }
 
 // mapIndex returns the index of the key node in m.Content, or -1.

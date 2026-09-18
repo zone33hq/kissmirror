@@ -6,7 +6,7 @@ dashboard: true
 shutdown_drain: 10s
 builtin_repos: true
 log: { level: info, format: json }
-cleanup: { max_size: 0, unused_days: 0, min_free: 5%, at: "03:00" }
+cleanup: { max_size: 0, unused_days: 90, min_free: 5%, at: "03:00" }
 
 # Upstream presets: what the project tests against. A preset carries the URL
 # and everything learned in testing. Names are frozen once released.

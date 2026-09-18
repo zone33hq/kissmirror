@@ -131,8 +131,13 @@ func ParseTTL(s string) (TTL, error) {
 	return TTL{D: d}, nil
 }
 
-// Fresh reports whether an object last confirmed at checkedAt is still fresh.
+// Fresh reports whether an object last confirmed at checkedAt is still
+// fresh. A zero checkedAt is never fresh, not even with "forever": that is
+// how `admin invalidate` forces a recheck, by zeroing checked_at.
 func (t TTL) Fresh(checkedAt, now time.Time) bool {
+	if checkedAt.IsZero() {
+		return false
+	}
 	return t.Forever || now.Sub(checkedAt) < t.D
 }
 

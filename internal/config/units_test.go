@@ -66,8 +66,13 @@ func TestParseTTL(t *testing.T) {
 		t.Error("Fresh is wrong for 30s")
 	}
 	forever, err := ParseTTL("forever")
-	if err != nil || !forever.Forever || !forever.Fresh(time.Time{}, now) {
+	if err != nil || !forever.Forever || !forever.Fresh(now.Add(-24*time.Hour), now) {
 		t.Fatalf("got %+v, %v", forever, err)
+	}
+	// A zero checked_at is never fresh, whatever the ttl: `admin invalidate`
+	// zeroes it, and a "forever" upstream must be rechecked afterwards.
+	if forever.Fresh(time.Time{}, now) || ttl.Fresh(time.Time{}, now) {
+		t.Error("a zero checked_at must never be fresh")
 	}
 	for _, in := range []string{"", "soon", "-5s", "10"} {
 		if _, err := ParseTTL(in); err == nil {

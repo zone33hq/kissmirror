@@ -1,5 +1,10 @@
 package config
 
+import (
+	"fmt"
+	"log/slog"
+)
+
 // Formats of a repo.
 const (
 	FormatPyPI = "pypi"
@@ -59,27 +64,35 @@ type Cleanup struct {
 }
 
 type Repo struct {
-	Name      string      `yaml:"-"`
-	Format    string      `yaml:"format"`
-	Deny      []string    `yaml:"deny,omitempty"`
-	Upstreams []*Upstream `yaml:"upstreams"`
+	Name   string `yaml:"-"`
+	Format string `yaml:"format"`
+	// UnusedDays is the repo's own value when it sets one, else
+	// cleanup.unused_days; 0 keeps objects forever (cleanup rule 1, §10).
+	UnusedDays int         `yaml:"unused_days"`
+	Deny       []string    `yaml:"deny,omitempty"`
+	Upstreams  []*Upstream `yaml:"upstreams"`
 }
 
 // Upstream is one source of a repo. URL always ends in "/".
 type Upstream struct {
-	Preset       string   `yaml:"preset,omitempty"`
-	Name         string   `yaml:"name"`
-	URL          string   `yaml:"url"`
-	Auth         *Auth    `yaml:"auth,omitempty"`
-	Names        []string `yaml:"names,omitempty"`
-	TTL          TTL      `yaml:"ttl"`
-	NotFoundTTL  Duration `yaml:"not_found_ttl"`
-	FileHosts    []string `yaml:"file_hosts,omitempty"`
+	Preset      string   `yaml:"preset,omitempty"`
+	Name        string   `yaml:"name"`
+	URL         string   `yaml:"url"`
+	Auth        *Auth    `yaml:"auth,omitempty"`
+	Names       []string `yaml:"names,omitempty"`
+	TTL         TTL      `yaml:"ttl"`
+	NotFoundTTL Duration `yaml:"not_found_ttl"`
+	// FileHosts has no omitempty: an explicit `file_hosts: []` narrows a
+	// preset, and Show must write it, or a reload of its own output would
+	// widen the upstream back to the preset's hosts.
+	FileHosts    []string `yaml:"file_hosts"`
 	MaxDownloads int      `yaml:"max_downloads"`
 }
 
-// Auth holds where a credential comes from and, unexported, its value, so
-// that a secret can never be printed or marshalled by accident.
+// Auth holds where a credential comes from and, unexported, its value. YAML
+// never sees the secret, because the fields that hold it are unexported; fmt
+// and slog never see it either, because of the three methods below. Password
+// and Token are the only ways to read it.
 type Auth struct {
 	Username     string `yaml:"username,omitempty"`
 	PasswordEnv  string `yaml:"password_env,omitempty"`
@@ -89,6 +102,30 @@ type Auth struct {
 
 	password, token string
 }
+
+// String says where the credential comes from, never what it is. The
+// receiver is a value, so that both Auth and *Auth carry the method and fmt
+// uses it wherever an Auth is nested, in an Upstream or in a Config.
+func (a Auth) String() string {
+	switch {
+	case a.PasswordEnv != "":
+		return fmt.Sprintf("basic(username=%s, password_env=%s)", a.Username, a.PasswordEnv)
+	case a.PasswordFile != "":
+		return fmt.Sprintf("basic(username=%s, password_file=%s)", a.Username, a.PasswordFile)
+	case a.TokenEnv != "":
+		return fmt.Sprintf("bearer(token_env=%s)", a.TokenEnv)
+	case a.TokenFile != "":
+		return fmt.Sprintf("bearer(token_file=%s)", a.TokenFile)
+	}
+	return "auth(no credential)"
+}
+
+// GoString covers %#v, which would otherwise print the unexported fields.
+func (a Auth) GoString() string { return "config.Auth(" + a.String() + ")" }
+
+// LogValue covers slog, whose handlers format an unknown value the way fmt
+// does.
+func (a Auth) LogValue() slog.Value { return slog.StringValue(a.String()) }
 
 // Password returns the basic-auth password, or "" for token auth.
 func (a *Auth) Password() string { return a.password }
