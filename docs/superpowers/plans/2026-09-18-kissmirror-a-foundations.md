@@ -125,7 +125,7 @@ export CGO_ENABLED = 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -X github.com/jonhicks/kissmirror/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build test vet fuzz tidy e2e e2e-live bench
+.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-live bench
 
 build:
 	$(GO) build -ldflags "$(LDFLAGS)" -o bin/kissmirror ./cmd/kissmirror
@@ -149,8 +149,12 @@ fuzz:
 tidy:
 	$(GO) mod tidy
 
-# Filled in by Plan C and Plan D.
+# Filled in by Plan C and Plan D. e2e is the full offline client matrix;
+# e2e-quick is the subset pull requests run (spec §3 and §13).
 e2e: build
+	@echo "no end-to-end suite yet"
+
+e2e-quick: build
 	@echo "no end-to-end suite yet"
 
 e2e-live: build
@@ -559,8 +563,13 @@ func TestParseTTL(t *testing.T) {
 		t.Error("Fresh is wrong for 30s")
 	}
 	forever, err := ParseTTL("forever")
-	if err != nil || !forever.Forever || !forever.Fresh(time.Time{}, now) {
+	if err != nil || !forever.Forever || !forever.Fresh(now.Add(-24*time.Hour), now) {
 		t.Fatalf("got %+v, %v", forever, err)
+	}
+	// A zero checked_at is never fresh, whatever the ttl: `admin invalidate`
+	// zeroes it, and a "forever" upstream must be rechecked afterwards.
+	if forever.Fresh(time.Time{}, now) || ttl.Fresh(time.Time{}, now) {
+		t.Error("a zero checked_at must never be fresh")
 	}
 	for _, in := range []string{"", "soon", "-5s", "10"} {
 		if _, err := ParseTTL(in); err == nil {
@@ -770,8 +779,13 @@ func ParseTTL(s string) (TTL, error) {
 	return TTL{D: d}, nil
 }
 
-// Fresh reports whether an object last confirmed at checkedAt is still fresh.
+// Fresh reports whether an object last confirmed at checkedAt is still
+// fresh. A zero checkedAt is never fresh, not even with "forever": that is
+// how `admin invalidate` forces a recheck, by zeroing checked_at.
 func (t TTL) Fresh(checkedAt, now time.Time) bool {
+	if checkedAt.IsZero() {
+		return false
+	}
 	return t.Forever || now.Sub(checkedAt) < t.D
 }
 
@@ -875,6 +889,7 @@ package config
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -948,6 +963,38 @@ repos:
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("merged:\n%#v\nwant:\n%#v", got, want)
+	}
+}
+
+// A null in the user's file must not erase the defaults under the key: a
+// `cleanup:` whose children are all commented out is a mapping with a null
+// value, and it used to switch the disk protection off in silence.
+func TestNullNeverOverridesTheDefaults(t *testing.T) {
+	cfg, err := loadString(t, "data: /d\ncleanup:\nrepos:\nlisten:\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Cleanup.MinFree.Percent != 5 || cfg.Cleanup.At.Hour != 3 {
+		t.Errorf("cleanup: %+v", cfg.Cleanup)
+	}
+	if cfg.Listen != ":8080" {
+		t.Errorf("listen: %q", cfg.Listen)
+	}
+	if len(cfg.Repos) != 1 || cfg.Repos[0].Name != "pypi" {
+		t.Errorf("repos: %+v", cfg.Repos)
+	}
+	// A null for a repo the defaults define keeps the built-in repo.
+	cfg, err = loadString(t, "data: /d\nrepos: { pypi: ~ }\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Repos) != 1 || cfg.Repos[0].Name != "pypi" {
+		t.Fatalf("repos: %+v", cfg.Repos)
+	}
+	// A null for a key the defaults do not have is still an empty definition.
+	if _, err := loadString(t, "data: /d\nrepos: { tools: ~ }\n", nil); err == nil ||
+		!strings.Contains(err.Error(), "repos.tools: empty definition") {
+		t.Fatalf("repos: { tools: ~ }: %v", err)
 	}
 }
 
@@ -1044,7 +1091,11 @@ func parseRoot(data []byte) (*yaml.Node, error) {
 }
 
 // mergeNodes merges src into dst and returns the result: mappings merge key
-// by key, anything else (scalars, lists) is replaced by src.
+// by key, anything else (scalars, lists) is replaced by src. A null in src
+// never overrides a value dst already has: "cleanup:" with its children
+// commented out is a key with a null value, and it must not switch the disk
+// protection off in silence. A null for a key dst lacks is still appended,
+// so that an empty repo definition keeps failing.
 func mergeNodes(dst, src *yaml.Node) *yaml.Node {
 	if src == nil {
 		return dst
@@ -1054,13 +1105,21 @@ func mergeNodes(dst, src *yaml.Node) *yaml.Node {
 	}
 	for i := 0; i+1 < len(src.Content); i += 2 {
 		key, value := src.Content[i], src.Content[i+1]
-		if j := mapIndex(dst, key.Value); j >= 0 {
-			dst.Content[j+1] = mergeNodes(dst.Content[j+1], value)
-		} else {
+		j := mapIndex(dst, key.Value)
+		switch {
+		case j < 0:
 			dst.Content = append(dst.Content, key, value)
+		case isNull(value):
+		default:
+			dst.Content[j+1] = mergeNodes(dst.Content[j+1], value)
 		}
 	}
 	return dst
+}
+
+// isNull reports whether n is a null scalar: "~", "null" or nothing at all.
+func isNull(n *yaml.Node) bool {
+	return n != nil && n.Kind == yaml.ScalarNode && n.Tag == "!!null"
 }
 
 // mapIndex returns the index of the key node in m.Content, or -1.
@@ -1148,6 +1207,14 @@ func TestValidateRepoAndUpstream(t *testing.T) {
 			t.Errorf("ValidateRepo(%q): want an error", name)
 		}
 	}
+	// "v2" is reserved: Docker clients ask for /v2/ at the host root.
+	err := ValidateRepo("v2")
+	if err == nil || !strings.Contains(err.Error(), "/v2/") {
+		t.Errorf("ValidateRepo(\"v2\") = %v, want an error that says why", err)
+	}
+	if err := ValidateRepo("v20"); err != nil {
+		t.Errorf("only \"v2\" itself is reserved: %v", err)
+	}
 	for _, name := range []string{"pypi.org", "internal", "files.pythonhosted.org", "up-1"} {
 		if err := ValidateUpstream(name); err != nil {
 			t.Errorf("ValidateUpstream(%q): %v", name, err)
@@ -1177,6 +1244,9 @@ func TestValidateKey(t *testing.T) {
 	bad := []string{
 		"", "/", "/a", "a/", "a//b", ".", "..", "a/./b", "a/../b", "../etc/passwd",
 		"a\\b", "a\x00b", "a\nb", "a\x7fb", "bad\xffutf8",
+		// C1 controls, which arrive as two UTF-8 bytes: U+0085 (NEL) and
+		// U+009F, invisible in a file name and refused like the C0 ones.
+		"ab", "ab", "",
 		strings.Repeat("a", MaxSegment+1),
 		strings.Repeat("ab/", MaxKey/3+1) + "x",
 	}
@@ -1249,6 +1319,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -1268,8 +1339,13 @@ var (
 	upstreamRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
 )
 
-// ValidateRepo checks a repo name: lower-case letters, digits and '-'.
+// ValidateRepo checks a repo name: lower-case letters, digits and '-'. The
+// name "v2" is reserved, because a Docker client asks for /v2/ at the host
+// root and a repo of that name would sit on the same path.
 func ValidateRepo(name string) error {
+	if name == "v2" {
+		return fmt.Errorf("invalid repo name %q (reserved: Docker clients require /v2/ at the host root)", name)
+	}
 	if len(name) > MaxSegment || !repoRE.MatchString(name) {
 		return fmt.Errorf("invalid repo name %q (lower-case letters, digits and '-', not starting with '-')", name)
 	}
@@ -1285,7 +1361,7 @@ func ValidateUpstream(name string) error {
 }
 
 // ValidateKey checks a key: '/'-separated segments, each non-empty, at most
-// MaxSegment bytes, not "." or "..", without NUL, control characters or
+// MaxSegment bytes, not "." or "..", without control characters or
 // backslashes; valid UTF-8 and at most MaxKey bytes overall.
 func ValidateKey(key string) error {
 	if key == "" || len(key) > MaxKey || !utf8.ValidString(key) {
@@ -1295,8 +1371,10 @@ func ValidateKey(key string) error {
 		if seg == "" || seg == "." || seg == ".." || len(seg) > MaxSegment {
 			return fmt.Errorf("%w: %.80q", ErrInvalidKey, key)
 		}
-		for i := 0; i < len(seg); i++ {
-			if c := seg[i]; c < 0x20 || c == 0x7f || c == '\\' {
+		// Every Unicode control character, not only the C0 bytes: the C1
+		// range is two UTF-8 bytes and just as invisible in a file name.
+		for _, r := range seg {
+			if unicode.IsControl(r) || r == '\\' {
 				return fmt.Errorf("%w: %.80q", ErrInvalidKey, key)
 			}
 		}
@@ -1355,7 +1433,7 @@ git commit -m "feat(store): object identifiers and key validation with a fuzz ta
   - `type Config struct{ Listen, AdminListen, Data string; TLS TLS; Dashboard bool; ShutdownDrain Duration; BuiltinRepos bool; Log Log; Egress Egress; Cleanup Cleanup; Repos []*Repo }` — `Repos` holds the enabled repos only, sorted by name; `Data` is absolute
   - `(*Config).Repo(name string) *Repo`
   - `type TLS struct{ Cert, Key string }`, `(TLS).Enabled() bool`; `type Log struct{ Level, Format string }`; `type Egress struct{ Proxy string; NoProxy []string; CAFile string }`; `type Cleanup struct{ MaxSize Size; UnusedDays int; MinFree MinFree; At ClockTime }`
-  - `type Repo struct{ Name, Format string; Deny []string; Upstreams []*Upstream }`
+  - `type Repo struct{ Name, Format string; UnusedDays int; Deny []string; Upstreams []*Upstream }` — `UnusedDays` is the repo's own value, else `cleanup.unused_days`; 0 keeps forever
   - `type Upstream struct{ Preset, Name, URL string; Auth *Auth; Names []string; TTL TTL; NotFoundTTL Duration; FileHosts []string; MaxDownloads int }` — `URL` always ends in `/`
   - `type Auth struct{ Username, PasswordEnv, PasswordFile, TokenEnv, TokenFile string }`, `(*Auth).Password() string`, `(*Auth).Token() string`
 
@@ -1408,14 +1486,14 @@ func TestDefaultsOnly(t *testing.T) {
 	if cfg.Log != (Log{Level: "info", Format: "json"}) {
 		t.Errorf("log: %+v", cfg.Log)
 	}
-	wantCleanup := Cleanup{MinFree: MinFree{Percent: 5}, At: ClockTime{Hour: 3}}
+	wantCleanup := Cleanup{UnusedDays: 90, MinFree: MinFree{Percent: 5}, At: ClockTime{Hour: 3}}
 	if cfg.Cleanup != wantCleanup {
 		t.Errorf("cleanup: %+v", cfg.Cleanup)
 	}
 	if len(cfg.Repos) != 1 {
 		t.Fatalf("repos: %+v", cfg.Repos)
 	}
-	want := &Repo{Name: "pypi", Format: FormatPyPI, Upstreams: []*Upstream{{
+	want := &Repo{Name: "pypi", Format: FormatPyPI, UnusedDays: 90, Upstreams: []*Upstream{{
 		Preset: "pypi.org", Name: "pypi.org", URL: "https://pypi.org/simple/",
 		TTL: TTL{D: 10 * time.Minute}, NotFoundTTL: Duration(10 * time.Minute),
 		FileHosts: []string{"files.pythonhosted.org"}, MaxDownloads: 32,
@@ -1425,6 +1503,32 @@ func TestDefaultsOnly(t *testing.T) {
 	}
 	if cfg.Repo("pypi") != cfg.Repos[0] || cfg.Repo("nope") != nil {
 		t.Error("Repo lookup is wrong")
+	}
+}
+
+// A repo takes cleanup.unused_days unless it sets its own; 0 keeps forever
+// (spec §5.3 and §10, cleanup rule 1).
+func TestUnusedDaysPerRepo(t *testing.T) {
+	cfg, err := loadString(t, `
+data: /d
+cleanup: { unused_days: 30 }
+repos:
+  tools:
+    format: raw
+    unused_days: 0
+    upstreams: [ { name: a, url: "https://x/" } ]
+  keep:
+    format: raw
+    unused_days: 7
+    upstreams: [ { name: a, url: "https://x/" } ]
+`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]int{"pypi": 30, "tools": 0, "keep": 7} {
+		if got := cfg.Repo(name).UnusedDays; got != want {
+			t.Errorf("%s: unused_days = %d, want %d", name, got, want)
+		}
 	}
 }
 
@@ -1604,6 +1708,15 @@ Create `internal/config/resolve_test.go`:
 package config
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -1617,7 +1730,7 @@ func TestValidationFailures(t *testing.T) {
 	}{
 		{"unknown key", "data: /d\nlisen: x\n", "lisen"},
 		{"presets in a user file", "data: /d\npresets: { x: { format: raw, url: \"https://x/\" } }\n", "presets cannot be defined"},
-		{"bad repo name", "data: /d\nrepos: { Bad_Name: { format: raw, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", "invalid repo name"},
+		{"bad repo name", "data: /d\nrepos: { Bad_Name: { format: raw, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", "repos.Bad_Name: invalid repo name"},
 		{"empty repo", "data: /d\nrepos: { tools: ~ }\n", "repos.tools: empty definition"},
 		{"no format", "data: /d\nrepos: { tools: { upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi" or "raw"`},
 		{"unknown format", "data: /d\nrepos: { tools: { format: maven, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi" or "raw"`},
@@ -1646,7 +1759,8 @@ func TestValidationFailures(t *testing.T) {
 		{"bad size", "data: /d\ncleanup: { max_size: 12XB }\n", "invalid size"},
 		{"bad min_free", "data: /d\ncleanup: { min_free: 100% }\n", "invalid percentage"},
 		{"bad clock", "data: /d\ncleanup: { at: \"25:00\" }\n", "invalid time"},
-		{"negative unused_days", "data: /d\ncleanup: { unused_days: -1 }\n", "unused_days"},
+		{"negative unused_days", "data: /d\ncleanup: { unused_days: -1 }\n", "cleanup.unused_days"},
+		{"negative repo unused_days", "data: /d\nrepos: { pypi: { unused_days: -1 } }\n", "repos.pypi.unused_days"},
 		{"bad duration", raw(`{ name: a, url: "https://x/", not_found_ttl: soon }`), "invalid duration"},
 		{"bad ttl", raw(`{ name: a, url: "https://x/", ttl: soon }`), "invalid ttl"},
 		{"bad drain", "data: /d\nshutdown_drain: -5s\n", "invalid duration"},
@@ -1655,6 +1769,11 @@ func TestValidationFailures(t *testing.T) {
 		{"bad proxy", "data: /d\negress: { proxy: \"not a url\" }\n", "egress.proxy"},
 		{"missing ca_file", "data: /d\negress: { ca_file: /no/such/ca.pem }\n", "egress.ca_file"},
 		{"empty listen", "data: /d\nlisten: \"\"\n", "listen"},
+		{"listen without a port", "data: /d\nlisten: \"0.0.0.0\"\n", "listen"},
+		{"listen with an empty port", "data: /d\nlisten: \"0.0.0.0:\"\n", "listen"},
+		{"listen with a bad port", "data: /d\nlisten: \"0.0.0.0:http server\"\n", "listen"},
+		{"listen with a port out of range", "data: /d\nlisten: \":70000\"\n", "listen"},
+		{"bad admin_listen", "data: /d\nadmin_listen: \"127.0.0.1\"\n", "admin_listen"},
 		{"top level is a list", "- a\n", "mapping"},
 	}
 	env := map[string]string{"EMPTY": ""}
@@ -1671,6 +1790,65 @@ func TestValidationFailures(t *testing.T) {
 				t.Errorf("error %q does not name the file", err)
 			}
 		})
+	}
+}
+
+// The proxy URL can hold a password, so an error about it names the field
+// and says what is wrong, never the value.
+func TestProxyErrorNeverEchoesTheURL(t *testing.T) {
+	_, err := loadString(t, "data: /d\negress: { proxy: \"ci:hunter2@egress.internal:3128\" }\n", nil)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), "egress.internal") {
+		t.Fatalf("the error echoes the proxy URL: %v", err)
+	}
+	if !strings.Contains(err.Error(), "egress.proxy") {
+		t.Errorf("the error does not name the field: %v", err)
+	}
+}
+
+// ca_file must be a PEM bundle, not merely a file that exists: a wrong path
+// to a text file would otherwise be found only when a fetch fails.
+func TestCAFileMustHoldACertificate(t *testing.T) {
+	dir := t.TempDir()
+	junk := filepath.Join(dir, "junk.pem")
+	if err := os.WriteFile(junk, []byte("-----BEGIN CERTIFICATE-----\nnot base64\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadString(t, "data: /d\negress: { ca_file: "+junk+" }\n", nil); err == nil ||
+		!strings.Contains(err.Error(), "egress.ca_file") {
+		t.Fatalf("a file that is not PEM: %v", err)
+	}
+	good := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(good, testCertPEM(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadString(t, "data: /d\negress: { ca_file: "+good+" }\n", nil); err != nil {
+		t.Fatalf("a real PEM bundle: %v", err)
+	}
+}
+
+// testCertPEM makes a throw-away self-signed certificate in PEM form.
+func testCertPEM(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test"}, IsCA: true}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+func TestListenAddresses(t *testing.T) {
+	for _, addr := range []string{":8080", "127.0.0.1:8081", "[::1]:8080", ":0", ":http", "0.0.0.0:65535"} {
+		if _, err := loadString(t, "data: /d\nlisten: \""+addr+"\"\n", nil); err != nil {
+			t.Errorf("listen %q: %v", addr, err)
+		}
 	}
 }
 
@@ -1708,7 +1886,7 @@ dashboard: true
 shutdown_drain: 10s
 builtin_repos: true
 log: { level: info, format: json }
-cleanup: { max_size: 0, unused_days: 0, min_free: 5%, at: "03:00" }
+cleanup: { max_size: 0, unused_days: 90, min_free: 5%, at: "03:00" }
 
 # Upstream presets: what the project tests against. A preset carries the URL
 # and everything learned in testing. Names are frozen once released.
@@ -1734,6 +1912,11 @@ Create `internal/config/config.go`:
 
 ```go
 package config
+
+import (
+	"fmt"
+	"log/slog"
+)
 
 // Formats of a repo.
 const (
@@ -1794,27 +1977,35 @@ type Cleanup struct {
 }
 
 type Repo struct {
-	Name      string      `yaml:"-"`
-	Format    string      `yaml:"format"`
-	Deny      []string    `yaml:"deny,omitempty"`
-	Upstreams []*Upstream `yaml:"upstreams"`
+	Name   string `yaml:"-"`
+	Format string `yaml:"format"`
+	// UnusedDays is the repo's own value when it sets one, else
+	// cleanup.unused_days; 0 keeps objects forever (cleanup rule 1, §10).
+	UnusedDays int         `yaml:"unused_days"`
+	Deny       []string    `yaml:"deny,omitempty"`
+	Upstreams  []*Upstream `yaml:"upstreams"`
 }
 
 // Upstream is one source of a repo. URL always ends in "/".
 type Upstream struct {
-	Preset       string   `yaml:"preset,omitempty"`
-	Name         string   `yaml:"name"`
-	URL          string   `yaml:"url"`
-	Auth         *Auth    `yaml:"auth,omitempty"`
-	Names        []string `yaml:"names,omitempty"`
-	TTL          TTL      `yaml:"ttl"`
-	NotFoundTTL  Duration `yaml:"not_found_ttl"`
-	FileHosts    []string `yaml:"file_hosts,omitempty"`
+	Preset      string   `yaml:"preset,omitempty"`
+	Name        string   `yaml:"name"`
+	URL         string   `yaml:"url"`
+	Auth        *Auth    `yaml:"auth,omitempty"`
+	Names       []string `yaml:"names,omitempty"`
+	TTL         TTL      `yaml:"ttl"`
+	NotFoundTTL Duration `yaml:"not_found_ttl"`
+	// FileHosts has no omitempty: an explicit `file_hosts: []` narrows a
+	// preset, and Show must write it, or a reload of its own output would
+	// widen the upstream back to the preset's hosts.
+	FileHosts    []string `yaml:"file_hosts"`
 	MaxDownloads int      `yaml:"max_downloads"`
 }
 
-// Auth holds where a credential comes from and, unexported, its value, so
-// that a secret can never be printed or marshalled by accident.
+// Auth holds where a credential comes from and, unexported, its value. YAML
+// never sees the secret, because the fields that hold it are unexported; fmt
+// and slog never see it either, because of the three methods below. Password
+// and Token are the only ways to read it.
 type Auth struct {
 	Username     string `yaml:"username,omitempty"`
 	PasswordEnv  string `yaml:"password_env,omitempty"`
@@ -1824,6 +2015,30 @@ type Auth struct {
 
 	password, token string
 }
+
+// String says where the credential comes from, never what it is. The
+// receiver is a value, so that both Auth and *Auth carry the method and fmt
+// uses it wherever an Auth is nested, in an Upstream or in a Config.
+func (a Auth) String() string {
+	switch {
+	case a.PasswordEnv != "":
+		return fmt.Sprintf("basic(username=%s, password_env=%s)", a.Username, a.PasswordEnv)
+	case a.PasswordFile != "":
+		return fmt.Sprintf("basic(username=%s, password_file=%s)", a.Username, a.PasswordFile)
+	case a.TokenEnv != "":
+		return fmt.Sprintf("bearer(token_env=%s)", a.TokenEnv)
+	case a.TokenFile != "":
+		return fmt.Sprintf("bearer(token_file=%s)", a.TokenFile)
+	}
+	return "auth(no credential)"
+}
+
+// GoString covers %#v, which would otherwise print the unexported fields.
+func (a Auth) GoString() string { return "config.Auth(" + a.String() + ")" }
+
+// LogValue covers slog, whose handlers format an unknown value the way fmt
+// does.
+func (a Auth) LogValue() slog.Value { return slog.StringValue(a.String()) }
 
 // Password returns the basic-auth password, or "" for token auth.
 func (a *Auth) Password() string { return a.password }
@@ -1865,10 +2080,11 @@ type rawPreset struct {
 }
 
 type rawRepo struct {
-	Format    string        `yaml:"format"`
-	Enabled   *bool         `yaml:"enabled"`
-	Deny      []string      `yaml:"deny"`
-	Upstreams []rawUpstream `yaml:"upstreams"`
+	Format     string        `yaml:"format"`
+	Enabled    *bool         `yaml:"enabled"`
+	UnusedDays *int          `yaml:"unused_days"`
+	Deny       []string      `yaml:"deny"`
+	Upstreams  []rawUpstream `yaml:"upstreams"`
 }
 
 type rawUpstream struct {
@@ -1991,13 +2207,17 @@ Create `internal/config/resolve.go`:
 package config
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -2030,10 +2250,6 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 	switch {
 	case cfg.Data == "":
 		return nil, errors.New("data: required (set `data` in the configuration file, or pass --data)")
-	case cfg.Listen == "":
-		return nil, errors.New("listen: must not be empty")
-	case cfg.AdminListen == "":
-		return nil, errors.New("admin_listen: must not be empty")
 	case (cfg.TLS.Cert == "") != (cfg.TLS.Key == ""):
 		return nil, errors.New("tls: cert and key must be set together")
 	case !slices.Contains([]string{"debug", "info", "warn", "error"}, cfg.Log.Level):
@@ -2042,6 +2258,11 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 		return nil, fmt.Errorf("log.format: %q is not one of json, text", cfg.Log.Format)
 	case cfg.Cleanup.UnusedDays < 0:
 		return nil, errors.New("cleanup.unused_days: must not be negative")
+	}
+	for _, l := range []struct{ field, addr string }{{"listen", cfg.Listen}, {"admin_listen", cfg.AdminListen}} {
+		if err := checkListen(l.field, l.addr); err != nil {
+			return nil, err
+		}
 	}
 	abs, err := filepath.Abs(cfg.Data)
 	if err != nil {
@@ -2060,7 +2281,7 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 	for _, name := range names {
 		rr := raw.Repos[name]
 		if err := store.ValidateRepo(name); err != nil {
-			return nil, fmt.Errorf("repos: %w", err)
+			return nil, fmt.Errorf("repos.%s: %w", name, err)
 		}
 		if rr == nil {
 			return nil, fmt.Errorf("repos.%s: empty definition", name)
@@ -2068,7 +2289,7 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 		if rr.Enabled != nil && !*rr.Enabled {
 			continue
 		}
-		repo, err := resolveRepo(name, rr, raw.Presets, getenv)
+		repo, err := resolveRepo(name, rr, cfg.Cleanup.UnusedDays, raw.Presets, getenv)
 		if err != nil {
 			return nil, err
 		}
@@ -2077,22 +2298,54 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 	return cfg, nil
 }
 
+// serviceRE matches a port given as a service name, as /etc/services spells
+// it.
+var serviceRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
+
+// checkListen accepts a "host:port" listen address. An empty host means
+// every interface; the port is a number or a service name.
+func checkListen(field, addr string) error {
+	bad := fmt.Errorf("%s: %q is not a listen address (want host:port, such as \":8080\" or \"127.0.0.1:8081\")", field, addr)
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return bad
+	}
+	if n, err := strconv.Atoi(port); err == nil {
+		if n < 0 || n > 65535 {
+			return bad
+		}
+		return nil
+	}
+	if !serviceRE.MatchString(port) {
+		return bad
+	}
+	return nil
+}
+
 func checkEgress(e Egress) error {
+	// The proxy URL can hold a password, so the error names the field and
+	// says what is wrong; it never echoes the value.
 	if e.Proxy != "" {
 		u, err := url.Parse(e.Proxy)
 		if err != nil || u.Scheme == "" || u.Host == "" {
-			return fmt.Errorf("egress.proxy: %q is not an absolute URL", e.Proxy)
+			return errors.New("egress.proxy: must be an absolute URL with a scheme and a host, such as http://proxy.corp:3128")
 		}
 	}
+	// A bundle that holds no certificate would be found only when a fetch
+	// fails, so it is read and parsed here.
 	if e.CAFile != "" {
-		if _, err := os.Stat(e.CAFile); err != nil {
+		b, err := os.ReadFile(e.CAFile)
+		if err != nil {
 			return fmt.Errorf("egress.ca_file: %w", err)
+		}
+		if !x509.NewCertPool().AppendCertsFromPEM(b) {
+			return fmt.Errorf("egress.ca_file: %s holds no PEM certificate", e.CAFile)
 		}
 	}
 	return nil
 }
 
-func resolveRepo(name string, rr *rawRepo, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Repo, error) {
+func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Repo, error) {
 	where := "repos." + name
 	if rr.Format != FormatPyPI && rr.Format != FormatRaw {
 		return nil, fmt.Errorf("%s: format must be %q or %q, not %q", where, FormatPyPI, FormatRaw, rr.Format)
@@ -2103,7 +2356,15 @@ func resolveRepo(name string, rr *rawRepo, presets map[string]rawPreset, getenv 
 	if err := checkGlobs(where+".deny", rr.Deny); err != nil {
 		return nil, err
 	}
-	repo := &Repo{Name: name, Format: rr.Format, Deny: rr.Deny}
+	// The repo's own unused_days wins over cleanup.unused_days; 0 keeps
+	// its objects forever.
+	if rr.UnusedDays != nil {
+		if *rr.UnusedDays < 0 {
+			return nil, fmt.Errorf("%s.unused_days: must not be negative", where)
+		}
+		unusedDays = *rr.UnusedDays
+	}
+	repo := &Repo{Name: name, Format: rr.Format, UnusedDays: unusedDays, Deny: rr.Deny}
 	seen := map[string]bool{}
 	for i := range rr.Upstreams {
 		u, err := resolveUpstream(fmt.Sprintf("%s.upstreams[%d]", where, i), &rr.Upstreams[i], rr.Format, presets, getenv)
@@ -2352,6 +2613,30 @@ func TestShowRoundTrips(t *testing.T) {
 	}
 }
 
+// An explicit empty file_hosts narrows a preset. Show must write it, or a
+// reload of its own output would widen the upstream back to the preset's
+// hosts.
+func TestExplicitEmptyFileHostsSurvivesShow(t *testing.T) {
+	cfg, err := loadString(t, "data: /d\nrepos: { pypi: { upstreams: [ { preset: pypi.org, file_hosts: [] } ] } }\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hosts := cfg.Repo("pypi").Upstreams[0].FileHosts; len(hosts) != 0 {
+		t.Fatalf("file_hosts: %v", hosts)
+	}
+	out := show(t, cfg)
+	if !strings.Contains(out, "file_hosts: []") {
+		t.Fatalf("Show dropped the empty file_hosts:\n%s", out)
+	}
+	again, err := loadString(t, out, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hosts := again.Repo("pypi").Upstreams[0].FileHosts; len(hosts) != 0 {
+		t.Fatalf("the preset's hosts came back after a reload: %v", hosts)
+	}
+}
+
 func TestShowNeverPrintsSecrets(t *testing.T) {
 	cfg, err := loadString(t, companyFile+"egress: { proxy: \"http://user:hunter2@proxy.corp:3128\" }\n",
 		map[string]string{"NEXUS_PASSWORD": "s3cret"})
@@ -2404,6 +2689,16 @@ func TestConfigCheck(t *testing.T) {
 	}
 	code, out, _ = runCLI("config", "check", writeConfig(t, "data: /d\nbuiltin_repos: false\n"))
 	if code != 0 || out != "ok: no repo enabled\n" {
+		t.Fatalf("code %d, out %q", code, out)
+	}
+	// Two or more repos: the count and the names, in order.
+	code, out, _ = runCLI("config", "check", writeConfig(t, `
+data: /d
+repos:
+  tools: { format: raw, upstreams: [ { name: a, url: "https://x/" } ] }
+  alpha: { format: raw, upstreams: [ { name: a, url: "https://x/" } ] }
+`))
+	if code != 0 || out != "ok: 3 repos enabled: alpha, pypi, tools\n" {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 }
@@ -2684,14 +2979,18 @@ func TestMetaOmitsEmptyValidators(t *testing.T) {
 
 func TestMetaValidation(t *testing.T) {
 	breakers := map[string]func(*Meta){
-		"version":    func(m *Meta) { m.V = 2 },
-		"repo":       func(m *Meta) { m.Repo = "Bad" },
-		"key":        func(m *Meta) { m.Key = "../x" },
-		"kind":       func(m *Meta) { m.Kind = "blob" },
-		"size":       func(m *Meta) { m.Size = -1 },
-		"sha256":     func(m *Meta) { m.SHA256 = "abc" },
-		"sha256 hex": func(m *Meta) { m.SHA256 = strings.Repeat("zz", 32) },
-		"fetched_at": func(m *Meta) { m.FetchedAt = time.Time{} },
+		"version": func(m *Meta) { m.V = 2 },
+		"repo":    func(m *Meta) { m.Repo = "Bad" },
+		"key":     func(m *Meta) { m.Key = "../x" },
+		// Encode stays strict: this version writes only the kinds it knows.
+		"kind":           func(m *Meta) { m.Kind = "blob" },
+		"malformed kind": func(m *Meta) { m.Kind = "Page" },
+		"size":           func(m *Meta) { m.Size = -1 },
+		"sha256":         func(m *Meta) { m.SHA256 = "abc" },
+		"sha256 hex":     func(m *Meta) { m.SHA256 = strings.Repeat("zz", 32) },
+		// The sha256 becomes the ETag, so its case is part of the format.
+		"sha256 upper case": func(m *Meta) { m.SHA256 = strings.Repeat("AB", 32) },
+		"fetched_at":        func(m *Meta) { m.FetchedAt = time.Time{} },
 	}
 	for name, breakIt := range breakers {
 		m := sampleMeta()
@@ -2703,6 +3002,35 @@ func TestMetaValidation(t *testing.T) {
 	for _, in := range []string{"", "{", `{"v": 1}`, `[]`} {
 		if _, err := DecodeMeta([]byte(in)); err == nil {
 			t.Errorf("DecodeMeta(%q): want an error", in)
+		}
+	}
+}
+
+// A later version may add kinds. Decoding accepts any well-formed one, so
+// that an older binary does not treat what a newer one wrote as garbage and
+// delete it; only Encode is closed to the kinds this version knows.
+func TestDecodeAcceptsAnUnknownKind(t *testing.T) {
+	sidecar := func(kind string) []byte {
+		m := sampleMeta()
+		b, err := m.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := strings.Replace(string(b), `"kind": "file"`, `"kind": "`+kind+`"`, 1)
+		if out == string(b) {
+			t.Fatal("the sidecar does not hold \"kind\": \"file\"")
+		}
+		return []byte(out)
+	}
+	for _, kind := range []string{"blob", "index_2", "x", strings.Repeat("k", 32)} {
+		m, err := DecodeMeta(sidecar(kind))
+		if err != nil || string(m.Kind) != kind {
+			t.Errorf("DecodeMeta with kind %q: %v", kind, err)
+		}
+	}
+	for _, kind := range []string{"", "Page", "2fast", "a b", "with.dot", strings.Repeat("k", 33)} {
+		if _, err := DecodeMeta(sidecar(kind)); err == nil {
+			t.Errorf("DecodeMeta with kind %q: want an error", kind)
 		}
 	}
 }
@@ -2721,9 +3049,9 @@ Create `internal/store/meta.go`:
 package store
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"time"
 )
 
@@ -2740,8 +3068,24 @@ const (
 	KindRaw      Kind = "raw"      // a file of a raw repo
 )
 
+// kindRE is what a well-formed kind looks like. Decoding accepts any of
+// them, not only the four constants above: a later version may add kinds,
+// and an older binary must leave what it wrote alone rather than treat it
+// as an unreadable sidecar and delete it.
+var kindRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+
+// sha256RE is 64 lower-case hexadecimal digits. The case is part of the
+// format: the digest is served as the ETag of the object.
+var sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 // Meta is the JSON sidecar of one object (spec §4.4). The path of an object
 // is a hint; the sidecar is the truth.
+//
+// Fields: a sidecar rewritten by an older version (PutMeta, which encodes
+// the Meta it decoded) loses the fields that version does not know, because
+// they never reach the struct. A field that must survive such a rewrite
+// needs a bump of MetaVersion, which makes the older version leave the
+// sidecar alone instead.
 type Meta struct {
 	V            int    `json:"v"`
 	Repo         string `json:"repo"`
@@ -2773,16 +3117,14 @@ func (m *Meta) validate() error {
 	if err := m.ID().Validate(); err != nil {
 		return err
 	}
-	switch m.Kind {
-	case KindPage, KindFile, KindMetadata, KindRaw:
-	default:
-		return fmt.Errorf("store: sidecar of %s: unknown kind %q", m.ID(), m.Kind)
+	if !kindRE.MatchString(string(m.Kind)) {
+		return fmt.Errorf("store: sidecar of %s: malformed kind %q", m.ID(), m.Kind)
 	}
 	if m.Size < 0 {
 		return fmt.Errorf("store: sidecar of %s: negative size", m.ID())
 	}
-	if sum, err := hex.DecodeString(m.SHA256); err != nil || len(sum) != 32 {
-		return fmt.Errorf("store: sidecar of %s: sha256 is not 64 hexadecimal digits", m.ID())
+	if !sha256RE.MatchString(m.SHA256) {
+		return fmt.Errorf("store: sidecar of %s: sha256 is not 64 lower-case hexadecimal digits", m.ID())
 	}
 	if m.FetchedAt.IsZero() {
 		return fmt.Errorf("store: sidecar of %s: fetched_at is not set", m.ID())
@@ -2790,10 +3132,16 @@ func (m *Meta) validate() error {
 	return nil
 }
 
-// Encode validates the sidecar and returns its JSON form.
+// Encode validates the sidecar and returns its JSON form. Writing is strict
+// where decoding is not: this version only ever writes a kind it knows.
 func (m *Meta) Encode() ([]byte, error) {
 	if err := m.validate(); err != nil {
 		return nil, err
+	}
+	switch m.Kind {
+	case KindPage, KindFile, KindMetadata, KindRaw:
+	default:
+		return nil, fmt.Errorf("store: sidecar of %s: unknown kind %q", m.ID(), m.Kind)
 	}
 	c := *m
 	c.FetchedAt = m.FetchedAt.UTC()
@@ -2805,8 +3153,8 @@ func (m *Meta) Encode() ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-// DecodeMeta parses and validates a sidecar. Unknown fields are accepted, so
-// that a later version can add some.
+// DecodeMeta parses and validates a sidecar. Unknown fields and any
+// well-formed kind are accepted, so that a later version can add some.
 func DecodeMeta(b []byte) (*Meta, error) {
 	var m Meta
 	if err := json.Unmarshal(b, &m); err != nil {
@@ -2864,6 +3212,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -2944,6 +3293,147 @@ func TestOpenFSEmptiesTmp(t *testing.T) {
 	defer s.Close()
 	if _, err := os.Stat(leftover); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("leftover still there: %v", err)
+	}
+}
+
+// A directory that holds somebody else's files is not adopted: `--data /`
+// used to create objects/ there and empty whatever tmp/ it found.
+func TestOpenFSRefusesAForeignDirectory(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.Mkdir(filepath.Join(dir, "tmp"), 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, "tmp", "somebody-elses-file"), []byte("precious"), 0o644))
+	_, err := OpenFS(dir, FSOptions{AllowCaseInsensitive: true})
+	if err == nil || !strings.Contains(err.Error(), "not empty and not a KissMirror data directory") {
+		t.Fatalf("got %v", err)
+	}
+	for _, name := range []string{"objects", "meta", formatFile} {
+		if _, statErr := os.Stat(filepath.Join(dir, name)); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("%s was created in a foreign directory: %v", name, statErr)
+		}
+	}
+	if b, readErr := os.ReadFile(filepath.Join(dir, "tmp", "somebody-elses-file")); readErr != nil || string(b) != "precious" {
+		t.Fatalf("a foreign file was touched: %q, %v", b, readErr)
+	}
+}
+
+// A freshly formatted volume holds lost+found and nothing else.
+func TestOpenFSAcceptsAFreshVolume(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.Mkdir(filepath.Join(dir, "lost+found"), 0o700))
+	s, err := OpenFS(dir, FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := os.Stat(filepath.Join(dir, formatFile)); err != nil {
+		t.Errorf("the format file was not written: %v", err)
+	}
+}
+
+// An empty format file is a write that never finished: it is rewritten,
+// and the directory is still checked as a new one.
+func TestOpenFSTreatsAnEmptyFormatFileAsMissing(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(dir, formatFile), nil, 0o644))
+	s, err := OpenFS(dir, FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	b, err := os.ReadFile(filepath.Join(dir, formatFile))
+	if err != nil || string(b) != "{\"format\": 1}\n" {
+		t.Fatalf("format file: %q, %v", b, err)
+	}
+}
+
+// Only what the store itself leaves in tmp/ is cleaned, and only files.
+func TestOpenFSCleansOnlyItsOwnTemporaries(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenFS(dir, FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(dir, "tmp")
+	gone := []string{"dl-123", "meta-456"}
+	kept := []string{"somebody-elses-file", ".hidden"}
+	for _, name := range append(append([]string{}, gone...), kept...) {
+		must(t, os.WriteFile(filepath.Join(tmp, name), []byte("x"), 0o600))
+	}
+	must(t, os.Mkdir(filepath.Join(tmp, "dl-directory"), 0o700))
+	must(t, os.WriteFile(filepath.Join(tmp, "dl-directory", "inside"), []byte("x"), 0o600))
+	s.Close()
+
+	s, err = OpenFS(dir, FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, name := range gone {
+		if _, err := os.Stat(filepath.Join(tmp, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s survived: %v", name, err)
+		}
+	}
+	for _, name := range append(kept, "dl-directory/inside") {
+		if _, err := os.Stat(filepath.Join(tmp, filepath.FromSlash(name))); err != nil {
+			t.Errorf("%s was removed: %v", name, err)
+		}
+	}
+}
+
+// A symlinked tmp/ would let a crafted data directory point the cleaning at
+// somebody else's files.
+func TestOpenFSRefusesASymlinkedTmp(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenFS(dir, FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	target := t.TempDir()
+	precious := filepath.Join(target, "dl-precious")
+	must(t, os.WriteFile(precious, []byte("x"), 0o600))
+	must(t, os.Remove(filepath.Join(dir, "tmp")))
+	must(t, os.Symlink(target, filepath.Join(dir, "tmp")))
+
+	if _, err := OpenFS(dir, FSOptions{AllowCaseInsensitive: true}); err == nil {
+		t.Fatal("want an error")
+	}
+	if _, err := os.Stat(precious); err != nil {
+		t.Fatalf("the target of the symlink was emptied: %v", err)
+	}
+	// The failed open released the lock.
+	must(t, os.Remove(filepath.Join(dir, "tmp")))
+	s, err = OpenFS(dir, FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+}
+
+// The root is created without access for anybody else; an existing
+// directory keeps the mode its owner chose.
+func TestOpenFSCreatesTheRootPrivately(t *testing.T) {
+	parent := t.TempDir()
+	fresh := filepath.Join(parent, "data")
+	s, err := OpenFS(fresh, FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	fi, err := os.Stat(fresh)
+	if err != nil || fi.Mode().Perm()&0o007 != 0 {
+		t.Fatalf("mode %v, %v", fi.Mode().Perm(), err)
+	}
+	existing := filepath.Join(parent, "existing")
+	must(t, os.Mkdir(existing, 0o755))
+	s, err = OpenFS(existing, FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	fi, err = os.Stat(existing)
+	if err != nil || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("an existing directory was chmodded: %v, %v", fi.Mode().Perm(), err)
 	}
 }
 
@@ -3031,10 +3521,20 @@ type Object interface {
 }
 
 // Orphan is a file of the store that does not belong to a complete,
-// described object.
+// described object. Path is opaque to callers: it is the backend's own name
+// for the file, and only RemoveOrphan of the same store understands it.
 type Orphan struct {
 	Path   string
 	Reason string
+}
+
+// Usage is what the storage of the data directory has left. Inodes matter
+// as much as bytes: a cache of many small files can run out of them while
+// the free space still looks healthy. A filesystem that has no fixed inode
+// count reports zero for both inode fields.
+type Usage struct {
+	FreeBytes, TotalBytes   uint64
+	FreeInodes, TotalInodes uint64
 }
 
 // Reasons of an Orphan.
@@ -3047,6 +3547,10 @@ const (
 // Store is where cached objects live. Downloads in progress always live on
 // local disk, whatever the backend: TempFile returns a local file, and
 // Commit takes ownership of it.
+//
+// The store orders its renames into the trees against the pruning of empty
+// directories, and nothing else: two operations on the same ID are the
+// caller's business, and the caller serializes them.
 type Store interface {
 	// Open returns the object and its sidecar, or ErrNotFound.
 	Open(ctx context.Context, id ID) (Object, *Meta, error)
@@ -3070,10 +3574,11 @@ type Store interface {
 	Walk(ctx context.Context, fn func(*Meta) error) error
 	// Orphans calls fn for every orphan older than olderThan.
 	Orphans(ctx context.Context, olderThan time.Duration, fn func(Orphan) error) error
-	// RemoveOrphan removes what Orphans reported.
-	RemoveOrphan(o Orphan) error
-	// DiskUsage returns the free and total bytes of the underlying storage.
-	DiskUsage() (free, total uint64, err error)
+	// RemoveOrphan removes what Orphans reported, by the Path of that same
+	// store.
+	RemoveOrphan(ctx context.Context, o Orphan) error
+	// DiskUsage returns what the underlying storage has left.
+	DiskUsage(ctx context.Context) (Usage, error)
 	Close() error
 }
 
@@ -3122,12 +3627,14 @@ Create `internal/store/fs.go`:
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -3157,7 +3664,10 @@ type FS struct {
 	mu sync.RWMutex
 }
 
-// OpenFS prepares the data directory and takes its lock.
+// OpenFS prepares the data directory and takes its lock. Nothing but the
+// root itself is created before the format check has said that this
+// directory is ours: `--data /` must not turn the root of the filesystem
+// into a cache.
 func OpenFS(dir string, opts FSOptions) (*FS, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
@@ -3169,10 +3679,10 @@ func OpenFS(dir string, opts FSOptions) (*FS, error) {
 		meta:    filepath.Join(root, "meta"),
 		tmp:     filepath.Join(root, "tmp"),
 	}
-	for _, d := range []string{s.root, s.objects, s.meta, s.tmp} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			return nil, fmt.Errorf("store: %w", err)
-		}
+	// 0750 applies to a directory this call creates; an existing one keeps
+	// the mode its owner chose, so MkdirAll and never a chmod.
+	if err := os.MkdirAll(root, 0o750); err != nil {
+		return nil, fmt.Errorf("store: %w", err)
 	}
 	// The lock comes before anything that writes, so that a second process
 	// never empties the tmp/ of the first.
@@ -3187,17 +3697,18 @@ func OpenFS(dir string, opts FSOptions) (*FS, error) {
 }
 
 func (s *FS) prepare(opts FSOptions) error {
-	if err := checkFormat(filepath.Join(s.root, formatFile)); err != nil {
+	if err := s.checkFormat(); err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(s.tmp)
-	if err != nil {
-		return fmt.Errorf("store: %w", err)
-	}
-	for _, e := range entries {
-		if err := os.RemoveAll(filepath.Join(s.tmp, e.Name())); err != nil {
+	// The three trees keep the 0755 of every directory inside the store;
+	// the root above them is what keeps other users out.
+	for _, d := range []string{s.objects, s.meta, s.tmp} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
 			return fmt.Errorf("store: %w", err)
 		}
+	}
+	if err := s.cleanTmp(); err != nil {
+		return err
 	}
 	insensitive, err := caseInsensitive(s.tmp)
 	if err != nil {
@@ -3209,15 +3720,60 @@ func (s *FS) prepare(opts FSOptions) error {
 	return nil
 }
 
-// checkFormat writes the format file of a new data directory, and checks
-// the one of an existing directory.
-func checkFormat(path string) error {
-	b, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return os.WriteFile(path, []byte(fmt.Sprintf("{\"format\": %d}\n", FormatVersion)), 0o644)
-	}
+// cleanTmp removes the temporary files of an interrupted run: regular files
+// named as TempFile and writeSidecar name theirs, and nothing else. A
+// symlinked tmp/ is refused rather than followed, and RemoveAll is never
+// used: whatever else lives here belongs to somebody.
+func (s *FS) cleanTmp() error {
+	fi, err := os.Lstat(s.tmp)
 	if err != nil {
 		return fmt.Errorf("store: %w", err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("store: %s is not a directory", s.tmp)
+	}
+	entries, err := os.ReadDir(s.tmp)
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, "dl-") && !strings.HasPrefix(name, "meta-") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			if absent(err) {
+				continue
+			}
+			return fmt.Errorf("store: %w", err)
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(s.tmp, name)); err != nil && !absent(err) {
+			return fmt.Errorf("store: %w", err)
+		}
+	}
+	return nil
+}
+
+// checkFormat checks the format file of an existing data directory, and
+// writes one for a new directory. A directory without a format file is
+// adopted only when it holds nothing but the lock and the lost+found of a
+// freshly formatted volume: anything else is somebody's data.
+func (s *FS) checkFormat() error {
+	path := filepath.Join(s.root, formatFile)
+	b, err := os.ReadFile(path)
+	switch {
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("store: %w", err)
+	// An empty file is a write that never finished; it is not a format.
+	case err != nil || len(bytes.TrimSpace(b)) == 0:
+		if err := s.checkEmpty(); err != nil {
+			return err
+		}
+		return s.writeFormat(path)
 	}
 	var doc struct {
 		Format int `json:"format"`
@@ -3227,6 +3783,51 @@ func checkFormat(path string) error {
 	}
 	if doc.Format != FormatVersion {
 		return fmt.Errorf("store: %s: data directory format %d is not supported by this version (want %d)", path, doc.Format, FormatVersion)
+	}
+	return nil
+}
+
+// checkEmpty reports whether the root can be adopted as a new data
+// directory: the lock this process just took, the lost+found of a fresh
+// volume and the empty format file are all it may hold.
+func (s *FS) checkEmpty() error {
+	entries, err := os.ReadDir(s.root)
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	for _, e := range entries {
+		switch e.Name() {
+		case lockName, "lost+found", formatFile:
+		default:
+			return fmt.Errorf("store: %s is not empty and not a KissMirror data directory (it holds %q)", s.root, e.Name())
+		}
+	}
+	return nil
+}
+
+// writeFormat writes the format file through a temporary file in the root
+// and a rename, so that a reader never sees half of it.
+func (s *FS) writeFormat(path string) error {
+	tmp, err := os.CreateTemp(s.root, "format-*")
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	_, err = fmt.Fprintf(tmp, "{\"format\": %d}\n", FormatVersion)
+	if err == nil {
+		err = tmp.Chmod(0o644)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+		return fmt.Errorf("store: %w", err)
 	}
 	return nil
 }
@@ -3715,6 +4316,8 @@ func failed(op string, id ID, err error) error {
 // TempFile creates a file in tmp/ for a download in progress. It has mode
 // 0600 and keeps it once committed, like the sidecars: a cache can hold
 // private packages, so only the service's user reads the data directory.
+// The data root is created 0750 for the same reason, and OpenFS cleans tmp/
+// by this "dl-" prefix, so a temporary file must keep the name it is given.
 func (s *FS) TempFile() (*os.File, error) {
 	f, err := os.CreateTemp(s.tmp, "dl-*")
 	if err != nil {
@@ -4007,7 +4610,7 @@ What `Orphans` reports gets deleted, so it reports only what is **positively** g
 
 **Interfaces:**
 - Consumes: everything of Tasks 9 and 10.
-- Produces: `(*FS).Walk(ctx, fn func(*Meta) error) error`, `(*FS).Orphans(ctx, olderThan time.Duration, fn func(Orphan) error) error`, `(*FS).RemoveOrphan(o Orphan) error`, `(*FS).DiskUsage() (free, total uint64, err error)`; the assertion `var _ Store = (*FS)(nil)` in `fs_walk.go`; package-private `(*FS).sidecarAt(path string) (m *Meta, reason string, err error)` and `newerSidecar(b []byte) bool`.
+- Produces: `(*FS).Walk(ctx, fn func(*Meta) error) error`, `(*FS).Orphans(ctx, olderThan time.Duration, fn func(Orphan) error) error`, `(*FS).RemoveOrphan(ctx, o Orphan) error`, `(*FS).DiskUsage(ctx) (Usage, error)` with `Usage{FreeBytes, TotalBytes, FreeInodes, TotalInodes uint64}`; the assertion `var _ Store = (*FS)(nil)` in `fs_walk.go`; package-private `(*FS).sidecarAt(path string) (m *Meta, reason string, err error)` and `newerSidecar(b []byte) bool`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -4133,7 +4736,7 @@ func TestOrphans(t *testing.T) {
 		}
 	}
 	for path := range found {
-		if err := s.RemoveOrphan(Orphan{Path: filepath.Join(s.Root(), filepath.FromSlash(path))}); err != nil {
+		if err := s.RemoveOrphan(ctx, Orphan{Path: filepath.Join(s.Root(), filepath.FromSlash(path))}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -4158,7 +4761,7 @@ func TestRemoveOrphanStaysInside(t *testing.T) {
 		filepath.Join(s.Root(), "objects") + "/../kissmirror.json",
 		filepath.Join(s.Root(), "objects", "tools", "up", "dir"), // a directory
 	} {
-		if err := s.RemoveOrphan(Orphan{Path: path}); err == nil {
+		if err := s.RemoveOrphan(ctx, Orphan{Path: path}); err == nil {
 			t.Errorf("RemoveOrphan(%q): want an error", path)
 		}
 	}
@@ -4170,16 +4773,22 @@ func TestRemoveOrphanStaysInside(t *testing.T) {
 	if _, err := s.Stat(ctx, rawID("dir/file")); err != nil {
 		t.Errorf("dir/file must survive: %v", err)
 	}
-	if err := s.RemoveOrphan(Orphan{Path: filepath.Join(s.Root(), "objects", "gone")}); err != nil {
+	if err := s.RemoveOrphan(ctx, Orphan{Path: filepath.Join(s.Root(), "objects", "gone")}); err != nil {
 		t.Errorf("a missing orphan is not an error: %v", err)
 	}
 }
 
 func TestDiskUsage(t *testing.T) {
 	s := newFS(t)
-	free, total, err := s.DiskUsage()
-	if err != nil || total == 0 || free > total {
-		t.Fatalf("free %d, total %d, %v", free, total, err)
+	u, err := s.DiskUsage(ctx)
+	if err != nil || u.TotalBytes == 0 || u.FreeBytes > u.TotalBytes {
+		t.Fatalf("%+v, %v", u, err)
+	}
+	// A cache of many small files can run out of inodes while the bytes
+	// still look healthy. Some filesystems (btrfs) report no inode count at
+	// all, and report 0 for both.
+	if u.FreeInodes > u.TotalInodes {
+		t.Fatalf("inodes: %+v", u)
 	}
 }
 
@@ -4235,6 +4844,37 @@ func TestNewerSidecarsAreLeftAlone(t *testing.T) {
 	}
 	if _, err := s.Stat(ctx, rawID("future")); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Stat: %v, want ErrNotFound", err)
+	}
+}
+
+// An object whose kind a later version introduced is a normal object here:
+// it is walked, it opens, and reconcile must not report it as an orphan.
+func TestUnknownKindIsAFullObject(t *testing.T) {
+	s := newFS(t)
+	id := rawID("blob")
+	put(t, s, id, "abc")
+	sidecar := s.metaPath(id)
+	b, err := os.ReadFile(sidecar)
+	must(t, err)
+	unknown := strings.Replace(string(b), `"kind": "file"`, `"kind": "blob"`, 1)
+	if unknown == string(b) {
+		t.Fatal("the sidecar does not hold \"kind\": \"file\"")
+	}
+	must(t, os.WriteFile(sidecar, []byte(unknown), 0o600))
+
+	if found := orphans(t, s, 0); len(found) != 0 {
+		t.Fatalf("an unknown kind was reported as an orphan: %v", found)
+	}
+	if keys := walkKeys(t, s); len(keys) != 1 || keys[0] != id.String() {
+		t.Fatalf("Walk: %v", keys)
+	}
+	obj, m, err := s.Open(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer obj.Close()
+	if m.Kind != "blob" {
+		t.Errorf("kind: %q", m.Kind)
 	}
 }
 
@@ -4428,7 +5068,7 @@ func (s *FS) Orphans(ctx context.Context, olderThan time.Duration, fn func(Orpha
 // RemoveOrphan removes a file that Orphans reported, and the directories
 // that became empty. It refuses any path outside objects/ and meta/, and
 // anything that is not a file.
-func (s *FS) RemoveOrphan(o Orphan) error {
+func (s *FS) RemoveOrphan(ctx context.Context, o Orphan) error {
 	for _, root := range []string{s.objects, s.meta} {
 		if !strings.HasPrefix(o.Path, root+string(filepath.Separator)) || filepath.Clean(o.Path) != o.Path {
 			continue
@@ -4461,19 +5101,26 @@ Create `internal/store/disk_unix.go`:
 package store
 
 import (
+	"context"
 	"fmt"
 	"syscall"
 )
 
-// DiskUsage returns the bytes available to this process and the size of the
-// filesystem that holds the data directory.
-func (s *FS) DiskUsage() (free, total uint64, err error) {
+// DiskUsage reports what the filesystem that holds the data directory has
+// left: the bytes available to this process, its size, and the inodes,
+// which a cache of many small files exhausts first.
+func (s *FS) DiskUsage(ctx context.Context) (Usage, error) {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(s.root, &st); err != nil {
-		return 0, 0, fmt.Errorf("store: statfs %s: %w", s.root, err)
+		return Usage{}, fmt.Errorf("store: statfs %s: %w", s.root, err)
 	}
 	blockSize := uint64(st.Bsize)
-	return uint64(st.Bavail) * blockSize, uint64(st.Blocks) * blockSize, nil
+	return Usage{
+		FreeBytes:   uint64(st.Bavail) * blockSize,
+		TotalBytes:  uint64(st.Blocks) * blockSize,
+		FreeInodes:  uint64(st.Ffree),
+		TotalInodes: uint64(st.Files),
+	}, nil
 }
 ```
 
@@ -4504,7 +5151,7 @@ The index is disposable (spec §2, §9.1). `objects` and `stats` each have a ver
 - Produces:
   - `const FileName = "index.sqlite"`
   - `type Index struct` with package-private handles `w` (one writer connection) and `r` (a pool of readers)
-  - `Open(path string) (*Index, error)`, `(*Index).Ready() bool`, `(*Index).Replaced() error` (the error that made `Open` replace the file it found, or nil), `(*Index).Close() error`; package-private `unusable(err error) bool`
+  - `Open(path string) (*Index, error)`, `(*Index).Ready() bool` (true only when the `objects` table was kept AND the persisted `objects_complete` flag is 1), `(*Index).Replaced() error` (the error that made `Open` replace the file it found, or nil), `(*Index).Close() error`; package-private `unusable(err error) bool`
   - the test helper `newIndex(t) *Index`
 
 - [ ] **Step 1: Add the SQLite dependency**
@@ -4520,9 +5167,13 @@ Create `internal/index/index_test.go`:
 package index
 
 import (
+	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jonhicks/kissmirror/internal/store"
 )
 
 func newIndex(t *testing.T) *Index {
@@ -4568,7 +5219,11 @@ func reopen(t *testing.T, path string, between func(ix *Index)) *Index {
 	}
 	ix.w.Exec(`INSERT INTO objects (repo, upstream, key, kind, size, sha256, fetched_at, last_access) VALUES ('r', 'u', 'k', 'raw', 1, 'x', 1, 1)`)
 	ix.w.Exec(`INSERT INTO stats (repo, hour, hits) VALUES ('r', 1, 5)`)
-	ix.ready.Store(true)
+	// Readiness goes through the database, the way a finished rebuild
+	// records it; the point of the test is what survives a reopen.
+	if err := setComplete(ix.w, 1); err != nil {
+		t.Fatal(err)
+	}
 	between(ix)
 	ix.Close()
 	ix, err = Open(path)
@@ -4677,6 +5332,109 @@ func TestOpenLeavesAGoodFileAlone(t *testing.T) {
 	}
 }
 
+// Ready promises that the objects table describes the store, and only a
+// rebuild that ran to its end can promise it. Completion therefore lives in
+// the database, not in memory: an interrupted rebuild used to leave an
+// index that looked ready for good.
+func TestReadyIsPersisted(t *testing.T) {
+	st := newStore(t)
+	putObject(t, st, store.ID{Repo: "tools", Upstream: "up", Key: "f"}, store.KindRaw, "", "abc")
+	path := filepath.Join(t.TempDir(), FileName)
+	ix, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := func() {
+		t.Helper()
+		if err := ix.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if ix, err = Open(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() { ix.Close() }()
+
+	mustUpsert(t, ix, row("tools", "up", "f", "raw", "", 3, t0))
+	again()
+	if ix.Ready() {
+		t.Error("an upsert does not describe the store: reopening must not be ready")
+	}
+	if n := tableCount(t, ix, "objects"); n != 1 {
+		t.Errorf("the rows of an unfinished rebuild must be kept: %d", n)
+	}
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := ix.Rebuild(cancelled, st, t0); err == nil {
+		t.Fatal("want an error from a cancelled rebuild")
+	}
+	again()
+	if ix.Ready() {
+		t.Error("a cancelled rebuild must not leave a ready index")
+	}
+
+	if _, err := ix.Rebuild(context.Background(), st, t0); err != nil {
+		t.Fatal(err)
+	}
+	if !ix.Ready() {
+		t.Fatal("a finished rebuild makes the index ready")
+	}
+	again()
+	if !ix.Ready() {
+		t.Error("reopening after a rebuild must stay ready")
+	}
+
+	if err := ix.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	again()
+	if ix.Ready() {
+		t.Error("reopening after Reset must not be ready")
+	}
+}
+
+// One long Each cursor whose callback writes grew the WAL past a gigabyte;
+// SQLite never shrinks a WAL file without this limit.
+func TestWALHasASizeLimit(t *testing.T) {
+	ix := newIndex(t)
+	for _, db := range []*sql.DB{ix.w, ix.r} {
+		var limit int64
+		if err := db.QueryRow(`PRAGMA journal_size_limit`).Scan(&limit); err != nil || limit != 64<<20 {
+			t.Errorf("journal_size_limit = %d, %v", limit, err)
+		}
+	}
+}
+
+// '%', '?' and '#' are delimiters and escapes in the URI of the DSN: a data
+// directory whose name holds them must still open.
+func TestOpenInAnAwkwardDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "kiss #1? 50% off")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, FileName)
+	ix, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUpsert(t, ix, row("tools", "up", "f", "raw", "", 3, t0))
+	if err := ix.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ix, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+	if _, ok, err := ix.Get("tools", "up", "f"); !ok || err != nil {
+		t.Fatalf("the row did not survive: %v, %v", ok, err)
+	}
+	if ix.Replaced() != nil {
+		t.Errorf("the file was replaced: %v", ix.Replaced())
+	}
+}
+
 func TestOpenInAMissingDirectory(t *testing.T) {
 	if _, err := Open(filepath.Join(t.TempDir(), "missing", FileName)); err == nil {
 		t.Fatal("want an error")
@@ -4705,6 +5463,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync/atomic"
 
 	"modernc.org/sqlite"
@@ -4718,6 +5477,15 @@ const (
 	objectsVersion = 1
 	statsVersion   = 1
 	readers        = 4
+	// completeName is the row of the schema table that says whether a
+	// rebuild ever finished: 1 after Rebuild, 0 from the creation of the
+	// objects table and from Reset. The table alone cannot say it, because
+	// an interrupted rebuild leaves a table that exists and describes only
+	// part of the store.
+	completeName = "objects_complete"
+	// walLimit caps the WAL file. SQLite never shrinks one without it, and
+	// a long cursor whose callback writes can grow it without end.
+	walLimit = 64 << 20
 )
 
 const createObjects = `
@@ -4734,8 +5502,9 @@ CREATE TABLE objects (
   hits        INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (repo, upstream, key)
 ) WITHOUT ROWID;
-CREATE INDEX objects_lru  ON objects (last_access);
-CREATE INDEX objects_name ON objects (repo, name);
+CREATE INDEX objects_lru      ON objects (last_access);
+CREATE INDEX objects_repo_lru ON objects (repo, last_access);
+CREATE INDEX objects_name     ON objects (repo, name);
 `
 
 const createStats = `
@@ -4769,7 +5538,16 @@ type Index struct {
 }
 
 func dsn(path string) string {
-	return "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)"
+	return "file:" + escapePath(path) +
+		"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)" +
+		fmt.Sprintf("&_pragma=journal_size_limit(%d)", walLimit)
+}
+
+// escapePath hides from the URI of the DSN the three characters it reads
+// itself: '?' and '#' end the path, and '%' starts an escape. A data
+// directory is a name the user chose, so it can hold any of them.
+func escapePath(path string) string {
+	return strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
 }
 
 // Open opens or creates the index. A file that SQLite cannot read as a
@@ -4827,6 +5605,9 @@ func open(path string) (*Index, error) {
 		return nil, err
 	}
 	r.SetMaxOpenConns(readers)
+	// Idle readers are kept: a connection that is closed and opened again
+	// loses its pragmas, journal_size_limit among them.
+	r.SetMaxIdleConns(readers)
 	ix := &Index{w: w, r: r}
 	if err := ix.init(); err != nil {
 		ix.Close()
@@ -4848,14 +5629,36 @@ func (ix *Index) init() error {
 	if err != nil {
 		return err
 	}
+	// A table that was just created describes nothing yet.
+	if !objectsKept {
+		if err := setComplete(tx, 0); err != nil {
+			return err
+		}
+	}
 	if _, err := ensureTable(tx, "stats", statsVersion, createStats); err != nil {
+		return err
+	}
+	var complete int
+	err = tx.QueryRow(`SELECT version FROM schema WHERE name = ?`, completeName).Scan(&complete)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	ix.ready.Store(objectsKept)
+	// The rows of an unfinished rebuild are kept: upserts are idempotent, so
+	// the next rebuild completes them. Only Ready is withheld.
+	ix.ready.Store(objectsKept && complete == 1)
 	return nil
+}
+
+// setComplete records whether the objects table describes the whole store.
+func setComplete(e interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}, version int) error {
+	_, err := e.Exec(`INSERT INTO schema (name, version) VALUES (?, ?)
+		ON CONFLICT (name) DO UPDATE SET version = excluded.version`, completeName, version)
+	return err
 }
 
 // ensureTable keeps the table when it exists at the wanted version, and
@@ -4884,9 +5687,11 @@ func ensureTable(tx *sql.Tx, name string, version int, ddl string) (kept bool, e
 	return false, err
 }
 
-// Ready reports whether the objects table describes the store. It is false
-// from Open until the end of Rebuild when the table had to be created.
-// Cleanup and the store figures wait for it; serving never does.
+// Ready reports whether the objects table describes the store: the table
+// was kept at this version, and a rebuild has finished at least once. Both
+// halves are read from the database, so an interrupted rebuild is still
+// unfinished after a restart. Cleanup and the store figures wait for it;
+// serving never does.
 func (ix *Index) Ready() bool { return ix.ready.Load() }
 
 // Close closes both handles.
@@ -5049,7 +5854,9 @@ func TestEachAndReset(t *testing.T) {
 	mustUpsert(t, ix,
 		row("pypi", "pypi.org", "files/a/a-1.whl", "file", "a", 1, t0),
 		row("tools", "up", "x/y", "raw", "", 1, t0))
-	ix.ready.Store(true)
+	if err := setComplete(ix.w, 1); err != nil {
+		t.Fatal(err)
+	}
 	var keys []string
 	err := ix.Each(context.Background(), func(r Row) error {
 		keys = append(keys, r.Repo+"/"+r.Key)
@@ -5230,8 +6037,13 @@ func (ix *Index) ApplyAccess(batch []Access) error {
 	return nil
 }
 
-// Each calls fn for every row, ordered by repo, upstream and key. fn may
-// write to the index.
+// Each calls fn for every row, ordered by repo, upstream and key. The
+// callback must be quick and must not write in bulk: the cursor holds a
+// read transaction open, so every write made under it stays in the WAL,
+// which cannot be checkpointed until the cursor is closed. A long scan that
+// writes must page by key instead — read a page, close the cursor, write,
+// then read the next page from the last key. That is a requirement on the
+// reconcile worker of Plan D.
 func (ix *Index) Each(ctx context.Context, fn func(Row) error) error {
 	rows, err := ix.r.QueryContext(ctx, `SELECT `+rowColumns+` FROM objects ORDER BY repo, upstream, key`)
 	if err != nil {
@@ -5254,6 +6066,9 @@ func (ix *Index) Each(ctx context.Context, fn func(Row) error) error {
 // explicit rebuild. The statistics are kept.
 func (ix *Index) Reset() error {
 	if _, err := ix.w.Exec(`DELETE FROM objects`); err != nil {
+		return fmt.Errorf("index: reset: %w", err)
+	}
+	if err := setComplete(ix.w, 0); err != nil {
 		return fmt.Errorf("index: reset: %w", err)
 	}
 	ix.ready.Store(false)
@@ -5284,7 +6099,7 @@ git commit -m "feat(index): object rows, batched access stamps, iteration and re
 **Interfaces:**
 - Consumes: `Index`, `Row`, `rowColumns`, `queryRows` (Tasks 12 and 13); `glob.Match` (Task 2).
 - Produces:
-  - `(*Index).Unused(before time.Time, limit int) ([]Row, error)` — rows last read before `before`, oldest first
+  - `(*Index).Unused(repo string, before time.Time, limit int) ([]Row, error)` — rows of one repo last read before `before`, oldest first (cleanup rule 1 works per repo)
   - `(*Index).LRU(limit int) ([]Row, error)` — least recently read first
   - `(*Index).TotalSize() (int64, error)`
   - `type Aggregate struct{ Repo string; Bytes, Objects, Packages int64 }`, `(*Index).Aggregates() ([]Aggregate, error)` — sorted by repo; `Packages` counts distinct non-empty names
@@ -5338,9 +6153,10 @@ func keysOf(rows []Row) []string {
 	return keys
 }
 
+// Cleanup rule 1 works per repo, because unused_days is a per-repo setting.
 func TestUnusedAndLRU(t *testing.T) {
 	ix := seed(t)
-	unused, err := ix.Unused(t0.Add(150*time.Minute), 10)
+	unused, err := ix.Unused("pypi", t0.Add(150*time.Minute), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -5348,8 +6164,16 @@ func TestUnusedAndLRU(t *testing.T) {
 	if got := keysOf(unused); !reflect.DeepEqual(got, want) {
 		t.Errorf("Unused = %v, want %v", got, want)
 	}
-	if one, _ := ix.Unused(t0.Add(150*time.Minute), 1); len(one) != 1 {
+	if one, _ := ix.Unused("pypi", t0.Add(150*time.Minute), 1); len(one) != 1 {
 		t.Errorf("limit: %v", keysOf(one))
+	}
+	// The other repo has one row, older than every pypi row.
+	other, err := ix.Unused("tools", t0.Add(5*time.Hour), 10)
+	if err != nil || !reflect.DeepEqual(keysOf(other), []string{"dist/Node-v20.tar.gz"}) {
+		t.Errorf("tools: %v, %v", keysOf(other), err)
+	}
+	if none, _ := ix.Unused("nope", t0.Add(100*time.Hour), 10); len(none) != 0 {
+		t.Errorf("an unknown repo: %v", keysOf(none))
 	}
 	lru, err := ix.LRU(3)
 	if err != nil {
@@ -5479,11 +6303,12 @@ func sqlLimit(limit int) int {
 	return limit
 }
 
-// Unused returns the rows last read before the given time, oldest first
+// Unused returns the rows of one repo last read before the given time,
+// oldest first. It takes a repo because unused_days is a per-repo setting
 // (cleanup rule 1, spec §10).
-func (ix *Index) Unused(before time.Time, limit int) ([]Row, error) {
-	return ix.queryRows(`SELECT `+rowColumns+` FROM objects WHERE last_access < ?
-		ORDER BY last_access, repo, upstream, key LIMIT ?`, before.Unix(), sqlLimit(limit))
+func (ix *Index) Unused(repo string, before time.Time, limit int) ([]Row, error) {
+	return ix.queryRows(`SELECT `+rowColumns+` FROM objects WHERE repo = ? AND last_access < ?
+		ORDER BY last_access, upstream, key LIMIT ?`, repo, before.Unix(), sqlLimit(limit))
 }
 
 // LRU returns the least recently read rows (cleanup rules 2 and 3).
@@ -6193,10 +7018,13 @@ var rebuildBatch = 1000
 // Rebuild walks the store and upserts one row per complete, described
 // object, with last_access set to now so that nothing is evicted early
 // (spec §9.3). Rows that are already there keep their hits. It marks the
-// index ready and returns the number of objects indexed.
+// index ready, in the database, and returns the number of objects indexed.
 //
 // Rebuild never deletes. Serving continues during a rebuild, and a commit
-// that upserts the same row at the same time is harmless.
+// that upserts the same row at the same time is harmless. A delete or a
+// purge during a rebuild is not: the walk may have read the sidecar just
+// before it went, and the row it then writes describes an object that is
+// gone. Such a ghost row lives until reconcile removes it (Plan D).
 func (ix *Index) Rebuild(ctx context.Context, st store.Store, now time.Time) (int, error) {
 	batch := make([]Row, 0, rebuildBatch)
 	n := 0
@@ -6225,6 +7053,10 @@ func (ix *Index) Rebuild(ctx context.Context, st store.Store, now time.Time) (in
 		err = flush()
 	}
 	if err != nil {
+		return n, fmt.Errorf("index: rebuild: %w", err)
+	}
+	// Completion is written only here, at the successful end.
+	if err := setComplete(ix.w, 1); err != nil {
 		return n, fmt.Errorf("index: rebuild: %w", err)
 	}
 	ix.ready.Store(true)
@@ -6332,6 +7164,110 @@ git commit -m "feat(index): rebuild from the store; offline index rebuild comman
 ```
 
 ---
+
+## Amendments after the final whole-branch review
+
+The final review of the branch (no Critical finding, seven Important ones) led to one fix wave. **Every code block of
+this plan was then synchronised with the repository**, so the blocks above already contain these changes; this section
+records what changed and why, because the task texts above were written before it.
+
+| Finding | Ruling implemented |
+|---|---|
+| An interrupted rebuild left the index "ready" for good | Completion is persisted as a second `schema` row, `objects_complete` (0 or 1). `Ready()` is true only when the `objects` table was kept and that row is 1. `Rebuild` writes 1 at its successful end, `Reset` and the (re)creation of the table write 0. An index reopened at 0 keeps its rows and is not ready. |
+| `unused_days` (spec §5.3, §10, added by the HA design after this plan was written) | `cleanup.unused_days` defaults to 90; a repo can override it (`0` keeps forever); `config.Repo.UnusedDays` is the resolved value; `index.Unused(repo, before, limit)` filters by repo, backed by an index on `(repo, last_access)`. |
+| `OpenFS` adopted any directory and emptied whatever `tmp` it found | Order: create the root (0750) → lock → format check → sub-directories → clean `tmp` → case probe. Without `kissmirror.json` only an empty directory is accepted (`.lock` and `lost+found` allowed). `tmp` must be a real directory; cleaning it removes only the store's own `dl-*` and `meta-*` regular files. The format file is written atomically. |
+| A YAML null erased the defaults under it (`cleanup:` alone switched the disk protection off) | In the merge a null never overrides an existing value. A null for a new key is still appended, so an empty new repo still fails with "empty definition". |
+| A closed set of kinds on decode made an older binary delete what a newer one wrote | `DecodeMeta` accepts any well-formed kind (`^[a-z][a-z0-9_-]{0,31}$`); `Encode` stays strict. A sidecar rewritten by an older version loses the fields that version does not know, so a field that must survive needs a `v` bump. |
+| `Each` invited a pattern that grows the WAL without bound | `journal_size_limit` of 64 MiB in the DSN, idle reader connections kept, the DSN path escaped. `Each`'s callback must be quick and must not write in bulk: Plan D's reconcile pages by key. |
+| `config.Auth` printed its secret through `fmt` and `slog` | `Auth` has redacting `String`, `GoString` and `LogValue`. |
+
+Folded in because they define a long-lived format, a frozen name or an interface that later plans consume: every
+Unicode control character is refused in keys; `sha256` is lower-case hex only; the repo name `v2` is reserved (Docker
+clients need `/v2/` at the root of the host); an invalid repo name is reported as `repos.<name>: …`; the proxy URL is
+never echoed in an error, `ca_file` must hold a PEM certificate, `listen` and `admin_listen` must be listen addresses;
+`file_hosts: []` over a preset survives `Show`; a zero `checked_at` is never fresh, even with `ttl: forever`, so that
+`admin invalidate` works everywhere; `Store.RemoveOrphan` and `Store.DiskUsage` take a context, and `DiskUsage`
+returns `Usage{FreeBytes, TotalBytes, FreeInodes, TotalInodes}`; the `Makefile` has the `e2e-quick` placeholder.
+
+Create `internal/config/config_test.go`:
+
+```go
+package config
+
+import (
+	"bytes"
+	"fmt"
+	"log/slog"
+	"strings"
+	"testing"
+)
+
+// authFixture resolves a configuration whose first upstream holds a
+// basic-auth secret read from the environment.
+func authFixture(t *testing.T) *Config {
+	t.Helper()
+	cfg, err := loadString(t, companyFile, map[string]string{"NEXUS_PASSWORD": "s3cret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestAuthNeverPrintsItsSecret(t *testing.T) {
+	cfg := authFixture(t)
+	up := cfg.Repo("pypi").Upstreams[0]
+	a := up.Auth
+	printed := []string{
+		fmt.Sprintf("%v", a), fmt.Sprintf("%+v", a), fmt.Sprintf("%#v", a), fmt.Sprintf("%s", a),
+		fmt.Sprintf("%v", *a), fmt.Sprintf("%+v", *a), fmt.Sprintf("%#v", *a), fmt.Sprintf("%s", *a),
+		fmt.Sprintf("%v", up), fmt.Sprintf("%+v", *up), fmt.Sprintf("%#v", *up),
+		fmt.Sprintf("%v", cfg), fmt.Sprintf("%+v", *cfg),
+	}
+	for _, s := range printed {
+		if strings.Contains(s, "s3cret") {
+			t.Errorf("a secret was printed: %s", s)
+		}
+	}
+	// Where the credential comes from must stay visible.
+	for _, s := range []string{fmt.Sprintf("%v", a), fmt.Sprintf("%#v", *a)} {
+		if !strings.Contains(s, "ci") || !strings.Contains(s, "NEXUS_PASSWORD") {
+			t.Errorf("%q does not say where the credential comes from", s)
+		}
+	}
+	// Token auth names its variable too, and an empty Auth says so.
+	if got := fmt.Sprintf("%v", Auth{TokenEnv: "TOKEN_VAR", token: "t-1"}); !strings.Contains(got, "TOKEN_VAR") || strings.Contains(got, "t-1") {
+		t.Errorf("token auth: %q", got)
+	}
+	if got := fmt.Sprintf("%v", Auth{}); got == "" {
+		t.Error("an empty Auth must still print something")
+	}
+}
+
+func TestAuthNeverLogsItsSecret(t *testing.T) {
+	a := authFixture(t).Repo("pypi").Upstreams[0].Auth
+	handlers := map[string]func(*bytes.Buffer) slog.Handler{
+		"text": func(b *bytes.Buffer) slog.Handler { return slog.NewTextHandler(b, nil) },
+		"json": func(b *bytes.Buffer) slog.Handler { return slog.NewJSONHandler(b, nil) },
+	}
+	for name, newHandler := range handlers {
+		var b bytes.Buffer
+		slog.New(newHandler(&b)).Info("upstream", "auth", a, "value", *a)
+		out := b.String()
+		if strings.Contains(out, "s3cret") {
+			t.Errorf("the %s handler logged the secret: %s", name, out)
+		}
+		if !strings.Contains(out, "NEXUS_PASSWORD") {
+			t.Errorf("the %s handler lost the variable name: %s", name, out)
+		}
+	}
+}
+```
+
+### Requirements this review places on the later plans
+
+- **Plan B (engine):** one critical section per key covering `Commit`, `PutMeta` and every `Delete` (cleanup, purge and the 404 path included), because the store orders renames against pruning but not same-key operations against each other, and `Commit`'s rollback removes the sidecar unconditionally. `Open`'s `ErrNotFound` is transient during a replacement: after joining a fill, or finding none, `Open` again before downloading. Add `egress.proxy_auth` (env or file) and refuse credentials inside `egress.proxy`, as upstream URLs already do.
+- **Plan C (server):** decide what `serve` does when `index.Open` fails for a reason other than an unreadable file (start without an index and retry, or refuse to start). `make bench` includes a large cleanup running against commits (`FS.mu` is one lock). `Names` and `TopPackages` are reachable from the anonymous listener: cache them.
+- **Plan D (workers, admin):** reconcile pages by key, reports unreadable and newer sidecars as events, skips and counts directory-level walk errors, and turns a failed rebuild into an event plus a retry. `Orphan` carries its `ModTime` and `RemoveOrphan` refuses when it changed. Purge and invalidate refuse, or fall back to `Walk`, while the index is not ready. Cleanup drops rows whose object is gone and makes progress when a `Delete` fails. An offline `restamp`/`verify` command repairs modification times from the sidecars; the operator documentation names backup tools that keep nanosecond times (`tar --format=posix`, `rsync -a`, `cp -a`).
 
 ## Done criteria for Plan A
 
