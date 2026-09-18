@@ -19,6 +19,14 @@ func TestValidateRepoAndUpstream(t *testing.T) {
 			t.Errorf("ValidateRepo(%q): want an error", name)
 		}
 	}
+	// "v2" is reserved: Docker clients ask for /v2/ at the host root.
+	err := ValidateRepo("v2")
+	if err == nil || !strings.Contains(err.Error(), "/v2/") {
+		t.Errorf("ValidateRepo(\"v2\") = %v, want an error that says why", err)
+	}
+	if err := ValidateRepo("v20"); err != nil {
+		t.Errorf("only \"v2\" itself is reserved: %v", err)
+	}
 	for _, name := range []string{"pypi.org", "internal", "files.pythonhosted.org", "up-1"} {
 		if err := ValidateUpstream(name); err != nil {
 			t.Errorf("ValidateUpstream(%q): %v", name, err)
@@ -48,6 +56,9 @@ func TestValidateKey(t *testing.T) {
 	bad := []string{
 		"", "/", "/a", "a/", "a//b", ".", "..", "a/./b", "a/../b", "../etc/passwd",
 		"a\\b", "a\x00b", "a\nb", "a\x7fb", "bad\xffutf8",
+		// C1 controls, which arrive as two UTF-8 bytes: U+0085 (NEL) and
+		// U+009F, invisible in a file name and refused like the C0 ones.
+		"ab", "ab", "",
 		strings.Repeat("a", MaxSegment+1),
 		strings.Repeat("ab/", MaxKey/3+1) + "x",
 	}

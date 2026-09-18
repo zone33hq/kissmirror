@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -27,8 +28,13 @@ var (
 	upstreamRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
 )
 
-// ValidateRepo checks a repo name: lower-case letters, digits and '-'.
+// ValidateRepo checks a repo name: lower-case letters, digits and '-'. The
+// name "v2" is reserved, because a Docker client asks for /v2/ at the host
+// root and a repo of that name would sit on the same path.
 func ValidateRepo(name string) error {
+	if name == "v2" {
+		return fmt.Errorf("invalid repo name %q (reserved: Docker clients require /v2/ at the host root)", name)
+	}
 	if len(name) > MaxSegment || !repoRE.MatchString(name) {
 		return fmt.Errorf("invalid repo name %q (lower-case letters, digits and '-', not starting with '-')", name)
 	}
@@ -44,7 +50,7 @@ func ValidateUpstream(name string) error {
 }
 
 // ValidateKey checks a key: '/'-separated segments, each non-empty, at most
-// MaxSegment bytes, not "." or "..", without NUL, control characters or
+// MaxSegment bytes, not "." or "..", without control characters or
 // backslashes; valid UTF-8 and at most MaxKey bytes overall.
 func ValidateKey(key string) error {
 	if key == "" || len(key) > MaxKey || !utf8.ValidString(key) {
@@ -54,8 +60,10 @@ func ValidateKey(key string) error {
 		if seg == "" || seg == "." || seg == ".." || len(seg) > MaxSegment {
 			return fmt.Errorf("%w: %.80q", ErrInvalidKey, key)
 		}
-		for i := 0; i < len(seg); i++ {
-			if c := seg[i]; c < 0x20 || c == 0x7f || c == '\\' {
+		// Every Unicode control character, not only the C0 bytes: the C1
+		// range is two UTF-8 bytes and just as invisible in a file name.
+		for _, r := range seg {
+			if unicode.IsControl(r) || r == '\\' {
 				return fmt.Errorf("%w: %.80q", ErrInvalidKey, key)
 			}
 		}

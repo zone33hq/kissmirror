@@ -164,7 +164,7 @@ func (s *FS) Orphans(ctx context.Context, olderThan time.Duration, fn func(Orpha
 // RemoveOrphan removes a file that Orphans reported, and the directories
 // that became empty. It refuses any path outside objects/ and meta/, and
 // anything that is not a file.
-func (s *FS) RemoveOrphan(o Orphan) error {
+func (s *FS) RemoveOrphan(ctx context.Context, o Orphan) error {
 	for _, root := range []string{s.objects, s.meta} {
 		if !strings.HasPrefix(o.Path, root+string(filepath.Separator)) || filepath.Clean(o.Path) != o.Path {
 			continue

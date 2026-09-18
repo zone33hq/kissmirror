@@ -1,9 +1,9 @@
 package store
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"time"
 )
 
@@ -20,8 +20,24 @@ const (
 	KindRaw      Kind = "raw"      // a file of a raw repo
 )
 
+// kindRE is what a well-formed kind looks like. Decoding accepts any of
+// them, not only the four constants above: a later version may add kinds,
+// and an older binary must leave what it wrote alone rather than treat it
+// as an unreadable sidecar and delete it.
+var kindRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+
+// sha256RE is 64 lower-case hexadecimal digits. The case is part of the
+// format: the digest is served as the ETag of the object.
+var sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 // Meta is the JSON sidecar of one object (spec §4.4). The path of an object
 // is a hint; the sidecar is the truth.
+//
+// Fields: a sidecar rewritten by an older version (PutMeta, which encodes
+// the Meta it decoded) loses the fields that version does not know, because
+// they never reach the struct. A field that must survive such a rewrite
+// needs a bump of MetaVersion, which makes the older version leave the
+// sidecar alone instead.
 type Meta struct {
 	V            int    `json:"v"`
 	Repo         string `json:"repo"`
@@ -53,16 +69,14 @@ func (m *Meta) validate() error {
 	if err := m.ID().Validate(); err != nil {
 		return err
 	}
-	switch m.Kind {
-	case KindPage, KindFile, KindMetadata, KindRaw:
-	default:
-		return fmt.Errorf("store: sidecar of %s: unknown kind %q", m.ID(), m.Kind)
+	if !kindRE.MatchString(string(m.Kind)) {
+		return fmt.Errorf("store: sidecar of %s: malformed kind %q", m.ID(), m.Kind)
 	}
 	if m.Size < 0 {
 		return fmt.Errorf("store: sidecar of %s: negative size", m.ID())
 	}
-	if sum, err := hex.DecodeString(m.SHA256); err != nil || len(sum) != 32 {
-		return fmt.Errorf("store: sidecar of %s: sha256 is not 64 hexadecimal digits", m.ID())
+	if !sha256RE.MatchString(m.SHA256) {
+		return fmt.Errorf("store: sidecar of %s: sha256 is not 64 lower-case hexadecimal digits", m.ID())
 	}
 	if m.FetchedAt.IsZero() {
 		return fmt.Errorf("store: sidecar of %s: fetched_at is not set", m.ID())
@@ -70,10 +84,16 @@ func (m *Meta) validate() error {
 	return nil
 }
 
-// Encode validates the sidecar and returns its JSON form.
+// Encode validates the sidecar and returns its JSON form. Writing is strict
+// where decoding is not: this version only ever writes a kind it knows.
 func (m *Meta) Encode() ([]byte, error) {
 	if err := m.validate(); err != nil {
 		return nil, err
+	}
+	switch m.Kind {
+	case KindPage, KindFile, KindMetadata, KindRaw:
+	default:
+		return nil, fmt.Errorf("store: sidecar of %s: unknown kind %q", m.ID(), m.Kind)
 	}
 	c := *m
 	c.FetchedAt = m.FetchedAt.UTC()
@@ -85,8 +105,8 @@ func (m *Meta) Encode() ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-// DecodeMeta parses and validates a sidecar. Unknown fields are accepted, so
-// that a later version can add some.
+// DecodeMeta parses and validates a sidecar. Unknown fields and any
+// well-formed kind are accepted, so that a later version can add some.
 func DecodeMeta(b []byte) (*Meta, error) {
 	var m Meta
 	if err := json.Unmarshal(b, &m); err != nil {

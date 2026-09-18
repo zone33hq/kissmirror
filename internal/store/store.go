@@ -32,10 +32,20 @@ type Object interface {
 }
 
 // Orphan is a file of the store that does not belong to a complete,
-// described object.
+// described object. Path is opaque to callers: it is the backend's own name
+// for the file, and only RemoveOrphan of the same store understands it.
 type Orphan struct {
 	Path   string
 	Reason string
+}
+
+// Usage is what the storage of the data directory has left. Inodes matter
+// as much as bytes: a cache of many small files can run out of them while
+// the free space still looks healthy. A filesystem that has no fixed inode
+// count reports zero for both inode fields.
+type Usage struct {
+	FreeBytes, TotalBytes   uint64
+	FreeInodes, TotalInodes uint64
 }
 
 // Reasons of an Orphan.
@@ -48,6 +58,10 @@ const (
 // Store is where cached objects live. Downloads in progress always live on
 // local disk, whatever the backend: TempFile returns a local file, and
 // Commit takes ownership of it.
+//
+// The store orders its renames into the trees against the pruning of empty
+// directories, and nothing else: two operations on the same ID are the
+// caller's business, and the caller serializes them.
 type Store interface {
 	// Open returns the object and its sidecar, or ErrNotFound.
 	Open(ctx context.Context, id ID) (Object, *Meta, error)
@@ -71,10 +85,11 @@ type Store interface {
 	Walk(ctx context.Context, fn func(*Meta) error) error
 	// Orphans calls fn for every orphan older than olderThan.
 	Orphans(ctx context.Context, olderThan time.Duration, fn func(Orphan) error) error
-	// RemoveOrphan removes what Orphans reported.
-	RemoveOrphan(o Orphan) error
-	// DiskUsage returns the free and total bytes of the underlying storage.
-	DiskUsage() (free, total uint64, err error)
+	// RemoveOrphan removes what Orphans reported, by the Path of that same
+	// store.
+	RemoveOrphan(ctx context.Context, o Orphan) error
+	// DiskUsage returns what the underlying storage has left.
+	DiskUsage(ctx context.Context) (Usage, error)
 	Close() error
 }
 

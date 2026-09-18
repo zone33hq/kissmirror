@@ -35,6 +35,8 @@ func failed(op string, id ID, err error) error {
 // TempFile creates a file in tmp/ for a download in progress. It has mode
 // 0600 and keeps it once committed, like the sidecars: a cache can hold
 // private packages, so only the service's user reads the data directory.
+// The data root is created 0750 for the same reason, and OpenFS cleans tmp/
+// by this "dl-" prefix, so a temporary file must keep the name it is given.
 func (s *FS) TempFile() (*os.File, error) {
 	f, err := os.CreateTemp(s.tmp, "dl-*")
 	if err != nil {

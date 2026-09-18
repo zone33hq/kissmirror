@@ -117,7 +117,7 @@ func TestOrphans(t *testing.T) {
 		}
 	}
 	for path := range found {
-		if err := s.RemoveOrphan(Orphan{Path: filepath.Join(s.Root(), filepath.FromSlash(path))}); err != nil {
+		if err := s.RemoveOrphan(ctx, Orphan{Path: filepath.Join(s.Root(), filepath.FromSlash(path))}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -142,7 +142,7 @@ func TestRemoveOrphanStaysInside(t *testing.T) {
 		filepath.Join(s.Root(), "objects") + "/../kissmirror.json",
 		filepath.Join(s.Root(), "objects", "tools", "up", "dir"), // a directory
 	} {
-		if err := s.RemoveOrphan(Orphan{Path: path}); err == nil {
+		if err := s.RemoveOrphan(ctx, Orphan{Path: path}); err == nil {
 			t.Errorf("RemoveOrphan(%q): want an error", path)
 		}
 	}
@@ -154,16 +154,22 @@ func TestRemoveOrphanStaysInside(t *testing.T) {
 	if _, err := s.Stat(ctx, rawID("dir/file")); err != nil {
 		t.Errorf("dir/file must survive: %v", err)
 	}
-	if err := s.RemoveOrphan(Orphan{Path: filepath.Join(s.Root(), "objects", "gone")}); err != nil {
+	if err := s.RemoveOrphan(ctx, Orphan{Path: filepath.Join(s.Root(), "objects", "gone")}); err != nil {
 		t.Errorf("a missing orphan is not an error: %v", err)
 	}
 }
 
 func TestDiskUsage(t *testing.T) {
 	s := newFS(t)
-	free, total, err := s.DiskUsage()
-	if err != nil || total == 0 || free > total {
-		t.Fatalf("free %d, total %d, %v", free, total, err)
+	u, err := s.DiskUsage(ctx)
+	if err != nil || u.TotalBytes == 0 || u.FreeBytes > u.TotalBytes {
+		t.Fatalf("%+v, %v", u, err)
+	}
+	// A cache of many small files can run out of inodes while the bytes
+	// still look healthy. Some filesystems (btrfs) report no inode count at
+	// all, and report 0 for both.
+	if u.FreeInodes > u.TotalInodes {
+		t.Fatalf("inodes: %+v", u)
 	}
 }
 
@@ -219,6 +225,37 @@ func TestNewerSidecarsAreLeftAlone(t *testing.T) {
 	}
 	if _, err := s.Stat(ctx, rawID("future")); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Stat: %v, want ErrNotFound", err)
+	}
+}
+
+// An object whose kind a later version introduced is a normal object here:
+// it is walked, it opens, and reconcile must not report it as an orphan.
+func TestUnknownKindIsAFullObject(t *testing.T) {
+	s := newFS(t)
+	id := rawID("blob")
+	put(t, s, id, "abc")
+	sidecar := s.metaPath(id)
+	b, err := os.ReadFile(sidecar)
+	must(t, err)
+	unknown := strings.Replace(string(b), `"kind": "file"`, `"kind": "blob"`, 1)
+	if unknown == string(b) {
+		t.Fatal("the sidecar does not hold \"kind\": \"file\"")
+	}
+	must(t, os.WriteFile(sidecar, []byte(unknown), 0o600))
+
+	if found := orphans(t, s, 0); len(found) != 0 {
+		t.Fatalf("an unknown kind was reported as an orphan: %v", found)
+	}
+	if keys := walkKeys(t, s); len(keys) != 1 || keys[0] != id.String() {
+		t.Fatalf("Walk: %v", keys)
+	}
+	obj, m, err := s.Open(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer obj.Close()
+	if m.Kind != "blob" {
+		t.Errorf("kind: %q", m.Kind)
 	}
 }
 
