@@ -1,0 +1,67 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func writeConfig(t *testing.T, text string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "kissmirror.yaml")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestConfigCheck(t *testing.T) {
+	code, out, _ := runCLI("config", "check", writeConfig(t, "data: /d\n"))
+	if code != 0 || out != "ok: 1 repo enabled: pypi\n" {
+		t.Fatalf("code %d, out %q", code, out)
+	}
+	code, out, _ = runCLI("config", "check", "--data", "/d")
+	if code != 0 || !strings.HasPrefix(out, "ok: ") {
+		t.Fatalf("defaults only: code %d, out %q", code, out)
+	}
+	code, out, _ = runCLI("config", "check", writeConfig(t, "data: /d\nbuiltin_repos: false\n"))
+	if code != 0 || out != "ok: no repo enabled\n" {
+		t.Fatalf("code %d, out %q", code, out)
+	}
+}
+
+func TestConfigCheckReportsErrors(t *testing.T) {
+	path := writeConfig(t, "data: /d\nlisen: x\n")
+	code, _, errs := runCLI("config", "check", path)
+	if code != 1 || !strings.Contains(errs, path) || !strings.Contains(errs, "lisen") {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+}
+
+func TestConfigShow(t *testing.T) {
+	t.Setenv("NEXUS_PASSWORD", "s3cret")
+	path := writeConfig(t, `
+data: /d
+repos:
+  pypi:
+    upstreams:
+      - { name: internal, url: "https://nexus.corp/simple/", auth: { username: ci, password_env: NEXUS_PASSWORD } }
+      - { preset: pypi.org }
+`)
+	code, out, errs := runCLI("config", "show", path)
+	if code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	if strings.Contains(out, "s3cret") || !strings.Contains(out, "https://pypi.org/simple/") {
+		t.Fatalf("out:\n%s", out)
+	}
+}
+
+func TestConfigUsage(t *testing.T) {
+	for _, args := range [][]string{{"config"}, {"config", "frob"}, {"config", "show", "a", "b"}, {"config", "show", "--nope"}} {
+		if code, _, _ := runCLI(args...); code != 2 {
+			t.Errorf("%v: code %d, want 2", args, code)
+		}
+	}
+}
