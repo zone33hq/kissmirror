@@ -38,9 +38,10 @@ func keysOf(rows []Row) []string {
 	return keys
 }
 
+// Cleanup rule 1 works per repo, because unused_days is a per-repo setting.
 func TestUnusedAndLRU(t *testing.T) {
 	ix := seed(t)
-	unused, err := ix.Unused(t0.Add(150*time.Minute), 10)
+	unused, err := ix.Unused("pypi", t0.Add(150*time.Minute), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,8 +49,16 @@ func TestUnusedAndLRU(t *testing.T) {
 	if got := keysOf(unused); !reflect.DeepEqual(got, want) {
 		t.Errorf("Unused = %v, want %v", got, want)
 	}
-	if one, _ := ix.Unused(t0.Add(150*time.Minute), 1); len(one) != 1 {
+	if one, _ := ix.Unused("pypi", t0.Add(150*time.Minute), 1); len(one) != 1 {
 		t.Errorf("limit: %v", keysOf(one))
+	}
+	// The other repo has one row, older than every pypi row.
+	other, err := ix.Unused("tools", t0.Add(5*time.Hour), 10)
+	if err != nil || !reflect.DeepEqual(keysOf(other), []string{"dist/Node-v20.tar.gz"}) {
+		t.Errorf("tools: %v, %v", keysOf(other), err)
+	}
+	if none, _ := ix.Unused("nope", t0.Add(100*time.Hour), 10); len(none) != 0 {
+		t.Errorf("an unknown repo: %v", keysOf(none))
 	}
 	lru, err := ix.LRU(3)
 	if err != nil {

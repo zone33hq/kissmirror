@@ -15,11 +15,12 @@ func sqlLimit(limit int) int {
 	return limit
 }
 
-// Unused returns the rows last read before the given time, oldest first
+// Unused returns the rows of one repo last read before the given time,
+// oldest first. It takes a repo because unused_days is a per-repo setting
 // (cleanup rule 1, spec §10).
-func (ix *Index) Unused(before time.Time, limit int) ([]Row, error) {
-	return ix.queryRows(`SELECT `+rowColumns+` FROM objects WHERE last_access < ?
-		ORDER BY last_access, repo, upstream, key LIMIT ?`, before.Unix(), sqlLimit(limit))
+func (ix *Index) Unused(repo string, before time.Time, limit int) ([]Row, error) {
+	return ix.queryRows(`SELECT `+rowColumns+` FROM objects WHERE repo = ? AND last_access < ?
+		ORDER BY last_access, upstream, key LIMIT ?`, repo, before.Unix(), sqlLimit(limit))
 }
 
 // LRU returns the least recently read rows (cleanup rules 2 and 3).

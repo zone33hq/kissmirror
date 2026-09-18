@@ -113,7 +113,9 @@ func TestEachAndReset(t *testing.T) {
 	mustUpsert(t, ix,
 		row("pypi", "pypi.org", "files/a/a-1.whl", "file", "a", 1, t0),
 		row("tools", "up", "x/y", "raw", "", 1, t0))
-	ix.ready.Store(true)
+	if err := setComplete(ix.w, 1); err != nil {
+		t.Fatal(err)
+	}
 	var keys []string
 	err := ix.Each(context.Background(), func(r Row) error {
 		keys = append(keys, r.Repo+"/"+r.Key)

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync/atomic"
 
 	"modernc.org/sqlite"
@@ -22,6 +23,15 @@ const (
 	objectsVersion = 1
 	statsVersion   = 1
 	readers        = 4
+	// completeName is the row of the schema table that says whether a
+	// rebuild ever finished: 1 after Rebuild, 0 from the creation of the
+	// objects table and from Reset. The table alone cannot say it, because
+	// an interrupted rebuild leaves a table that exists and describes only
+	// part of the store.
+	completeName = "objects_complete"
+	// walLimit caps the WAL file. SQLite never shrinks one without it, and
+	// a long cursor whose callback writes can grow it without end.
+	walLimit = 64 << 20
 )
 
 const createObjects = `
@@ -38,8 +48,9 @@ CREATE TABLE objects (
   hits        INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (repo, upstream, key)
 ) WITHOUT ROWID;
-CREATE INDEX objects_lru  ON objects (last_access);
-CREATE INDEX objects_name ON objects (repo, name);
+CREATE INDEX objects_lru      ON objects (last_access);
+CREATE INDEX objects_repo_lru ON objects (repo, last_access);
+CREATE INDEX objects_name     ON objects (repo, name);
 `
 
 const createStats = `
@@ -73,7 +84,16 @@ type Index struct {
 }
 
 func dsn(path string) string {
-	return "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)"
+	return "file:" + escapePath(path) +
+		"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)" +
+		fmt.Sprintf("&_pragma=journal_size_limit(%d)", walLimit)
+}
+
+// escapePath hides from the URI of the DSN the three characters it reads
+// itself: '?' and '#' end the path, and '%' starts an escape. A data
+// directory is a name the user chose, so it can hold any of them.
+func escapePath(path string) string {
+	return strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
 }
 
 // Open opens or creates the index. A file that SQLite cannot read as a
@@ -131,6 +151,9 @@ func open(path string) (*Index, error) {
 		return nil, err
 	}
 	r.SetMaxOpenConns(readers)
+	// Idle readers are kept: a connection that is closed and opened again
+	// loses its pragmas, journal_size_limit among them.
+	r.SetMaxIdleConns(readers)
 	ix := &Index{w: w, r: r}
 	if err := ix.init(); err != nil {
 		ix.Close()
@@ -152,14 +175,36 @@ func (ix *Index) init() error {
 	if err != nil {
 		return err
 	}
+	// A table that was just created describes nothing yet.
+	if !objectsKept {
+		if err := setComplete(tx, 0); err != nil {
+			return err
+		}
+	}
 	if _, err := ensureTable(tx, "stats", statsVersion, createStats); err != nil {
+		return err
+	}
+	var complete int
+	err = tx.QueryRow(`SELECT version FROM schema WHERE name = ?`, completeName).Scan(&complete)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	ix.ready.Store(objectsKept)
+	// The rows of an unfinished rebuild are kept: upserts are idempotent, so
+	// the next rebuild completes them. Only Ready is withheld.
+	ix.ready.Store(objectsKept && complete == 1)
 	return nil
+}
+
+// setComplete records whether the objects table describes the whole store.
+func setComplete(e interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}, version int) error {
+	_, err := e.Exec(`INSERT INTO schema (name, version) VALUES (?, ?)
+		ON CONFLICT (name) DO UPDATE SET version = excluded.version`, completeName, version)
+	return err
 }
 
 // ensureTable keeps the table when it exists at the wanted version, and
@@ -188,9 +233,11 @@ func ensureTable(tx *sql.Tx, name string, version int, ddl string) (kept bool, e
 	return false, err
 }
 
-// Ready reports whether the objects table describes the store. It is false
-// from Open until the end of Rebuild when the table had to be created.
-// Cleanup and the store figures wait for it; serving never does.
+// Ready reports whether the objects table describes the store: the table
+// was kept at this version, and a rebuild has finished at least once. Both
+// halves are read from the database, so an interrupted rebuild is still
+// unfinished after a restart. Cleanup and the store figures wait for it;
+// serving never does.
 func (ix *Index) Ready() bool { return ix.ready.Load() }
 
 // Close closes both handles.
