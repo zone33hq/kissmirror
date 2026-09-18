@@ -23,7 +23,18 @@ func described(fi os.FileInfo, m *Meta) bool {
 	return fi.Mode().IsRegular() && fi.Size() == m.Size && fi.ModTime().Equal(m.FetchedAt)
 }
 
-// TempFile creates a file in tmp/ for a download in progress.
+// failed wraps an error of an operation on id. A conflict keeps the bare
+// sentinel in front, so that the package prefix appears once.
+func failed(op string, id ID, err error) error {
+	if errors.Is(err, ErrConflict) {
+		return fmt.Errorf("%w: %s", ErrConflict, id)
+	}
+	return fmt.Errorf("store: %s %s: %w", op, id, err)
+}
+
+// TempFile creates a file in tmp/ for a download in progress. It has mode
+// 0600 and keeps it once committed, like the sidecars: a cache can hold
+// private packages, so only the service's user reads the data directory.
 func (s *FS) TempFile() (*os.File, error) {
 	f, err := os.CreateTemp(s.tmp, "dl-*")
 	if err != nil {
@@ -49,47 +60,58 @@ func (s *FS) Commit(ctx context.Context, id ID, tmp *os.File, m *Meta) (err erro
 		return fmt.Errorf("store: commit %s: fetched_at is not set", id)
 	}
 	// The stamp: the object carries fetched_at as its modification time.
-	// The value is read back, so that the sidecar records exactly what this
-	// filesystem kept, whatever its timestamp precision.
+	// It is set before the fsync, which then makes it durable, and it is
+	// read back, so that the sidecar records exactly what this filesystem
+	// kept, whatever its timestamp precision.
 	if err = os.Chtimes(name, m.FetchedAt, m.FetchedAt); err != nil {
-		return fmt.Errorf("store: commit %s: %w", id, err)
+		return failed("commit", id, err)
 	}
 	if err = tmp.Sync(); err != nil {
-		return fmt.Errorf("store: commit %s: %w", id, err)
+		return failed("commit", id, err)
 	}
 	fi, err := tmp.Stat()
 	if err != nil {
-		return fmt.Errorf("store: commit %s: %w", id, err)
+		return failed("commit", id, err)
 	}
 	if fi.Size() != m.Size {
 		return fmt.Errorf("store: commit %s: the file has %d bytes, the sidecar says %d", id, fi.Size(), m.Size)
 	}
 	m.V, m.Repo, m.Upstream, m.Key = MetaVersion, id.Repo, id.Upstream, id.Key
 	m.FetchedAt = fi.ModTime().UTC()
-
-	object := s.objectPath(id)
-	if err = makeRoom(object); err != nil {
-		return fmt.Errorf("store: commit %s: %w", id, err)
-	}
-	if err = s.writeMeta(id, m); err != nil {
+	// The sidecar is validated before anything is created on disk.
+	sidecar, err := m.Encode()
+	if err != nil {
 		return err
 	}
-	if err = os.Rename(name, object); err != nil && absent(err) {
-		// A concurrent Delete pruned the directory after makeRoom.
-		if err = makeRoom(object); err == nil {
-			err = os.Rename(name, object)
+
+	object, meta := s.objectPath(id), s.metaPath(id)
+	// A failed commit leaves no directory behind. An empty directory is not
+	// harmless: it turns a path into a directory, and a valid key of that
+	// name would then be refused as a conflict (spec §4.3).
+	defer func() {
+		if err != nil {
+			s.prune(filepath.Dir(object), s.objects)
+			s.prune(filepath.Dir(meta), s.meta)
 		}
+	}()
+	// A conflict in the objects tree is refused before the sidecar is written.
+	if err = s.room(object); err != nil {
+		return failed("commit", id, err)
 	}
-	if err != nil {
-		os.Remove(s.metaPath(id))
-		return fmt.Errorf("store: commit %s: %w", id, err)
+	if err = s.writeSidecar(id, sidecar); err != nil {
+		return err
+	}
+	if err = s.renameInto(name, object); err != nil {
+		os.Remove(meta)
+		return failed("commit", id, err)
 	}
 	return nil
 }
 
 // makeRoom creates the parent directory of path and checks that path itself
 // is not a directory. A path that is both a file and a directory gives
-// ErrConflict.
+// ErrConflict. The caller holds the read side of s.mu: creating directories
+// while prune removes their parents fails in ways that depend on the system.
 func makeRoom(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, fs.ErrExist) {
@@ -103,21 +125,34 @@ func makeRoom(path string) error {
 	return nil
 }
 
-// writeMeta writes the sidecar: temporary file, fsync, rename.
-func (s *FS) writeMeta(id ID, m *Meta) error {
-	b, err := m.Encode()
-	if err != nil {
+// room is makeRoom under the read side of s.mu.
+func (s *FS) room(path string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return makeRoom(path)
+}
+
+// renameInto moves a finished temporary file to its place in a tree. It
+// holds the read side of s.mu from the creation of the directory to the
+// rename, so that prune, the write side, cannot remove the directory in
+// between. Once the rename is done the directory is not empty, and prune
+// leaves it alone.
+func (s *FS) renameInto(from, to string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := makeRoom(to); err != nil {
 		return err
 	}
-	path := s.metaPath(id)
-	if err := makeRoom(path); err != nil {
-		return fmt.Errorf("store: sidecar of %s: %w", id, err)
-	}
+	return os.Rename(from, to)
+}
+
+// writeSidecar writes an encoded sidecar: temporary file, fsync, rename.
+func (s *FS) writeSidecar(id ID, sidecar []byte) error {
 	tmp, err := os.CreateTemp(s.tmp, "meta-*")
 	if err != nil {
-		return fmt.Errorf("store: sidecar of %s: %w", id, err)
+		return failed("sidecar of", id, err)
 	}
-	_, err = tmp.Write(b)
+	_, err = tmp.Write(sidecar)
 	if err == nil {
 		err = tmp.Sync()
 	}
@@ -125,11 +160,11 @@ func (s *FS) writeMeta(id ID, m *Meta) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp.Name(), path)
+		err = s.renameInto(tmp.Name(), s.metaPath(id))
 	}
 	if err != nil {
 		os.Remove(tmp.Name())
-		return fmt.Errorf("store: sidecar of %s: %w", id, err)
+		return failed("sidecar of", id, err)
 	}
 	return nil
 }
@@ -142,7 +177,7 @@ func (s *FS) readMeta(id ID) (*Meta, error) {
 		if absent(err) {
 			return nil, ErrNotFound
 		}
-		return nil, fmt.Errorf("store: sidecar of %s: %w", id, err)
+		return nil, failed("sidecar of", id, err)
 	}
 	m, err := DecodeMeta(b)
 	if err != nil || m.ID() != id {
@@ -166,12 +201,12 @@ func (s *FS) Open(ctx context.Context, id ID) (Object, *Meta, error) {
 		if absent(err) {
 			return nil, nil, ErrNotFound
 		}
-		return nil, nil, fmt.Errorf("store: open %s: %w", id, err)
+		return nil, nil, failed("open", id, err)
 	}
 	fi, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return nil, nil, fmt.Errorf("store: open %s: %w", id, err)
+		return nil, nil, failed("open", id, err)
 	}
 	if !described(fi, m) {
 		f.Close()
@@ -202,7 +237,7 @@ func (s *FS) checkObject(id ID, m *Meta) error {
 		if absent(err) {
 			return ErrNotFound
 		}
-		return fmt.Errorf("store: stat %s: %w", id, err)
+		return failed("stat", id, err)
 	}
 	if !described(fi, m) {
 		return ErrNotFound
@@ -216,10 +251,14 @@ func (s *FS) PutMeta(ctx context.Context, id ID, m *Meta) error {
 		return err
 	}
 	m.V, m.Repo, m.Upstream, m.Key = MetaVersion, id.Repo, id.Upstream, id.Key
+	sidecar, err := m.Encode()
+	if err != nil {
+		return err
+	}
 	if err := s.checkObject(id, m); err != nil {
 		return err
 	}
-	return s.writeMeta(id, m)
+	return s.writeSidecar(id, sidecar)
 }
 
 // Delete removes the object, then its sidecar, then the directories that
@@ -234,22 +273,27 @@ func (s *FS) Delete(ctx context.Context, id ID) error {
 	} {
 		if fi, err := os.Lstat(p.path); err != nil || fi.IsDir() {
 			if err != nil && !absent(err) {
-				return fmt.Errorf("store: delete %s: %w", id, err)
+				return failed("delete", id, err)
 			}
 			continue
 		}
 		if err := os.Remove(p.path); err != nil && !absent(err) {
-			return fmt.Errorf("store: delete %s: %w", id, err)
+			return failed("delete", id, err)
 		}
-		prune(filepath.Dir(p.path), p.root)
+		s.prune(filepath.Dir(p.path), p.root)
 	}
 	return nil
 }
 
-// prune removes dir and its parents while they are empty, up to root.
-func prune(dir, root string) {
+// prune removes dir and its parents while they are empty, up to root. It
+// holds the write side of s.mu: see renameInto.
+func (s *FS) prune(dir, root string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for dir != root && strings.HasPrefix(dir, root+string(filepath.Separator)) {
-		if os.Remove(dir) != nil {
+		// Rmdir, not os.Remove: dir can be a regular file when a commit was
+		// refused as a conflict, and that file is somebody's object.
+		if syscall.Rmdir(dir) != nil {
 			return
 		}
 		dir = filepath.Dir(dir)

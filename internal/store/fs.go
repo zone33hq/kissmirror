@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 const (
@@ -28,6 +29,11 @@ type FSOptions struct {
 type FS struct {
 	root, objects, meta, tmp string
 	lock                     *os.File
+	// mu orders the renames into the trees (read side) against the pruning
+	// of empty directories (write side), so that a directory cannot vanish
+	// between its creation and the rename that fills it. One process owns
+	// the data directory, so a lock inside the process is enough.
+	mu sync.RWMutex
 }
 
 // OpenFS prepares the data directory and takes its lock.

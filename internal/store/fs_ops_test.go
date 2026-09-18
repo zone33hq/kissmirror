@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -107,7 +108,13 @@ func TestNotFound(t *testing.T) {
 		"never stored":    func() {},
 		"sidecar removed": func() { os.Remove(s.metaPath(wheel)) },
 		"object removed":  func() { os.Remove(s.objectPath(wheel)) },
-		"size differs":    func() { os.Truncate(s.objectPath(wheel), 2) },
+		"size differs": func() {
+			// Truncating also changes the modification time: the stamp is
+			// put back, so that the size check alone refuses the object.
+			m, _ := s.Stat(ctx, wheel)
+			os.Truncate(s.objectPath(wheel), 2)
+			os.Chtimes(s.objectPath(wheel), m.FetchedAt, m.FetchedAt)
+		},
 		"stamp differs": func() {
 			other := time.Now().Add(-time.Hour)
 			os.Chtimes(s.objectPath(wheel), other, other)
@@ -262,5 +269,95 @@ func TestDelete(t *testing.T) {
 	}
 	if _, err := s.Stat(ctx, ID{Repo: "tools", Upstream: "up", Key: "d/file"}); err != nil {
 		t.Errorf("d/file must survive: %v", err)
+	}
+}
+
+func TestFailedCommitLeavesNoDirectory(t *testing.T) {
+	s := newFS(t)
+	raw := func(key string) ID { return ID{Repo: "tools", Upstream: "up", Key: key} }
+
+	// An invalid sidecar is refused before anything is created on disk.
+	tmp, _ := s.TempFile()
+	tmp.WriteString("z")
+	bad := metaFor("z", KindRaw)
+	bad.SHA256 = "abc"
+	if err := s.Commit(ctx, raw("deep/nest/obj"), tmp, bad); err == nil {
+		t.Fatal("want an error")
+	}
+	for _, tree := range []string{"objects", "meta"} {
+		if _, err := os.Stat(filepath.Join(s.Root(), tree, "tools")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s/tools was left behind: %v", tree, err)
+		}
+	}
+
+	// A refused conflict must not turn a valid sibling key into a conflict:
+	// "k.json/z" is refused because the sidecar of "k" is the file k.json,
+	// and the directory objects/…/k.json must not survive the refusal.
+	put(t, s, raw("k"), "k")
+	tmp, _ = s.TempFile()
+	tmp.WriteString("z")
+	if err := s.Commit(ctx, raw("k.json/z"), tmp, metaFor("z", KindRaw)); !errors.Is(err, ErrConflict) {
+		t.Fatalf("got %v, want ErrConflict", err)
+	}
+	put(t, s, raw("k.json"), "valid")
+	if body, _ := read(t, s, raw("k.json")); body != "valid" {
+		t.Errorf("k.json: %q", body)
+	}
+	if body, _ := read(t, s, raw("k")); body != "k" {
+		t.Errorf("k: %q", body)
+	}
+}
+
+func TestConflictErrorHasOnePrefix(t *testing.T) {
+	s := newFS(t)
+	put(t, s, ID{Repo: "tools", Upstream: "up", Key: "a"}, "file a")
+	tmp, _ := s.TempFile()
+	tmp.WriteString("z")
+	err := s.Commit(ctx, ID{Repo: "tools", Upstream: "up", Key: "a/b"}, tmp, metaFor("z", KindRaw))
+	want := "store: the path is both a file and a directory: tools/up/a/b"
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+// TestCommitWhileASiblingIsDeleted commits and deletes two keys of the same
+// directory from two goroutines. Every time both are gone the directory is
+// pruned, which used to race with the other goroutine's renames.
+func TestCommitWhileASiblingIsDeleted(t *testing.T) {
+	s := newFS(t)
+	const rounds = 200
+	churn := func(id ID) error {
+		for i := 0; i < rounds; i++ {
+			tmp, err := s.TempFile()
+			if err != nil {
+				return err
+			}
+			if _, err := tmp.WriteString("abc"); err != nil {
+				return err
+			}
+			if err := s.Commit(ctx, id, tmp, metaFor("abc", KindRaw)); err != nil {
+				return err
+			}
+			if err := s.Delete(ctx, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, key := range []string{"dir/sub/victim", "dir/sub/other"} {
+		wg.Add(1)
+		go func(id ID) {
+			defer wg.Done()
+			errs <- churn(id)
+		}(ID{Repo: "tools", Upstream: "up", Key: key})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }
