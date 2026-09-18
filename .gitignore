@@ -1,0 +1,19 @@
+# Go
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+# Local runtime data
+/data/
+/tmp/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+# SDD scratch
+/.superpowers/
+.env
