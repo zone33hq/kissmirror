@@ -1,0 +1,146 @@
+package index
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/glob"
+)
+
+// sqlLimit turns "no limit" into what SQLite understands.
+func sqlLimit(limit int) int {
+	if limit <= 0 {
+		return -1
+	}
+	return limit
+}
+
+// Unused returns the rows last read before the given time, oldest first
+// (cleanup rule 1, spec §10).
+func (ix *Index) Unused(before time.Time, limit int) ([]Row, error) {
+	return ix.queryRows(`SELECT `+rowColumns+` FROM objects WHERE last_access < ?
+		ORDER BY last_access, repo, upstream, key LIMIT ?`, before.Unix(), sqlLimit(limit))
+}
+
+// LRU returns the least recently read rows (cleanup rules 2 and 3).
+func (ix *Index) LRU(limit int) ([]Row, error) {
+	return ix.queryRows(`SELECT `+rowColumns+` FROM objects
+		ORDER BY last_access, repo, upstream, key LIMIT ?`, sqlLimit(limit))
+}
+
+// TotalSize returns the bytes of every indexed object.
+func (ix *Index) TotalSize() (int64, error) {
+	var n int64
+	if err := ix.r.QueryRow(`SELECT COALESCE(SUM(size), 0) FROM objects`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("index: %w", err)
+	}
+	return n, nil
+}
+
+// Aggregate is the store figures of one repo.
+type Aggregate struct {
+	Repo                     string
+	Bytes, Objects, Packages int64
+}
+
+// Aggregates returns the figures of every repo that has objects, sorted by
+// repo. Packages counts the distinct non-empty names.
+func (ix *Index) Aggregates() ([]Aggregate, error) {
+	rows, err := ix.r.Query(`SELECT repo, COALESCE(SUM(size), 0), COUNT(*), COUNT(DISTINCT NULLIF(name, ''))
+		FROM objects GROUP BY repo ORDER BY repo`)
+	if err != nil {
+		return nil, fmt.Errorf("index: %w", err)
+	}
+	defer rows.Close()
+	var out []Aggregate
+	for rows.Next() {
+		var a Aggregate
+		if err := rows.Scan(&a.Repo, &a.Bytes, &a.Objects, &a.Packages); err != nil {
+			return nil, fmt.Errorf("index: %w", err)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// Names returns the package names present in a repo, sorted. It backs the
+// root of the simple index (spec §8.2).
+func (ix *Index) Names(repo string) ([]string, error) {
+	rows, err := ix.r.Query(`SELECT DISTINCT name FROM objects WHERE repo = ? AND name != '' ORDER BY name`, repo)
+	if err != nil {
+		return nil, fmt.Errorf("index: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("index: %w", err)
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}
+
+// List returns the rows of a repo whose key matches the glob, ordered by
+// upstream and key. An empty upstream means all of them, an empty pattern
+// matches everything, and limit <= 0 means no limit. The glob is applied
+// here rather than in SQL, because SQLite's GLOB has more wildcards.
+func (ix *Index) List(repo, upstream, pattern string, limit int) ([]Row, error) {
+	rows, err := ix.r.Query(`SELECT `+rowColumns+` FROM objects
+		WHERE repo = ? AND (? = '' OR upstream = ?) ORDER BY upstream, key`, repo, upstream, upstream)
+	if err != nil {
+		return nil, fmt.Errorf("index: %w", err)
+	}
+	defer rows.Close()
+	var out []Row
+	for rows.Next() {
+		r, err := scanRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("index: %w", err)
+		}
+		if pattern != "" && !glob.Match(pattern, r.Key) {
+			continue
+		}
+		out = append(out, r)
+		if limit > 0 && len(out) == limit {
+			break
+		}
+	}
+	return out, rows.Err()
+}
+
+// Search returns the rows whose key or name contains text, whatever the
+// case. instr has no wildcards, so text needs no escaping.
+func (ix *Index) Search(text string, limit int) ([]Row, error) {
+	return ix.queryRows(`SELECT `+rowColumns+` FROM objects
+		WHERE instr(lower(key), lower(?)) > 0 OR instr(lower(name), lower(?)) > 0
+		ORDER BY repo, upstream, key LIMIT ?`, text, text, sqlLimit(limit))
+}
+
+// NameHits is the number of file downloads of one package.
+type NameHits struct {
+	Name string
+	Hits int64
+}
+
+// TopPackages returns the n most downloaded packages of a repo. Only files
+// count: a page view is not a download.
+func (ix *Index) TopPackages(repo string, n int) ([]NameHits, error) {
+	rows, err := ix.r.Query(`SELECT name, SUM(hits) AS h FROM objects
+		WHERE repo = ? AND kind = 'file' AND name != ''
+		GROUP BY name HAVING h > 0 ORDER BY h DESC, name LIMIT ?`, repo, sqlLimit(n))
+	if err != nil {
+		return nil, fmt.Errorf("index: %w", err)
+	}
+	defer rows.Close()
+	var out []NameHits
+	for rows.Next() {
+		var nh NameHits
+		if err := rows.Scan(&nh.Name, &nh.Hits); err != nil {
+			return nil, fmt.Errorf("index: %w", err)
+		}
+		out = append(out, nh)
+	}
+	return out, rows.Err()
+}
