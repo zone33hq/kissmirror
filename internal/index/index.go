@@ -1,0 +1,171 @@
+// Package index is the disposable SQLite cache of the sidecars, plus the
+// hourly statistics (spec §9). Serving a page or a file never uses it; only
+// listing, search, statistics and cleanup do. It is never migrated: a table
+// whose version differs is dropped and rebuilt.
+package index
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"sync/atomic"
+
+	_ "modernc.org/sqlite"
+)
+
+// FileName is the name of the index inside the data directory.
+const FileName = "index.sqlite"
+
+const (
+	objectsVersion = 1
+	statsVersion   = 1
+	readers        = 4
+)
+
+const createObjects = `
+CREATE TABLE objects (
+  repo        TEXT NOT NULL,
+  upstream    TEXT NOT NULL,
+  key         TEXT NOT NULL,
+  kind        TEXT NOT NULL,
+  name        TEXT NOT NULL DEFAULT '',
+  size        INTEGER NOT NULL,
+  sha256      TEXT NOT NULL,
+  fetched_at  INTEGER NOT NULL,
+  last_access INTEGER NOT NULL,
+  hits        INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (repo, upstream, key)
+) WITHOUT ROWID;
+CREATE INDEX objects_lru  ON objects (last_access);
+CREATE INDEX objects_name ON objects (repo, name);
+`
+
+const createStats = `
+CREATE TABLE stats (
+  repo                TEXT NOT NULL,
+  hour                INTEGER NOT NULL,
+  client_requests     INTEGER NOT NULL DEFAULT 0,
+  hits                INTEGER NOT NULL DEFAULT 0,
+  misses              INTEGER NOT NULL DEFAULT 0,
+  stale               INTEGER NOT NULL DEFAULT 0,
+  notfound            INTEGER NOT NULL DEFAULT 0,
+  passthrough         INTEGER NOT NULL DEFAULT 0,
+  denied              INTEGER NOT NULL DEFAULT 0,
+  errors              INTEGER NOT NULL DEFAULT 0,
+  upstream_requests   INTEGER NOT NULL DEFAULT 0,
+  upstream_errors     INTEGER NOT NULL DEFAULT 0,
+  bytes_from_cache    INTEGER NOT NULL DEFAULT 0,
+  bytes_from_upstream INTEGER NOT NULL DEFAULT 0,
+  bytes_fetched       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (repo, hour)
+) WITHOUT ROWID;
+`
+
+// Index wraps one SQLite database through two handles: w, a single writer
+// connection (SQLite has one writer anyway), and r, a pool of readers. WAL
+// lets the readers run beside the writer without blocking either way.
+type Index struct {
+	w, r  *sql.DB
+	ready atomic.Bool
+}
+
+func dsn(path string) string {
+	return "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)"
+}
+
+// Open opens or creates the index. A file that SQLite cannot use is a lost
+// cache, not a failure: it is removed and a new one is created.
+func Open(path string) (*Index, error) {
+	ix, err := open(path)
+	if err == nil {
+		return ix, nil
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		os.Remove(path + suffix)
+	}
+	ix, retryErr := open(path)
+	if retryErr != nil {
+		return nil, fmt.Errorf("index: %w (first attempt: %v)", retryErr, err)
+	}
+	return ix, nil
+}
+
+func open(path string) (*Index, error) {
+	w, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		return nil, err
+	}
+	w.SetMaxOpenConns(1)
+	r, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		w.Close()
+		return nil, err
+	}
+	r.SetMaxOpenConns(readers)
+	ix := &Index{w: w, r: r}
+	if err := ix.init(); err != nil {
+		ix.Close()
+		return nil, err
+	}
+	return ix, nil
+}
+
+func (ix *Index) init() error {
+	tx, err := ix.w.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS schema (name TEXT PRIMARY KEY, version INTEGER NOT NULL)`); err != nil {
+		return err
+	}
+	objectsKept, err := ensureTable(tx, "objects", objectsVersion, createObjects)
+	if err != nil {
+		return err
+	}
+	if _, err := ensureTable(tx, "stats", statsVersion, createStats); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	ix.ready.Store(objectsKept)
+	return nil
+}
+
+// ensureTable keeps the table when it exists at the wanted version, and
+// otherwise drops and recreates it. name is one of our own constants.
+func ensureTable(tx *sql.Tx, name string, version int, ddl string) (kept bool, err error) {
+	var have, exists int
+	err = tx.QueryRow(`SELECT version FROM schema WHERE name = ?`, name).Scan(&have)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	err = tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, name).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	if have == version && exists == 1 {
+		return true, nil
+	}
+	if _, err := tx.Exec(`DROP TABLE IF EXISTS ` + name); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ddl); err != nil {
+		return false, err
+	}
+	_, err = tx.Exec(`INSERT INTO schema (name, version) VALUES (?, ?)
+		ON CONFLICT (name) DO UPDATE SET version = excluded.version`, name, version)
+	return false, err
+}
+
+// Ready reports whether the objects table describes the store. It is false
+// from Open until the end of Rebuild when the table had to be created.
+// Cleanup and the store figures wait for it; serving never does.
+func (ix *Index) Ready() bool { return ix.ready.Load() }
+
+// Close closes both handles.
+func (ix *Index) Close() error {
+	return errors.Join(ix.r.Close(), ix.w.Close())
+}

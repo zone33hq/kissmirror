@@ -1,0 +1,113 @@
+package index
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func newIndex(t *testing.T) *Index {
+	t.Helper()
+	ix, err := Open(filepath.Join(t.TempDir(), FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ix.Close() })
+	return ix
+}
+
+func tableCount(t *testing.T, ix *Index, table string) int {
+	t.Helper()
+	var n int
+	if err := ix.r.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestOpenCreatesTheSchema(t *testing.T) {
+	ix := newIndex(t)
+	if ix.Ready() {
+		t.Error("a new index has no rows yet: it must not be ready before a rebuild")
+	}
+	for _, table := range []string{"objects", "stats"} {
+		if n := tableCount(t, ix, table); n != 0 {
+			t.Errorf("%s has %d rows", table, n)
+		}
+	}
+	var mode string
+	if err := ix.w.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
+		t.Errorf("journal_mode = %q, %v", mode, err)
+	}
+}
+
+func reopen(t *testing.T, path string, between func(ix *Index)) *Index {
+	t.Helper()
+	ix, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix.w.Exec(`INSERT INTO objects (repo, upstream, key, kind, size, sha256, fetched_at, last_access) VALUES ('r', 'u', 'k', 'raw', 1, 'x', 1, 1)`)
+	ix.w.Exec(`INSERT INTO stats (repo, hour, hits) VALUES ('r', 1, 5)`)
+	ix.ready.Store(true)
+	between(ix)
+	ix.Close()
+	ix, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ix.Close() })
+	return ix
+}
+
+func TestReopenKeepsEverything(t *testing.T) {
+	ix := reopen(t, filepath.Join(t.TempDir(), FileName), func(*Index) {})
+	if !ix.Ready() || tableCount(t, ix, "objects") != 1 || tableCount(t, ix, "stats") != 1 {
+		t.Fatalf("ready %v, objects %d, stats %d", ix.Ready(), tableCount(t, ix, "objects"), tableCount(t, ix, "stats"))
+	}
+}
+
+func TestAnotherObjectsVersionDropsObjectsOnly(t *testing.T) {
+	ix := reopen(t, filepath.Join(t.TempDir(), FileName), func(ix *Index) {
+		ix.w.Exec(`UPDATE schema SET version = 0 WHERE name = 'objects'`)
+	})
+	if ix.Ready() || tableCount(t, ix, "objects") != 0 {
+		t.Errorf("objects must be dropped and the index not ready: ready %v, rows %d", ix.Ready(), tableCount(t, ix, "objects"))
+	}
+	if tableCount(t, ix, "stats") != 1 {
+		t.Error("the statistics must survive")
+	}
+}
+
+func TestAnotherStatsVersionDropsStatsOnly(t *testing.T) {
+	ix := reopen(t, filepath.Join(t.TempDir(), FileName), func(ix *Index) {
+		ix.w.Exec(`UPDATE schema SET version = 99 WHERE name = 'stats'`)
+	})
+	if !ix.Ready() || tableCount(t, ix, "objects") != 1 || tableCount(t, ix, "stats") != 0 {
+		t.Fatalf("ready %v, objects %d, stats %d", ix.Ready(), tableCount(t, ix, "objects"), tableCount(t, ix, "stats"))
+	}
+}
+
+func TestMissingTableIsRecreated(t *testing.T) {
+	ix := reopen(t, filepath.Join(t.TempDir(), FileName), func(ix *Index) {
+		ix.w.Exec(`DROP TABLE objects`)
+	})
+	if ix.Ready() || tableCount(t, ix, "objects") != 0 {
+		t.Fatal("a missing objects table must be recreated, not ready")
+	}
+}
+
+func TestUnusableFileIsReplaced(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	if err := os.WriteFile(path, []byte("this is not a database, it is a sentence that is long enough to look like one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ix, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+	if ix.Ready() || tableCount(t, ix, "objects") != 0 {
+		t.Fatal("want a fresh, not ready index")
+	}
+}
