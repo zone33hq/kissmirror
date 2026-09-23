@@ -1712,6 +1712,10 @@ type fakeClock struct{ t time.Time }
 func (c *fakeClock) now() time.Time          { return c.t }
 func (c *fakeClock) advance(d time.Duration) { c.t = c.t.Add(d) }
 
+// allowed is Allow where the test does not care whether the request it stands
+// for was granted the probe.
+func allowed(b *Breaker) bool { a, _ := b.Allow(); return a }
+
 func TestBreaker(t *testing.T) {
 	clock := &fakeClock{t: time.Unix(1_800_000_000, 0)}
 	var changes []bool
@@ -1728,46 +1732,132 @@ func TestBreaker(t *testing.T) {
 		b.Allow()
 		b.Report(Failure)
 	}
-	if b.Open() || !b.Allow() {
+	if b.Open() || !allowed(b) {
 		t.Fatal("the breaker opened without five consecutive failures")
 	}
 	b.Report(Failure) // the fifth
-	if !b.Open() || b.Allow() {
+	if !b.Open() || allowed(b) {
 		t.Fatal("five consecutive failures must open the breaker")
 	}
 
 	clock.advance(29 * time.Second)
-	if b.Allow() {
+	if allowed(b) {
 		t.Fatal("still open after 29 s")
 	}
 	clock.advance(2 * time.Second)
-	if !b.Allow() {
-		t.Fatal("after 30 s one probe must be let through")
+	if ok, probe := b.Allow(); !ok || !probe {
+		t.Fatalf("after 30 s one probe must be let through, and say so: allowed=%v probe=%v", ok, probe)
 	}
-	if b.Allow() {
+	if allowed(b) {
 		t.Fatal("only one probe at a time")
 	}
 	b.Report(Failure) // the probe fails: open for another 30 s
-	if !b.Open() || b.Allow() {
+	if !b.Open() || allowed(b) {
 		t.Fatal("a failed probe must reopen the breaker")
 	}
 
 	clock.advance(31 * time.Second)
-	if !b.Allow() {
+	if !allowed(b) {
 		t.Fatal("second probe")
 	}
 	b.Report(Abandoned) // the caller gave up: another probe may go
-	if !b.Open() || !b.Allow() {
+	if !b.Open() || !allowed(b) {
 		t.Fatal("an abandoned probe must free the probe slot and leave the breaker open")
 	}
 	b.Report(Success)
-	if b.Open() || !b.Allow() {
+	if b.Open() || !allowed(b) {
 		t.Fatal("a successful probe must close the breaker")
 	}
 	b.Report(Success)
 
 	if len(changes) != 2 || changes[0] != true || changes[1] != false {
 		t.Fatalf("changes: %v, want one opening and one closing", changes)
+	}
+}
+
+// The probe's headers are what close the breaker: an upstream that answers is
+// reachable again, and holding the breaker open until the end of the probe's
+// body would refuse every other request for the length of the first download
+// after an outage. The failure count is kept, so the report the probe still
+// owes decides what comes next.
+func TestTheProbesHeadersCloseTheBreaker(t *testing.T) {
+	clock := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	var changes []bool
+	b := NewBreaker(clock.now, func(open bool) { changes = append(changes, open) })
+	open := func() {
+		t.Helper()
+		for i := 0; i < breakerThreshold; i++ {
+			b.Allow()
+			b.Report(Failure)
+		}
+		if !b.Open() {
+			t.Fatal("five consecutive failures must open the breaker")
+		}
+	}
+
+	// The probe answers, and the requests behind it go through at once, while
+	// its own body is still in flight.
+	open()
+	clock.advance(31 * time.Second)
+	if ok, probe := b.Allow(); !ok || !probe {
+		t.Fatalf("the probe: allowed=%v probe=%v", ok, probe)
+	}
+	b.Probed()
+	if b.Open() || b.Blocked() {
+		t.Fatal("the probe's headers close the breaker, before its body ends")
+	}
+	ok, probe := b.Allow()
+	if !ok || probe {
+		t.Fatalf("a closed breaker allows a request and grants no probe: allowed=%v probe=%v", ok, probe)
+	}
+	// The probe's body then breaks. The count was kept, so it reopens at once,
+	// and the request that went through in the meantime says nothing.
+	b.Report(Failure)
+	if !b.Open() {
+		t.Fatal("a probe whose body fails must reopen the breaker")
+	}
+	b.Report(Abandoned)
+	if !b.Open() {
+		t.Fatal("a caller who gave up must not close a reopened breaker")
+	}
+
+	// A probe whose body ends well clears the failures: five more are needed.
+	clock.advance(31 * time.Second)
+	b.Allow()
+	b.Probed()
+	b.Report(Success)
+	for i := 0; i < breakerThreshold-1; i++ {
+		b.Allow()
+		b.Report(Failure)
+	}
+	if b.Open() {
+		t.Fatal("the probe's success clears the count: four failures are not five")
+	}
+	b.Allow()
+	b.Report(Failure)
+	if !b.Open() {
+		t.Fatal("the fifth failure must open the breaker again")
+	}
+
+	// An abandoned probe whose headers had already closed the breaker leaves
+	// it closed: the caller gave up, which says nothing about the upstream.
+	clock.advance(31 * time.Second)
+	b.Allow()
+	b.Probed()
+	b.Report(Abandoned)
+	if b.Open() || b.Blocked() {
+		t.Fatal("an abandoned probe must not reopen a breaker its headers closed")
+	}
+	b.Probed() // nothing is probing: a no-op
+
+	want := []bool{true, false, true, false, true, false}
+	if len(changes) != len(want) {
+		t.Fatalf("changes: %v, want %v", changes, want)
+	}
+	for i, w := range want {
+		if changes[i] != w {
+			t.Fatalf("changes: %v, want %v", changes, want)
+		}
 	}
 }
 
@@ -1818,7 +1908,10 @@ const (
 
 // Breaker is the circuit breaker of one upstream (spec §7.2). Five
 // consecutive failures open it for 30 seconds. After that one probe request
-// is let through: success closes the breaker, failure reopens it.
+// is let through: its headers close the breaker (Probed), so that the other
+// requests are not held for the length of its body, and its own report then
+// says what it was worth — a failure reopens the breaker, a success clears
+// the failures.
 type Breaker struct {
 	mu        sync.Mutex
 	now       func() time.Time
@@ -1840,19 +1933,37 @@ func NewBreaker(now func() time.Time, onChange func(open bool)) *Breaker {
 	return &Breaker{now: now, onChange: onChange}
 }
 
-// Allow reports whether a request may go to the upstream now. Every request
-// that was allowed must end with one Report.
-func (b *Breaker) Allow() bool {
+// Allow reports whether a request may go to the upstream now, and whether it
+// is the one probe of an open breaker. Every request that was allowed must
+// end with one Report; a probe also tells the breaker when its headers
+// arrived, with Probed.
+func (b *Breaker) Allow() (allowed, probe bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
 	case b.openUntil.IsZero():
-		return true
+		return true, false
 	case b.now().Before(b.openUntil) || b.probing:
-		return false
+		return false, false
 	}
 	b.probing = true // the one probe
-	return true
+	return true, true
+}
+
+// Probed says that the probe's headers arrived; the breaker closes now rather
+// than at the end of its body. The failure count is kept: the probe's own
+// report still follows — a Failure reopens the breaker at once, a Success
+// resets the count.
+func (b *Breaker) Probed() {
+	b.mu.Lock()
+	closing := b.probing && !b.openUntil.IsZero()
+	if b.probing {
+		b.probing, b.openUntil = false, time.Time{}
+	}
+	b.mu.Unlock()
+	if closing {
+		b.onChange(false)
+	}
 }
 
 // Report records how an allowed request ended.
@@ -2557,6 +2668,115 @@ func TestBreakerShortCircuits(t *testing.T) {
 	}
 }
 
+// breakerRig is a client on a test clock, over a server that answers 502 on
+// /fail and whatever the test scripts on /probe.
+func breakerRig(t *testing.T, probe http.HandlerFunc) (*Client, *testClock, string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/fail", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+	mux.HandleFunc("/probe", probe)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	d, clk := newDeps(), &testClock{t: time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)}
+	o := d.options()
+	o.Now = clk.now
+	c, err := New("pypi", &config.Upstream{Name: "up", URL: srv.URL + "/", MaxDownloads: 4}, config.Egress{}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < breakerThreshold; i++ {
+		resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/fail", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	if !c.BreakerOpen() {
+		t.Fatal("five 5xx must open the breaker")
+	}
+	return c, clk, srv.URL
+}
+
+// The probe's headers close the breaker: the requests behind it do not wait
+// for the end of what can be a long download. Its body still owes the one
+// report of the request, and a body that breaks reopens the breaker.
+func TestAProbesHeadersUnblockTheOtherRequests(t *testing.T) {
+	release := make(chan struct{})
+	c, clk, base := breakerRig(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		io.WriteString(w, "start")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+			panic(http.ErrAbortHandler) // the body breaks halfway
+		case <-r.Context().Done(): // the client left: nothing keeps the server
+		}
+	})
+	clk.advance(31 * time.Second)
+
+	probe, err := c.Fetch(ctx, http.MethodGet, base+"/probe", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Body.Close()
+	if c.BreakerOpen() || c.Blocked() {
+		t.Fatal("the probe answered: the breaker closes at its headers, not at the end of its body")
+	}
+	// A second request goes through while the probe's body is still in flight.
+	// Its own body is left open on purpose: it owes a report too, and that
+	// report must not be what the probe's failure below is judged on.
+	second, err := c.Fetch(ctx, http.MethodGet, base+"/probe", nil)
+	if err != nil {
+		t.Fatalf("a request behind an answering probe: %v", err)
+	}
+	defer second.Body.Close()
+
+	close(release)
+	if _, err := io.ReadAll(probe.Body); err == nil {
+		t.Fatal("the probe's body must break")
+	}
+	if !c.BreakerOpen() {
+		t.Error("a probe whose body fails must reopen the breaker")
+	}
+}
+
+// A probe whose body ends well clears the failure count: it takes five fresh
+// failures to open the breaker again.
+func TestAProbeThatEndsWellClearsTheFailures(t *testing.T) {
+	c, clk, base := breakerRig(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "the object")
+	})
+	clk.advance(31 * time.Second)
+	resp, err := c.Fetch(ctx, http.MethodGet, base+"/probe", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := body(t, resp); b != "the object" {
+		t.Fatalf("the probe read %q", b)
+	}
+	if c.BreakerOpen() {
+		t.Fatal("a probe that answered and ended must leave the breaker closed")
+	}
+	for i := 0; i < breakerThreshold-1; i++ {
+		resp, err := c.Fetch(ctx, http.MethodGet, base+"/fail", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	if c.BreakerOpen() {
+		t.Error("four failures after a probe that succeeded must not open the breaker")
+	}
+	resp, err = c.Fetch(ctx, http.MethodGet, base+"/fail", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if !c.BreakerOpen() {
+		t.Error("the fifth failure must open the breaker again")
+	}
+}
+
 func TestTransportErrorIsAFailure(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	url := srv.URL
@@ -3216,6 +3436,11 @@ func (c *Client) BreakerOpen() bool { return c.breaker.Open() }
 // slot, so that an outage is answered from the store at once.
 func (c *Client) Blocked() bool { return c.breaker.Blocked() }
 
+// CloseIdle closes the connections this client keeps open for reuse. It is
+// called when whatever owns the client shuts down: a request in flight is not
+// touched, and a later request opens a connection again.
+func (c *Client) CloseIdle() { c.http.CloseIdleConnections() }
+
 // LastError returns the last failure of this upstream and when it happened,
 // for the dashboard. It is empty while the upstream has not failed.
 func (c *Client) LastError() (msg string, at time.Time) {
@@ -3294,7 +3519,8 @@ func (c *Client) do(ctx context.Context, method, rawurl string, header http.Head
 	if err := c.checkURL(rawurl); err != nil {
 		return nil, err
 	}
-	if !c.breaker.Allow() {
+	allowed, probe := c.breaker.Allow()
+	if !allowed {
 		return nil, ErrBreakerOpen
 	}
 	caller := ctx
@@ -3366,11 +3592,20 @@ func (c *Client) do(ctx context.Context, method, rawurl string, header http.Head
 	// when it ends. The counters do not wait: a request whose body then fails
 	// stays in requests_total under the class of the answer it gave, and
 	// UpstreamErrors is what says it failed.
+	//
+	// The probe of an open breaker is the exception, and it is not a report:
+	// an upstream that answers is reachable again, so the breaker closes at
+	// these headers instead of at the end of what can be a long download,
+	// during which every other request would be refused. The one report the
+	// probe owes still follows, from its body.
 	if resp.StatusCode >= 500 {
 		c.count("5xx", true, fmt.Errorf("upstream %s/%s: answered %d for %s", c.Repo, c.Upstream.Name, resp.StatusCode, req.URL.Path))
 		c.breaker.Report(Failure)
 	} else {
 		c.count(codeClass(resp.StatusCode), false, nil)
+		if probe {
+			c.breaker.Probed()
+		}
 	}
 	resp.Body = c.watch(caller, resp.Body, cancel, resp.StatusCode >= 500)
 	return resp, nil
@@ -3466,9 +3701,11 @@ func (c *Client) failed(err error) {
 // reported twice.
 //
 // The caller must close the body, always, and the sooner the better: until it
-// does, the request has not ended. After an outage that costs something —
-// the probe that found the upstream alive keeps the breaker open, and the
-// other requests refused, for as long as its own download lasts.
+// does, the request has not ended. After an outage that no longer holds the
+// upstream back: the probe's headers close the breaker (Breaker.Probed), so
+// the other requests go through while its body is still in flight, and the
+// report that body owes only decides what comes next — a failure reopens the
+// breaker, the end of the body clears the failure count.
 func (c *Client) watch(caller context.Context, body io.ReadCloser, cancel context.CancelFunc, reported bool) io.ReadCloser {
 	b := &watchedBody{rc: body, c: c, caller: caller, cancel: cancel, reported: reported}
 	// The watchdog times the upstream, never the consumer: it is armed just
@@ -5746,7 +5983,7 @@ func (e *Engine) registerMetrics(r *metrics.Registry) {
 	e.m = engineMetrics{
 		duration:     r.Histogram("kissmirror_client_request_duration_seconds", "Time to answer client requests.", metrics.DurationBuckets, "repo", "result"),
 		inFlight:     r.Gauge("kissmirror_downloads_in_flight", "Downloads from upstreams in progress.", "repo"),
-		coalesced:    r.Counter("kissmirror_download_readers_coalesced_total", "Requests that joined a download already in progress.", "repo"),
+		coalesced:    r.Counter("kissmirror_download_readers_coalesced_total", "Requests that joined a download, or a page request, already in progress.", "repo"),
 		hashMismatch: r.Counter("kissmirror_hash_mismatch_total", "Downloads discarded because their hash was not the expected one.", "repo", "upstream"),
 		negativeHits: r.Counter("kissmirror_negative_cache_hits_total", "Lookups answered by the negative cache.", "repo"),
 		indexErrors:  r.Counter("kissmirror_index_write_errors_total", "Index writes that failed."),
@@ -5788,13 +6025,17 @@ func (e *Engine) registerMetrics(r *metrics.Registry) {
 }
 
 // Close refuses new work, cancels the downloads in progress and waits for
-// them to end.
+// them to end. The idle connections to the upstreams go with them: nothing
+// the engine opened outlives it.
 func (e *Engine) Close() {
 	e.mu.Lock()
 	e.closed = true
 	e.mu.Unlock()
 	e.cancel()
 	e.wg.Wait()
+	for _, c := range e.clients {
+		c.CloseIdle()
+	}
 }
 
 // Repo returns the enabled repo of that name, or nil.
@@ -5865,10 +6106,15 @@ func (e *Engine) commit(ctx context.Context, id store.ID, tmp *os.File, m *store
 // confirm records that the upstream confirmed a held object (a 304). A
 // sidecar that cannot be rewritten is left alone: the object is still good,
 // it will only be asked about again sooner.
+//
+// The caller's Meta is never touched: the stamp is moved on a copy, so that a
+// rewrite that failed leaves no sidecar in memory that the store disagrees
+// with. What the store holds is read back where it is needed (page.go).
 func (e *Engine) confirm(ctx context.Context, id store.ID, m *store.Meta) {
 	defer e.keys.Lock(id)()
-	m.CheckedAt = e.now()
-	if err := e.store.PutMeta(ctx, id, m); err != nil && !errors.Is(err, store.ErrNotFound) {
+	c := *m
+	c.CheckedAt = e.now()
+	if err := e.store.PutMeta(ctx, id, &c); err != nil && !errors.Is(err, store.ErrNotFound) {
 		e.log.Warn("sidecar not refreshed", "id", id.String(), "err", err)
 	}
 }
@@ -6053,7 +6299,10 @@ import (
 // of the upstream's answer that it relays.
 var (
 	forwardedHeaders = []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since"}
-	relayedHeaders   = []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"}
+	// Content-Encoding is relayed because a pass-through hands the client the
+	// upstream's own bytes: the framing of those bytes goes with them, or the
+	// client cannot decode what it is given.
+	relayedHeaders = []string{"Content-Type", "Content-Encoding", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"}
 )
 
 // passthrough proxies one request to the upstream without caching it: a
@@ -7168,6 +7417,21 @@ func (e *Engine) local(f *fill, err error) error {
 // receive copies the body of a 200 to a temporary file, publishing its
 // progress, then verifies and commits it.
 func (e *Engine) receive(f *fill, resp *http.Response) error {
+	// Fetch asked for identity, so nothing decoded this body: an upstream that
+	// answered with an encoding all the same (a storage object that carries
+	// Content-Encoding metadata, some CDNs) is sending bytes that are not the
+	// object. Storing them would put the encoded bytes under a sidecar that
+	// describes the object, on disk and on the wire, and there is no field to
+	// say otherwise yet. They are refused before anything is published, so that
+	// the readers get a clean 502 and nothing is written; a pass-through, which
+	// relays the bytes as they came, relays the header with them. It is not an
+	// upstream failure — the upstream answered — and not a local one: the body
+	// is drained and closed like any other nobody reads.
+	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
+		upstream.Drain(resp.Body)
+		e.event("warn", f.id.Repo, f.id.Upstream, "%s answered with Content-Encoding %q for %s, which cannot be stored", f.id.Upstream, enc, f.id.Key)
+		return fmt.Errorf("cache: %s: the upstream answered with Content-Encoding %q, which cannot be stored", f.id.Key, enc)
+	}
 	// The upstream's answer is published before anything local is tried, so
 	// that a failure of this side is never taken for a failure of the
 	// upstream. Nothing is sent to a client before the first bytes exist.
@@ -7643,6 +7907,8 @@ Create `internal/cache/lookup_test.go`:
 package cache
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
@@ -7860,8 +8126,9 @@ func TestStaleAndBreaker(t *testing.T) {
 		t.Fatalf("after the probe: %s", resp.Header.Get(CacheHeader))
 	}
 	// The failures are announced once, then the breaker opening, then its
-	// closing. Newest first. The breaker closes when the probe's body is
-	// closed, which the fill does before it leaves the table.
+	// closing. Newest first. The breaker closes at the headers of the probe,
+	// so that the requests behind it are not held for the length of its body;
+	// the fill is settled all the same, so that nothing is still running.
 	g.settle()
 	ev := g.events.Recent()
 	if len(ev) != 3 || ev[0].Level != "info" || ev[1].Level != "warn" || ev[2].Level != "warn" {
@@ -8265,6 +8532,57 @@ func TestAPutMetaThatFailsOnA304StillServes(t *testing.T) {
 	g.mustGet("/raw/a.bin")
 	if g.ups["up"].hitsOf("/a.bin") != before+1 {
 		t.Error("a sidecar that was not refreshed is asked about again")
+	}
+}
+
+// A fill asks for identity, so nothing decodes its body: an upstream that
+// answers with Content-Encoding all the same is sending bytes that are not
+// the object, and the store has no field to say so. They are refused rather
+// than cached under a sidecar that describes the object. A pass-through hands
+// the client the upstream's own bytes, so it relays the header with them.
+func TestAnEncodedBodyIsRefusedAndNeverCached(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	io.WriteString(zw, "the plain text")
+	zw.Close()
+	g.ups["up"].handle("/notes.txt", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Encoding", "gzip")
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(gz.Bytes()))
+	})
+	id := rawID("up", "notes.txt")
+	resp, body := g.mustGet("/raw/notes.txt")
+	if resp.StatusCode != http.StatusBadGateway || resp.Header.Get(CacheHeader) != string(Failed) {
+		t.Fatalf("%d %s %q", resp.StatusCode, resp.Header.Get(CacheHeader), body)
+	}
+	g.settle()
+	if g.held(id) {
+		t.Error("encoded bytes must not be stored as the object")
+	}
+	if !g.tmpIsEmpty() {
+		t.Error("nothing is written: the answer is refused before the first byte")
+	}
+	var warnings int
+	for _, ev := range g.events.Recent() {
+		if ev.Level == "warn" && strings.Contains(ev.Message, "Content-Encoding") {
+			warnings++
+		}
+	}
+	if warnings != 1 {
+		t.Errorf("%d warnings about the encoding, want one", warnings)
+	}
+	// The same object through a pass-through: the bytes are relayed as they
+	// came, and so is what the client needs to decode them.
+	resp, body = g.mustGet("/raw/notes.txt", "Range", "bytes=0-3")
+	if resp.StatusCode != http.StatusPartialContent || resp.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("%d, Content-Encoding %q", resp.StatusCode, resp.Header.Get("Content-Encoding"))
+	}
+	if body != string(gz.Bytes()[:4]) {
+		t.Errorf("a pass-through relays the encoded bytes as they were sent: %q", body)
+	}
+	if g.held(id) {
+		t.Error("a pass-through caches nothing")
 	}
 }
 
@@ -8834,6 +9152,100 @@ func TestAConfirmedCopyAlsoReplacesAnOlderPage(t *testing.T) {
 	}
 }
 
+// Every caller of a flight that ended in a 304 is handed a page it can read:
+// the leader's Meta and a follower's are both a revalidation behind the store
+// once confirm moved CheckedAt, so the sidecar is read again for all of them.
+func TestEveryCallerOfA304ReadsThePage(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	up := g.ups["up"]
+	up.serve("/simple/requests/", "the page")
+	q := pageRequest(g, "requests")
+	if _, err := g.eng.Page(ctx, q, nil); err != nil {
+		t.Fatal(err)
+	}
+	g.advance(2 * time.Hour)
+	// The upstream holds its 304 until every caller has joined the flight.
+	release := make(chan struct{})
+	etag := `"` + sum("the page")[:16] + `"`
+	up.handle("/simple/requests/", func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		if r.Header.Get("If-None-Match") != etag {
+			t.Errorf("the flight must ask conditionally: %q", r.Header.Get("If-None-Match"))
+		}
+		w.WriteHeader(http.StatusNotModified)
+	})
+	const callers = 4
+	type answer struct {
+		page *Page
+		body string
+		err  error
+	}
+	answers := make(chan answer, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Nothing is reported from here: the test goroutine judges.
+			p, err := g.eng.Page(ctx, q, nil)
+			if err != nil {
+				answers <- answer{err: err}
+				return
+			}
+			b, err := p.Body()
+			answers <- answer{page: p, body: string(b), err: err}
+		}()
+	}
+	eventually(t, "the followers to join the flight", func() bool { return g.eng.m.coalesced.Value("tools") == callers-1 })
+	close(release)
+	wg.Wait()
+	close(answers)
+	for got := range answers {
+		if got.err != nil {
+			t.Fatalf("a caller of the 304 flight: %v", got.err)
+		}
+		if got.body != "the page" || got.page.Result != Hit || !got.page.Asked {
+			t.Fatalf("%q, %s, asked=%v", got.body, got.page.Result, got.page.Asked)
+		}
+	}
+	if n := up.hitsOf("/simple/requests/"); n != 2 {
+		t.Errorf("%d upstream requests: the four callers share one revalidation", n-1)
+	}
+}
+
+// The page twin of TestAPutMetaThatFailsOnA304StillServes (lookup_test.go): a
+// sidecar that cannot be rewritten must not leave a page carrying a Meta the
+// store disagrees with, which no later lookup could ever agree with again.
+func TestAPutMetaThatFailsOnA304StillReadsThePage(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	up := g.ups["up"]
+	up.serve("/simple/requests/", "the page")
+	q := pageRequest(g, "requests")
+	if _, err := g.eng.Page(ctx, q, nil); err != nil {
+		t.Fatal(err)
+	}
+	g.eng.store = noPutMeta{g.eng.store}
+	g.advance(2 * time.Hour)
+	for round := 0; round < 2; round++ {
+		p, err := g.eng.Page(ctx, q, nil)
+		if err != nil || p.Result != Hit || !p.Asked {
+			t.Fatalf("round %d: %+v, %v", round, p, err)
+		}
+		if b, err := p.Body(); err != nil || string(b) != "the page" {
+			t.Fatalf("round %d: %q, %v", round, b, err)
+		}
+		g.settle() // the flight leaves the table a moment after it answered
+	}
+	// The copy was not confirmed, so the next lookup asks again.
+	before := up.hitsOf("/simple/requests/")
+	if _, err := g.eng.Page(ctx, q, nil); err != nil {
+		t.Fatal(err)
+	}
+	if up.hitsOf("/simple/requests/") != before+1 {
+		t.Error("a sidecar that was not refreshed is asked about again")
+	}
+}
+
 func TestPageErrors(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
 	g.repo.Deny = []string{"evil-*"}
@@ -9015,6 +9427,27 @@ func TestAPage404RemovesTheCopy(t *testing.T) {
 	}
 	if up.hitsOf("/simple/dead/") != before {
 		t.Error("a fresh negative entry answers without asking")
+	}
+}
+
+// PageFrom is an entry point of its own, so the pin rule is checked there as
+// well as the deny list: a name pinned to one upstream must not be fetched
+// from another because a caller named it (spec §8.4).
+func TestPageFromRefusesAnUpstreamThatIsNotACandidate(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "first", names: []string{"internal-*"}}, upstreamSpec{name: "second"})
+	g.ups["second"].serve("/simple/internal-tool/", "the wrong page")
+	q := pageRequest(g, "internal-tool")
+	if _, err := g.eng.PageFrom(ctx, q, g.upstream("second"), nil, false); !errors.Is(err, ErrDenied) {
+		t.Fatalf("an upstream that does not serve the name: %v", err)
+	}
+	if n := g.ups["second"].totalHits(); n != 0 {
+		t.Errorf("a pinned name reached the wrong upstream %d times", n)
+	}
+	// The upstream the name is pinned to still answers.
+	g.ups["first"].serve("/simple/internal-tool/", "the right page")
+	p, err := g.eng.PageFrom(ctx, q, g.upstream("first"), nil, false)
+	if err != nil || body(t, p) != "the right page" {
+		t.Fatalf("%+v, %v", p, err)
 	}
 }
 
@@ -9230,10 +9663,13 @@ func (e *Engine) Page(ctx context.Context, q LookupRequest, header http.Header) 
 // upstream is asked even about a fresh copy, unless it was checked less than
 // revalidateFloor ago.
 func (e *Engine) PageFrom(ctx context.Context, q LookupRequest, up *config.Upstream, header http.Header, revalidate bool) (*Page, error) {
-	// A format reaches this entry point by its own path, so the deny list is
-	// checked here too: an entry point that trusts its caller to have checked
-	// is an entry point around the deny list.
+	// A format reaches this entry point by its own path, so the deny list and
+	// the pin rule are checked here too: an entry point that trusts its caller
+	// to have checked is an entry point around them both.
 	if Denied(q.Repo, q.Name) {
+		return nil, ErrDenied
+	}
+	if Candidate(q.Repo, up.Name, q.Name) == nil {
 		return nil, ErrDenied
 	}
 	page, v, err := e.page(ctx, q, up, header, revalidate)
@@ -9284,10 +9720,15 @@ func (e *Engine) page(ctx context.Context, q LookupRequest, up *config.Upstream,
 		case fl.status == http.StatusOK:
 			return fl.page.copy(), served, nil
 		case fl.status == http.StatusNotModified:
-			if held == nil { // this caller joined a revalidation without a copy of its own
-				if held = e.heldMeta(ctx, id); held == nil {
-					return nil, e.lastKnown(q, up), nil
-				}
+			// The sidecar is read again, for the leader as much as for a
+			// follower: the flight's confirm moved CheckedAt, so the Meta this
+			// caller came in with — the leader's included — no longer describes
+			// what the store holds, and heldPage's reader compares the two. One
+			// Stat, since the copy is held; and when the rewrite failed, or the
+			// copy went in between, what the store says is still the truth.
+			held = e.heldMeta(ctx, id)
+			if held == nil {
+				return nil, e.lastKnown(q, up), nil
 			}
 			return e.heldPage(id, up, held, Hit, true), served, nil
 		}
@@ -9699,6 +10140,27 @@ git commit -m "feat(cache): engine status for the dashboard"
 
 | Plan | Uses from Plan B |
 |---|---|
-| C (formats, server) | `cache.Engine`: `Page` and `PageFrom` (a project page, with `Meta.FetchedAt` as the key of the rendered-page LRU and `Body()` only when it must render; `revalidate` for the file that a page does not list), `ServeFile` with a lazy `Resolve`, `ServeRevalidated` and `ServePassthrough` for raw, `Record` for the pages it renders itself, `Options.OnRequest` for the request log, `Fail` and `CacheHeader` for its own 403, 404 and 406, `Denied`, `Candidates`, `Candidate`. Its `ResponseWriter` wrappers must implement `io.ReaderFrom`, its recover middleware must re-panic `http.ErrAbortHandler`, and its server sets rolling write deadlines so that a stalled client cannot hold a descriptor for ever. `metrics.Registry.WriteText` for `/_metrics`. |
+| C (formats, server) | `cache.Engine`: `Page` and `PageFrom` (a project page, with `Meta.FetchedAt` as the key of the rendered-page LRU and `Body()` only when it must render; `revalidate` for the file that a page does not list), `ServeFile` with a lazy `Resolve`, `ServeRevalidated` and `ServePassthrough` for raw, `Record` for the pages it renders itself; `Page.Body()` may return `ErrReplaced` (the copy changed since the lookup) or `store.ErrNotFound`: look the page up again, once, then answer 502 — never loop unbounded; `Options.OnRequest` for the request log, `Fail` and `CacheHeader` for its own 403, 404 and 406, `Denied`, `Candidates`, `Candidate`. Its `ResponseWriter` wrappers must implement `io.ReaderFrom`, its recover middleware must re-panic `http.ErrAbortHandler`, and its server sets rolling write deadlines so that a stalled client cannot hold a descriptor for ever. `metrics.Registry.WriteText` for `/_metrics`. |
 | D (workers, admin, dashboard) | `Engine.Stamps().Drain()` into `index.ApplyAccess` (a batch whose write failed must be recorded again, not lost), `metrics.Tallies.Snapshot()` differences into `index.AddStats` (`index.Counters(counts)` converts), `Engine.Delete` and `Engine.Invalidate` for cleanup, purge and invalidate, so that they never race a commit, `Engine.SetLowDisk` from the disk watch, `Engine.Status` and `metrics.Events.Recent` for the dashboard. |
 | The S3 step | The fill's table, references, shared descriptor, broadcast and commit do not care where the bytes come from; what is HTTP-specific sits in `download` and `receive`. Making S3 a second source of fills is a modest refactor of those two functions, not a rewrite. |
+
+## Amendments after the reviews (already in the code above)
+
+The plan was executed task by task with a review after each and a whole-branch review at the end; the code blocks above are the repository after every fix. What the reviews changed, so that a reader of the spec knows why the code reads as it does:
+
+- **One breaker report per request** (Task 5). A body-bearing answer reports nothing at header time; the watched body reports once — `Failure` on its first read error (`Abandoned` when it is the caller who cancelled), `Success` on `io.EOF` or on `Close`. A 5xx reports `Failure` at header time and its body is silent. The probe's headers close the breaker (`Breaker.Probed`) without touching the failure count, so the first download after an outage does not hold the other requests off; the probe's own body then reopens (a failure) or resets (a success). `Allow()` returns `(allowed, probe bool)`.
+- **Credentials never leave the upstream's host** (Task 5): `checkRedirect` drops `Authorization` unless the target's hostname equals the upstream's (Go alone would keep it for sub-domains), and always when https is left; a caller-supplied `Authorization` is dropped off-host too; a refused URL is named without its query.
+- **`ErrReplaced`** (Task 14, final review): `Page.Body()` compares the sidecar `store.Open` returns with the `Meta` of the lookup (`sameCopy`) and never returns bytes the `Meta` does not describe. A page confirmed by a 304 is handed back under the sidecar re-read from the store (leader and follower alike), and `confirm` stamps a copy, so a failed `PutMeta` leaves no lie in memory.
+- **Page storage failures act like a fill's** (Task 14): `ENOSPC` switches the engine to low disk from `keepPage` as from `receive`; `store.ErrConflict` feeds the unstorable set and raises its warning once; a 200's `Meta` names its object whether or not it is stored; `PageFrom` checks the deny list and the pin rule like `Page`.
+- **An encoded body is refused, not cached** (final review): a fill whose 200 carries a `Content-Encoding` other than `identity` ends with an upstream-style error before anything is written (readers get a clean 502, or a held copy as stale; not a breaker failure, not a local failure) and one warning event; pass-through relays `Content-Encoding`. Storing the encoding in the sidecar is a later step (see below).
+- The low-disk switch on a failed commit is a statement of its own, not a side effect of a log argument (Task 12). `Engine.Close` closes the clients' idle connections. Two engine tests settle before they count.
+
+## Spec decisions left to Plans C and D
+
+- **A non-404 4xx from an upstream** (401, 403): through a fill it is an upstream error (the last known answer wins); through pass-through it is relayed as `passthrough` and stops the candidate loop. §6.3 says "anything else is an upstream error"; the formats of Plan C decide what a 403 from an upstream means for a raw file and the spec is amended then.
+- **`Content-Encoding` in the sidecar**: today such a body is refused. If an upstream that ignores `Accept-Encoding: identity` matters (object stores with encoding metadata), the sidecar gains the encoding and the hit path serves it back.
+- **Page bodies** are fetched with transparent gzip (`upstream.Client.Page`); an encoding Go does not undo (br) would be stored as it came. Same decision as above.
+
+## Deferred minors (the reviews' polish list, none blocking)
+
+`metrics`: `Func` does not validate a sample's label count; the 13-field order of `Counts` is maintained by hand in three places (guarded by a round-trip test); no concurrent test for `Events`. `upstream`: a 50 ms sleep widens a window in one client test; `watchedBody.report` publishes the failure while `b.mu` is held; bytes read after a concurrent `Close` flushed are lost (< 1 MiB, aborted downloads only); `pageOnce` shadows its named return. `cache`: `keylock_test` uses a 50 ms `time.After` as a negative window; the ETag is `""` for a sidecar without a hash (every commit of this plan writes one); a 416 counts as a hit; `New` registers metric families before it builds the clients; `streamFill` assumes a 200 (both callers guarantee it); `store.Stat` runs under `e.mu` in `startFill`/`fetchPage` (Plan D's benchmark); `downloads_in_flight` counts fills queued for a slot; one 1 MiB buffer per streaming reader; the two 403s of `ServeFile` disagree about `Outcome.Upstream`; `negativeFresh` counts a negative-cache hit per candidate; `defer f.release()` inside the round loop (bounded at three); a page miss records no access stamp (the index row carries it); `heldMeta` hides store errors; three tests write `testRoutes` at test time; an HTTP/1.0 client of an unknown-length download whose commit failed gets a 502 rather than a pass-through; the refusal of an encoded body raises its event on every fill, not once per key. Test coverage gaps named by the reviews: `errLookAgain`, a 304 with no held copy, a 5xx page answer, `PageFrom` with `revalidate` on a stale copy, concurrent callers on a 404, a 404 from the first of two upstreams with a held copy, a retried 5xx with a large body being drained.
