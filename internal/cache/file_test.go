@@ -1,12 +1,15 @@
 package cache
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
 	"strings"
@@ -807,5 +810,117 @@ func TestResolveWhileClosingIsATemporaryRefusal(t *testing.T) {
 	}
 	if resp, _ := g.mustGet("/closing/x"); resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("%d", resp.StatusCode)
+	}
+}
+
+// blockingCommit holds every commit until it is released, so that a fill is
+// still running long after its last byte reached the client.
+type blockingCommit struct {
+	store.Store
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingCommit) Commit(ctx context.Context, id store.ID, tmp *os.File, m *store.Meta) error {
+	b.once.Do(func() { close(b.entered) })
+	<-b.release
+	return b.Store.Commit(ctx, id, tmp, m)
+}
+
+// A miss whose upstream declared a length is finished, for the client, the
+// moment every declared byte has been written: the hash check and the commit
+// are the fill's business, not this client's. Waiting for them would hold a
+// client that has the whole file — and a one-shot client that closes as soon
+// as Content-Length bytes arrive would then cancel its context while the
+// reader waited, so that a transfer delivered whole was recorded as aborted
+// and the connection dropped for nothing.
+func TestAMissDeliveredWholeIsNotAborted(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	blocker := &blockingCommit{Store: g.eng.store, entered: make(chan struct{}), release: make(chan struct{})}
+	g.eng.store = blocker
+	release := sync.OnceFunc(func() { close(blocker.release) })
+	defer release()
+
+	body := strings.Repeat("whole ", 4096)
+	g.ups["up"].handle("/files/whole.whl", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", formatInt(int64(len(body))))
+		io.WriteString(w, body)
+	})
+
+	type record struct {
+		out   Outcome
+		bytes int64
+	}
+	seen := make(chan record, 4)
+	g.eng.onRequest = func(_ *http.Request, _ string, o Outcome, _ time.Duration) {
+		seen <- record{out: o, bytes: o.Bytes}
+	}
+
+	// A client that reads exactly Content-Length bytes and closes, as curl
+	// and any one-shot downloader do.
+	u, _ := url.Parse(g.front.URL)
+	conn, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(conn, "GET /file/up/whole.whl HTTP/1.1\r\nHost: %s\r\n\r\n", u.Host)
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(resp.Body)
+	if err != nil || string(got) != body {
+		t.Fatalf("the client got %d of %d bytes: %v", len(got), len(body), err)
+	}
+	resp.Body.Close()
+	conn.Close()
+
+	// The response was complete before the fill was: this is the point. The
+	// commit is still blocked here, and the request is already answered and
+	// recorded.
+	<-blocker.entered
+	var rec record
+	select {
+	case rec = <-seen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request was not recorded while the commit was still running")
+	}
+	if rec.out.Aborted() {
+		t.Error("a transfer that delivered every declared byte was recorded as aborted")
+	}
+	if rec.out.Status != http.StatusOK || rec.out.Result != Miss {
+		t.Errorf("recorded %+v", rec.out)
+	}
+	if rec.bytes != int64(len(body)) {
+		t.Errorf("recorded %d bytes of %d", rec.bytes, len(body))
+	}
+
+	release()
+	eventually(t, "the commit", func() bool { return g.held(rawID("up", "files/pkg/whole.whl")) })
+	g.settle()
+}
+
+// An upstream that declares no length gives the reader no way to know the
+// body is complete: it still waits for the fill, as before.
+func TestAMissWithoutALengthStillWaitsForTheFill(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	body := strings.Repeat("chunked ", 2048)
+	g.ups["up"].handle("/files/chunked.whl", func(w http.ResponseWriter, r *http.Request) {
+		// No Content-Length: net/http chunks it.
+		io.WriteString(w, body[:100])
+		w.(http.Flusher).Flush()
+		io.WriteString(w, body[100:])
+	})
+	resp, got, err := g.get("/file/up/chunked.whl")
+	if err != nil || resp.StatusCode != http.StatusOK || got != body {
+		t.Fatalf("status %v, %d of %d bytes, err %v", resp, len(got), len(body), err)
+	}
+	if resp.Header.Get("Content-Length") != "" {
+		t.Errorf("a body of unknown length must not declare one: %v", resp.Header)
+	}
+	g.settle()
+	if !g.held(rawID("up", "files/pkg/chunked.whl")) {
+		t.Error("the download was not committed")
 	}
 }

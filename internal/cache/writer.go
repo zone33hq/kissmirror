@@ -14,6 +14,10 @@ type countingWriter struct {
 	http.ResponseWriter
 	status int
 	n      int64
+	// err is the first failure the underlying writer reported. http.ServeContent
+	// returns nothing, so this is the only way to know that a body did not
+	// reach the client whole.
+	err error
 }
 
 func (w *countingWriter) WriteHeader(status int) {
@@ -29,6 +33,7 @@ func (w *countingWriter) Write(p []byte) (int, error) {
 	}
 	n, err := w.ResponseWriter.Write(p)
 	w.n += int64(n)
+	w.fail(err)
 	return n, err
 }
 
@@ -47,7 +52,15 @@ func (w *countingWriter) ReadFrom(src io.Reader) (int64, error) {
 		n, err = io.Copy(struct{ io.Writer }{w.ResponseWriter}, src)
 	}
 	w.n += n
+	w.fail(err)
 	return n, err
+}
+
+// fail remembers the first write that did not go through.
+func (w *countingWriter) fail(err error) {
+	if err != nil && w.err == nil {
+		w.err = err
+	}
 }
 
 func (w *countingWriter) Flush() {

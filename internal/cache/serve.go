@@ -43,7 +43,18 @@ func (e *Engine) serveObject(w http.ResponseWriter, r *http.Request, id store.ID
 	cw := &countingWriter{ResponseWriter: w}
 	http.ServeContent(cw, r, "", modified, obj)
 	e.stamps.Record(id, e.now())
-	return Outcome{Result: res, Status: cw.status, Upstream: id.Upstream, Bytes: cw.n}
+	// http.ServeContent returns nothing, so a copy that failed halfway would
+	// otherwise be recorded as a 200 with a short body — and the connection
+	// kept alive, with the next response reading as the rest of this one. A
+	// write that failed says so, and a 200 that sent fewer bytes than the
+	// object holds is the same thing seen from the other side (a HEAD sends
+	// none and is complete; a 206 sends the range it promised, and its own
+	// short write is caught by the error).
+	short := cw.status == http.StatusOK && r.Method != http.MethodHead && cw.n < m.Size
+	return Outcome{
+		Result: res, Status: cw.status, Upstream: id.Upstream, Bytes: cw.n,
+		abort: cw.err != nil || short,
+	}
 }
 
 // serveHeld answers from the store. ok is false when the object is not
@@ -67,7 +78,9 @@ func contentType(ct string) string {
 // for the answers they write themselves, so that every answer carries the
 // cache header and is counted the same way.
 func Fail(w http.ResponseWriter, status int, res Result, upstream, msg string) Outcome {
-	w.Header().Set(CacheHeader, string(res))
+	if res != "" { // an answer with no result (a 400, a 405) carries no cache header
+		w.Header().Set(CacheHeader, string(res))
+	}
 	http.Error(w, msg, status)
 	return Outcome{Result: res, Status: status, Upstream: upstream}
 }

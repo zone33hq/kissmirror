@@ -388,6 +388,17 @@ func (f *fill) wake() {
 
 // stream copies the growing file to a client until the fill is over. It is
 // woken by the fill's broadcasts, never by polling.
+//
+// A reader whose upstream declared a size is finished the moment it has
+// written that many bytes: the response is complete, Content-Length says so,
+// and what the fill still has to do — the hash check, the commit — is no
+// business of this client's. Waiting for `done` there would hold a client that
+// has everything, and a one-shot client (curl, a tool that closes as soon as
+// Content-Length bytes arrive) would cancel its context while this waited, so
+// that a transfer delivered whole was recorded as aborted and the connection
+// dropped for nothing. Without a declared size — a chunked upstream — there is
+// no way to know the body is complete before the fill says so, and the reader
+// still waits.
 func (f *fill) stream(ctx context.Context, w io.Writer, flush func()) (int64, error) {
 	stop := context.AfterFunc(ctx, f.wake)
 	defer stop()
@@ -396,11 +407,20 @@ func (f *fill) stream(ctx context.Context, w io.Writer, flush func()) (int64, er
 	var off int64
 	for {
 		f.mu.Lock()
-		for off >= f.written && !f.done && ctx.Err() == nil {
+		// "every declared byte is out" is part of the wait condition as well as
+		// of the check below, so that a reader which already holds the whole
+		// body never waits — not even for one the upstream declared empty.
+		for off >= f.written && !f.done && ctx.Err() == nil && !(f.size >= 0 && off == f.size) {
 			f.cond.Wait()
 		}
-		written, done, ferr, file := f.written, f.done, f.err, f.rd
+		written, done, ferr, file, size := f.written, f.done, f.err, f.rd, f.size
 		f.mu.Unlock()
+		if size >= 0 && off == size {
+			// Every declared byte has been handed to the client: this reader
+			// is finished, whatever is left for the fill to do — and whether
+			// or not the client has since closed its side.
+			return off, nil
+		}
 		if err := ctx.Err(); err != nil {
 			return off, err
 		}

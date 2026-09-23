@@ -397,6 +397,9 @@ func TestIndexErrorsNeverFailARequest(t *testing.T) {
 		t.Fatalf("%d %q", resp.StatusCode, body)
 	}
 	eventually(t, "the commit", func() bool { return g.held(rawID("up", "a.tar.gz")) })
+	// The index write comes after the commit, and the fill outlives the
+	// response: a reader is finished as soon as every declared byte is out.
+	g.settle()
 	var text strings.Builder
 	g.reg.WriteText(&text)
 	if !strings.Contains(text.String(), "kissmirror_index_write_errors_total 1") {

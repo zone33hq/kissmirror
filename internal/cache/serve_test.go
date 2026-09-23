@@ -1,13 +1,16 @@
 package cache
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -268,5 +271,81 @@ func TestDeleteAndInvalidateAnObject(t *testing.T) {
 	}
 	if err := g.eng.Invalidate(ctx, id); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("Invalidate of nothing: %v", err)
+	}
+}
+
+// A hit whose copy to the client fails halfway must be recorded as aborted,
+// so that the connection is dropped. http.ServeContent returns nothing, so
+// without this the answer reads as a 200 with a short body and the connection
+// is kept alive: the next response on it looks like the rest of this one.
+func TestAHitThatCouldNotBeDeliveredIsAborted(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	// Far more than any socket buffer holds, so that the write really fails
+	// once the client is gone.
+	body := strings.Repeat("0123456789abcdef", 4<<16) // 4 MiB
+	id := rawID("up", "files/pkg/big.whl")
+	g.ups["up"].serve("/files/big.whl", body)
+	path := "/file/up/big.whl?sha256=" + sum(body)
+
+	// The hook is set before anything is served: assigning it later would
+	// race with a request in flight.
+	outcomes := make(chan Outcome, 8)
+	g.eng.onRequest = func(_ *http.Request, _ string, o Outcome, _ time.Duration) { outcomes <- o }
+	g.prime(path, id)
+	if o := <-outcomes; o.Result != Miss {
+		t.Fatalf("the first fetch was %+v, want the miss that fills the cache", o)
+	}
+
+	// A client that reads a little of the file and goes away.
+	u, _ := url.Parse(g.front.URL)
+	conn, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", path, u.Host)
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(resp.Body, make([]byte, 1024)); err != nil {
+		t.Fatalf("the first bytes must reach the client: %v", err)
+	}
+	conn.Close()
+
+	var cut Outcome
+	select {
+	case cut = <-outcomes:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the cut hit was never recorded")
+	}
+	if !cut.Aborted() {
+		t.Errorf("a hit the client never received whole was recorded as %+v", cut)
+	}
+	if cut.Result != Hit || cut.Status != http.StatusOK {
+		t.Errorf("recorded %+v", cut)
+	}
+	if cut.Bytes >= int64(len(body)) {
+		t.Errorf("recorded %d bytes of %d: the transfer was not cut", cut.Bytes, len(body))
+	}
+
+	// What was delivered whole is not aborted: a full read, a HEAD, and a
+	// range that sent exactly what it promised.
+	if resp, got := g.mustGet(path); resp.StatusCode != http.StatusOK || got != body {
+		t.Fatalf("status %d, %d bytes", resp.StatusCode, len(got))
+	}
+	if o := <-outcomes; o.Aborted() || o.Bytes != int64(len(body)) {
+		t.Errorf("a full read was recorded as %+v", o)
+	}
+	if _, _, err := g.do(http.MethodHead, path); err != nil {
+		t.Fatal(err)
+	}
+	if o := <-outcomes; o.Aborted() || o.Bytes != 0 {
+		t.Errorf("a HEAD sends no body and is complete, recorded as %+v", o)
+	}
+	if resp, got := g.mustGet(path, "Range", "bytes=0-99"); resp.StatusCode != http.StatusPartialContent || len(got) != 100 {
+		t.Fatalf("range: status %d, %d bytes", resp.StatusCode, len(got))
+	}
+	if o := <-outcomes; o.Aborted() || o.Bytes != 100 {
+		t.Errorf("a range delivered whole was recorded as %+v", o)
 	}
 }
