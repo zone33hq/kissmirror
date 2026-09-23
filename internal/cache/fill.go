@@ -289,8 +289,10 @@ func (e *Engine) receive(f *fill, resp *http.Response) error {
 		// Every byte reached the temporary file and was verified: the readers
 		// are served from it whether or not this side managed to keep it, and
 		// they read through rd, which follows the file the commit removed. A
-		// disk with no room left still switches the engine to pass-through.
-		e.log.Warn("download not stored", "id", f.id.String(), "err", e.local(f, err))
+		// disk with no room left still switches the engine to pass-through:
+		// local decides that, and must run whether or not the line is logged.
+		lerr := e.local(f, err)
+		e.log.Warn("download not stored", "id", f.id.String(), "err", lerr)
 	}
 	return nil
 }
