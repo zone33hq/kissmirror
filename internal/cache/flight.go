@@ -1,0 +1,130 @@
+package cache
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// pageTimeout bounds one page request with its retries. It belongs to the
+// flight, not to a client: a client that leaves does not fail the others.
+const pageTimeout = 2 * time.Minute
+
+// fetchPage asks the upstream for a page, conditionally when a copy is
+// held, or joins the request already in progress for it. It returns
+// errLookAgain when the store changed under the caller, and the caller's
+// error when ctx ends first.
+func (e *Engine) fetchPage(ctx context.Context, q LookupRequest, up *config.Upstream, header http.Header, held *store.Meta) (*flight, error) {
+	id := q.id(up)
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return nil, ErrClosed
+	}
+	fl := e.flights[id]
+	leader := fl == nil
+	if leader {
+		// Nobody is asking: what the caller saw can be one version old,
+		// because the flight that replaced it has just left the table.
+		if m, err := e.store.Stat(e.ctx, id); (err == nil) != (held != nil) || (err == nil && held != nil && !sameCopy(m, held)) {
+			e.mu.Unlock()
+			return nil, errLookAgain
+		}
+		fl = &flight{done: make(chan struct{})}
+		e.flights[id] = fl
+		e.wg.Add(1)
+	} else {
+		e.m.coalesced.Inc(id.Repo)
+	}
+	e.mu.Unlock()
+
+	if leader {
+		go func() {
+			defer e.wg.Done()
+			e.flyPage(fl, q, up, header, held)
+			e.mu.Lock()
+			delete(e.flights, id)
+			e.mu.Unlock()
+			close(fl.done)
+		}()
+	}
+	select {
+	case <-fl.done:
+		return fl, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// flyPage performs the request of a flight and acts on the answer.
+func (e *Engine) flyPage(fl *flight, q LookupRequest, up *config.Upstream, header http.Header, held *store.Meta) {
+	ctx, cancel := context.WithTimeout(e.ctx, pageTimeout)
+	defer cancel()
+	id := q.id(up)
+	h := header.Clone()
+	if h == nil {
+		h = http.Header{}
+	}
+	if held != nil {
+		if held.ETag != "" {
+			h.Set("If-None-Match", held.ETag)
+		}
+		if held.LastModified != "" {
+			h.Set("If-Modified-Since", held.LastModified)
+		}
+	}
+	resp, err := e.client(q.Repo.Name, up).Page(ctx, q.URL(up), h)
+	if err != nil {
+		fl.err = err
+		return
+	}
+	fl.status = resp.Status
+	switch resp.Status {
+	case http.StatusOK:
+		now := e.now()
+		sum := sha256.Sum256(resp.Body)
+		m := &store.Meta{
+			Kind: q.Kind, Name: q.Package, URL: q.URL(up), Size: int64(len(resp.Body)), SHA256: hex.EncodeToString(sum[:]),
+			ContentType: contentType(firstNonEmpty(resp.Header.Get("Content-Type"), q.ContentType)),
+			ETag:        resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified"),
+			FetchedAt: now, CheckedAt: now,
+		}
+		e.negative.Forget(q.Repo.Name, up.Name, q.Name)
+		e.keepPage(ctx, id, resp.Body, m)
+		// The body is shared by every follower of this flight: read-only.
+		fl.page = &Page{Meta: m, Upstream: up, Result: Miss, Asked: true, body: resp.Body}
+	case http.StatusNotModified:
+		if held != nil {
+			e.confirm(ctx, id, held)
+		}
+	case http.StatusNotFound, http.StatusGone:
+		// Drawn once, by the flight, before it leaves the table.
+		e.notFound(id, q.Name, held != nil)
+	}
+}
+
+// keepPage stores a page. A page that cannot be stored is still served: the
+// failure is logged, and the next request asks the upstream again.
+func (e *Engine) keepPage(ctx context.Context, id store.ID, body []byte, m *store.Meta) {
+	if e.lowDisk.Load() {
+		return
+	}
+	tmp, err := e.store.TempFile()
+	if err != nil {
+		e.log.Warn("page not stored", "id", id.String(), "err", err)
+		return
+	}
+	if _, err := tmp.Write(body); err != nil {
+		store.Discard(tmp)
+		e.log.Warn("page not stored", "id", id.String(), "err", err)
+		return
+	}
+	if err := e.commit(ctx, id, tmp, m); err != nil {
+		e.log.Warn("page not stored", "id", id.String(), "err", err)
+	}
+}
