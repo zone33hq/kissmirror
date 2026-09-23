@@ -4105,15 +4105,15 @@ git commit -m "feat(cache): candidates, pins and the deny list"
 
 ### Task 8: Engine: the negative cache and the paths that cannot be stored
 
-The negative cache remembers when an upstream last answered "not found" for a name (spec §6.4): an LRU of 100 000 entries in memory. An entry is fresh for the upstream's `not_found_ttl`, which the caller checks; after that it is kept, because it is still the last known answer when the upstream is down. The same file holds a small bounded set of the object IDs that could not be stored (a path that is both a file and a directory, spec §4.3), so that they are passed through without a download on every request and warned about once; an entry is forgotten after an hour, because the path that was in the way may have been deleted.
+The negative cache remembers when an upstream last answered "not found" for a name (spec §6.4): an LRU of 100 000 entries in memory. An entry is fresh for the upstream's `not_found_ttl`, which the caller checks; after that it is kept, because it is still the last known answer when the upstream is down. The same type, in a second instance of 1024 entries keyed by an object's repo, upstream and key, remembers the object IDs that could not be stored (a path that is both a file and a directory, spec §4.3), so that they are passed through without a download on every request and warned about once; the engine (Task 12) forgets such an entry after an hour, because the path that was in the way may have been deleted.
 
 **Files:**
 - Create: `internal/cache/negative.go`
 - Test: `internal/cache/negative_test.go`
 
 **Interfaces:**
-- Consumes: `store.ID` (Plan A).
-- Produces (package-private): `newNegative(max int) *negative` with `Put(repo, upstream, name string, at time.Time)`, `Get(repo, upstream, name string) (at time.Time, ok bool)`, `Forget(repo, upstream, name string)`, `Len() int`; `const negativeEntries = 100_000`; the bounded set of unstorable IDs with its add and lookup (see the code for the exact names).
+- Consumes: nothing from earlier tasks (`container/list`, `sync`, `time`).
+- Produces (package-private): `newNegative(max int) *negative` with `Put(repo, upstream, name string, at time.Time) bool` (true when the entry is new), `Get(repo, upstream, name string) (at time.Time, ok bool)`, `Forget(repo, upstream, name string)`, `Len() int`; `const negativeEntries = 100_000`; `const unstorableEntries = 1024` — the set of unstorable IDs is a second `negative` of that size, created by the engine in Task 11 (`newNegative(unstorableEntries)`) and given its one-hour expiry (`unstorableFor`) in Task 12.
 
 - [ ] **Step 1: Write the failing tests**
 
