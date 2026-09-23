@@ -11213,9 +11213,10 @@ type rig struct {
 	logs *logRecorder
 	stub atomic.Pointer[http.HandlerFunc]
 
-	mu    sync.Mutex
-	files map[string]string
-	hits  map[string]int
+	mu       sync.Mutex
+	files    map[string]string
+	hits     map[string]int
+	outcomes []cache.Outcome
 
 	client *http.Client
 	served chan error
@@ -11272,7 +11273,7 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 	g.eng, err = cache.New(cache.Options{
 		Config: g.cfg, Store: st, Index: nopIndex{}, Registry: reg,
 		Tallies: metrics.NewTallies(), Events: metrics.NewEvents(),
-		Logger: logger, OnRequest: RequestLog(logger),
+		Logger: logger, OnRequest: g.record(RequestLog(logger)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -11359,6 +11360,32 @@ func (g *rig) prime(repoPath, key string) {
 	})
 }
 
+// record keeps every outcome the engine reports before passing it to the
+// real hook: a test about a transfer that was cut asserts what was recorded
+// (the bytes, the abort), not only that a line was logged.
+func (g *rig) record(next func(*http.Request, string, cache.Outcome, time.Duration)) func(*http.Request, string, cache.Outcome, time.Duration) {
+	return func(r *http.Request, repo string, o cache.Outcome, took time.Duration) {
+		g.mu.Lock()
+		g.outcomes = append(g.outcomes, o)
+		g.mu.Unlock()
+		next(r, repo, o, took)
+	}
+}
+
+// lastOutcome is what the engine recorded for the request that was answered
+// last. It is read after the log line it belongs to has appeared, which is
+// what requestLines waits for: the outcome is kept before the line is
+// written.
+func (g *rig) lastOutcome() cache.Outcome {
+	g.t.Helper()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.outcomes) == 0 {
+		g.t.Fatal("no request was answered")
+	}
+	return g.outcomes[len(g.outcomes)-1]
+}
+
 // requestLines is how many requests the log has recorded: what a test waits
 // for when the client is the one that went away and has nothing to read.
 func (g *rig) requestLines() int {
@@ -11392,6 +11419,7 @@ Create `internal/server/writer_test.go`:
 package server
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"net"
@@ -11402,6 +11430,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jonhicks/kissmirror/internal/cache"
 )
 
 // readerFromRecorder is a ResponseWriter with a ReadFrom that records the
@@ -11551,20 +11581,23 @@ func TestStalledClientOnTheHitPathIsDroppedWithinAChunk(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// One chunk's budget is grace + chunk/rate = 350 ms; the whole file's
-	// would be grace + size/rate = 4.1 s. Anything under a second can only be
-	// the chunked deadline.
+	eventually(t, "the stalled request to end", func() bool { return g.requestLines() > before })
+	// One chunk's budget is grace + chunk/rate = 350 ms; the whole file's is
+	// grace + size/rate = 4.1 s. The bound here is half of the file's, 2.1 s:
+	// well above one chunk even on a loaded machine, and far below the one
+	// deadline an unchunked copy would have armed.
 	wantUnder := grace + size/rate*time.Second/2
-	deadline := time.Now().Add(20 * time.Second)
-	for g.requestLines() == before {
-		if time.Now().After(deadline) {
-			t.Fatal("the stalled request never ended")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 	if took := time.Since(start); took > wantUnder {
 		t.Fatalf("the stalled client was held for %v; one chunk's budget is %v, the whole file's %v",
 			took, grace+chunk*time.Second/rate, grace+size*time.Second/rate)
+	}
+	// The verdict above is stable, the coverage is not: if the kernel swallows
+	// the whole file into the send buffer, nothing ever blocks and the request
+	// ends in milliseconds without a deadline firing. What was recorded says
+	// which of the two happened, and only a transfer that was really cut short
+	// exercises what this test is about.
+	if out := g.lastOutcome(); !out.Aborted() && out.Bytes >= size {
+		t.Fatalf("the whole file (%d bytes) reached a client that stopped reading: the chunked deadline never fired", out.Bytes)
 	}
 }
 
@@ -11605,16 +11638,128 @@ func TestChunkedReadFromStillHandsOverTheFile(t *testing.T) {
 	}
 }
 
-// sourceRecorder records every source its ReadFrom was handed.
+// The pass-through path of the engine (internal/cache/passthrough.go) copies
+// the upstream's body into this writer with io.Copy, which reaches ReadFrom
+// with a source of unknown length. It must be chunked like a file: a single
+// deadline armed on the grace alone would drop a client that is keeping up,
+// a grace period into the transfer, because nothing underneath ever re-arms
+// it (ruling 3: a client at the rate is never dropped).
+func TestReadFromOfAnUnknownLengthIsChunkedToo(t *testing.T) {
+	const chunk = 1024
+	body := strings.Repeat("kissmirror", 317) // 3170 bytes: three chunks and a tail
+	spy := &sourceRecorder{ResponseRecorder: httptest.NewRecorder()}
+	w := newWriter(spy, time.Minute, 1<<20, chunk)
+
+	// A plain reader, the shape of an upstream's body: not an *io.LimitedReader.
+	n, err := w.ReadFrom(bytes.NewReader([]byte(body)))
+	if err != nil || n != int64(len(body)) || w.n != int64(len(body)) {
+		t.Fatalf("n %d, counted %d, %v", n, w.n, err)
+	}
+	if spy.body.String() != body {
+		t.Fatalf("the body is %d bytes, want %d", spy.body.Len(), len(body))
+	}
+	if len(spy.sources) != 4 {
+		t.Fatalf("%d copies, want four: three full chunks and the tail", len(spy.sources))
+	}
+	// One deadline per chunk is the whole point: the client is given a chunk's
+	// budget again for every chunk, not once for the entire stream.
+	if len(spy.deadlines) != len(spy.sources) {
+		t.Fatalf("%d deadlines for %d chunks", len(spy.deadlines), len(spy.sources))
+	}
+}
+
+// A source that ends before the length it promised is a body the client will
+// not get whole. Reporting it is what makes the request log say so, instead
+// of recording a cut transfer as a clean 200.
+func TestAShortChunkIsAnUnexpectedEOF(t *testing.T) {
+	body := strings.Repeat("x", 1500)
+	for _, tc := range []struct {
+		name           string
+		chunk, promise int64
+	}{
+		{"chunked", 1024, 10000}, // more than one chunk: the loop
+		{"in one", 4096, 2000},   // one chunk, delegated whole
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spy := &sourceRecorder{ResponseRecorder: httptest.NewRecorder()}
+			w := newWriter(spy, time.Minute, 1<<20, tc.chunk)
+			n, err := w.ReadFrom(&io.LimitedReader{R: strings.NewReader(body), N: tc.promise})
+			if !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("err %v, want io.ErrUnexpectedEOF", err)
+			}
+			if n != int64(len(body)) || w.n != int64(len(body)) {
+				t.Fatalf("n %d, counted %d, want %d", n, w.n, len(body))
+			}
+		})
+	}
+}
+
+// A stalled client on the pass-through path — the one that carries the
+// objects too large to cache — is dropped within a chunk's budget, like one
+// on the hit path. A Range on an object that is not cached is a pass-through
+// (internal/cache/file.go, mustPassThrough).
+func TestStalledClientOnAPassthroughIsDroppedWithinAChunk(t *testing.T) {
+	const (
+		grace = 100 * time.Millisecond
+		rate  = 4 << 20 // bytes per second
+		chunk = 1 << 20
+		size  = 16 << 20 // far more than a socket buffer holds
+	)
+	g := newRig(t, func(o *rigOptions) {
+		o.WriteGrace, o.WriteRate, o.WriteChunk = grace, rate, chunk
+	})
+	g.serveFile("/huge.bin", strings.Repeat("0123456789abcdef", size/16))
+	before := g.requestLines()
+
+	conn, err := net.Dial("tcp", g.srv.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	start := time.Now()
+	// The Range makes this a pass-through: nothing is cached, and the body is
+	// relayed from the upstream instead of being stored.
+	if _, err := io.WriteString(conn, "GET /tools/huge.bin HTTP/1.1\r\nHost: x\r\nRange: bytes=0-\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(make([]byte, 4096)); err != nil {
+		t.Fatal(err)
+	}
+
+	eventually(t, "the stalled pass-through to end", func() bool { return g.requestLines() > before })
+	// A chunk's budget is grace + chunk/rate = 350 ms; the bound is a quarter
+	// of the whole body's 4.1 s.
+	if took, wantUnder := time.Since(start), grace+size/rate*time.Second/4; took > wantUnder {
+		t.Fatalf("the stalled client was held for %v, want less than %v (one chunk's budget is %v)",
+			took, wantUnder, grace+chunk*time.Second/rate)
+	}
+	out := g.lastOutcome()
+	if out.Result != cache.Passthrough {
+		t.Fatalf("result %q, want a pass-through", out.Result)
+	}
+	if !out.Aborted() && out.Bytes >= size {
+		t.Fatalf("the whole body (%d bytes) reached a client that stopped reading", out.Bytes)
+	}
+}
+
+// sourceRecorder records every source its ReadFrom was handed, and every
+// deadline the writer armed: SetWriteDeadline is what http.ResponseController
+// finds on it, where a bare recorder supports none.
 type sourceRecorder struct {
 	*httptest.ResponseRecorder
-	sources []io.Reader
-	body    strings.Builder
+	sources   []io.Reader
+	deadlines []time.Time
+	body      strings.Builder
 }
 
 func (s *sourceRecorder) ReadFrom(src io.Reader) (int64, error) {
 	s.sources = append(s.sources, src)
 	return io.Copy(&s.body, src)
+}
+
+func (s *sourceRecorder) SetWriteDeadline(t time.Time) error {
+	s.deadlines = append(s.deadlines, t)
+	return nil
 }
 ```
 
@@ -11665,6 +11810,31 @@ func TestPanicAfterTheHeaderBreaksTheTransfer(t *testing.T) {
 	})
 	if _, _, err := g.try(http.MethodGet, "/stubs/boom"); err == nil {
 		t.Error("the client was given a body that looks complete")
+	}
+	if _, ok := g.logs.find("panic while answering a request"); !ok {
+		t.Error("the panic was not logged")
+	}
+	if resp, _ := g.get("/_health"); resp.StatusCode != http.StatusOK {
+		t.Errorf("after a panic: /_health is %d", resp.StatusCode)
+	}
+}
+
+// A flush commits the header even when no byte of the body was written: a
+// panic after one is as late as a panic after a Write, and must break the
+// transfer rather than write a 500 the client reads as the body of the 200 it
+// already has.
+func TestPanicAfterAFlushBreaksTheTransfer(t *testing.T) {
+	g := newRig(t)
+	g.setStub(func(w http.ResponseWriter, _ *http.Request) {
+		w.(http.Flusher).Flush()
+		panic("too late")
+	})
+	resp, body, err := g.try(http.MethodGet, "/stubs/boom")
+	if err == nil {
+		t.Errorf("status %d, body %q: the client was given an answer that looks complete", resp.StatusCode, body)
+	}
+	if strings.Contains(body, "internal error") {
+		t.Errorf("a 500 was written after the header: %q", body)
 	}
 	if _, ok := g.logs.find("panic while answering a request"); !ok {
 		t.Error("the panic was not logged")
@@ -12359,6 +12529,12 @@ type writer struct {
 }
 
 func newWriter(w http.ResponseWriter, grace time.Duration, rate, chunk int64) *writer {
+	if chunk <= 0 {
+		// A chunk of zero would make the copy loop below spin without ever
+		// moving a byte. New resolves it too; the clamp belongs here as well,
+		// so that no caller of this constructor can build that writer.
+		chunk = defaultWriteChunk
+	}
 	return &writer{ResponseWriter: w, rc: http.NewResponseController(w), grace: grace, rate: rate, chunk: chunk}
 }
 
@@ -12403,20 +12579,24 @@ func (w *writer) Write(p []byte) (int, error) {
 // A file larger than writeChunk is copied in chunks, each wrapped in a
 // LimitedReader of its own so that the deadline is armed again before every
 // one of them; the source is the same reader throughout, so the copy is
-// continuous and no byte is read twice.
+// continuous and no byte is read twice. A source whose length is not known
+// is chunked the same way, for the same reason: see readFromUnknown.
 func (w *writer) ReadFrom(src io.Reader) (int64, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
 	lr, ok := src.(*io.LimitedReader)
-	if !ok || lr.N <= w.chunk {
-		size := int64(0)
-		if ok {
-			size = lr.N
-		}
-		w.deadline(size)
+	if !ok {
+		return w.readFromUnknown(src)
+	}
+	if lr.N <= w.chunk {
+		want := lr.N
+		w.deadline(want)
 		n, err := w.readFrom(src)
 		w.n += n
+		if err == nil && n < want {
+			return n, io.ErrUnexpectedEOF
+		}
 		return n, err
 	}
 	var total int64
@@ -12432,13 +12612,47 @@ func (w *writer) ReadFrom(src io.Reader) (int64, error) {
 			return total, err
 		}
 		if n < want {
-			// A short copy with no error is the end of the file: net/http's
-			// own CopyN would report it as ErrUnexpectedEOF, and it is not
-			// this wrapper's place to decide otherwise.
-			return total, nil
+			// The source ended before the length it promised: the client is
+			// getting a cut body. io.CopyN, which net/http serves a file with,
+			// turns this into io.EOF and http.ServeContent then discards it,
+			// so a silent (total, nil) is recorded as a clean 200 for a
+			// transfer that was cut. Naming it is what makes the request log
+			// say what the client actually got; net/http's own Content-Length
+			// accounting drops the connection either way.
+			return total, io.ErrUnexpectedEOF
 		}
 	}
 	return total, nil
+}
+
+// readFromUnknown copies a source whose length is not known — the pass-through
+// path, where cache.countingWriter hands this the upstream's body — one chunk
+// at a time.
+//
+// Arming the grace once and handing the whole stream to the writer underneath
+// would drop a client that is keeping up perfectly, a grace period into any
+// transfer longer than that: nothing below re-arms the deadline, because
+// net/http's own ReadFrom copies straight to the connection and never comes
+// back through Write. Chunking costs nothing here — sendfile applies to a
+// file, not to an upstream's body — and it brings this path back to the
+// promise of ruling 3: dropped about a chunk's budget after the last
+// progress, never while making any.
+func (w *writer) readFromUnknown(src io.Reader) (int64, error) {
+	var total int64
+	for {
+		w.deadline(w.chunk)
+		n, err := w.readFrom(&io.LimitedReader{R: src, N: w.chunk})
+		total += n
+		w.n += n
+		if err != nil {
+			return total, err
+		}
+		if n < w.chunk {
+			// The source is exhausted: an unknown length promised nothing, so
+			// this is the end of the body and not a short one.
+			return total, nil
+		}
+	}
 }
 
 // readFrom hands the source to the writer underneath, unchanged.
@@ -12452,6 +12666,13 @@ func (w *writer) readFrom(src io.Reader) (int64, error) {
 }
 
 func (w *writer) Flush() {
+	if w.status == 0 {
+		// A flush commits the header, body or no body: from here on the
+		// answer is on its way, and a panic after it must break the transfer
+		// rather than write a 500 behind a header the client already has
+		// (middleware.go, recoverer).
+		w.status = http.StatusOK
+	}
 	_ = w.rc.Flush()
 }
 
@@ -12584,6 +12805,7 @@ func RequestLog(log *slog.Logger) func(*http.Request, string, cache.Outcome, tim
 			// histogram labels it the same way (spec §6.8).
 			result = "none"
 		}
+		client := ClientAddr(r)
 		attrs := []any{
 			"repo", repo,
 			"method", r.Method,
@@ -12592,7 +12814,7 @@ func RequestLog(log *slog.Logger) func(*http.Request, string, cache.Outcome, tim
 			"result", result,
 			"bytes", o.Bytes,
 			"duration_ms", float64(took.Microseconds()) / 1000,
-			"client", ClientAddr(r),
+			"client", client,
 		}
 		// X-Forwarded-For is trusted from anyone, which is right for a log
 		// behind a reverse proxy and wrong for anyone who reaches the listener
@@ -12600,7 +12822,7 @@ func RequestLog(log *slog.Logger) func(*http.Request, string, cache.Outcome, tim
 		// connection's own address is logged beside it: a spoofed header adds
 		// a line to the log, it never erases who really connected. (A
 		// trusted_proxies setting is a later step.)
-		if remote := RemoteAddr(r); remote != attrs[len(attrs)-1] {
+		if remote := RemoteAddr(r); remote != client {
 			attrs = append(attrs, "remote", remote)
 		}
 		if o.Upstream != "" {
