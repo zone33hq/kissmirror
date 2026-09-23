@@ -69,18 +69,27 @@ func TestExplicitEmptyFileHostsSurvivesShow(t *testing.T) {
 }
 
 func TestShowNeverPrintsSecrets(t *testing.T) {
-	cfg, err := loadString(t, companyFile+"egress: { proxy: \"http://user:hunter2@proxy.corp:3128\" }\n",
-		map[string]string{"NEXUS_PASSWORD": "s3cret"})
+	env := map[string]string{"NEXUS_PASSWORD": "s3cret", "PROXY_PASSWORD": "hunter2"}
+	cfg, err := loadString(t, companyFile+
+		"egress: { proxy: \"http://proxy.corp:3128\", proxy_auth: { username: svc, password_env: PROXY_PASSWORD } }\n", env)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if cfg.Egress.ProxyAuth == nil || cfg.Egress.ProxyAuth.Password() != "hunter2" {
+		t.Fatalf("proxy_auth: %v", cfg.Egress.ProxyAuth)
+	}
 	out := show(t, cfg)
+	// The proxy credentials load back from the output, like every other secret.
+	again, err := loadString(t, out, env)
+	if err != nil || again.Egress.ProxyAuth == nil || again.Egress.ProxyAuth.Password() != "hunter2" {
+		t.Fatalf("proxy_auth did not survive Show: %v, %v", again, err)
+	}
 	for _, secret := range []string{"s3cret", "hunter2"} {
 		if strings.Contains(out, secret) {
 			t.Fatalf("Show printed the secret %q:\n%s", secret, out)
 		}
 	}
-	for _, want := range []string{"password_env: NEXUS_PASSWORD", "builtin_repos: false", "proxy.corp:3128", "preset: pypi.org", "max_size: 500GiB"} {
+	for _, want := range []string{"password_env: NEXUS_PASSWORD", "password_env: PROXY_PASSWORD", "username: svc", "builtin_repos: false", "proxy.corp:3128", "preset: pypi.org", "max_size: 500GiB"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("Show output lacks %q:\n%s", want, out)
 		}

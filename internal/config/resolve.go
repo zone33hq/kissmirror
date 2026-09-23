@@ -39,7 +39,8 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 	cfg := &Config{
 		Listen: raw.Listen, AdminListen: raw.AdminListen, Data: raw.Data, TLS: raw.TLS,
 		Dashboard: raw.Dashboard, ShutdownDrain: raw.ShutdownDrain, BuiltinRepos: raw.BuiltinRepos,
-		Log: raw.Log, Egress: raw.Egress, Cleanup: raw.Cleanup,
+		Log: raw.Log, Cleanup: raw.Cleanup,
+		Egress: Egress{Proxy: raw.Egress.Proxy, NoProxy: raw.Egress.NoProxy, CAFile: raw.Egress.CAFile},
 	}
 	switch {
 	case cfg.Data == "":
@@ -64,6 +65,9 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 	}
 	cfg.Data = abs
 	if err := checkEgress(cfg.Egress); err != nil {
+		return nil, err
+	}
+	if cfg.Egress.ProxyAuth, err = resolveProxyAuth(cfg.Egress.Proxy, raw.Egress.ProxyAuth, getenv); err != nil {
 		return nil, err
 	}
 
@@ -124,6 +128,9 @@ func checkEgress(e Egress) error {
 		if err != nil || u.Scheme == "" || u.Host == "" {
 			return errors.New("egress.proxy: must be an absolute URL with a scheme and a host, such as http://proxy.corp:3128")
 		}
+		if u.User != nil {
+			return errors.New("egress.proxy: must not contain credentials; put them in egress.proxy_auth")
+		}
 	}
 	// A bundle that holds no certificate would be found only when a fetch
 	// fails, so it is read and parsed here.
@@ -137,6 +144,21 @@ func checkEgress(e Egress) error {
 		}
 	}
 	return nil
+}
+
+// resolveProxyAuth reads the proxy's credentials. A proxy takes a user name
+// and a password; a bearer token makes no sense there.
+func resolveProxyAuth(proxy string, ra *rawAuth, getenv func(string) (string, bool)) (*Auth, error) {
+	if ra == nil {
+		return nil, nil
+	}
+	if proxy == "" {
+		return nil, errors.New("egress.proxy_auth: set without egress.proxy")
+	}
+	if ra.TokenEnv != "" || ra.TokenFile != "" {
+		return nil, errors.New("egress.proxy_auth: needs username with one of password_env or password_file")
+	}
+	return resolveAuth("egress.proxy_auth", ra, getenv)
 }
 
 func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Repo, error) {

@@ -12,10 +12,17 @@ type rawConfig struct {
 	ShutdownDrain Duration             `yaml:"shutdown_drain"`
 	BuiltinRepos  bool                 `yaml:"builtin_repos"`
 	Log           Log                  `yaml:"log"`
-	Egress        Egress               `yaml:"egress"`
+	Egress        rawEgress            `yaml:"egress"`
 	Cleanup       Cleanup              `yaml:"cleanup"`
 	Presets       map[string]rawPreset `yaml:"presets"`
 	Repos         map[string]*rawRepo  `yaml:"repos"`
+}
+
+type rawEgress struct {
+	Proxy     string   `yaml:"proxy"`
+	ProxyAuth *rawAuth `yaml:"proxy_auth"`
+	NoProxy   []string `yaml:"no_proxy"`
+	CAFile    string   `yaml:"ca_file"`
 }
 
 type rawPreset struct {

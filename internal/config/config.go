@@ -50,10 +50,14 @@ type Log struct {
 	Format string `yaml:"format"`
 }
 
+// Egress is how KissMirror reaches its upstreams. The proxy URL never holds
+// credentials: they come from ProxyAuth, through the environment or a file,
+// like every other secret.
 type Egress struct {
-	Proxy   string   `yaml:"proxy"`
-	NoProxy []string `yaml:"no_proxy"`
-	CAFile  string   `yaml:"ca_file"`
+	Proxy     string   `yaml:"proxy"`
+	ProxyAuth *Auth    `yaml:"proxy_auth,omitempty"`
+	NoProxy   []string `yaml:"no_proxy"`
+	CAFile    string   `yaml:"ca_file"`
 }
 
 type Cleanup struct {
