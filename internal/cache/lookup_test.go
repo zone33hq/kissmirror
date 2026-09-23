@@ -616,7 +616,9 @@ func TestAPutMetaThatFailsOnA304StillServes(t *testing.T) {
 	if resp.StatusCode != 200 || body != "bytes" || resp.Header.Get(CacheHeader) != "hit" {
 		t.Fatalf("%d %q %s", resp.StatusCode, body, resp.Header.Get(CacheHeader))
 	}
-	// The copy was not confirmed, so the next request asks again.
+	// The copy was not confirmed, so the next request asks again — once the
+	// fill that answered has left the table, or the request would join it.
+	g.settle()
 	before := g.ups["up"].hitsOf("/a.bin")
 	g.mustGet("/raw/a.bin")
 	if g.ups["up"].hitsOf("/a.bin") != before+1 {
