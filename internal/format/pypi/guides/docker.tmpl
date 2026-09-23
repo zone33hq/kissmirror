@@ -1,0 +1,38 @@
+{{define "purpose"}}
+{{if .Pinned}}This repo pins some names to an internal upstream, so the build must use KissMirror as its single index. {{end}}Build on the official `python` image through {{.Index}}, without the index setting ever reaching the image you ship.
+{{end}}
+
+{{define "snippet:dockerfile.python"}}
+# Build with:
+#   docker build --build-arg PIP_INDEX_URL={{.Index}} {{if .Insecure}}--build-arg PIP_TRUSTED_HOST={{.Hostname}} {{end}}.
+FROM python:3.13-slim AS build
+# ARG, never ENV: an ARG is not kept in the image that is shipped.
+ARG PIP_INDEX_URL
+{{- if .Insecure}}
+ARG PIP_TRUSTED_HOST
+{{- end}}
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+
+# The final stage never sees the index setting, so nothing of it ships.
+FROM python:3.13-slim
+COPY --from=build /install /usr/local
+COPY . /app
+WORKDIR /app
+CMD ["python", "-c", "print('ok')"]
+{{end}}
+
+{{define "check"}}
+`docker history <image>` and `docker inspect <image>` show what shipped: neither
+should mention {{.HostPort}}. During the build, `pip install -v` prints the index
+it downloads from, and a second build of the same requirements should be much
+faster — that is the cache doing its work.
+{{end}}
+
+{{define "pitfalls"}}
+`ENV PIP_INDEX_URL=…` ships with the image: it points at a host nobody outside your network can reach, and it tells anyone who pulls the image where your mirror lives. Use `ARG`, or a BuildKit secret (`RUN --mount=type=secret,id=pipconf …`) when the index needs credentials. That mount needs BuildKit, which every supported Docker uses by default; its built-in frontend understands it, so this Dockerfile carries no `# syntax=` line and the build needs nothing from a registry.
+Keep the build multi-stage. Even an `ARG` used in the last stage leaves the value in the image's build history.
+Use `index-url` alone, never `extra-index-url`: a second index lets a name this repo pins to an internal upstream be resolved from the public one.
+{{if .Insecure}}This instance is served over plain HTTP, so the build needs `PIP_TRUSTED_HOST={{.Hostname}}` as well — the host name alone, without the port, which is the only form pip 9 accepts.{{else}}If this instance uses a private certificate authority, copy the CA into the build stage and set `PIP_CERT`, or the build fails at the first download.{{end}}
+{{end}}

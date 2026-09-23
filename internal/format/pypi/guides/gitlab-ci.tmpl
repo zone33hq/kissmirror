@@ -1,0 +1,30 @@
+{{define "purpose"}}
+{{if .Pinned}}This repo pins some names to an internal upstream, so the pipeline must use KissMirror as its single index. {{end}}Run GitLab CI jobs through {{.Index}}, so that every pipeline installs from the cache instead of the public index.
+{{end}}
+
+{{define "snippet:gitlab-ci"}}
+variables:
+  PIP_INDEX_URL: "{{.Index}}"
+{{- if .Insecure}}
+  PIP_TRUSTED_HOST: "{{.Hostname}}"
+{{- end}}
+
+install:
+  image: python:3.13-slim
+  script:
+    - pip install --no-cache-dir -r requirements.txt
+{{end}}
+
+{{define "check"}}
+The job log shows `Looking in indexes: {{.Index}}` on the first `pip install`.
+A job that runs `curl -sI {{.Index}}requests/ | grep -i x-kissmirror-cache`
+prints `hit`, `miss` or `stale`, which tells you the runner really reaches this
+instance and not something else on the way.
+{{end}}
+
+{{define "pitfalls"}}
+`variables:` at the top level reaches every job, including jobs that build images. A `docker build` in one of them must still pass the index with `--build-arg`, never with `ENV`, or the setting ships inside the image.
+Use `index-url` alone, never `extra-index-url`: a second index lets a name this repo pins to an internal upstream be resolved from the public one.
+Runners must be able to reach {{.HostPort}}. A shared runner outside your network cannot, and every job then fails at the first install; give those jobs a runner that can, rather than a second index.
+{{if .Insecure}}This instance is served over plain HTTP, so the job needs `PIP_TRUSTED_HOST` as well.{{else}}If this instance uses a private certificate authority, add the CA to the job image and point `PIP_CERT` at it.{{end}}
+{{end}}

@@ -1,0 +1,36 @@
+{{define "purpose"}}
+{{if .Pinned}}This repo pins some names to an internal upstream, so the pipeline must use KissMirror as its single index. {{end}}Run a Jenkins pipeline through {{.Index}}, so that every build installs from the cache instead of the public index.
+{{end}}
+
+{{define "snippet:jenkins"}}
+pipeline {
+  agent { docker { image 'python:3.13-slim' } }
+  environment {
+    PIP_INDEX_URL = '{{.Index}}'
+{{- if .Insecure}}
+    PIP_TRUSTED_HOST = '{{.Hostname}}'
+{{- end}}
+  }
+  stages {
+    stage('install') {
+      steps {
+        sh 'pip install --no-cache-dir -r requirements.txt'
+      }
+    }
+  }
+}
+{{end}}
+
+{{define "check"}}
+The console output shows `Looking in indexes: {{.Index}}` on the first
+`pip install`. A step that runs
+`sh 'curl -sI {{.Index}}requests/ | grep -i x-kissmirror-cache'` prints `hit`,
+`miss` or `stale`, which tells you the agent really reaches this instance.
+{{end}}
+
+{{define "pitfalls"}}
+An `environment` block is inherited by every stage, the ones that build images included: such a stage must pass the index with `--build-arg` in a multi-stage build, never with `ENV`, or the setting ships inside the image.
+Use `index-url` alone, never `extra-index-url`: a second index lets a name this repo pins to an internal upstream be resolved from the public one.
+Every agent that runs this pipeline must be able to reach {{.HostPort}}, including the ones in another network segment; a build that cannot reach it must fail, not fall back to the public index.
+{{if .Insecure}}This instance is served over plain HTTP, so the pipeline needs `PIP_TRUSTED_HOST` as well.{{else}}If this instance uses a private certificate authority, add the CA to the agent image and point `PIP_CERT` at it.{{end}}
+{{end}}

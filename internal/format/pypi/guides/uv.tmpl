@@ -1,0 +1,38 @@
+{{define "purpose"}}
+{{if .Pinned}}This repo pins some names to an internal upstream, so KissMirror must be uv's single index, marked `default = true`: an index that is not the default leaves uv free to reach the public one. {{end}}Point uv at {{.Index}} as its default index, so that every resolution and every download goes through the cache.
+{{end}}
+
+{{define "snippet:uv.toml"}}
+# uv.toml next to pyproject.toml, or ~/.config/uv/uv.toml
+{{- if .Insecure}}
+allow-insecure-host = ["{{.Hostname}}"]
+{{- end}}
+
+[[index]]
+name = "kissmirror"
+url = "{{.Index}}"
+# default = true replaces PyPI; without it uv still reaches the public index.
+default = true
+{{end}}
+
+{{define "snippet:uv.env"}}
+export UV_DEFAULT_INDEX={{.Index}}
+{{- if .Insecure}}
+export UV_INSECURE_HOST={{.Hostname}}
+{{- end}}
+{{end}}
+
+{{define "check"}}
+`uv pip install -v <project>` prints the index it resolves from, and
+`uv cache clean` forces a cold run when a warm one tells you nothing. From the
+shell, `curl -sI {{.Index}}httpx/ | grep -i x-kissmirror-cache` shows `hit`,
+`miss` or `stale` for the page KissMirror just answered with.
+{{end}}
+
+{{define "pitfalls"}}
+An index without `default = true` is an extra index, not a replacement: uv keeps PyPI as well, and a name this repo pins to an internal upstream can still be resolved from the public one.
+Use one index. `--extra-index-url`, and a second `[[index]]` entry, both reopen the door that the pins of this repo close.
+`UV_DEFAULT_INDEX` needs uv 0.4.23 or later. An older uv reads `UV_INDEX_URL` instead: set that one there, never both, or uv may end up with two index entries.
+{{if .Insecure}}This instance is served over plain HTTP, so uv needs `allow-insecure-host = ["{{.Hostname}}"]` (or `UV_INSECURE_HOST`). Put the instance behind TLS before it carries anything that matters.{{else}}If this instance uses a private certificate authority, point uv at it with `SSL_CERT_FILE=/path/ca.pem`, or add the CA to the image's trust store.{{end}}
+Do not bake `UV_DEFAULT_INDEX` into an image with `ENV`: it ships with the image and points at a host nobody outside your network can reach. Pass it with `ARG` or a BuildKit secret in a multi-stage build.
+{{end}}

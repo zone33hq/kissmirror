@@ -1,0 +1,27 @@
+{{define "purpose"}}
+{{if .Pinned}}This repo pins some names to an internal upstream, so KissMirror must be Poetry's primary source: as long as PyPI stays configured, a pinned name can still be resolved from it. {{end}}Make {{.Index}} the primary source of the project, so that Poetry resolves and downloads through the cache.
+{{end}}
+
+{{define "snippet:poetry.config"}}
+# Poetry 1.5 and later. The name is yours; --priority=primary is not:
+# it is what stops Poetry from also reaching the public index.
+poetry source add --priority=primary kissmirror {{.Index}}
+{{- if .Insecure}}
+# Plain HTTP: Poetry warns, and installs. Prefer TLS.
+{{- end}}
+poetry lock
+{{end}}
+
+{{define "check"}}
+`poetry source show` lists the sources of the project and their priority;
+`kissmirror` must be `primary`. `poetry install -vv` prints the URLs it
+downloads from, and `curl -sI {{.Index}}requests/ | grep -i x-kissmirror-cache`
+shows `hit`, `miss` or `stale` for the page KissMirror just answered with.
+{{end}}
+
+{{define "pitfalls"}}
+`--priority=primary` is what matters: a `supplemental` or `explicit` source leaves PyPI in place, and a name this repo pins to an internal upstream can still be resolved from the public one.
+On Poetry 1.4 and older the flag does not exist; `poetry source add --default kissmirror {{.Index}}` is its ancestor. Check `poetry --version` before copying a snippet from the internet.
+After changing the source, `poetry lock` must be run again: `poetry.lock` records the URL each file came from, and an old lock file sends Poetry straight back to the public index.
+{{if .Insecure}}This instance is served over plain HTTP. Poetry accepts it with a warning; put the instance behind TLS before it carries anything that matters.{{else}}If this instance uses a private certificate authority, give Poetry the CA with `poetry config certificates.kissmirror.cert /path/ca.pem`, or add it to the image's trust store.{{end}}
+{{end}}

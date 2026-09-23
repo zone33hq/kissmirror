@@ -1,0 +1,38 @@
+{{define "purpose"}}
+{{if .Pinned}}This repo pins some names to an internal upstream, so the workflow must use KissMirror as its single index. {{end}}Run GitHub Actions jobs through {{.Index}}, so that every workflow installs from the cache instead of the public index.
+{{end}}
+
+{{define "snippet:github-actions"}}
+name: install
+on: [push]
+
+jobs:
+  install:
+    # A GitHub-hosted runner cannot reach an instance inside your network.
+    runs-on: [self-hosted, linux]
+    env:
+      PIP_INDEX_URL: "{{.Index}}"
+{{- if .Insecure}}
+      PIP_TRUSTED_HOST: "{{.Hostname}}"
+{{- end}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install --no-cache-dir -r requirements.txt
+{{end}}
+
+{{define "check"}}
+The step log shows `Looking in indexes: {{.Index}}` on the first `pip install`.
+Adding a step that runs
+`curl -sI {{.Index}}requests/ | grep -i x-kissmirror-cache` prints `hit`, `miss`
+or `stale`, which tells you the runner really reaches this instance.
+{{end}}
+
+{{define "pitfalls"}}
+GitHub-hosted runners live outside your network and cannot reach {{.HostPort}}. Use a self-hosted runner, or expose the instance to them; do not add the public index back as a second index to work around it.
+Set the index at job level with `env:`, not in a Dockerfile with `ENV`: a step that builds an image must pass it with `--build-arg` in a multi-stage build, or the setting ships inside the image.
+Use `index-url` alone, never `extra-index-url`: a second index lets a name this repo pins to an internal upstream be resolved from the public one.
+{{if .Insecure}}This instance is served over plain HTTP, so the job needs `PIP_TRUSTED_HOST` as well.{{else}}If this instance uses a private certificate authority, add the CA to the runner's trust store, or point `PIP_CERT` at it in the job.{{end}}
+{{end}}

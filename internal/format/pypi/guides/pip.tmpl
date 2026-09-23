@@ -1,0 +1,37 @@
+{{define "purpose"}}
+{{if .Pinned}}This repo pins some names to an internal upstream, so KissMirror must be pip's single index: with a second index configured, a pinned name can still be resolved from the public one. {{end}}Point pip at {{.Index}} as its only package index, so that every install goes through the cache.
+{{end}}
+
+{{define "snippet:pip.conf"}}
+# /etc/pip.conf (system), ~/.config/pip/pip.conf (user) or $VIRTUAL_ENV/pip.conf
+{{- if .Pinned}}
+# This index is the only one: do not add extra-index-url next to it.
+{{- end}}
+[global]
+index-url = {{.Index}}
+{{- if .Insecure}}
+trusted-host = {{.Hostname}}
+{{- end}}
+{{end}}
+
+{{define "snippet:pip.env"}}
+export PIP_INDEX_URL={{.Index}}
+{{- if .Insecure}}
+export PIP_TRUSTED_HOST={{.Hostname}}
+{{- end}}
+{{end}}
+
+{{define "check"}}
+`pip config debug` (pip 20.1+) lists the configuration files pip reads and the
+`index-url` in force; on pip 10 to 20.0, `pip config list` names the settings; on
+pip 9, `pip install -v` shows the index it uses. `pip install -v <project>` prints the index it downloads from. And
+`curl -sI {{.Index}}pip/ | grep -i x-kissmirror-cache` shows `hit`, `miss` or
+`stale` for the page KissMirror just answered with.
+{{end}}
+
+{{define "pitfalls"}}
+Use `index-url`, never `extra-index-url`: with a second index, a name this repo pins to an internal upstream can still be resolved from the public one, which is what dependency confusion attacks rely on.
+{{if .Insecure}}This instance is served over plain HTTP, so pip needs `trusted-host = {{.Hostname}}` — the host name alone, never `host:port`: pip 9 (RHEL 8) compares the trusted host with the URL's host name and ignores an index whose trusted host carries a port. Without the line pip refuses the index. Put the instance behind TLS before it carries anything that matters.{{else}}If this instance uses a private certificate authority, that CA must be in the trust store of the machine or image (`pip config set global.cert /path/ca.pem`, or `REQUESTS_CA_BUNDLE`), or pip refuses the index.{{end}}
+Do not bake `PIP_INDEX_URL` into an image with `ENV`: it ships with the image and points at a host nobody outside your network can reach. Pass it with `ARG` or a BuildKit secret in a multi-stage build; the Docker guide of this repo shows how.
+A `pip.conf` inside a virtualenv wins over the user file, which wins over the system file. `pip config debug` (pip 20.1+) says which one is in force when an install goes somewhere unexpected.
+{{end}}
