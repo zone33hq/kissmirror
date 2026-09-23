@@ -1,0 +1,20 @@
+{{/* What every raw environment shares: the documented limits of spec §8.5
+and the two rulings of Plan C. One pitfall per line. */}}
+
+{{define "limits" -}}
+A path that ends in "/" is a directory listing, not an object: it is proxied to the upstream on every request and is never cached.
+The query string is not part of the cache key and is not sent to the upstream: a URL that only works with "?token=..." cannot be mirrored. Put the credential on the upstream (auth:) instead.
+An upstream that holds both a file "x" and a directory "x/..." cannot have both stored under the same name: the one that loses is proxied on every request.
+A 401 or a 403 from the upstream is a failure of that upstream, not an answer: KissMirror serves the copy it already holds, or answers 502. Only a pass-through (a HEAD, a Range on an object that is not cached yet, a directory listing) relays it to you.
+A file the upstream sends with Content-Encoding (some object stores set it from stored metadata) cannot be cached, because those bytes are not the file: the download is refused with 502. Serve raw files with no content encoding.
+A HEAD, or a Range request for a file that is not cached yet, is proxied and caches nothing: the first plain GET is what fills the cache.
+The path you ask for is the path that is asked of the upstream, after decoding: an upstream object whose own name contains an encoded slash ("%2F" inside one name) cannot be reached through KissMirror, because that name could not be a cache key either. Everything else — spaces, "#", "?" in a name — is escaped again on the way out and works.
+{{- end}}
+
+{{define "insecure" -}}
+{{if .Insecure}}This instance is reached over plain HTTP, so nothing authenticates what you download: check the publisher's sha256, or put TLS in front of KissMirror (tls: in the configuration).{{end}}
+{{- end}}
+
+{{define "pinned" -}}
+{{if .Pinned}}Some paths of this repo are pinned to one upstream: a path that matches no pin is looked for only in the upstreams that pin nothing, and never in a pinned one.{{end}}
+{{- end}}

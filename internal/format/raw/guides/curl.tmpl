@@ -1,0 +1,27 @@
+{{define "purpose" -}}
+Download files from {{.Repo.Name}} through KissMirror instead of reaching the upstream yourself: the first download is kept on this instance's disk, and every later one is served from it, at local speed and even while the upstream is down.
+{{- end}}
+
+{{define "curl" -}}
+# One file. -f turns an error status into a failure instead of a saved error
+# page, -L follows redirects, -O keeps the name the URL ends with.
+curl -fLO {{.Host}}/{{.Repo.Name}}/{{.Path}}
+
+# To a name you choose, retrying and resuming an interrupted transfer:
+curl -fL --retry 3 -C - -o example-resumed.tar.gz {{.Host}}/{{.Repo.Name}}/{{.Path}}
+{{- end}}
+
+{{define "check" -}}
+# Every answer carries X-KissMirror-Cache: hit (served from this instance's
+# disk), miss (downloaded for you now), stale (the upstream is down and a held
+# copy was served) or passthrough (relayed and not cached).
+curl -fsSI {{.Host}}/{{.Repo.Name}}/{{.Path}} | grep -i '^x-kissmirror-cache:'
+{{- end}}
+
+{{define "pitfalls" -}}
+Always pass -f (--fail): without it curl saves the upstream's error page under the name of the file you asked for, and the build fails much later.
+-O keeps only the last segment of the URL, so two files with the same name in different directories overwrite each other; use -o with a path you choose.
+{{template "insecure" .}}
+{{template "pinned" .}}
+{{template "limits" .}}
+{{- end}}

@@ -1,0 +1,36 @@
+{{define "purpose" -}}
+Download a file from {{.Repo.Name}} inside an image build, without baking this instance's URL into the image that ships: the mirror is a build argument, and only the artifact leaves the build stage.
+{{- end}}
+
+{{define "dockerfile.download" -}}
+# The mirror is passed at build time and is never an ENV: an ENV stays in the
+# image, and an image shipped outside would carry an internal URL.
+#   docker build --build-arg MIRROR={{.Host}}/{{.Repo.Name}} -t example .
+ARG MIRROR={{.Host}}/{{.Repo.Name}}
+
+FROM alpine:3 AS download
+ARG MIRROR
+RUN wget -q -O /tmp/example.tar.gz "$MIRROR/{{.Path}}"
+
+# The final stage copies the artifact and nothing else: no build argument, no
+# mirror URL, no credential.
+FROM alpine:3
+COPY --from=download /tmp/example.tar.gz /opt/example-1.0.tar.gz
+{{- end}}
+
+{{define "check" -}}
+# Build with the mirror, then look at what KissMirror answered:
+docker build --build-arg MIRROR={{.Host}}/{{.Repo.Name}} -t example .
+curl -fsSI {{.Host}}/{{.Repo.Name}}/{{.Path}} | grep -i '^x-kissmirror-cache:'
+{{- end}}
+
+{{define "pitfalls" -}}
+Never ENV the mirror: an ENV is part of the image and leaks an internal URL to whoever runs it. ARG is build-time only, and a BuildKit secret (RUN --mount=type=secret) is what a credential needs. BuildKit is the default builder of every supported Docker and its built-in frontend understands that mount, so this file needs no "# syntax=docker/dockerfile:1" line — and without one the build fetches nothing from a registry, which is what an air-gapped host needs.
+An ARG declared before the first FROM is global, but every stage that uses it must declare it again with a bare "ARG MIRROR"; a stage that forgets gets an empty value.
+The final stage must not inherit the build stage's arguments: copy the artifact out with COPY --from and start from a clean base.
+Docker's build cache does not notice that the file changed upstream: pin the version in the path, or check a sha256 in the same RUN, or a rebuilt image keeps the old file.
+{{if .Insecure}}The mirror is reached over plain HTTP here: busybox wget accepts it, but nothing authenticates the bytes. Check a sha256 in the build stage, or put TLS in front of KissMirror.{{end}}
+{{if not .Insecure}}If this instance serves HTTPS with a private certificate authority, the build stage needs that CA (COPY ca.crt /usr/local/share/ca-certificates/ and update-ca-certificates); do not disable the check instead.{{end}}
+{{template "pinned" .}}
+{{template "limits" .}}
+{{- end}}
