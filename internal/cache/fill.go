@@ -206,6 +206,21 @@ func (e *Engine) local(f *fill, err error) error {
 // receive copies the body of a 200 to a temporary file, publishing its
 // progress, then verifies and commits it.
 func (e *Engine) receive(f *fill, resp *http.Response) error {
+	// Fetch asked for identity, so nothing decoded this body: an upstream that
+	// answered with an encoding all the same (a storage object that carries
+	// Content-Encoding metadata, some CDNs) is sending bytes that are not the
+	// object. Storing them would put the encoded bytes under a sidecar that
+	// describes the object, on disk and on the wire, and there is no field to
+	// say otherwise yet. They are refused before anything is published, so that
+	// the readers get a clean 502 and nothing is written; a pass-through, which
+	// relays the bytes as they came, relays the header with them. It is not an
+	// upstream failure — the upstream answered — and not a local one: the body
+	// is drained and closed like any other nobody reads.
+	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
+		upstream.Drain(resp.Body)
+		e.event("warn", f.id.Repo, f.id.Upstream, "%s answered with Content-Encoding %q for %s, which cannot be stored", f.id.Upstream, enc, f.id.Key)
+		return fmt.Errorf("cache: %s: the upstream answered with Content-Encoding %q, which cannot be stored", f.id.Key, enc)
+	}
 	// The upstream's answer is published before anything local is tried, so
 	// that a failure of this side is never taken for a failure of the
 	// upstream. Nothing is sent to a client before the first bytes exist.

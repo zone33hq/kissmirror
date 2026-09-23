@@ -1,6 +1,8 @@
 package cache
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
@@ -218,8 +220,9 @@ func TestStaleAndBreaker(t *testing.T) {
 		t.Fatalf("after the probe: %s", resp.Header.Get(CacheHeader))
 	}
 	// The failures are announced once, then the breaker opening, then its
-	// closing. Newest first. The breaker closes when the probe's body is
-	// closed, which the fill does before it leaves the table.
+	// closing. Newest first. The breaker closes at the headers of the probe,
+	// so that the requests behind it are not held for the length of its body;
+	// the fill is settled all the same, so that nothing is still running.
 	g.settle()
 	ev := g.events.Recent()
 	if len(ev) != 3 || ev[0].Level != "info" || ev[1].Level != "warn" || ev[2].Level != "warn" {
@@ -623,6 +626,57 @@ func TestAPutMetaThatFailsOnA304StillServes(t *testing.T) {
 	g.mustGet("/raw/a.bin")
 	if g.ups["up"].hitsOf("/a.bin") != before+1 {
 		t.Error("a sidecar that was not refreshed is asked about again")
+	}
+}
+
+// A fill asks for identity, so nothing decodes its body: an upstream that
+// answers with Content-Encoding all the same is sending bytes that are not
+// the object, and the store has no field to say so. They are refused rather
+// than cached under a sidecar that describes the object. A pass-through hands
+// the client the upstream's own bytes, so it relays the header with them.
+func TestAnEncodedBodyIsRefusedAndNeverCached(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	io.WriteString(zw, "the plain text")
+	zw.Close()
+	g.ups["up"].handle("/notes.txt", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Encoding", "gzip")
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(gz.Bytes()))
+	})
+	id := rawID("up", "notes.txt")
+	resp, body := g.mustGet("/raw/notes.txt")
+	if resp.StatusCode != http.StatusBadGateway || resp.Header.Get(CacheHeader) != string(Failed) {
+		t.Fatalf("%d %s %q", resp.StatusCode, resp.Header.Get(CacheHeader), body)
+	}
+	g.settle()
+	if g.held(id) {
+		t.Error("encoded bytes must not be stored as the object")
+	}
+	if !g.tmpIsEmpty() {
+		t.Error("nothing is written: the answer is refused before the first byte")
+	}
+	var warnings int
+	for _, ev := range g.events.Recent() {
+		if ev.Level == "warn" && strings.Contains(ev.Message, "Content-Encoding") {
+			warnings++
+		}
+	}
+	if warnings != 1 {
+		t.Errorf("%d warnings about the encoding, want one", warnings)
+	}
+	// The same object through a pass-through: the bytes are relayed as they
+	// came, and so is what the client needs to decode them.
+	resp, body = g.mustGet("/raw/notes.txt", "Range", "bytes=0-3")
+	if resp.StatusCode != http.StatusPartialContent || resp.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("%d, Content-Encoding %q", resp.StatusCode, resp.Header.Get("Content-Encoding"))
+	}
+	if body != string(gz.Bytes()[:4]) {
+		t.Errorf("a pass-through relays the encoded bytes as they were sent: %q", body)
+	}
+	if g.held(id) {
+		t.Error("a pass-through caches nothing")
 	}
 }
 

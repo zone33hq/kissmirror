@@ -43,10 +43,13 @@ func (e *Engine) Page(ctx context.Context, q LookupRequest, header http.Header) 
 // upstream is asked even about a fresh copy, unless it was checked less than
 // revalidateFloor ago.
 func (e *Engine) PageFrom(ctx context.Context, q LookupRequest, up *config.Upstream, header http.Header, revalidate bool) (*Page, error) {
-	// A format reaches this entry point by its own path, so the deny list is
-	// checked here too: an entry point that trusts its caller to have checked
-	// is an entry point around the deny list.
+	// A format reaches this entry point by its own path, so the deny list and
+	// the pin rule are checked here too: an entry point that trusts its caller
+	// to have checked is an entry point around them both.
 	if Denied(q.Repo, q.Name) {
+		return nil, ErrDenied
+	}
+	if Candidate(q.Repo, up.Name, q.Name) == nil {
 		return nil, ErrDenied
 	}
 	page, v, err := e.page(ctx, q, up, header, revalidate)
@@ -97,10 +100,15 @@ func (e *Engine) page(ctx context.Context, q LookupRequest, up *config.Upstream,
 		case fl.status == http.StatusOK:
 			return fl.page.copy(), served, nil
 		case fl.status == http.StatusNotModified:
-			if held == nil { // this caller joined a revalidation without a copy of its own
-				if held = e.heldMeta(ctx, id); held == nil {
-					return nil, e.lastKnown(q, up), nil
-				}
+			// The sidecar is read again, for the leader as much as for a
+			// follower: the flight's confirm moved CheckedAt, so the Meta this
+			// caller came in with — the leader's included — no longer describes
+			// what the store holds, and heldPage's reader compares the two. One
+			// Stat, since the copy is held; and when the rewrite failed, or the
+			// copy went in between, what the store says is still the truth.
+			held = e.heldMeta(ctx, id)
+			if held == nil {
+				return nil, e.lastKnown(q, up), nil
 			}
 			return e.heldPage(id, up, held, Hit, true), served, nil
 		}

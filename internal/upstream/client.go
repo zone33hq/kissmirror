@@ -248,6 +248,11 @@ func (c *Client) BreakerOpen() bool { return c.breaker.Open() }
 // slot, so that an outage is answered from the store at once.
 func (c *Client) Blocked() bool { return c.breaker.Blocked() }
 
+// CloseIdle closes the connections this client keeps open for reuse. It is
+// called when whatever owns the client shuts down: a request in flight is not
+// touched, and a later request opens a connection again.
+func (c *Client) CloseIdle() { c.http.CloseIdleConnections() }
+
 // LastError returns the last failure of this upstream and when it happened,
 // for the dashboard. It is empty while the upstream has not failed.
 func (c *Client) LastError() (msg string, at time.Time) {
@@ -326,7 +331,8 @@ func (c *Client) do(ctx context.Context, method, rawurl string, header http.Head
 	if err := c.checkURL(rawurl); err != nil {
 		return nil, err
 	}
-	if !c.breaker.Allow() {
+	allowed, probe := c.breaker.Allow()
+	if !allowed {
 		return nil, ErrBreakerOpen
 	}
 	caller := ctx
@@ -398,11 +404,20 @@ func (c *Client) do(ctx context.Context, method, rawurl string, header http.Head
 	// when it ends. The counters do not wait: a request whose body then fails
 	// stays in requests_total under the class of the answer it gave, and
 	// UpstreamErrors is what says it failed.
+	//
+	// The probe of an open breaker is the exception, and it is not a report:
+	// an upstream that answers is reachable again, so the breaker closes at
+	// these headers instead of at the end of what can be a long download,
+	// during which every other request would be refused. The one report the
+	// probe owes still follows, from its body.
 	if resp.StatusCode >= 500 {
 		c.count("5xx", true, fmt.Errorf("upstream %s/%s: answered %d for %s", c.Repo, c.Upstream.Name, resp.StatusCode, req.URL.Path))
 		c.breaker.Report(Failure)
 	} else {
 		c.count(codeClass(resp.StatusCode), false, nil)
+		if probe {
+			c.breaker.Probed()
+		}
 	}
 	resp.Body = c.watch(caller, resp.Body, cancel, resp.StatusCode >= 500)
 	return resp, nil
@@ -498,9 +513,11 @@ func (c *Client) failed(err error) {
 // reported twice.
 //
 // The caller must close the body, always, and the sooner the better: until it
-// does, the request has not ended. After an outage that costs something —
-// the probe that found the upstream alive keeps the breaker open, and the
-// other requests refused, for as long as its own download lasts.
+// does, the request has not ended. After an outage that no longer holds the
+// upstream back: the probe's headers close the breaker (Breaker.Probed), so
+// the other requests go through while its body is still in flight, and the
+// report that body owes only decides what comes next — a failure reopens the
+// breaker, the end of the body clears the failure count.
 func (c *Client) watch(caller context.Context, body io.ReadCloser, cancel context.CancelFunc, reported bool) io.ReadCloser {
 	b := &watchedBody{rc: body, c: c, caller: caller, cancel: cancel, reported: reported}
 	// The watchdog times the upstream, never the consumer: it is armed just

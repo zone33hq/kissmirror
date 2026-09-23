@@ -169,6 +169,100 @@ func TestAConfirmedCopyAlsoReplacesAnOlderPage(t *testing.T) {
 	}
 }
 
+// Every caller of a flight that ended in a 304 is handed a page it can read:
+// the leader's Meta and a follower's are both a revalidation behind the store
+// once confirm moved CheckedAt, so the sidecar is read again for all of them.
+func TestEveryCallerOfA304ReadsThePage(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	up := g.ups["up"]
+	up.serve("/simple/requests/", "the page")
+	q := pageRequest(g, "requests")
+	if _, err := g.eng.Page(ctx, q, nil); err != nil {
+		t.Fatal(err)
+	}
+	g.advance(2 * time.Hour)
+	// The upstream holds its 304 until every caller has joined the flight.
+	release := make(chan struct{})
+	etag := `"` + sum("the page")[:16] + `"`
+	up.handle("/simple/requests/", func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		if r.Header.Get("If-None-Match") != etag {
+			t.Errorf("the flight must ask conditionally: %q", r.Header.Get("If-None-Match"))
+		}
+		w.WriteHeader(http.StatusNotModified)
+	})
+	const callers = 4
+	type answer struct {
+		page *Page
+		body string
+		err  error
+	}
+	answers := make(chan answer, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Nothing is reported from here: the test goroutine judges.
+			p, err := g.eng.Page(ctx, q, nil)
+			if err != nil {
+				answers <- answer{err: err}
+				return
+			}
+			b, err := p.Body()
+			answers <- answer{page: p, body: string(b), err: err}
+		}()
+	}
+	eventually(t, "the followers to join the flight", func() bool { return g.eng.m.coalesced.Value("tools") == callers-1 })
+	close(release)
+	wg.Wait()
+	close(answers)
+	for got := range answers {
+		if got.err != nil {
+			t.Fatalf("a caller of the 304 flight: %v", got.err)
+		}
+		if got.body != "the page" || got.page.Result != Hit || !got.page.Asked {
+			t.Fatalf("%q, %s, asked=%v", got.body, got.page.Result, got.page.Asked)
+		}
+	}
+	if n := up.hitsOf("/simple/requests/"); n != 2 {
+		t.Errorf("%d upstream requests: the four callers share one revalidation", n-1)
+	}
+}
+
+// The page twin of TestAPutMetaThatFailsOnA304StillServes (lookup_test.go): a
+// sidecar that cannot be rewritten must not leave a page carrying a Meta the
+// store disagrees with, which no later lookup could ever agree with again.
+func TestAPutMetaThatFailsOnA304StillReadsThePage(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	up := g.ups["up"]
+	up.serve("/simple/requests/", "the page")
+	q := pageRequest(g, "requests")
+	if _, err := g.eng.Page(ctx, q, nil); err != nil {
+		t.Fatal(err)
+	}
+	g.eng.store = noPutMeta{g.eng.store}
+	g.advance(2 * time.Hour)
+	for round := 0; round < 2; round++ {
+		p, err := g.eng.Page(ctx, q, nil)
+		if err != nil || p.Result != Hit || !p.Asked {
+			t.Fatalf("round %d: %+v, %v", round, p, err)
+		}
+		if b, err := p.Body(); err != nil || string(b) != "the page" {
+			t.Fatalf("round %d: %q, %v", round, b, err)
+		}
+		g.settle() // the flight leaves the table a moment after it answered
+	}
+	// The copy was not confirmed, so the next lookup asks again.
+	before := up.hitsOf("/simple/requests/")
+	if _, err := g.eng.Page(ctx, q, nil); err != nil {
+		t.Fatal(err)
+	}
+	if up.hitsOf("/simple/requests/") != before+1 {
+		t.Error("a sidecar that was not refreshed is asked about again")
+	}
+}
+
 func TestPageErrors(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
 	g.repo.Deny = []string{"evil-*"}
@@ -350,6 +444,27 @@ func TestAPage404RemovesTheCopy(t *testing.T) {
 	}
 	if up.hitsOf("/simple/dead/") != before {
 		t.Error("a fresh negative entry answers without asking")
+	}
+}
+
+// PageFrom is an entry point of its own, so the pin rule is checked there as
+// well as the deny list: a name pinned to one upstream must not be fetched
+// from another because a caller named it (spec §8.4).
+func TestPageFromRefusesAnUpstreamThatIsNotACandidate(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "first", names: []string{"internal-*"}}, upstreamSpec{name: "second"})
+	g.ups["second"].serve("/simple/internal-tool/", "the wrong page")
+	q := pageRequest(g, "internal-tool")
+	if _, err := g.eng.PageFrom(ctx, q, g.upstream("second"), nil, false); !errors.Is(err, ErrDenied) {
+		t.Fatalf("an upstream that does not serve the name: %v", err)
+	}
+	if n := g.ups["second"].totalHits(); n != 0 {
+		t.Errorf("a pinned name reached the wrong upstream %d times", n)
+	}
+	// The upstream the name is pinned to still answers.
+	g.ups["first"].serve("/simple/internal-tool/", "the right page")
+	p, err := g.eng.PageFrom(ctx, q, g.upstream("first"), nil, false)
+	if err != nil || body(t, p) != "the right page" {
+		t.Fatalf("%+v, %v", p, err)
 	}
 }
 

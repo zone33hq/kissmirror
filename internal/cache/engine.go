@@ -133,7 +133,7 @@ func (e *Engine) registerMetrics(r *metrics.Registry) {
 	e.m = engineMetrics{
 		duration:     r.Histogram("kissmirror_client_request_duration_seconds", "Time to answer client requests.", metrics.DurationBuckets, "repo", "result"),
 		inFlight:     r.Gauge("kissmirror_downloads_in_flight", "Downloads from upstreams in progress.", "repo"),
-		coalesced:    r.Counter("kissmirror_download_readers_coalesced_total", "Requests that joined a download already in progress.", "repo"),
+		coalesced:    r.Counter("kissmirror_download_readers_coalesced_total", "Requests that joined a download, or a page request, already in progress.", "repo"),
 		hashMismatch: r.Counter("kissmirror_hash_mismatch_total", "Downloads discarded because their hash was not the expected one.", "repo", "upstream"),
 		negativeHits: r.Counter("kissmirror_negative_cache_hits_total", "Lookups answered by the negative cache.", "repo"),
 		indexErrors:  r.Counter("kissmirror_index_write_errors_total", "Index writes that failed."),
@@ -175,13 +175,17 @@ func (e *Engine) registerMetrics(r *metrics.Registry) {
 }
 
 // Close refuses new work, cancels the downloads in progress and waits for
-// them to end.
+// them to end. The idle connections to the upstreams go with them: nothing
+// the engine opened outlives it.
 func (e *Engine) Close() {
 	e.mu.Lock()
 	e.closed = true
 	e.mu.Unlock()
 	e.cancel()
 	e.wg.Wait()
+	for _, c := range e.clients {
+		c.CloseIdle()
+	}
 }
 
 // Repo returns the enabled repo of that name, or nil.
@@ -252,10 +256,15 @@ func (e *Engine) commit(ctx context.Context, id store.ID, tmp *os.File, m *store
 // confirm records that the upstream confirmed a held object (a 304). A
 // sidecar that cannot be rewritten is left alone: the object is still good,
 // it will only be asked about again sooner.
+//
+// The caller's Meta is never touched: the stamp is moved on a copy, so that a
+// rewrite that failed leaves no sidecar in memory that the store disagrees
+// with. What the store holds is read back where it is needed (page.go).
 func (e *Engine) confirm(ctx context.Context, id store.ID, m *store.Meta) {
 	defer e.keys.Lock(id)()
-	m.CheckedAt = e.now()
-	if err := e.store.PutMeta(ctx, id, m); err != nil && !errors.Is(err, store.ErrNotFound) {
+	c := *m
+	c.CheckedAt = e.now()
+	if err := e.store.PutMeta(ctx, id, &c); err != nil && !errors.Is(err, store.ErrNotFound) {
 		e.log.Warn("sidecar not refreshed", "id", id.String(), "err", err)
 	}
 }

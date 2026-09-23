@@ -626,6 +626,115 @@ func TestBreakerShortCircuits(t *testing.T) {
 	}
 }
 
+// breakerRig is a client on a test clock, over a server that answers 502 on
+// /fail and whatever the test scripts on /probe.
+func breakerRig(t *testing.T, probe http.HandlerFunc) (*Client, *testClock, string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/fail", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+	mux.HandleFunc("/probe", probe)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	d, clk := newDeps(), &testClock{t: time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)}
+	o := d.options()
+	o.Now = clk.now
+	c, err := New("pypi", &config.Upstream{Name: "up", URL: srv.URL + "/", MaxDownloads: 4}, config.Egress{}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < breakerThreshold; i++ {
+		resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/fail", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	if !c.BreakerOpen() {
+		t.Fatal("five 5xx must open the breaker")
+	}
+	return c, clk, srv.URL
+}
+
+// The probe's headers close the breaker: the requests behind it do not wait
+// for the end of what can be a long download. Its body still owes the one
+// report of the request, and a body that breaks reopens the breaker.
+func TestAProbesHeadersUnblockTheOtherRequests(t *testing.T) {
+	release := make(chan struct{})
+	c, clk, base := breakerRig(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		io.WriteString(w, "start")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+			panic(http.ErrAbortHandler) // the body breaks halfway
+		case <-r.Context().Done(): // the client left: nothing keeps the server
+		}
+	})
+	clk.advance(31 * time.Second)
+
+	probe, err := c.Fetch(ctx, http.MethodGet, base+"/probe", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Body.Close()
+	if c.BreakerOpen() || c.Blocked() {
+		t.Fatal("the probe answered: the breaker closes at its headers, not at the end of its body")
+	}
+	// A second request goes through while the probe's body is still in flight.
+	// Its own body is left open on purpose: it owes a report too, and that
+	// report must not be what the probe's failure below is judged on.
+	second, err := c.Fetch(ctx, http.MethodGet, base+"/probe", nil)
+	if err != nil {
+		t.Fatalf("a request behind an answering probe: %v", err)
+	}
+	defer second.Body.Close()
+
+	close(release)
+	if _, err := io.ReadAll(probe.Body); err == nil {
+		t.Fatal("the probe's body must break")
+	}
+	if !c.BreakerOpen() {
+		t.Error("a probe whose body fails must reopen the breaker")
+	}
+}
+
+// A probe whose body ends well clears the failure count: it takes five fresh
+// failures to open the breaker again.
+func TestAProbeThatEndsWellClearsTheFailures(t *testing.T) {
+	c, clk, base := breakerRig(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "the object")
+	})
+	clk.advance(31 * time.Second)
+	resp, err := c.Fetch(ctx, http.MethodGet, base+"/probe", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := body(t, resp); b != "the object" {
+		t.Fatalf("the probe read %q", b)
+	}
+	if c.BreakerOpen() {
+		t.Fatal("a probe that answered and ended must leave the breaker closed")
+	}
+	for i := 0; i < breakerThreshold-1; i++ {
+		resp, err := c.Fetch(ctx, http.MethodGet, base+"/fail", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	if c.BreakerOpen() {
+		t.Error("four failures after a probe that succeeded must not open the breaker")
+	}
+	resp, err = c.Fetch(ctx, http.MethodGet, base+"/fail", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if !c.BreakerOpen() {
+		t.Error("the fifth failure must open the breaker again")
+	}
+}
+
 func TestTransportErrorIsAFailure(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	url := srv.URL

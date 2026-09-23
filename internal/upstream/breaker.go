@@ -23,7 +23,10 @@ const (
 
 // Breaker is the circuit breaker of one upstream (spec §7.2). Five
 // consecutive failures open it for 30 seconds. After that one probe request
-// is let through: success closes the breaker, failure reopens it.
+// is let through: its headers close the breaker (Probed), so that the other
+// requests are not held for the length of its body, and its own report then
+// says what it was worth — a failure reopens the breaker, a success clears
+// the failures.
 type Breaker struct {
 	mu        sync.Mutex
 	now       func() time.Time
@@ -45,19 +48,37 @@ func NewBreaker(now func() time.Time, onChange func(open bool)) *Breaker {
 	return &Breaker{now: now, onChange: onChange}
 }
 
-// Allow reports whether a request may go to the upstream now. Every request
-// that was allowed must end with one Report.
-func (b *Breaker) Allow() bool {
+// Allow reports whether a request may go to the upstream now, and whether it
+// is the one probe of an open breaker. Every request that was allowed must
+// end with one Report; a probe also tells the breaker when its headers
+// arrived, with Probed.
+func (b *Breaker) Allow() (allowed, probe bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
 	case b.openUntil.IsZero():
-		return true
+		return true, false
 	case b.now().Before(b.openUntil) || b.probing:
-		return false
+		return false, false
 	}
 	b.probing = true // the one probe
-	return true
+	return true, true
+}
+
+// Probed says that the probe's headers arrived; the breaker closes now rather
+// than at the end of its body. The failure count is kept: the probe's own
+// report still follows — a Failure reopens the breaker at once, a Success
+// resets the count.
+func (b *Breaker) Probed() {
+	b.mu.Lock()
+	closing := b.probing && !b.openUntil.IsZero()
+	if b.probing {
+		b.probing, b.openUntil = false, time.Time{}
+	}
+	b.mu.Unlock()
+	if closing {
+		b.onChange(false)
+	}
 }
 
 // Report records how an allowed request ended.

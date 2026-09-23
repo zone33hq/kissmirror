@@ -11,7 +11,10 @@ import (
 // of the upstream's answer that it relays.
 var (
 	forwardedHeaders = []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since"}
-	relayedHeaders   = []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"}
+	// Content-Encoding is relayed because a pass-through hands the client the
+	// upstream's own bytes: the framing of those bytes goes with them, or the
+	// client cannot decode what it is given.
+	relayedHeaders = []string{"Content-Type", "Content-Encoding", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"}
 )
 
 // passthrough proxies one request to the upstream without caching it: a
