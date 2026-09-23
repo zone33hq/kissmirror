@@ -1,0 +1,325 @@
+package cache
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/jonhicks/kissmirror/internal/upstream"
+)
+
+// The two count types convert into each other: the statistics worker stores
+// the tallies as index rows.
+var _ = index.Counters(metrics.Counts{})
+
+// errLookAgain says that the store changed under a caller: what it saw is
+// one version old, and it must look again before anything is downloaded.
+var errLookAgain = errors.New("cache: look at the store again")
+
+// Indexer is the part of the index that the engine writes to. An index
+// write error is logged and counted; it never fails a client request
+// (spec §9.2).
+type Indexer interface {
+	Upsert(row index.Row) error
+	Delete(repo, upstream, key string) error
+}
+
+// Options are what the engine is built from. Logger, Now and OnRequest can
+// be nil.
+type Options struct {
+	Config   *config.Config
+	Store    store.Store
+	Index    Indexer
+	Registry *metrics.Registry
+	Tallies  *metrics.Tallies
+	Events   *metrics.Events
+	Logger   *slog.Logger
+	Now      func() time.Time
+	// OnRequest is called once per answered request, with the arguments of
+	// Record: it is where a request log hangs.
+	OnRequest func(r *http.Request, repo string, o Outcome, took time.Duration)
+}
+
+// Engine is the cache engine of spec §6.
+type Engine struct {
+	cfg       *config.Config
+	store     store.Store
+	index     Indexer
+	tallies   *metrics.Tallies
+	events    *metrics.Events
+	log       *slog.Logger
+	now       func() time.Time
+	onRequest func(r *http.Request, repo string, o Outcome, took time.Duration)
+	m         engineMetrics
+
+	clients    map[clientKey]*upstream.Client
+	slots      map[clientKey]chan struct{} // max_downloads per upstream
+	negative   *negative
+	unstorable *negative // the paths of spec §4.3, which are proxied
+	keys       *keyLocks
+	stamps     *Stamps
+	lowDisk    atomic.Bool
+
+	ctx    context.Context // the life of the engine: fills hang on it, never on a client
+	cancel context.CancelFunc
+	wg     sync.WaitGroup // running fills
+
+	mu      sync.Mutex
+	closed  bool // no new work is started once Close began
+	fills   map[store.ID]*fill
+	flights map[store.ID]*flight
+}
+
+type clientKey struct{ repo, upstream string }
+
+type engineMetrics struct {
+	duration     *metrics.Histogram
+	inFlight     *metrics.Gauge
+	coalesced    *metrics.Counter
+	hashMismatch *metrics.Counter
+	negativeHits *metrics.Counter
+	indexErrors  *metrics.Counter
+}
+
+// New builds the engine and one upstream client per upstream of every repo.
+func New(o Options) (*Engine, error) {
+	if o.Config == nil || o.Store == nil || o.Index == nil || o.Registry == nil || o.Tallies == nil || o.Events == nil {
+		return nil, errors.New("cache: Config, Store, Index, Registry, Tallies and Events are required")
+	}
+	if o.Logger == nil {
+		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	e := &Engine{
+		cfg: o.Config, store: o.Store, index: o.Index, tallies: o.Tallies, events: o.Events,
+		log: o.Logger, now: o.Now, onRequest: o.OnRequest,
+		clients: map[clientKey]*upstream.Client{}, slots: map[clientKey]chan struct{}{},
+		negative: newNegative(negativeEntries), unstorable: newNegative(unstorableEntries),
+		keys: newKeyLocks(), stamps: newStamps(),
+		fills: map[store.ID]*fill{}, flights: map[store.ID]*flight{},
+	}
+	e.ctx, e.cancel = context.WithCancel(context.Background())
+	um := upstream.NewMetrics(o.Registry)
+	for _, repo := range o.Config.Repos {
+		for _, up := range repo.Upstreams {
+			c, err := upstream.New(repo.Name, up, o.Config.Egress, upstream.Options{
+				Metrics: um, Tallies: o.Tallies, Events: o.Events, Logger: o.Logger, Now: o.Now,
+			})
+			if err != nil {
+				return nil, err
+			}
+			k := clientKey{repo.Name, up.Name}
+			e.clients[k] = c
+			e.slots[k] = make(chan struct{}, up.MaxDownloads)
+		}
+	}
+	e.registerMetrics(o.Registry)
+	return e, nil
+}
+
+func (e *Engine) registerMetrics(r *metrics.Registry) {
+	e.m = engineMetrics{
+		duration:     r.Histogram("kissmirror_client_request_duration_seconds", "Time to answer client requests.", metrics.DurationBuckets, "repo", "result"),
+		inFlight:     r.Gauge("kissmirror_downloads_in_flight", "Downloads from upstreams in progress.", "repo"),
+		coalesced:    r.Counter("kissmirror_download_readers_coalesced_total", "Requests that joined a download already in progress.", "repo"),
+		hashMismatch: r.Counter("kissmirror_hash_mismatch_total", "Downloads discarded because their hash was not the expected one.", "repo", "upstream"),
+		negativeHits: r.Counter("kissmirror_negative_cache_hits_total", "Lookups answered by the negative cache.", "repo"),
+		indexErrors:  r.Counter("kissmirror_index_write_errors_total", "Index writes that failed."),
+	}
+	r.Func("kissmirror_negative_cache_entries", "Entries of the negative cache.", "gauge", nil, func() []metrics.Sample {
+		return []metrics.Sample{{Value: float64(e.negative.Len())}}
+	})
+	// Every configured repo has its series from the start, so that a
+	// dashboard draws it before its first request.
+	for _, repo := range e.cfg.Repos {
+		e.m.inFlight.Set(0, repo.Name)
+	}
+	// The client counters are read from the tallies at scrape time: one set
+	// of counters feeds the endpoint, the statistics and the dashboard.
+	results := []Result{Hit, Miss, Stale, NotFound, Passthrough, Refused, Failed}
+	r.Func("kissmirror_client_requests_total", "Client requests, by result.", "counter", []string{"repo", "format", "result"}, func() []metrics.Sample {
+		counts := e.tallies.Snapshot()
+		var out []metrics.Sample
+		for _, repo := range e.cfg.Repos {
+			c := counts[repo.Name]
+			by := map[Result]int64{Hit: c.Hits, Miss: c.Misses, Stale: c.Stale, NotFound: c.NotFound, Passthrough: c.Passthrough, Refused: c.Denied, Failed: c.Errors}
+			for _, result := range results {
+				out = append(out, metrics.Sample{Labels: []string{repo.Name, repo.Format, string(result)}, Value: float64(by[result])})
+			}
+		}
+		return out
+	})
+	r.Func("kissmirror_client_response_bytes_total", "Body bytes sent to clients, by source.", "counter", []string{"repo", "source"}, func() []metrics.Sample {
+		counts := e.tallies.Snapshot()
+		var out []metrics.Sample
+		for _, repo := range e.cfg.Repos {
+			c := counts[repo.Name]
+			out = append(out,
+				metrics.Sample{Labels: []string{repo.Name, "cache"}, Value: float64(c.BytesFromCache)},
+				metrics.Sample{Labels: []string{repo.Name, "upstream"}, Value: float64(c.BytesFromUpstream)})
+		}
+		return out
+	})
+}
+
+// Close refuses new work, cancels the downloads in progress and waits for
+// them to end.
+func (e *Engine) Close() {
+	e.mu.Lock()
+	e.closed = true
+	e.mu.Unlock()
+	e.cancel()
+	e.wg.Wait()
+}
+
+// Repo returns the enabled repo of that name, or nil.
+func (e *Engine) Repo(name string) *config.Repo { return e.cfg.Repo(name) }
+
+// Stamps returns the batch of access stamps, which the statistics worker
+// drains into the index.
+func (e *Engine) Stamps() *Stamps { return e.stamps }
+
+// SetLowDisk switches the engine to pass-through for what it does not hold:
+// a full disk must slow builds down, never break them (spec §10). Each change
+// is announced, because it changes what the cache does.
+//
+// The engine sets the flag itself when a download fails with ENOSPC, before
+// any watcher noticed; nothing in the engine ever clears it. Only the disk
+// watch does, and it must look at free inodes as well as at free bytes
+// (store.Usage reports both), or the flag flaps and every round raises two
+// events.
+func (e *Engine) SetLowDisk(low bool) {
+	if e.lowDisk.Swap(low) == low {
+		return
+	}
+	if low {
+		e.event("warn", "", "", "the disk is nearly full: what is not held is proxied, not cached")
+	} else {
+		e.event("info", "", "", "the disk has room again: downloads are cached once more")
+	}
+}
+
+func (e *Engine) client(repo string, up *config.Upstream) *upstream.Client {
+	return e.clients[clientKey{repo, up.Name}]
+}
+
+// Delete removes an object and its index row, under the object's lock. It
+// is how cleanup and purge delete, so that they never race a commit.
+func (e *Engine) Delete(ctx context.Context, id store.ID) error {
+	defer e.keys.Lock(id)()
+	if err := e.store.Delete(ctx, id); err != nil {
+		return err
+	}
+	e.indexed("delete", id, e.index.Delete(id.Repo, id.Upstream, id.Key))
+	return nil
+}
+
+// Invalidate makes the next lookup of an object ask the upstream again, and
+// keeps the copy for outages (spec §11.2).
+func (e *Engine) Invalidate(ctx context.Context, id store.ID) error {
+	defer e.keys.Lock(id)()
+	m, err := e.store.Stat(ctx, id)
+	if err != nil {
+		return err
+	}
+	m.CheckedAt = time.Time{}
+	return e.store.PutMeta(ctx, id, m)
+}
+
+// commit stores a finished temporary file and indexes it, under the
+// object's lock.
+func (e *Engine) commit(ctx context.Context, id store.ID, tmp *os.File, m *store.Meta) error {
+	defer e.keys.Lock(id)()
+	if err := e.store.Commit(ctx, id, tmp, m); err != nil {
+		return err
+	}
+	e.indexed("upsert", id, e.index.Upsert(index.RowFromMeta(m, e.now())))
+	return nil
+}
+
+// confirm records that the upstream confirmed a held object (a 304). A
+// sidecar that cannot be rewritten is left alone: the object is still good,
+// it will only be asked about again sooner.
+func (e *Engine) confirm(ctx context.Context, id store.ID, m *store.Meta) {
+	defer e.keys.Lock(id)()
+	m.CheckedAt = e.now()
+	if err := e.store.PutMeta(ctx, id, m); err != nil && !errors.Is(err, store.ErrNotFound) {
+		e.log.Warn("sidecar not refreshed", "id", id.String(), "err", err)
+	}
+}
+
+// indexed logs and counts an index write error.
+func (e *Engine) indexed(op string, id store.ID, err error) {
+	if err != nil {
+		e.m.indexErrors.Inc()
+		e.log.Warn("index write failed", "op", op, "id", id.String(), "err", err)
+	}
+}
+
+func (e *Engine) event(level, repo, up, format string, args ...any) {
+	e.events.Add(metrics.Event{Level: level, Repo: repo, Upstream: up, Message: fmt.Sprintf(format, args...)})
+}
+
+// The engine's two tables of work in progress hold the types below. Their
+// behaviour lives in fill.go and flight.go.
+
+// source says where a fill gets its bytes and how they are described.
+type source struct {
+	client *upstream.Client
+	url    string
+	name   string      // what the negative cache is keyed on; empty for immutable files
+	sha256 string      // the expected hash, "" when the index page gives none
+	held   *store.Meta // the copy held, for a conditional request; nil for none
+	meta   store.Meta  // Kind, Name and the default ContentType of the object
+}
+
+// fill is one download (spec §6.6). It belongs to no client: it runs on the
+// engine's context, writes to a temporary file and publishes its progress.
+// Every requester, the first included, is a reader of that file.
+type fill struct {
+	id  store.ID
+	src source
+
+	mu   sync.Mutex
+	cond *sync.Cond // broadcast on every change below
+
+	// Known once the upstream answered:
+	started bool
+	status  int // 200, 304, 404 or 410; 0 with err set when the upstream failed
+	header  http.Header
+	size    int64 // the upstream's Content-Length, -1 when unknown
+
+	// Progress of a 200:
+	rd      *os.File // the one descriptor every reader reads through, with ReadAt
+	written int64
+	done    bool
+	err     error
+
+	// refs counts the requests that hold the fill. It is taken with the
+	// engine's table locked, so a request that found the fill can always
+	// read its bytes: rd stays open until the fill is over and the last
+	// holder let go, whether the file was committed, discarded, or could
+	// not be stored at all.
+	refs int
+}
+
+// flight is one request for a page, shared by every caller that wants the
+// same page at the same time (spec §6.6, last paragraph).
+type flight struct {
+	done   chan struct{}
+	status int
+	page   *Page // for a 200
+	err    error
+}

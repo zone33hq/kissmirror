@@ -1,0 +1,143 @@
+package cache
+
+import (
+	"errors"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// Result is how a client request ended (spec §6.8). Every request that was
+// answered ends with exactly one; a request that was not answered at all — a
+// client that left before it was sent anything, a method that is refused —
+// has none.
+type Result string
+
+const (
+	Hit         Result = "hit"         // served from the store, including after a 304
+	Miss        Result = "miss"        // downloaded from an upstream and served
+	Stale       Result = "stale"       // the upstream failed and a held copy was served
+	NotFound    Result = "notfound"    // 404
+	Passthrough Result = "passthrough" // proxied without caching
+	Refused     Result = "denied"      // 403 from the deny list or the pin check
+	Failed      Result = "error"       // 5xx
+)
+
+// noResult is the label the duration histogram carries for a request that
+// ended with no result.
+const noResult = "none"
+
+// Errors of the lookups that return a document instead of writing a response.
+var (
+	ErrDenied   = errors.New("cache: denied")
+	ErrNotFound = errors.New("cache: not found upstream")
+	ErrUpstream = errors.New("cache: the upstream failed and nothing is held")
+	ErrClosed   = errors.New("cache: the engine is closed")
+)
+
+// Outcome describes one answered request, for the logs, the metrics and
+// the tallies.
+type Outcome struct {
+	Result   Result
+	Status   int    // HTTP status sent to the client
+	Upstream string // the upstream that answered, if one did
+	Bytes    int64  // body bytes sent to the client
+
+	// abort asks the entry point to drop the connection once the request is
+	// counted: the body could not be delivered whole, and the client must
+	// see a broken transfer, never a short file that looks complete.
+	abort bool
+}
+
+// Aborted reports whether the body could not be delivered whole and the
+// connection was dropped. A request log must be able to tell that apart from
+// a 200 that was delivered.
+func (o Outcome) Aborted() bool { return o.abort }
+
+// Page is a small document that a format parses before it answers: a pypi
+// project page, as the upstream sent it.
+type Page struct {
+	Meta     *store.Meta
+	Upstream *config.Upstream
+	Result   Result // Hit, Miss or Stale
+	Asked    bool   // the upstream was asked during the call that returned this page
+
+	once sync.Once
+	read func() ([]byte, error) // nil when the bytes are already here
+	body []byte
+	err  error
+}
+
+// Body returns the bytes of the page. A page that the store holds is read on
+// the first call and not before: a format that keeps rendered pages usually
+// needs no more than Meta.FetchedAt to know that its own copy is current, and
+// a copy that went away between the lookup and this call gives an error.
+//
+// For a page an upstream has just sent, the slice is the very one every
+// follower of the same request receives: it is read-only.
+// copy gives one caller of a shared request its own value, so that what it
+// does with Result or Asked is nobody else's business. The bytes behind body
+// are still shared, and still read-only. It is only used for a page an
+// upstream just sent, whose body is already there.
+func (p *Page) copy() *Page {
+	m := *p.Meta
+	return &Page{Meta: &m, Upstream: p.Upstream, Result: p.Result, Asked: p.Asked, body: p.body}
+}
+
+func (p *Page) Body() ([]byte, error) {
+	p.once.Do(func() {
+		if p.read != nil {
+			p.body, p.err = p.read()
+		}
+	})
+	return p.body, p.err
+}
+
+// counts turns an outcome into the tallies of spec §9.1. Bytes count as
+// served from the cache for a hit or a stale answer, and as served from the
+// upstream for a miss or a pass-through. A request with no result counts as
+// a request and nothing else, so that it leaves the hit ratio alone.
+func (o Outcome) counts() metrics.Counts {
+	c := metrics.Counts{ClientRequests: 1}
+	switch o.Result {
+	case Hit:
+		c.Hits, c.BytesFromCache = 1, o.Bytes
+	case Stale:
+		c.Stale, c.BytesFromCache = 1, o.Bytes
+	case Miss:
+		c.Misses, c.BytesFromUpstream = 1, o.Bytes
+	case Passthrough:
+		c.Passthrough, c.BytesFromUpstream = 1, o.Bytes
+	case NotFound:
+		c.NotFound = 1
+	case Refused:
+		c.Denied = 1
+	case Failed:
+		c.Errors = 1
+	}
+	return c
+}
+
+// Record counts one answered request of a repo: the tallies, the duration
+// histogram, and the hook of Options.OnRequest, which is where a request log
+// hangs. The engine calls it for the responses it writes itself; a format
+// calls it for the documents it renders (pages), with the result the lookup
+// gave it. A repo that is not in the configuration is ignored.
+func (e *Engine) Record(r *http.Request, repo string, o Outcome, took time.Duration) {
+	if e.cfg.Repo(repo) == nil {
+		return
+	}
+	e.tallies.Add(repo, o.counts())
+	result := string(o.Result)
+	if result == "" {
+		result = noResult
+	}
+	e.m.duration.Observe(took.Seconds(), repo, result)
+	if e.onRequest != nil {
+		e.onRequest(r, repo, o, took)
+	}
+}

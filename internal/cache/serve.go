@@ -1,0 +1,94 @@
+package cache
+
+import (
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+const (
+	// CacheHeader says how a request was answered; the formats set it on the
+	// documents they render themselves.
+	CacheHeader    = "X-KissMirror-Cache"
+	immutableCache = "public, max-age=31536000, immutable"
+	octetStream    = "application/octet-stream"
+)
+
+// clientClosedRequest is the status recorded for a client that went away
+// before it was answered. Nothing is sent: there is nobody to send it to.
+const clientClosedRequest = 499
+
+// immutable reports whether objects of that kind never change once fetched
+// (spec §6.2).
+func immutable(k store.Kind) bool { return k == store.KindFile || k == store.KindMetadata }
+
+// serveObject answers a request from the store (spec §6.7): Range support,
+// the sha256 as ETag, conditional requests honoured. obj is handed to
+// http.ServeContent as it is, an *os.File for the filesystem store, so that
+// the bytes go out through sendfile.
+func (e *Engine) serveObject(w http.ResponseWriter, r *http.Request, id store.ID, obj store.Object, m *store.Meta, res Result) Outcome {
+	defer obj.Close()
+	h := w.Header()
+	h.Set("Content-Type", contentType(m.ContentType))
+	h.Set("ETag", `"`+m.SHA256+`"`)
+	h.Set(CacheHeader, string(res))
+	var modified time.Time
+	if immutable(m.Kind) {
+		h.Set("Cache-Control", immutableCache)
+	} else if t, err := http.ParseTime(m.LastModified); err == nil {
+		modified = t // raw objects carry the upstream's Last-Modified and no Cache-Control
+	}
+	cw := &countingWriter{ResponseWriter: w}
+	http.ServeContent(cw, r, "", modified, obj)
+	e.stamps.Record(id, e.now())
+	return Outcome{Result: res, Status: cw.status, Upstream: id.Upstream, Bytes: cw.n}
+}
+
+// serveHeld answers from the store. ok is false when the object is not
+// there after all.
+func (e *Engine) serveHeld(w http.ResponseWriter, r *http.Request, id store.ID, res Result) (Outcome, bool) {
+	obj, m, err := e.store.Open(r.Context(), id)
+	if err != nil {
+		return Outcome{}, false
+	}
+	return e.serveObject(w, r, id, obj, m, res), true
+}
+
+func contentType(ct string) string {
+	if ct == "" {
+		return octetStream
+	}
+	return ct
+}
+
+// Fail answers with an error status and a one-line body. The formats use it
+// for the answers they write themselves, so that every answer carries the
+// cache header and is counted the same way.
+func Fail(w http.ResponseWriter, status int, res Result, upstream, msg string) Outcome {
+	w.Header().Set(CacheHeader, string(res))
+	http.Error(w, msg, status)
+	return Outcome{Result: res, Status: status, Upstream: upstream}
+}
+
+// refuseMethod answers 405 to anything but a GET or a HEAD, before the
+// request reaches the store or an upstream. A refused method has no result:
+// it is counted as a request and leaves the hit ratio alone.
+func refuseMethod(w http.ResponseWriter, r *http.Request) (Outcome, bool) {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return Outcome{}, true
+	}
+	w.Header().Set("Allow", "GET, HEAD")
+	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	return Outcome{Status: http.StatusMethodNotAllowed}, false
+}
+
+// lastSegment is the file name of a key, what the deny list matches for a
+// file (spec §6.5).
+func lastSegment(key string) string {
+	if i := strings.LastIndexByte(key, '/'); i >= 0 {
+		return key[i+1:]
+	}
+	return key
+}
