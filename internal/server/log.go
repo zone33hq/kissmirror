@@ -27,6 +27,7 @@ func RequestLog(log *slog.Logger) func(*http.Request, string, cache.Outcome, tim
 			// histogram labels it the same way (spec §6.8).
 			result = "none"
 		}
+		client := ClientAddr(r)
 		attrs := []any{
 			"repo", repo,
 			"method", r.Method,
@@ -35,7 +36,7 @@ func RequestLog(log *slog.Logger) func(*http.Request, string, cache.Outcome, tim
 			"result", result,
 			"bytes", o.Bytes,
 			"duration_ms", float64(took.Microseconds()) / 1000,
-			"client", ClientAddr(r),
+			"client", client,
 		}
 		// X-Forwarded-For is trusted from anyone, which is right for a log
 		// behind a reverse proxy and wrong for anyone who reaches the listener
@@ -43,7 +44,7 @@ func RequestLog(log *slog.Logger) func(*http.Request, string, cache.Outcome, tim
 		// connection's own address is logged beside it: a spoofed header adds
 		// a line to the log, it never erases who really connected. (A
 		// trusted_proxies setting is a later step.)
-		if remote := RemoteAddr(r); remote != attrs[len(attrs)-1] {
+		if remote := RemoteAddr(r); remote != client {
 			attrs = append(attrs, "remote", remote)
 		}
 		if o.Upstream != "" {

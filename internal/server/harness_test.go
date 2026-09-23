@@ -100,9 +100,10 @@ type rig struct {
 	logs *logRecorder
 	stub atomic.Pointer[http.HandlerFunc]
 
-	mu    sync.Mutex
-	files map[string]string
-	hits  map[string]int
+	mu       sync.Mutex
+	files    map[string]string
+	hits     map[string]int
+	outcomes []cache.Outcome
 
 	client *http.Client
 	served chan error
@@ -159,7 +160,7 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 	g.eng, err = cache.New(cache.Options{
 		Config: g.cfg, Store: st, Index: nopIndex{}, Registry: reg,
 		Tallies: metrics.NewTallies(), Events: metrics.NewEvents(),
-		Logger: logger, OnRequest: RequestLog(logger),
+		Logger: logger, OnRequest: g.record(RequestLog(logger)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -244,6 +245,32 @@ func (g *rig) prime(repoPath, key string) {
 		_, err := g.st.Stat(ctx, id)
 		return err == nil
 	})
+}
+
+// record keeps every outcome the engine reports before passing it to the
+// real hook: a test about a transfer that was cut asserts what was recorded
+// (the bytes, the abort), not only that a line was logged.
+func (g *rig) record(next func(*http.Request, string, cache.Outcome, time.Duration)) func(*http.Request, string, cache.Outcome, time.Duration) {
+	return func(r *http.Request, repo string, o cache.Outcome, took time.Duration) {
+		g.mu.Lock()
+		g.outcomes = append(g.outcomes, o)
+		g.mu.Unlock()
+		next(r, repo, o, took)
+	}
+}
+
+// lastOutcome is what the engine recorded for the request that was answered
+// last. It is read after the log line it belongs to has appeared, which is
+// what requestLines waits for: the outcome is kept before the line is
+// written.
+func (g *rig) lastOutcome() cache.Outcome {
+	g.t.Helper()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.outcomes) == 0 {
+		g.t.Fatal("no request was answered")
+	}
+	return g.outcomes[len(g.outcomes)-1]
 }
 
 // requestLines is how many requests the log has recorded: what a test waits

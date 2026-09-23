@@ -49,6 +49,12 @@ type writer struct {
 }
 
 func newWriter(w http.ResponseWriter, grace time.Duration, rate, chunk int64) *writer {
+	if chunk <= 0 {
+		// A chunk of zero would make the copy loop below spin without ever
+		// moving a byte. New resolves it too; the clamp belongs here as well,
+		// so that no caller of this constructor can build that writer.
+		chunk = defaultWriteChunk
+	}
 	return &writer{ResponseWriter: w, rc: http.NewResponseController(w), grace: grace, rate: rate, chunk: chunk}
 }
 
@@ -93,20 +99,24 @@ func (w *writer) Write(p []byte) (int, error) {
 // A file larger than writeChunk is copied in chunks, each wrapped in a
 // LimitedReader of its own so that the deadline is armed again before every
 // one of them; the source is the same reader throughout, so the copy is
-// continuous and no byte is read twice.
+// continuous and no byte is read twice. A source whose length is not known
+// is chunked the same way, for the same reason: see readFromUnknown.
 func (w *writer) ReadFrom(src io.Reader) (int64, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
 	lr, ok := src.(*io.LimitedReader)
-	if !ok || lr.N <= w.chunk {
-		size := int64(0)
-		if ok {
-			size = lr.N
-		}
-		w.deadline(size)
+	if !ok {
+		return w.readFromUnknown(src)
+	}
+	if lr.N <= w.chunk {
+		want := lr.N
+		w.deadline(want)
 		n, err := w.readFrom(src)
 		w.n += n
+		if err == nil && n < want {
+			return n, io.ErrUnexpectedEOF
+		}
 		return n, err
 	}
 	var total int64
@@ -122,13 +132,47 @@ func (w *writer) ReadFrom(src io.Reader) (int64, error) {
 			return total, err
 		}
 		if n < want {
-			// A short copy with no error is the end of the file: net/http's
-			// own CopyN would report it as ErrUnexpectedEOF, and it is not
-			// this wrapper's place to decide otherwise.
-			return total, nil
+			// The source ended before the length it promised: the client is
+			// getting a cut body. io.CopyN, which net/http serves a file with,
+			// turns this into io.EOF and http.ServeContent then discards it,
+			// so a silent (total, nil) is recorded as a clean 200 for a
+			// transfer that was cut. Naming it is what makes the request log
+			// say what the client actually got; net/http's own Content-Length
+			// accounting drops the connection either way.
+			return total, io.ErrUnexpectedEOF
 		}
 	}
 	return total, nil
+}
+
+// readFromUnknown copies a source whose length is not known — the pass-through
+// path, where cache.countingWriter hands this the upstream's body — one chunk
+// at a time.
+//
+// Arming the grace once and handing the whole stream to the writer underneath
+// would drop a client that is keeping up perfectly, a grace period into any
+// transfer longer than that: nothing below re-arms the deadline, because
+// net/http's own ReadFrom copies straight to the connection and never comes
+// back through Write. Chunking costs nothing here — sendfile applies to a
+// file, not to an upstream's body — and it brings this path back to the
+// promise of ruling 3: dropped about a chunk's budget after the last
+// progress, never while making any.
+func (w *writer) readFromUnknown(src io.Reader) (int64, error) {
+	var total int64
+	for {
+		w.deadline(w.chunk)
+		n, err := w.readFrom(&io.LimitedReader{R: src, N: w.chunk})
+		total += n
+		w.n += n
+		if err != nil {
+			return total, err
+		}
+		if n < w.chunk {
+			// The source is exhausted: an unknown length promised nothing, so
+			// this is the end of the body and not a short one.
+			return total, nil
+		}
+	}
 }
 
 // readFrom hands the source to the writer underneath, unchanged.
@@ -142,6 +186,13 @@ func (w *writer) readFrom(src io.Reader) (int64, error) {
 }
 
 func (w *writer) Flush() {
+	if w.status == 0 {
+		// A flush commits the header, body or no body: from here on the
+		// answer is on its way, and a panic after it must break the transfer
+		// rather than write a 500 behind a header the client already has
+		// (middleware.go, recoverer).
+		w.status = http.StatusOK
+	}
 	_ = w.rc.Flush()
 }
 

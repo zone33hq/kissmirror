@@ -51,6 +51,31 @@ func TestPanicAfterTheHeaderBreaksTheTransfer(t *testing.T) {
 	}
 }
 
+// A flush commits the header even when no byte of the body was written: a
+// panic after one is as late as a panic after a Write, and must break the
+// transfer rather than write a 500 the client reads as the body of the 200 it
+// already has.
+func TestPanicAfterAFlushBreaksTheTransfer(t *testing.T) {
+	g := newRig(t)
+	g.setStub(func(w http.ResponseWriter, _ *http.Request) {
+		w.(http.Flusher).Flush()
+		panic("too late")
+	})
+	resp, body, err := g.try(http.MethodGet, "/stubs/boom")
+	if err == nil {
+		t.Errorf("status %d, body %q: the client was given an answer that looks complete", resp.StatusCode, body)
+	}
+	if strings.Contains(body, "internal error") {
+		t.Errorf("a 500 was written after the header: %q", body)
+	}
+	if _, ok := g.logs.find("panic while answering a request"); !ok {
+		t.Error("the panic was not logged")
+	}
+	if resp, _ := g.get("/_health"); resp.StatusCode != http.StatusOK {
+		t.Errorf("after a panic: /_health is %d", resp.StatusCode)
+	}
+}
+
 // http.ErrAbortHandler is how the engine drops a connection on purpose, when
 // a body could not be delivered whole: it must reach net/http untouched, and
 // leave no panic in the log.
