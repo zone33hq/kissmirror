@@ -307,9 +307,11 @@ func decodeEntities(s string) string {
 			i++
 			continue
 		}
-		semi := strings.IndexByte(s[i:], ';')
 		// A reference is short; a '&' followed by a distant ';' is just an
-		// ampersand in the text.
+		// ampersand in the text. The scan stops where the answer would be
+		// rejected anyway, or a run of '&' would cost a scan to the end of
+		// the page for each one of them.
+		semi := strings.IndexByte(s[i:min(i+14, len(s))], ';')
 		if semi < 0 || semi > 12 {
 			b.WriteByte('&')
 			i++

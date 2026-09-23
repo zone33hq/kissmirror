@@ -93,7 +93,11 @@ type PageMeta struct {
 
 // Page is a parsed project page.
 type Page struct {
-	Name     string   // as the upstream gives it, not normalised
+	// Name is the project the page is rendered for. The parsers set it from
+	// the document (or leave it empty for HTML); the handler overwrites it
+	// with the requested, normalised project before rendering, because the
+	// rendered links carry it and an upstream must not choose it.
+	Name     string
 	Files    []File   // in the upstream's order
 	Meta     PageMeta // the `meta` object, or the repository-version of an HTML page
 	Versions []string // PEP 700; nil for an HTML upstream

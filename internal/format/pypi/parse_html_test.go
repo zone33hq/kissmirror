@@ -1,8 +1,10 @@
 package pypi
 
 import (
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseHTMLReadsAnchors(t *testing.T) {
@@ -157,5 +159,23 @@ func TestAnchorsWithoutAFileURLAreDropped(t *testing.T) {
 			t.Logf("kept %s -> %s", f.Filename, f.URL)
 		}
 		t.Fatalf("kept %d files, want only the anchor with a URL of its own", len(p.Files))
+	}
+}
+
+// A run of ampersands must not cost a scan to the end of the page for each
+// one: the entity decoder looks only as far as a reference can reach.
+func TestARunOfAmpersandsIsLinear(t *testing.T) {
+	body := "<a href=\"x-1.0.whl\">" + strings.Repeat("&", 1<<20) + "</a>"
+	base, _ := url.Parse("https://up.example/simple/x/")
+	start := time.Now()
+	p, err := ParseHTML([]byte(body), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Files) != 1 {
+		t.Fatalf("%d files", len(p.Files))
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("1 MiB of & took %s", d)
 	}
 }
