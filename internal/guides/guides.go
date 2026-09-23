@@ -1,0 +1,175 @@
+// Package guides serves the integration guides of spec §11.7: how to point
+// pip, uv, poetry, curl and the rest at this instance, generated with the
+// instance's own URLs. The formats declare their guides as templates; this
+// package renders them for a request, lists them, and lets the client matrix
+// pull one snippet by identifier, rendered exactly as users see it.
+package guides
+
+import (
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/jonhicks/kissmirror/internal/config"
+)
+
+// Data is what a guide is rendered with: the instance as the client sees it,
+// and the repo the guide is for.
+type Data struct {
+	Host     string       // scheme://host[:port], no trailing slash
+	Repo     *config.Repo // the repo the guide is for
+	Insecure bool         // plain http: pip needs trusted-host, uv allow-insecure-host
+	Pinned   bool         // the repo pins names to an internal upstream: lead with the single-index setup
+}
+
+// Snippet is one unit of a guide: something to copy, run by the client
+// matrix under its identifier (spec §11.7 and §13.1).
+type Snippet struct {
+	ID    string // stable identifier, unique within a guide: "pip.conf", "uv.env", ...
+	Title string
+	Lang  string // "ini", "toml", "bash", "dockerfile", "yaml", "groovy": a hint for display
+	Body  string // rendered for Data
+}
+
+// Guide is one rendered guide: one environment of one repo.
+type Guide struct {
+	Format   string // "pypi", "raw"
+	Env      string // "pip", "uv", ...
+	Title    string
+	Purpose  string    // one line
+	Snippets []Snippet // in the order to show them
+	Check    string    // how to see that traffic goes through KissMirror
+	Pitfalls []string
+}
+
+// Template renders a guide for one environment. A format ships one per
+// environment it supports (spec §11.7).
+type Template interface {
+	Env() string
+	Title() string
+	Render(d Data) (Guide, error)
+}
+
+// Entry is one line of the guides index.
+type Entry struct {
+	Repo, Format, Env, Title string
+}
+
+// Registry holds the templates of every format.
+type Registry struct {
+	mu    sync.RWMutex
+	byFmt map[string][]Template
+}
+
+func New() *Registry { return &Registry{byFmt: map[string][]Template{}} }
+
+// Add registers a template for a format. Registering an environment twice
+// for one format is a programming error.
+func (r *Registry) Add(format string, t Template) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, have := range r.byFmt[format] {
+		if have.Env() == t.Env() {
+			panic(fmt.Sprintf("guides: %s/%s registered twice", format, t.Env()))
+		}
+	}
+	r.byFmt[format] = append(r.byFmt[format], t)
+}
+
+// Envs lists the environments of a format, in registration order.
+func (r *Registry) Envs(format string) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]string, 0, len(r.byFmt[format]))
+	for _, t := range r.byFmt[format] {
+		out = append(out, t.Env())
+	}
+	return out
+}
+
+// Render renders the guide of one environment of a format.
+func (r *Registry) Render(format, env string, d Data) (Guide, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, t := range r.byFmt[format] {
+		if t.Env() == env {
+			g, err := t.Render(d)
+			if err != nil {
+				return Guide{}, fmt.Errorf("guides: %s/%s: %w", format, env, err)
+			}
+			g.Format, g.Env, g.Title = format, env, t.Title()
+			return g, nil
+		}
+	}
+	return Guide{}, fmt.Errorf("guides: no guide %s/%s", format, env)
+}
+
+// Snippet renders one snippet of one guide of a repo, by identifier: what the
+// client matrix runs.
+func (r *Registry) Snippet(env, id string, d Data) (Snippet, error) {
+	if d.Repo == nil {
+		return Snippet{}, fmt.Errorf("guides: no repo")
+	}
+	g, err := r.Render(d.Repo.Format, env, d)
+	if err != nil {
+		return Snippet{}, err
+	}
+	for _, s := range g.Snippets {
+		if s.ID == id {
+			return s, nil
+		}
+	}
+	return Snippet{}, fmt.Errorf("guides: %s/%s has no snippet %q", d.Repo.Format, env, id)
+}
+
+// List is the guides index: every environment of every enabled repo, by repo
+// name then registration order.
+func (r *Registry) List(cfg *config.Config) []Entry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []Entry
+	for _, repo := range cfg.Repos {
+		for _, t := range r.byFmt[repo.Format] {
+			out = append(out, Entry{Repo: repo.Name, Format: repo.Format, Env: t.Env(), Title: t.Title()})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Repo < out[j].Repo })
+	return out
+}
+
+// HostFrom is the instance as the client sees it: the request's Host, or
+// what a reverse proxy in front says (X-Forwarded-Host, X-Forwarded-Proto).
+func HostFrom(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if p := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])); p == "http" || p == "https" {
+		scheme = p
+	}
+	host := r.Host
+	if h := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); h != "" {
+		host = h
+	}
+	return scheme + "://" + host
+}
+
+// DataFor is the Data of a repo for a request.
+func DataFor(r *http.Request, repo *config.Repo) Data {
+	return DataForHost(HostFrom(r), repo)
+}
+
+// DataForHost is DataFor without a request: what `kissmirror client-config`
+// renders with, where the host comes from --host or from `listen`.
+func DataForHost(host string, repo *config.Repo) Data {
+	host = strings.TrimSuffix(host, "/")
+	pinned := false
+	for _, up := range repo.Upstreams {
+		if len(up.Names) > 0 {
+			pinned = true
+		}
+	}
+	return Data{Host: host, Repo: repo, Insecure: strings.HasPrefix(host, "http://"), Pinned: pinned}
+}

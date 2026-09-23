@@ -1,0 +1,108 @@
+{{define "head" -}}
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.}} — KissMirror</title>
+<style>
+:root { color-scheme: light dark; --fg: #1a1a1a; --bg: #fff; --muted: #5b5b5b; --line: #d8d8d8; --code-bg: #f4f4f4; --accent: #0b5fa5; }
+@media (prefers-color-scheme: dark) {
+  :root { --fg: #e6e6e6; --bg: #17181a; --muted: #a0a0a0; --line: #34363a; --code-bg: #202226; --accent: #79b8ff; }
+}
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 52rem; padding: 2rem 1rem 4rem; background: var(--bg); color: var(--fg);
+       font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+a { color: var(--accent); }
+h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
+h2 { font-size: 1.1rem; margin: 2rem 0 .5rem; }
+p.lead { color: var(--muted); margin: 0 0 1.5rem; }
+nav { margin-bottom: 1.5rem; font-size: .9rem; }
+ul { padding-left: 1.2rem; }
+li { margin: .3rem 0; }
+.repo { border-top: 1px solid var(--line); padding-top: 1rem; margin-top: 1.5rem; }
+.repo h2 { margin-top: 0; }
+.tag { color: var(--muted); font-size: .85rem; font-weight: normal; }
+.snippet { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin-bottom: 1rem; }
+.snippet header { display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+                  padding: .4rem .7rem; background: var(--code-bg); border-bottom: 1px solid var(--line); font-size: .9rem; }
+.snippet .id { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; }
+pre { margin: 0; padding: .8rem; overflow-x: auto; background: var(--code-bg); }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .86rem; }
+button.copy { font: inherit; font-size: .8rem; padding: .15rem .6rem; cursor: pointer;
+              color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; }
+footer { margin-top: 3rem; border-top: 1px solid var(--line); padding-top: 1rem; color: var(--muted); font-size: .85rem; }
+</style>
+{{- end}}
+
+{{define "index" -}}
+{{template "head" "Integration guides"}}
+<h1>Integration guides</h1>
+<p class="lead">How to point your tools at this KissMirror instance. Every snippet below is written with this
+instance's own address, so it can be copied as it is.</p>
+{{if not .Repos}}<p>No repository is enabled on this instance.</p>{{end}}
+{{range .Repos}}
+<section class="repo">
+  <h2>{{.Name}} <span class="tag">{{.Format}}</span></h2>
+  <ul>
+    {{range .Envs}}<li><a href="{{.URL}}">{{.Title}}</a></li>{{end}}
+  </ul>
+</section>
+{{end}}
+<footer>The same guides are printed by <code>kissmirror client-config &lt;repo&gt; --env &lt;name&gt;</code>.</footer>
+{{- end}}
+
+{{define "guide" -}}
+{{template "head" .Guide.Title}}
+<nav><a href="{{.IndexURL}}">← all guides</a></nav>
+<h1>{{.Guide.Title}}</h1>
+<p class="lead">{{.Repo}} <span class="tag">({{.Guide.Format}})</span> — {{.Guide.Purpose}}</p>
+{{range $i, $s := .Guide.Snippets}}
+<div class="snippet">
+  <header>
+    <span>{{$s.Title}} <span class="id">{{$s.ID}}</span></span>
+    <button class="copy" type="button" data-for="snippet-{{$i}}" hidden>Copy</button>
+  </header>
+  <pre id="snippet-{{$i}}"><code>{{$s.Body}}</code></pre>
+</div>
+{{end}}
+<h2>Check that traffic goes through KissMirror</h2>
+<pre><code>{{.Guide.Check}}</code></pre>
+{{if .Guide.Pitfalls}}
+<h2>Pitfalls</h2>
+<ul>{{range .Guide.Pitfalls}}<li>{{.}}</li>{{end}}</ul>
+{{end}}
+<footer>Printed by <code>kissmirror client-config {{.Repo}} --env {{.Guide.Env}}</code>.</footer>
+<script>
+// Without script the plain <pre> stays selectable, so the buttons only
+// appear once this ran.
+function select(pre) {
+  var r = document.createRange();
+  r.selectNodeContents(pre);
+  var s = window.getSelection();
+  s.removeAllRanges();
+  s.addRange(r);
+}
+document.querySelectorAll("button.copy").forEach(function (b) {
+  b.hidden = false;
+  b.addEventListener("click", function () {
+    var pre = document.getElementById(b.dataset.for);
+    // navigator.clipboard exists only in a secure context, and plain HTTP is
+    // a first-class way to run this — the guides have a variant for it. So
+    // when there is no clipboard, the snippet is selected instead and the
+    // button says what to press. Nothing here throws either way.
+    if (!navigator.clipboard) {
+      select(pre);
+      b.textContent = "Press ctrl-C";
+      return;
+    }
+    navigator.clipboard.writeText(pre.innerText).then(function () {
+      b.textContent = "Copied";
+      setTimeout(function () { b.textContent = "Copy"; }, 1200);
+    }, function () {
+      select(pre);
+      b.textContent = "Press ctrl-C";
+    });
+  });
+});
+</script>
+{{- end}}
