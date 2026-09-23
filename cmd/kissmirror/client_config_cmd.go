@@ -41,7 +41,10 @@ func runClientConfig(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	cfg, err := config.Load(config.Options{Path: *path})
+	// The guides are templates over the configuration; nothing here opens the
+	// store, so a missing `data` must not stop the command — this is the one
+	// deployment the spec promises works with no configuration file at all.
+	cfg, err := config.Load(config.Options{Path: *path, DataOptional: true})
 	if err != nil {
 		fmt.Fprintln(stderr, "kissmirror:", err)
 		return 1

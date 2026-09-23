@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jonhicks/kissmirror/internal/cache"
 )
@@ -31,7 +32,7 @@ func RequestLog(log *slog.Logger) func(*http.Request, string, cache.Outcome, tim
 		attrs := []any{
 			"repo", repo,
 			"method", r.Method,
-			"path", RequestPath(r),
+			"path", boundedPath(r),
 			"status", o.Status,
 			"result", result,
 			"bytes", o.Bytes,
@@ -57,6 +58,35 @@ func RequestLog(log *slog.Logger) func(*http.Request, string, cache.Outcome, tim
 		}
 		log.Info("request", attrs...)
 	}
+}
+
+// maxLoggedPath bounds what one log line spends on a path. net/http accepts
+// a request line up to MaxHeaderBytes (1 MiB by default), so without a bound
+// an anonymous client decides how large every line of the log is.
+const maxLoggedPath = 1024
+
+// boundedPath is RequestPath truncated to maxLoggedPath bytes, with a marker
+// where it was cut. The cut is made on a rune boundary, so that the line
+// stays valid UTF-8 whatever the client sent.
+func boundedPath(r *http.Request) string {
+	return boundPath(RequestPath(r))
+}
+
+func boundPath(p string) string {
+	if len(p) <= maxLoggedPath {
+		return p
+	}
+	cut := p[:maxLoggedPath]
+	// A truncated or invalid rune at the end is dropped rather than logged as
+	// a replacement character.
+	for len(cut) > 0 {
+		if c, size := utf8.DecodeLastRuneInString(cut); c == utf8.RuneError && size <= 1 {
+			cut = cut[:len(cut)-1]
+			continue
+		}
+		break
+	}
+	return cut + "…"
 }
 
 // ClientAddr is the client as the logs name it: the first value of

@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // One line per client request, with no query string and the client the
@@ -102,5 +103,44 @@ func TestClientAddr(t *testing.T) {
 		if got := ClientAddr(r); got != tc.want {
 			t.Errorf("remote %q xff %q: %q, want %q", tc.remote, tc.xff, got, tc.want)
 		}
+	}
+}
+
+// A client decides how long its own request line is — net/http accepts one up
+// to MaxHeaderBytes — so the path a log line carries is bounded.
+func TestRequestLogBoundsThePath(t *testing.T) {
+	g := newRig(t)
+	g.get("/tools/" + strings.Repeat("a", 3000))
+	var attrs map[string]any
+	eventually(t, "the request to be logged", func() bool {
+		var ok bool
+		attrs, ok = g.logs.find("request")
+		return ok
+	})
+	path, _ := attrs["path"].(string)
+	if len(path) > maxLoggedPath+8 {
+		t.Errorf("the log line carries %d bytes of path", len(path))
+	}
+	if !strings.HasPrefix(path, "/tools/aaa") || !strings.HasSuffix(path, "…") {
+		t.Errorf("path %q, want the head of the request's path and a cut marker", path)
+	}
+}
+
+func TestBoundPath(t *testing.T) {
+	if got := boundPath("/short"); got != "/short" {
+		t.Errorf("a short path was changed: %q", got)
+	}
+	exact := "/" + strings.Repeat("a", maxLoggedPath-1)
+	if got := boundPath(exact); got != exact {
+		t.Errorf("a path of exactly the bound was cut to %d bytes", len(got))
+	}
+	// The cut falls inside a two-byte rune here, and must not leave half of
+	// one in the log.
+	got := boundPath("/" + strings.Repeat("é", 2000))
+	if !strings.HasSuffix(got, "…") || len(got) > maxLoggedPath+len("…") {
+		t.Errorf("%q (%d bytes)", got[max(0, len(got)-16):], len(got))
+	}
+	if !utf8.ValidString(got) {
+		t.Errorf("the cut left an invalid rune: %q", got[max(0, len(got)-16):])
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -252,5 +253,42 @@ repos:
 func TestMissingFile(t *testing.T) {
 	if _, err := Load(Options{Path: filepath.Join(t.TempDir(), "absent.yaml")}); err == nil {
 		t.Fatal("want an error")
+	}
+}
+
+// A command that never opens the store — `client-config` — loads the
+// configuration with DataOptional, so that the guides can be printed on a
+// deployment that has no configuration file at all (spec §11.2: the command
+// has no --data flag).
+func TestDataOptional(t *testing.T) {
+	cfg, err := Load(Options{DataOptional: true})
+	if err != nil {
+		t.Fatalf("with no data: %v", err)
+	}
+	if cfg.Data != "" {
+		t.Errorf("data = %q, want it left empty", cfg.Data)
+	}
+	if len(cfg.Repos) != 1 || cfg.Repos[0].Name != "pypi" {
+		t.Errorf("the built-in repos are still resolved: %+v", cfg.Repos)
+	}
+	// `data` is still honoured when something does set it.
+	cfg, err = Load(Options{DataOptional: true, Data: "relative/dir"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(cfg.Data) || filepath.Base(cfg.Data) != "dir" {
+		t.Errorf("data = %q, want the absolute path", cfg.Data)
+	}
+	// Nothing else is relaxed: every other error is still an error.
+	path := filepath.Join(t.TempDir(), "kissmirror.yaml")
+	if err := os.WriteFile(path, []byte("log: { level: loud }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(Options{Path: path, DataOptional: true}); err == nil {
+		t.Error("a bad log level must still fail")
+	}
+	// Without the option, `data` is required as before.
+	if _, err := Load(Options{}); err == nil || !strings.Contains(err.Error(), "data: required") {
+		t.Errorf("without the option: %v", err)
 	}
 }

@@ -14,7 +14,7 @@ import (
 type origPathKey struct{}
 
 // RequestPath is the path the client asked for, without its query string. It
-// is what the request log and the panic log name.
+// is what the request log and the panic log name, bounded by boundedPath.
 func RequestPath(r *http.Request) string {
 	if p, ok := r.Context().Value(origPathKey{}).(string); ok {
 		return p
@@ -57,7 +57,7 @@ func recoverer(log *slog.Logger) func(http.Handler) http.Handler {
 					panic(v)
 				}
 				log.Error("panic while answering a request",
-					"method", r.Method, "path", RequestPath(r), "client", ClientAddr(r),
+					"method", r.Method, "path", boundedPath(r), "client", ClientAddr(r),
 					"panic", v, "stack", string(debug.Stack()))
 				if cw, ok := w.(*writer); ok && cw.status != 0 {
 					// The header is already gone. Finishing the response

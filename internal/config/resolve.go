@@ -43,7 +43,7 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 		Egress: Egress{Proxy: raw.Egress.Proxy, NoProxy: raw.Egress.NoProxy, CAFile: raw.Egress.CAFile},
 	}
 	switch {
-	case cfg.Data == "":
+	case cfg.Data == "" && !opts.DataOptional:
 		return nil, errors.New("data: required (set `data` in the configuration file, or pass --data)")
 	case (cfg.TLS.Cert == "") != (cfg.TLS.Key == ""):
 		return nil, errors.New("tls: cert and key must be set together")
@@ -59,14 +59,20 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 			return nil, err
 		}
 	}
-	abs, err := filepath.Abs(cfg.Data)
-	if err != nil {
-		return nil, fmt.Errorf("data: %w", err)
+	// With DataOptional and nothing naming a directory there is no path to
+	// make absolute; Data stays empty and no caller of such a Config opens a
+	// store.
+	if cfg.Data != "" {
+		abs, err := filepath.Abs(cfg.Data)
+		if err != nil {
+			return nil, fmt.Errorf("data: %w", err)
+		}
+		cfg.Data = abs
 	}
-	cfg.Data = abs
 	if err := checkEgress(cfg.Egress); err != nil {
 		return nil, err
 	}
+	var err error
 	if cfg.Egress.ProxyAuth, err = resolveProxyAuth(cfg.Egress.Proxy, raw.Egress.ProxyAuth, getenv); err != nil {
 		return nil, err
 	}

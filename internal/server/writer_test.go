@@ -140,7 +140,11 @@ func TestStalledClientOnTheHitPathIsDroppedWithinAChunk(t *testing.T) {
 		grace = 100 * time.Millisecond
 		rate  = 1 << 20 // bytes per second
 		chunk = 256 << 10
-		size  = 4 << 20 // sixteen chunks
+		// Sixty-four chunks, and more than a Linux send buffer autotunes to:
+		// a 4 MiB body can be swallowed whole by the kernel, and then nothing
+		// ever blocks and the coverage assertion below has nothing to see.
+		// The pass-through twin above writes 64 MiB for the same reason.
+		size = 16 << 20
 	)
 	g := newRig(t, func(o *rigOptions) {
 		o.WriteGrace, o.WriteRate, o.WriteChunk = grace, rate, chunk
@@ -165,7 +169,7 @@ func TestStalledClientOnTheHitPathIsDroppedWithinAChunk(t *testing.T) {
 
 	eventually(t, "the stalled request to end", func() bool { return g.requestLines() > before })
 	// One chunk's budget is grace + chunk/rate = 350 ms; the whole file's is
-	// grace + size/rate = 4.1 s. The bound here is half of the file's, 2.1 s:
+	// grace + size/rate = 16.1 s. The bound here is half of the file's, 8.1 s:
 	// well above one chunk even on a loaded machine, and far below the one
 	// deadline an unchunked copy would have armed.
 	wantUnder := grace + size/rate*time.Second/2

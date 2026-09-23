@@ -227,7 +227,13 @@ func (h *repoHandler) send(w http.ResponseWriter, r *http.Request, body []byte, 
 	head.Set("Content-Type", contentType)
 	head.Set("Vary", "Accept")
 	head.Set("Cache-Control", cacheControl)
-	head.Set(cache.CacheHeader, string(res))
+	if res != "" {
+		// An answer with no result (the listing) says nothing about the
+		// cache, so it carries no cache header rather than an empty one: the
+		// guides tell users the header reads hit|miss|stale|passthrough.
+		// cache.Fail follows the same rule.
+		head.Set(cache.CacheHeader, string(res))
+	}
 	if etag != "" {
 		head.Set("ETag", etag)
 	}

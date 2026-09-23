@@ -182,6 +182,11 @@ func TestServe(t *testing.T) {
 	if !strings.Contains(log, `"path":"/tools/dist/tool.tar.gz"`) || !strings.Contains(log, `"result":"miss"`) {
 		t.Errorf("the request log is missing:\n%s", log)
 	}
+	// Nothing was in flight, so the grace was never reached and the log says
+	// nothing about cut requests.
+	if strings.Contains(log, "cut after the grace") {
+		t.Errorf("a clean shutdown warned about the grace:\n%s", log)
+	}
 }
 
 // Ruling 1: serving never needs the index, so an index that cannot be opened
@@ -303,5 +308,65 @@ func eventually(t *testing.T, what string, cond func() bool) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Cutting what is still in flight when the grace runs out is the designed end
+// of a shutdown (spec §11.1), so `serve` warns and exits 0: reported as a
+// failure it would make systemd mark every busy restart `failed`.
+func TestServeGraceTimeoutIsAWarningNotAFailure(t *testing.T) {
+	// The grace is shortened before the server is started, and restored after
+	// it has exited, so that only this goroutine ever touches the variable.
+	saved := shutdownGrace
+	t.Cleanup(func() { shutdownGrace = saved })
+	shutdownGrace = 200 * time.Millisecond
+
+	// An upstream that holds the answer back, so that one request is still in
+	// flight when the listener closes. It is released by the cleanup — which
+	// runs after `serve` has exited — and, as a safety valve should a shutdown
+	// ever wait on the fetch, by a bound far above the grace: nothing here
+	// waits on a sleep for its verdict.
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-time.After(10 * time.Second):
+		}
+		io.WriteString(w, "too late")
+	}))
+	// Registered in this order so that the cleanups run the other way round:
+	// `serve` is stopped, then the handler is released, and only then does
+	// httptest wait for it in Close.
+	t.Cleanup(up.Close)
+	t.Cleanup(func() { close(release) })
+
+	in := startServe(t, t.TempDir(), up.URL)
+	go func() {
+		resp, err := http.Get("http://" + in.addr + "/tools/slow.bin")
+		if err == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the upstream was never asked for the file")
+	}
+
+	if code := in.stop(); code != 0 {
+		t.Fatalf("exit code %d, want 0; log: %s", code, in.log.String())
+	}
+	log := in.log.String()
+	if !strings.Contains(log, "requests still in flight were cut after the grace") {
+		t.Errorf("the grace timeout was not reported as a warning:\n%s", log)
+	}
+	if strings.Contains(log, `"level":"ERROR"`) {
+		t.Errorf("a designed shutdown logged an error:\n%s", log)
 	}
 }

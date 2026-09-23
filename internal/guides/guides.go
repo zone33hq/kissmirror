@@ -8,6 +8,7 @@ package guides
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -139,8 +140,19 @@ func (r *Registry) List(cfg *config.Config) []Entry {
 	return out
 }
 
+// forwardedHostRE is what a reverse proxy may legitimately put in
+// X-Forwarded-Host: a host name or an IP literal, with an optional port.
+// Letters, digits, ".", "-", ":", "[" and "]" and nothing else — no space, no
+// ";", no "/", no quote — so that a junk header can never turn a guide's
+// `trusted-host` line or its URLs into something else. Anything the pattern
+// refuses falls back to the request's own Host, as X-Forwarded-Proto already
+// falls back to http/https.
+var forwardedHostRE = regexp.MustCompile(`^[A-Za-z0-9.\-:\[\]]{1,255}$`)
+
 // HostFrom is the instance as the client sees it: the request's Host, or
 // what a reverse proxy in front says (X-Forwarded-Host, X-Forwarded-Proto).
+// Both headers are taken from anyone — there is no trusted_proxies setting
+// yet — so both are checked against what they are allowed to be.
 func HostFrom(r *http.Request) string {
 	scheme := "http"
 	if r.TLS != nil {
@@ -150,7 +162,7 @@ func HostFrom(r *http.Request) string {
 		scheme = p
 	}
 	host := r.Host
-	if h := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); h != "" {
+	if h := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); forwardedHostRE.MatchString(h) {
 		host = h
 	}
 	return scheme + "://" + host

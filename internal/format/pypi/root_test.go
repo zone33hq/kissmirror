@@ -24,6 +24,12 @@ func TestRootListingFromTheIndex(t *testing.T) {
 	if got := resp.Header.Get("Cache-Control"); got != "max-age=30" {
 		t.Errorf("Cache-Control = %q", got)
 	}
+	// The listing has no result, so it carries no cache header at all: the
+	// guides tell users the header reads hit, miss, stale or passthrough, and
+	// an empty value says none of those.
+	if _, ok := resp.Header[http.CanonicalHeaderKey(cache.CacheHeader)]; ok {
+		t.Errorf("%s = %q on an answer with no result", cache.CacheHeader, resp.Header.Get(cache.CacheHeader))
+	}
 	// Normalised, sorted and without duplicates.
 	for _, want := range []string{`<a href="flask/">flask</a>`, `<a href="requests/">requests</a>`, `<a href="zope-interface/">zope-interface</a>`} {
 		if !strings.Contains(body, want) {

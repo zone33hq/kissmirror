@@ -110,3 +110,30 @@ func TestHostURL(t *testing.T) {
 		t.Errorf("--host with tls: %q", got)
 	}
 }
+
+// The deployment the spec promises: no configuration file at all. The command
+// never opens the store, so it must not demand a `data` directory it has no
+// flag for (spec §11.2); the built-in pypi repo is what it prints, with the
+// default listener turned into a URL a user can paste.
+func TestClientConfigWithoutAConfigurationFile(t *testing.T) {
+	code, out, errs := runCLI("client-config", "pypi", "--env", "pip")
+	if code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	for _, want := range []string{"pip\n===", "http://localhost:8080/pypi/simple/", "index-url"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the pip guide does not contain %q:\n%s", want, out)
+		}
+	}
+	code, out, errs = runCLI("client-config", "pypi")
+	if code != 0 {
+		t.Fatalf("listing: code %d, stderr %q", code, errs)
+	}
+	for _, want := range []string{
+		"Guides for pypi (pypi)", "pip", "uv", "poetry", "docker", "gitlab-ci", "github-actions", "jenkins",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the listing does not contain %q:\n%s", want, out)
+		}
+	}
+}

@@ -16,9 +16,16 @@ var defaultsYAML []byte
 
 // Options selects what Load reads.
 type Options struct {
-	Path   string                      // the user's file; "" loads the built-in defaults alone
-	Data   string                      // when not empty, overrides `data` (the --data flag)
-	Getenv func(string) (string, bool) // nil means os.LookupEnv
+	Path string // the user's file; "" loads the built-in defaults alone
+	Data string // when not empty, overrides `data` (the --data flag)
+	// DataOptional drops the requirement that `data` be set, for a command
+	// that never opens the store. `client-config` is the one: it renders the
+	// guides from the configuration alone, it has no --data flag (spec
+	// §11.2), and it must work on a machine that is not the server. With it
+	// set and nothing naming a data directory, Config.Data stays empty;
+	// everything else is validated as usual.
+	DataOptional bool
+	Getenv       func(string) (string, bool) // nil means os.LookupEnv
 }
 
 // Load reads the embedded defaults and the user's file, merges them, and

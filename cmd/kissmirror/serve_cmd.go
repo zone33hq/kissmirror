@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -24,8 +25,9 @@ import (
 )
 
 // shutdownGrace is what requests in flight are given once the listener has
-// closed (spec §11.1). The drain before it comes from the configuration.
-const shutdownGrace = 30 * time.Second
+// closed (spec §11.1). The drain before it comes from the configuration. It
+// is a variable so that a test can shorten it; nothing else writes it.
+var shutdownGrace = 30 * time.Second
 
 func init() {
 	register("serve", "serve the configured repositories", runServe)
@@ -173,6 +175,14 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	err = srv.Shutdown(skip, time.Duration(cfg.ShutdownDrain), shutdownGrace)
 	<-served
 	stopBackground()
+	if errors.Is(err, context.DeadlineExceeded) {
+		// The grace ran out and what was still in flight was cut: that is the
+		// designed end of a shutdown (spec §11.1), not a failure of the
+		// process. Reporting it as one makes systemd mark every busy restart
+		// `failed` and an orchestrator count it as a crash.
+		log.Warn("requests still in flight were cut after the grace", "grace", shutdownGrace.String())
+		err = nil
+	}
 	log.Info("stopped")
 	return err
 }

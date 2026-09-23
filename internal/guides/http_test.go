@@ -137,6 +137,31 @@ func TestGuideUsesTheForwardedHost(t *testing.T) {
 	}
 }
 
+// Nothing decides yet which proxies are trusted, so X-Forwarded-Host is taken
+// from anyone: a value that is not a host[:port] is ignored, and the guide
+// keeps rendering the request's own Host. A junk header must never end up in
+// a `trusted-host` line or in a command a user copies.
+func TestGuideIgnoresAJunkForwardedHost(t *testing.T) {
+	h, _ := testRig(t)
+	for _, bad := range []string{
+		"x; curl http://evil/", "mirror.corp/../evil", "mirror corp", `mirror"corp`, "",
+		"mirror.corp\nX-Other: 1", strings.Repeat("a", 300),
+	} {
+		w := get(t, h, Path+"pkgs/curl", "X-Forwarded-Host", bad)
+		body := w.Body.String()
+		if !strings.Contains(body, "index = http://example.com/pkgs") {
+			t.Errorf("X-Forwarded-Host %q was not ignored:\n%s", bad, body)
+		}
+	}
+	// A host name, an IP literal and a port are all still accepted.
+	for _, good := range []string{"mirror.corp", "mirror.corp:8080", "10.0.0.1:8080", "[2001:db8::1]:8080"} {
+		w := get(t, h, Path+"pkgs/curl", "X-Forwarded-Host", good)
+		if !strings.Contains(w.Body.String(), "index = http://"+good+"/pkgs") {
+			t.Errorf("X-Forwarded-Host %q was refused:\n%s", good, w.Body.String())
+		}
+	}
+}
+
 func TestUnknownGuidesAre404(t *testing.T) {
 	h, _ := testRig(t)
 	for _, path := range []string{Path + "nope/curl", Path + "pkgs/nope", Path + "pkgs", Path + "pkgs/curl/extra", "/_guidesx"} {
