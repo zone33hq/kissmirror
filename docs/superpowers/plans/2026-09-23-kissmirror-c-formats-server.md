@@ -4690,7 +4690,11 @@ type PageMeta struct {
 
 // Page is a parsed project page.
 type Page struct {
-	Name     string   // as the upstream gives it, not normalised
+	// Name is the project the page is rendered for. The parsers set it from
+	// the document (or leave it empty for HTML); the handler overwrites it
+	// with the requested, normalised project before rendering, because the
+	// rendered links carry it and an upstream must not choose it.
+	Name     string
 	Files    []File   // in the upstream's order
 	Meta     PageMeta // the `meta` object, or the repository-version of an HTML page
 	Versions []string // PEP 700; nil for an HTML upstream
@@ -5122,8 +5126,10 @@ Create `internal/format/pypi/parse_html_test.go`:
 package pypi
 
 import (
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseHTMLReadsAnchors(t *testing.T) {
@@ -5278,6 +5284,24 @@ func TestAnchorsWithoutAFileURLAreDropped(t *testing.T) {
 			t.Logf("kept %s -> %s", f.Filename, f.URL)
 		}
 		t.Fatalf("kept %d files, want only the anchor with a URL of its own", len(p.Files))
+	}
+}
+
+// A run of ampersands must not cost a scan to the end of the page for each
+// one: the entity decoder looks only as far as a reference can reach.
+func TestARunOfAmpersandsIsLinear(t *testing.T) {
+	body := "<a href=\"x-1.0.whl\">" + strings.Repeat("&", 1<<20) + "</a>"
+	base, _ := url.Parse("https://up.example/simple/x/")
+	start := time.Now()
+	p, err := ParseHTML([]byte(body), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Files) != 1 {
+		t.Fatalf("%d files", len(p.Files))
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("1 MiB of & took %s", d)
 	}
 }
 ```
@@ -5872,9 +5896,11 @@ func decodeEntities(s string) string {
 			i++
 			continue
 		}
-		semi := strings.IndexByte(s[i:], ';')
 		// A reference is short; a '&' followed by a distant ';' is just an
-		// ampersand in the text.
+		// ampersand in the text. The scan stops where the answer would be
+		// rejected anyway, or a run of '&' would cost a scan to the end of
+		// the page for each one of them.
+		semi := strings.IndexByte(s[i:min(i+14, len(s))], ';')
 		if semi < 0 || semi > 12 {
 			b.WriteByte('&')
 			i++
