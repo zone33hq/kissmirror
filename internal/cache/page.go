@@ -43,6 +43,12 @@ func (e *Engine) Page(ctx context.Context, q LookupRequest, header http.Header) 
 // upstream is asked even about a fresh copy, unless it was checked less than
 // revalidateFloor ago.
 func (e *Engine) PageFrom(ctx context.Context, q LookupRequest, up *config.Upstream, header http.Header, revalidate bool) (*Page, error) {
+	// A format reaches this entry point by its own path, so the deny list is
+	// checked here too: an entry point that trusts its caller to have checked
+	// is an entry point around the deny list.
+	if Denied(q.Repo, q.Name) {
+		return nil, ErrDenied
+	}
 	page, v, err := e.page(ctx, q, up, header, revalidate)
 	if err != nil {
 		return nil, err
@@ -126,9 +132,20 @@ func (e *Engine) heldMeta(ctx context.Context, id store.ID) *store.Meta {
 func (e *Engine) heldPage(id store.ID, up *config.Upstream, m *store.Meta, res Result, asked bool) *Page {
 	e.stamps.Record(id, e.now()) // a served object, whichever way it is served (spec §6.7)
 	return &Page{Meta: m, Upstream: up, Result: res, Asked: asked, read: func() ([]byte, error) {
-		obj, _, err := e.store.Open(e.ctx, id)
+		obj, cur, err := e.store.Open(e.ctx, id)
 		if err != nil {
 			return nil, err
+		}
+		// Open checks the file against the sidecar of the moment, not against
+		// the one this page carries, so the sidecar it returns is what says
+		// whether the bytes are still the ones Meta describes. Two routes lead
+		// here: any lookup that got a 200 in between replaced the copy, and a
+		// follower of a flight is never re-checked after it, so its Meta can
+		// already be a version behind. Either way the caller gets ErrReplaced
+		// and looks the page up again, rather than bytes under the wrong Meta.
+		if !sameCopy(cur, m) {
+			obj.Close()
+			return nil, ErrReplaced
 		}
 		defer obj.Close()
 		return io.ReadAll(io.LimitReader(obj, upstream.MaxPage))

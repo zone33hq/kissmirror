@@ -37,6 +37,13 @@ var (
 	ErrNotFound = errors.New("cache: not found upstream")
 	ErrUpstream = errors.New("cache: the upstream failed and nothing is held")
 	ErrClosed   = errors.New("cache: the engine is closed")
+
+	// ErrReplaced is what Body gives when the copy was replaced between the
+	// lookup that described it and the read: the bytes on disk are no longer
+	// the ones this page's Meta describes, and bytes that Meta does not
+	// describe are worse than no bytes. A caller that sees it looks the page
+	// up again, which costs one Stat: the new copy is held.
+	ErrReplaced = errors.New("cache: the copy was replaced since it was looked up")
 )
 
 // Outcome describes one answered request, for the logs, the metrics and

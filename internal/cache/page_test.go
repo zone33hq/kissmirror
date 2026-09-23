@@ -5,7 +5,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,11 +107,81 @@ func TestAHeldPageIsNotReadUntilItsBodyIsAsked(t *testing.T) {
 	}
 }
 
+// A Page describes one version of one copy. If the copy is replaced between
+// the lookup and the read — which any lookup that gets a 200 in between does
+// — Body says so instead of handing back bytes whose size, digest and
+// fetch time its Meta does not describe.
+func TestAReplacedCopyIsNotReadUnderTheOldMeta(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	up := g.ups["up"]
+	up.serve("/simple/requests/", "version one")
+	q := pageRequest(g, "requests")
+	if _, err := g.eng.Page(ctx, q, nil); err != nil {
+		t.Fatal(err)
+	}
+	first, err := g.eng.Page(ctx, q, nil) // a hit, whose bytes nobody has asked for yet
+	if err != nil || first.Result != Hit {
+		t.Fatalf("%+v, %v", first, err)
+	}
+	up.serve("/simple/requests/", "version two")
+	g.advance(2 * time.Hour)
+	second, err := g.eng.Page(ctx, q, nil)
+	if err != nil || second.Result != Miss {
+		t.Fatalf("%+v, %v", second, err)
+	}
+	if _, err := first.Body(); !errors.Is(err, ErrReplaced) {
+		t.Errorf("the older page read %v, where the copy it describes is gone", err)
+	}
+	if first.Meta.Size != int64(len("version one")) {
+		t.Error("the older page still describes the version it was looked up at")
+	}
+	if body(t, second) != "version two" {
+		t.Error("the page looked up after the change reads the new bytes")
+	}
+}
+
+// A 304 only moves CheckedAt, and that is enough: sameCopy is what the engine
+// means by "the same version" everywhere else, and a page whose Meta is a
+// revalidation behind looks itself up again — one Stat, since the copy is
+// held.
+func TestAConfirmedCopyAlsoReplacesAnOlderPage(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	up := g.ups["up"]
+	up.serve("/simple/requests/", "the page")
+	q := pageRequest(g, "requests")
+	if _, err := g.eng.Page(ctx, q, nil); err != nil {
+		t.Fatal(err)
+	}
+	first, err := g.eng.Page(ctx, q, nil)
+	if err != nil || first.Result != Hit {
+		t.Fatalf("%+v, %v", first, err)
+	}
+	g.advance(2 * time.Hour)
+	second, err := g.eng.Page(ctx, q, nil) // a 304: the upstream confirms the copy
+	if err != nil || second.Result != Hit || !second.Asked {
+		t.Fatalf("%+v, %v", second, err)
+	}
+	if _, err := first.Body(); !errors.Is(err, ErrReplaced) {
+		t.Errorf("a copy whose CheckedAt moved is not the copy the older page describes: %v", err)
+	}
+	if body(t, second) != "the page" {
+		t.Error("the page looked up after the 304 reads its body")
+	}
+}
+
 func TestPageErrors(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
 	g.repo.Deny = []string{"evil-*"}
 	if _, err := g.eng.Page(ctx, pageRequest(g, "evil-pkg"), nil); !errors.Is(err, ErrDenied) {
 		t.Fatalf("got %v", err)
+	}
+	// PageFrom is an entry point of its own: a format that reaches it by its
+	// own path must not be the way around the deny list.
+	if _, err := g.eng.PageFrom(ctx, pageRequest(g, "evil-pkg"), g.upstream("up"), nil, false); !errors.Is(err, ErrDenied) {
+		t.Fatalf("PageFrom: %v", err)
+	}
+	if n := g.ups["up"].totalHits(); n != 0 {
+		t.Errorf("a denied name reached the upstream %d times", n)
 	}
 	if _, err := g.eng.Page(ctx, pageRequest(g, "absent"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("got %v", err)
@@ -338,9 +411,91 @@ func TestLowDiskPagesAreServedButNotStored(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
 	g.ups["up"].serve("/simple/requests/", "page")
 	g.eng.SetLowDisk(true)
+	id := rawID("up", "simple/requests/page")
 	p, err := g.eng.Page(ctx, pageRequest(g, "requests"), nil)
-	if err != nil || body(t, p) != "page" || g.held(rawID("up", "simple/requests/page")) {
+	if err != nil || body(t, p) != "page" || g.held(id) {
 		t.Fatalf("%+v, %v", p, err)
+	}
+	if p.Result != Miss || !p.Asked {
+		t.Errorf("a page that came from the upstream is a miss that asked: %s, asked=%v", p.Result, p.Asked)
+	}
+	// Commit is what fills these three in, and it never ran: a caller must
+	// still get the Meta shape a stored page has.
+	if p.Meta.Repo != id.Repo || p.Meta.Upstream != id.Upstream || p.Meta.Key != id.Key {
+		t.Errorf("the Meta of a page that was not stored does not name its object: %+v", p.Meta)
+	}
+}
+
+// conflictStore is a store whose commits fail the way a path that is both a
+// file and a directory does (spec §4.3). It counts the temporary files it was
+// asked for, which is how a test sees whether a page was written again.
+type conflictStore struct {
+	store.Store
+	temps atomic.Int32
+}
+
+func (c *conflictStore) TempFile() (*os.File, error) {
+	c.temps.Add(1)
+	return c.Store.TempFile()
+}
+
+func (c *conflictStore) Commit(_ context.Context, _ store.ID, tmp *os.File, _ *store.Meta) error {
+	store.Discard(tmp)
+	return store.ErrConflict
+}
+
+// A page whose path cannot be stored is served all the same, and remembered:
+// the next lookups do not write it again for nothing, exactly as a download
+// that conflicts is not downloaded again (receive, fill.go).
+func TestAPageThatCannotBeStoredIsServedAndRemembered(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	g.ups["up"].serve("/simple/requests/", "page")
+	st := &conflictStore{Store: g.eng.store}
+	g.eng.store = st
+	q := pageRequest(g, "requests")
+	p, err := g.eng.Page(ctx, q, nil)
+	if err != nil || body(t, p) != "page" || p.Result != Miss {
+		t.Fatalf("%+v, %v", p, err)
+	}
+	if g.held(rawID("up", "simple/requests/page")) {
+		t.Fatal("a commit that conflicts must cache nothing")
+	}
+	if n := st.temps.Load(); n != 1 {
+		t.Fatalf("%d temporary files for one lookup", n)
+	}
+	g.settle()
+	if p, err = g.eng.Page(ctx, q, nil); err != nil || body(t, p) != "page" {
+		t.Fatalf("the second lookup: %+v, %v", p, err)
+	}
+	if n := st.temps.Load(); n != 1 {
+		t.Errorf("the page was written again: %d temporary files for two lookups", n)
+	}
+	var warnings int
+	for _, ev := range g.events.Recent() {
+		if ev.Level == "warn" && strings.Contains(ev.Message, "cannot be stored") {
+			warnings++
+		}
+	}
+	if warnings != 1 {
+		t.Errorf("%d warnings for one unstorable page: it is raised once per key", warnings)
+	}
+}
+
+// A page whose write finds no room left switches the engine to pass-through,
+// just as a download that fails the same way does (e.local, fill.go).
+func TestAPageThatFindsNoRoomSwitchesToPassThrough(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	g.ups["up"].serve("/simple/requests/", "page")
+	g.eng.store = fullStore{g.eng.store}
+	p, err := g.eng.Page(ctx, pageRequest(g, "requests"), nil)
+	if err != nil || body(t, p) != "page" {
+		t.Fatalf("%+v, %v", p, err)
+	}
+	if !g.eng.lowDisk.Load() {
+		t.Error("a page that could not be written for want of room must switch the engine to pass-through")
+	}
+	if g.held(rawID("up", "simple/requests/page")) {
+		t.Error("nothing is stored when there is no room")
 	}
 }
 

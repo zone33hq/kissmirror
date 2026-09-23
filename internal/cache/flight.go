@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
+	"syscall"
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/config"
@@ -88,7 +90,12 @@ func (e *Engine) flyPage(fl *flight, q LookupRequest, up *config.Upstream, heade
 	case http.StatusOK:
 		now := e.now()
 		sum := sha256.Sum256(resp.Body)
+		// Repo, Upstream and Key are what Commit would fill in; they are set
+		// here so that a page served without being stored — under low disk, or
+		// after a storage failure — still names its object, exactly like the
+		// Meta a Stat of the same page gives.
 		m := &store.Meta{
+			Repo: id.Repo, Upstream: id.Upstream, Key: id.Key,
 			Kind: q.Kind, Name: q.Package, URL: q.URL(up), Size: int64(len(resp.Body)), SHA256: hex.EncodeToString(sum[:]),
 			ContentType: contentType(firstNonEmpty(resp.Header.Get("Content-Type"), q.ContentType)),
 			ETag:        resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified"),
@@ -108,23 +115,43 @@ func (e *Engine) flyPage(fl *flight, q LookupRequest, up *config.Upstream, heade
 	}
 }
 
-// keepPage stores a page. A page that cannot be stored is still served: the
-// failure is logged, and the next request asks the upstream again.
+// keepPage stores a page. A page that cannot be stored is still served, and
+// the failure has the same consequences as a download's (receive, fill.go):
+// a path that is both a file and a directory is remembered, so that the next
+// lookups do not try to store it again, and a disk with no room left switches
+// the engine to pass-through straight away.
 func (e *Engine) keepPage(ctx context.Context, id store.ID, body []byte, m *store.Meta) {
-	if e.lowDisk.Load() {
+	if e.lowDisk.Load() || e.cannotStore(id) {
 		return
 	}
 	tmp, err := e.store.TempFile()
 	if err != nil {
-		e.log.Warn("page not stored", "id", id.String(), "err", err)
+		e.notStored(id, err)
 		return
 	}
 	if _, err := tmp.Write(body); err != nil {
 		store.Discard(tmp)
-		e.log.Warn("page not stored", "id", id.String(), "err", err)
+		e.notStored(id, err)
 		return
 	}
 	if err := e.commit(ctx, id, tmp, m); err != nil {
-		e.log.Warn("page not stored", "id", id.String(), "err", err)
+		e.notStored(id, err)
 	}
+}
+
+// notStored draws the consequences of a page that could not be stored, the
+// way receive draws them for a download (fill.go).
+func (e *Engine) notStored(id store.ID, err error) {
+	switch {
+	case errors.Is(err, store.ErrConflict):
+		// The path cannot be stored (spec §4.3): it is remembered, so that the
+		// next lookups serve the page without writing for nothing. The warning
+		// is raised once per key, not once per request.
+		if e.unstorable.Put(id.Repo, id.Upstream, id.Key, e.now()) {
+			e.event("warn", id.Repo, id.Upstream, "%s cannot be stored (a path that is both a file and a directory), served without caching", id.Key)
+		}
+	case errors.Is(err, syscall.ENOSPC):
+		e.SetLowDisk(true)
+	}
+	e.log.Warn("page not stored", "id", id.String(), "err", err)
 }
