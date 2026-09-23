@@ -112,6 +112,16 @@ func TestFetchHeadersAndScopedCredentials(t *testing.T) {
 	if other.Get("Authorization") != "" {
 		t.Errorf("credentials leaked to another host: %v", other)
 	}
+
+	// Nor may a caller's own Authorization: the rule is the client's, and a
+	// header it was handed carries credentials just as far.
+	resp, err = c.Fetch(ctx, http.MethodGet, otherSrv.URL+"/packages/y.whl", http.Header{"Authorization": {"Basic Y2FsbGVyOnBhc3M="}})
+	if err != nil || body(t, resp) != "other" {
+		t.Fatal(err)
+	}
+	if other.Get("Authorization") != "" {
+		t.Errorf("a caller's credentials leaked to another host: %v", other)
+	}
 }
 
 // A page behind a reverse proxy without X-Forwarded-Proto lists its own
@@ -180,6 +190,18 @@ func TestFetchRefusesOtherMethodsAndOtherHosts(t *testing.T) {
 			t.Errorf("%s must be refused", bad.what)
 		}
 	}
+	// A refused URL is named without its query, whether it parses or not: the
+	// refusal reaches the log and the dashboard, and the URLs that get here
+	// come from upstream pages, which sign them.
+	for _, secret := range []string{"ftp://nexus.corp.example/x?sig=SECRET", "http://[::1/x?sig=SECRET"} {
+		err := func() error { _, err := c.Fetch(ctx, http.MethodGet, secret, nil); return err }()
+		if err == nil {
+			t.Fatalf("%s must be refused", secret)
+		}
+		if strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("a refusal carries the query of the URL: %v", err)
+		}
+	}
 	if seen.Load() != 0 {
 		t.Errorf("%d requests were sent anyway", seen.Load())
 	}
@@ -188,7 +210,10 @@ func TestFetchRefusesOtherMethodsAndOtherHosts(t *testing.T) {
 		t.Error("a refusal must not count as a failure of the upstream")
 	}
 	// A host of file_hosts is reached, whatever its port.
-	u, _ := url.Parse(other.URL)
+	u, err := url.Parse(other.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	withHost := newClient(t, d, own.URL, nil, config.Egress{}, u.Hostname())
 	resp, err := withHost.Fetch(ctx, http.MethodGet, other.URL+"/x.whl", nil)
 	if err != nil {
@@ -466,6 +491,45 @@ func TestBearerToken(t *testing.T) {
 	}
 }
 
+// Go keeps the Authorization header on a redirect into a sub-domain of the
+// host that was asked, so the upstream's password would reach a storage host
+// that merely shares its domain. Both hops go through a proxy, so that no
+// name has to resolve; the upstream is plain http, so that only the host rule
+// can be what drops the credentials.
+func TestCredentialsDoNotFollowARedirectToASubdomain(t *testing.T) {
+	var mu sync.Mutex
+	var seen []http.Header
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Header.Clone())
+		first := len(seen) == 1
+		mu.Unlock()
+		if first {
+			http.Redirect(w, r, "http://cdn.nexus.corp.example/blob", http.StatusFound)
+			return
+		}
+		io.WriteString(w, "bytes")
+	}))
+	defer proxy.Close()
+	auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "s3cret"})
+	c := newClient(t, newDeps(), "http://nexus.corp.example", auth, config.Egress{Proxy: proxy.URL})
+	resp, err := c.Fetch(ctx, http.MethodGet, "http://nexus.corp.example/simple/x/", nil)
+	if err != nil || body(t, resp) != "bytes" {
+		t.Fatalf("the redirect must be followed: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 {
+		t.Fatalf("%d requests went out", len(seen))
+	}
+	if user, pass, ok := (&http.Request{Header: seen[0]}).BasicAuth(); !ok || user != "ci" || pass != "s3cret" {
+		t.Errorf("the upstream's own host must get the credentials: %v", seen[0])
+	}
+	if got := seen[1].Get("Authorization"); got != "" {
+		t.Errorf("the credentials followed a redirect into a sub-domain: %q", got)
+	}
+}
+
 func TestRedirectToAnotherHostDropsTheCredentials(t *testing.T) {
 	var storage http.Header
 	storageSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -606,6 +670,198 @@ func TestIdleBodyFails(t *testing.T) {
 	}
 }
 
+// stalling answers 200, sends a few bytes and then says nothing: the upstream
+// the 60 s watchdog exists for. Its answer is a 2xx, its body a failure.
+func stalling(t *testing.T) *httptest.Server {
+	t.Helper()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		io.WriteString(w, "some bytes")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() {
+		close(release)
+		srv.Close()
+	})
+	return srv
+}
+
+// An upstream that answers 200 and then stalls must open the breaker: the
+// answer is only half known at its headers, so nothing is reported there and
+// the body reports the one outcome of the request.
+func TestIdleBodiesOpenTheBreaker(t *testing.T) {
+	srv := stalling(t)
+	d := newDeps()
+	c := newClient(t, d, srv.URL, nil, config.Egress{})
+	c.idle = 50 * time.Millisecond
+	for i := 0; i < breakerThreshold; i++ {
+		resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/big", nil)
+		if err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+		if _, err := io.ReadAll(resp.Body); err == nil {
+			t.Fatalf("request %d: want an idle timeout", i)
+		}
+		resp.Body.Close()
+	}
+	if !c.BreakerOpen() {
+		t.Fatal("bodies that keep going idle must open the breaker")
+	}
+	if _, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/big", nil); !errors.Is(err, ErrBreakerOpen) {
+		t.Fatalf("got %v, want ErrBreakerOpen", err)
+	}
+	// The answer was a 200: that is the class it is counted under, and
+	// UpstreamErrors is what says the request failed all the same.
+	if got := d.m.Requests.Value("pypi", "up", "2xx"); got != breakerThreshold {
+		t.Errorf("code_class 2xx = %d, want %d", got, breakerThreshold)
+	}
+	if got := d.tallies.Snapshot()["pypi"].UpstreamErrors; got != breakerThreshold {
+		t.Errorf("UpstreamErrors = %d, want %d", got, breakerThreshold)
+	}
+}
+
+// A caller that stops reading says nothing against the upstream: closing a
+// body before its end is the success of a request that was answered.
+func TestABodyClosedBeforeItsEndIsASuccess(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/big" {
+			w.Header().Set("Content-Length", "100000")
+			w.Write(make([]byte, 100000))
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	d := newDeps()
+	c := newClient(t, d, srv.URL, nil, config.Egress{})
+	for i := 0; i < breakerThreshold-1; i++ {
+		resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/502", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/big", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(resp.Body, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	// The run of failures was broken, so a fifth one does not open anything.
+	resp, err = c.Fetch(ctx, http.MethodGet, srv.URL+"/502", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if c.BreakerOpen() {
+		t.Error("a body closed before its end must reset the failure count")
+	}
+	if got := d.tallies.Snapshot()["pypi"].UpstreamErrors; got != breakerThreshold {
+		t.Errorf("UpstreamErrors = %d, want %d", got, breakerThreshold)
+	}
+}
+
+// handRead is a body whose reads the test releases one at a time, so that a
+// Close can be made to land exactly while a Read is doing its bookkeeping.
+type handRead struct {
+	release chan struct{}
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func (h *handRead) Read(p []byte) (int, error) {
+	select {
+	case <-h.release:
+		p[0] = 'x'
+		return 1, nil
+	case <-h.closed:
+		return 0, errors.New("read on a closed body")
+	}
+}
+
+func (h *handRead) Close() error {
+	h.once.Do(func() { close(h.closed) })
+	return nil
+}
+
+// The wrapper's state is written by Read and by Close, which run at the same
+// time whenever a download is aborted from another goroutine. Under -race
+// this says that they do not write it at once; it is also what says that
+// bytes are not counted twice.
+func TestAConcurrentCloseDoesNotRaceWithARead(t *testing.T) {
+	d := newDeps()
+	c := newClient(t, d, "http://nexus.corp.example", nil, config.Egress{})
+	for i := 0; i < 50; i++ {
+		h := &handRead{release: make(chan struct{}), closed: make(chan struct{})}
+		cctx, cancel := context.WithCancel(ctx)
+		b := c.watch(cctx, h, cancel, false)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			close(h.release) // every read from here on returns its byte
+			for {
+				if _, err := b.Read(make([]byte, 1)); err != nil {
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			b.Close()
+		}()
+		wg.Wait()
+	}
+	// One byte per read, and every read that returned one was counted once.
+	if got := d.tallies.Snapshot()["pypi"].BytesFetched; got != int64(d.m.Bytes.Value("pypi", "up")) {
+		t.Errorf("the tallies say %d bytes, the metrics %d", got, d.m.Bytes.Value("pypi", "up"))
+	}
+}
+
+// http.Response.Body promises that Close unblocks a Read waiting in another
+// goroutine, which is how a download is aborted.
+func TestCloseFromAnotherGoroutineEndsABlockedRead(t *testing.T) {
+	srv := stalling(t)
+	d := newDeps()
+	c := newClient(t, d, srv.URL, nil, config.Egress{})
+	resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/big", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The bytes that came; the read that follows waits for a byte that never
+	// arrives, well inside the idle timeout, which is the default 60 s here.
+	if _, err := io.ReadFull(resp.Body, make([]byte, len("some bytes"))); err != nil {
+		t.Fatal(err)
+	}
+	blocked := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(resp.Body)
+		blocked <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if err := resp.Body.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+	select {
+	case err := <-blocked:
+		if err == nil {
+			t.Error("a read of a closed body must fail")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close did not unblock the read")
+	}
+	if got := d.tallies.Snapshot()["pypi"].BytesFetched; got != int64(len("some bytes")) {
+		t.Errorf("BytesFetched = %d, want %d", got, len("some bytes"))
+	}
+}
+
 func TestACallerWhoGivesUpIsNotAFailure(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "100")
@@ -644,7 +900,9 @@ func TestProxyAndNoProxy(t *testing.T) {
 	defer direct.Close()
 
 	path := filepath.Join(t.TempDir(), "k.yaml")
-	os.WriteFile(path, []byte("data: /d\negress: { proxy: \""+proxy.URL+"\", proxy_auth: { username: svc, password_env: PP }, no_proxy: [\"127.0.0.1\"] }\n"), 0o600)
+	if err := os.WriteFile(path, []byte("data: /d\negress: { proxy: \""+proxy.URL+"\", proxy_auth: { username: svc, password_env: PP }, no_proxy: [\"127.0.0.1\"] }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := config.Load(config.Options{Path: path, Getenv: func(string) (string, bool) { return "hunter2", true }})
 	if err != nil {
 		t.Fatal(err)
@@ -691,7 +949,9 @@ func TestCAFile(t *testing.T) {
 
 	ca := filepath.Join(t.TempDir(), "ca.pem")
 	der := srv.Certificate().Raw
-	os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	c = newClient(t, newDeps(), srv.URL, nil, config.Egress{CAFile: ca})
 	resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/x", nil)
 	if err != nil || body(t, resp) != "tls" {

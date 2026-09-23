@@ -99,7 +99,7 @@ func New(repo string, up *config.Upstream, egress config.Egress, o Options) (*Cl
 	}
 	proxy, err := proxyFunc(egress)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("upstream %s/%s: %w", repo, up.Name, err)
 	}
 	if o.Now == nil {
 		o.Now = time.Now
@@ -116,7 +116,7 @@ func New(repo string, up *config.Upstream, egress config.Egress, o Options) (*Cl
 	if egress.CAFile != "" {
 		pool, err := caPool(egress.CAFile)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("upstream %s/%s: %w", repo, up.Name, err)
 		}
 		tr.TLSClientConfig = &tls.Config{RootCAs: pool}
 	}
@@ -137,16 +137,21 @@ func New(repo string, up *config.Upstream, egress config.Egress, o Options) (*Cl
 	return c, nil
 }
 
-// checkRedirect keeps Go's limit of ten redirects and never lets the
-// credentials of an https upstream follow a redirect to plain http: Go itself
-// decides from the host name alone, so a redirect to http on the same name
-// would send them in clear. It is deliberately downgrade-only — an upstream
-// configured as http:// that redirects to https keeps working.
+// checkRedirect keeps Go's limit of ten redirects and holds the credentials
+// to the upstream's own host name and scheme. Go is not strict enough on
+// either count: it keeps the Authorization header for any sub-domain of the
+// host that was asked, so a redirect to a storage host under the same domain
+// would carry the upstream's password, and it decides from the host name
+// alone, so a redirect to plain http on the same name would send it in clear.
+// The scheme half is deliberately downgrade-only — an upstream configured as
+// http:// that redirects to https keeps working — and the host is compared
+// without its port, so a redirect between two ports of one name keeps them.
 func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
 	}
-	if c.base.Scheme == "https" && req.URL.Scheme != "https" {
+	if !strings.EqualFold(req.URL.Hostname(), c.base.Hostname()) ||
+		(c.base.Scheme == "https" && req.URL.Scheme != "https") {
 		req.Header.Del("Authorization")
 	}
 	return nil
@@ -253,7 +258,8 @@ func (c *Client) LastError() (msg string, at time.Time) {
 
 // Fetch sends one GET or HEAD, without retry, asking for the bytes as they
 // are stored upstream (Accept-Encoding: identity): it serves fills and
-// pass-through. The caller closes the body. Cancelling ctx aborts the body.
+// pass-through. The caller must close the body, which is what ends the
+// request for the breaker (see watch). Cancelling ctx aborts the body.
 func (c *Client) Fetch(ctx context.Context, method, rawurl string, header http.Header) (*http.Response, error) {
 	// An upstream is read, never written: anything else is a bug of the
 	// caller, and nothing is sent.
@@ -263,20 +269,45 @@ func (c *Client) Fetch(ctx context.Context, method, rawurl string, header http.H
 	return c.do(ctx, method, rawurl, header, true)
 }
 
+// redactURL returns a URL without its query string, its fragment or a
+// password in its userinfo, for an error, an event or a log line: the URLs
+// that reach the client come from upstream pages and can carry a signature or
+// a token. A URL that does not parse is cut before its first "?" or "#",
+// which is all that can be said about it safely.
+func redactURL(rawurl string) string {
+	if u, err := url.Parse(rawurl); err == nil {
+		u.RawQuery, u.Fragment = "", ""
+		return u.Redacted()
+	}
+	if i := strings.IndexAny(rawurl, "?#"); i >= 0 {
+		return rawurl[:i]
+	}
+	return rawurl
+}
+
 // checkURL refuses a URL whose host is neither the upstream's own nor one of
 // its file_hosts: a page that names a host of its choosing must not make
 // KissMirror fetch from it (spec §8.4). Redirects are still followed, and
-// drop the credentials when they leave the host.
+// drop the credentials when they leave the host. A refused URL is named
+// without its query, exactly as a transport error is: these errors reach the
+// log, the events and the dashboard.
 func (c *Client) checkURL(rawurl string) error {
 	u, err := url.Parse(rawurl)
 	if err != nil {
+		// The *url.Error of the parser repeats the raw URL, query and all.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			ue.URL = redactURL(ue.URL)
+		}
 		return fmt.Errorf("upstream %s/%s: %w", c.Repo, c.Upstream.Name, err)
 	}
 	// A URL that is not http is refused here rather than by the transport,
 	// whose "unsupported protocol scheme" would be counted as a failure of the
 	// upstream and would end up opening the breaker.
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("upstream %s/%s: %q is not an http URL", c.Repo, c.Upstream.Name, rawurl)
+		clean := *u
+		clean.RawQuery, clean.Fragment = "", ""
+		return fmt.Errorf("upstream %s/%s: %q is not an http URL", c.Repo, c.Upstream.Name, clean.Redacted())
 	}
 	if strings.EqualFold(u.Host, c.base.Host) {
 		return nil
@@ -316,8 +347,13 @@ func (c *Client) do(ctx context.Context, method, rawurl string, header http.Head
 	// Credentials go to the upstream's own scheme and host only: a file URL
 	// on another host (files.pythonhosted.org) must never see them, and
 	// neither must the same host over plain http, which a page behind a
-	// reverse proxy can well list.
-	if a := c.Upstream.Auth; a != nil && req.URL.Scheme == c.base.Scheme && req.URL.Host == c.base.Host {
+	// reverse proxy can well list. The host is compared the way checkURL
+	// compares it, so that the two rules agree. Out of scope, a caller's own
+	// Authorization goes too: the rule belongs to the client, not to its
+	// caller, and a copied header would carry credentials just as far.
+	if req.URL.Scheme != c.base.Scheme || !strings.EqualFold(req.URL.Host, c.base.Host) {
+		req.Header.Del("Authorization")
+	} else if a := c.Upstream.Auth; a != nil {
 		if a.Token() != "" {
 			req.Header.Set("Authorization", "Bearer "+a.Token())
 		} else {
@@ -328,9 +364,6 @@ func (c *Client) do(ctx context.Context, method, rawurl string, header http.Head
 	start := time.Now()
 	resp, err := c.http.Do(req)
 	took := time.Since(start)
-	if c.o.Metrics != nil {
-		c.o.Metrics.Duration.Observe(took.Seconds(), c.Repo, c.Upstream.Name)
-	}
 	if err != nil {
 		cancel()
 		// The URL inside a transport error keeps its query, which can be the
@@ -338,33 +371,48 @@ func (c *Client) do(ctx context.Context, method, rawurl string, header http.Head
 		// reach neither the events, nor the dashboard, nor the logs.
 		var ue *url.Error
 		if errors.As(err, &ue) {
-			if u, perr := url.Parse(ue.URL); perr == nil {
-				u.RawQuery, u.Fragment = "", ""
-				ue.URL = u.Redacted()
-			}
+			ue.URL = redactURL(ue.URL)
 		}
 		err = fmt.Errorf("upstream %s/%s: %w", c.Repo, c.Upstream.Name, err)
 		c.trace(method, req.URL, 0, err, took)
 		// A caller who gave up says nothing about the upstream and is not
-		// counted at all. A deadline that passed is a failure like any other:
-		// it is how a request that took too long shows.
+		// counted at all: neither in requests_total, nor in the duration
+		// histogram, which his patience would otherwise stretch. A deadline
+		// that passed is a failure like any other: it is how a request that
+		// took too long shows.
 		if errors.Is(caller.Err(), context.Canceled) {
 			c.breaker.Report(Abandoned)
 			return nil, err
 		}
-		c.count("error", Failure, err)
+		c.observe(took)
+		c.count("error", true, err)
+		c.breaker.Report(Failure)
 		return nil, err
 	}
+	c.observe(took)
 	c.trace(method, req.URL, resp.StatusCode, nil, took)
+	// Exactly one report per allowed request. A 5xx is the upstream's own
+	// verdict and is reported here, its body silent afterwards. Every other
+	// answer is only half known at its headers — it can still break or go
+	// idle — so nothing is reported here and the watched body reports once,
+	// when it ends. The counters do not wait: a request whose body then fails
+	// stays in requests_total under the class of the answer it gave, and
+	// UpstreamErrors is what says it failed.
 	if resp.StatusCode >= 500 {
-		c.count("5xx", Failure, fmt.Errorf("upstream %s/%s: answered %d for %s", c.Repo, c.Upstream.Name, resp.StatusCode, req.URL.Path))
+		c.count("5xx", true, fmt.Errorf("upstream %s/%s: answered %d for %s", c.Repo, c.Upstream.Name, resp.StatusCode, req.URL.Path))
+		c.breaker.Report(Failure)
 	} else {
-		c.count(codeClass(resp.StatusCode), Success, nil)
+		c.count(codeClass(resp.StatusCode), false, nil)
 	}
-	// A 5xx has already been reported: a body that then breaks must not count
-	// as a second failure of the same request.
 	resp.Body = c.watch(caller, resp.Body, cancel, resp.StatusCode >= 500)
 	return resp, nil
+}
+
+// observe records the time to the response headers.
+func (c *Client) observe(took time.Duration) {
+	if c.o.Metrics != nil {
+		c.o.Metrics.Duration.Observe(took.Seconds(), c.Repo, c.Upstream.Name)
+	}
 }
 
 // trace writes one debug line per upstream request. The query is dropped,
@@ -401,15 +449,17 @@ func codeClass(status int) string {
 	return "error"
 }
 
-// count records one request for the metrics, the tallies and the breaker.
-// err is the failure to remember and announce, or nil.
-func (c *Client) count(class string, o Outcome, err error) {
+// count records one request for the metrics and the tallies, and remembers
+// and announces err, the failure of the request, or nil. It says nothing to
+// the breaker: that report is made once per request, by do for a 5xx or a
+// transport error and by the watched body for every other answer.
+func (c *Client) count(class string, failed bool, err error) {
 	if c.o.Metrics != nil {
 		c.o.Metrics.Requests.Inc(c.Repo, c.Upstream.Name, class)
 	}
 	if c.o.Tallies != nil {
 		delta := metrics.Counts{UpstreamRequests: 1}
-		if o == Failure {
+		if failed {
 			delta.UpstreamErrors = 1
 		}
 		c.o.Tallies.Add(c.Repo, delta)
@@ -417,7 +467,6 @@ func (c *Client) count(class string, o Outcome, err error) {
 	if err != nil {
 		c.failed(err)
 	}
-	c.breaker.Report(o)
 }
 
 // failed remembers the last failure of the upstream for the dashboard and
@@ -436,11 +485,24 @@ func (c *Client) failed(err error) {
 	}
 }
 
-// watch wraps a body: its bytes are counted, and it fails when no byte
-// arrives for the idle timeout (spec §7.1). reported says that the answer was
-// already counted as a failure.
+// watch wraps a body: its bytes are counted, it fails when no byte arrives
+// for the idle timeout (spec §7.1), and it carries the one report this
+// request owes the breaker (spec §7.2, "every request that was allowed must
+// end with one Report"). reported says that the report was already made, at
+// header time, because the answer was a 5xx: such a body stays silent.
+//
+// Whichever comes first ends the request for the breaker: the first read
+// error is a Failure — Abandoned when it is the caller's cancellation — the
+// end of the body is a Success, and so is a Close before the end, because an
+// upstream does nothing wrong when the caller stops reading. Nothing is
+// reported twice.
+//
+// The caller must close the body, always, and the sooner the better: until it
+// does, the request has not ended. After an outage that costs something —
+// the probe that found the upstream alive keeps the breaker open, and the
+// other requests refused, for as long as its own download lasts.
 func (c *Client) watch(caller context.Context, body io.ReadCloser, cancel context.CancelFunc, reported bool) io.ReadCloser {
-	b := &watchedBody{rc: body, c: c, caller: caller, cancel: cancel, failed: reported}
+	b := &watchedBody{rc: body, c: c, caller: caller, cancel: cancel, reported: reported}
 	// The watchdog times the upstream, never the consumer: it is armed just
 	// before a read blocks and stopped as soon as the read returns. It is
 	// created with a delay no read will ever reach, and stopped at once.
@@ -452,6 +514,9 @@ func (c *Client) watch(caller context.Context, body io.ReadCloser, cancel contex
 	return b
 }
 
+// watchedBody is safe for the Close from another goroutine that
+// http.Response.Body promises, which is how a download is aborted: mu guards
+// the counters and the report, and is never held across the blocking read.
 type watchedBody struct {
 	rc       io.ReadCloser
 	c        *Client
@@ -459,43 +524,66 @@ type watchedBody struct {
 	cancel   context.CancelFunc
 	timer    *time.Timer
 	timedOut atomic.Bool
+
+	mu       sync.Mutex
 	pending  int64 // bytes read but not counted yet
-	failed   bool
+	reported bool  // the breaker has had this request's one report
 }
 
 func (b *watchedBody) Read(p []byte) (int, error) {
 	b.timer.Reset(b.c.idle)
 	n, err := b.rc.Read(p)
 	b.timer.Stop()
+	if err != nil && err != io.EOF && b.timedOut.Load() {
+		err = fmt.Errorf("upstream %s/%s: no byte for %s: %w", b.c.Repo, b.c.Upstream.Name, b.c.idle, err)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if n > 0 {
 		b.pending += int64(n)
 		if b.pending >= countBytes {
 			b.flush()
 		}
 	}
-	if err != nil {
+	switch {
+	case err == nil:
+	case err == io.EOF:
 		b.flush()
-	}
-	if err != nil && err != io.EOF {
-		if b.timedOut.Load() {
-			err = fmt.Errorf("upstream %s/%s: no byte for %s: %w", b.c.Repo, b.c.Upstream.Name, b.c.idle, err)
-		}
+		b.report(Success, nil)
+	default:
+		b.flush()
 		// A body that breaks is a failure of the upstream, unless it is the
-		// caller who cancelled. It is reported once.
-		if !b.failed && (b.timedOut.Load() || !errors.Is(b.caller.Err(), context.Canceled)) {
-			b.failed = true
-			if b.c.o.Tallies != nil {
-				b.c.o.Tallies.Add(b.c.Repo, metrics.Counts{UpstreamErrors: 1})
-			}
-			b.c.failed(err)
-			b.c.breaker.Report(Failure)
+		// caller who cancelled: he says nothing about it.
+		if b.timedOut.Load() || !errors.Is(b.caller.Err(), context.Canceled) {
+			b.report(Failure, err)
+		} else {
+			b.report(Abandoned, nil)
 		}
 	}
 	return n, err
 }
 
+// report gives the breaker the single report this request owes it, and counts
+// the failure it ended in, if any. It does nothing once the report was made.
+// b.mu is held.
+func (b *watchedBody) report(o Outcome, err error) {
+	if b.reported {
+		return
+	}
+	b.reported = true
+	if o == Failure {
+		if b.c.o.Tallies != nil {
+			b.c.o.Tallies.Add(b.c.Repo, metrics.Counts{UpstreamErrors: 1})
+		}
+		if err != nil {
+			b.c.failed(err)
+		}
+	}
+	b.c.breaker.Report(o)
+}
+
 // flush moves the bytes read since the last flush to the counters: once per
-// megabyte and at the end of the body, not on every read.
+// megabyte and at the end of the body, not on every read. b.mu is held.
 func (b *watchedBody) flush() {
 	if b.pending == 0 {
 		return
@@ -509,9 +597,15 @@ func (b *watchedBody) flush() {
 	b.pending = 0
 }
 
+// Close ends the request. A body closed before its end is a Success for the
+// breaker: the upstream did nothing wrong. rc.Close runs outside mu, because
+// it is what unblocks a Read that is waiting in another goroutine.
 func (b *watchedBody) Close() error {
 	b.timer.Stop()
+	b.mu.Lock()
 	b.flush()
+	b.report(Success, nil)
+	b.mu.Unlock()
 	err := b.rc.Close()
 	b.cancel()
 	return err
