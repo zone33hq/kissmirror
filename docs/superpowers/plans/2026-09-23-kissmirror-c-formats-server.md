@@ -3549,6 +3549,31 @@ func TestGuideUsesTheForwardedHost(t *testing.T) {
 	}
 }
 
+// Nothing decides yet which proxies are trusted, so X-Forwarded-Host is taken
+// from anyone: a value that is not a host[:port] is ignored, and the guide
+// keeps rendering the request's own Host. A junk header must never end up in
+// a `trusted-host` line or in a command a user copies.
+func TestGuideIgnoresAJunkForwardedHost(t *testing.T) {
+	h, _ := testRig(t)
+	for _, bad := range []string{
+		"x; curl http://evil/", "mirror.corp/../evil", "mirror corp", `mirror"corp`, "",
+		"mirror.corp\nX-Other: 1", strings.Repeat("a", 300),
+	} {
+		w := get(t, h, Path+"pkgs/curl", "X-Forwarded-Host", bad)
+		body := w.Body.String()
+		if !strings.Contains(body, "index = http://example.com/pkgs") {
+			t.Errorf("X-Forwarded-Host %q was not ignored:\n%s", bad, body)
+		}
+	}
+	// A host name, an IP literal and a port are all still accepted.
+	for _, good := range []string{"mirror.corp", "mirror.corp:8080", "10.0.0.1:8080", "[2001:db8::1]:8080"} {
+		w := get(t, h, Path+"pkgs/curl", "X-Forwarded-Host", good)
+		if !strings.Contains(w.Body.String(), "index = http://"+good+"/pkgs") {
+			t.Errorf("X-Forwarded-Host %q was refused:\n%s", good, w.Body.String())
+		}
+	}
+}
+
 func TestUnknownGuidesAre404(t *testing.T) {
 	h, _ := testRig(t)
 	for _, path := range []string{Path + "nope/curl", Path + "pkgs/nope", Path + "pkgs", Path + "pkgs/curl/extra", "/_guidesx"} {
@@ -3746,6 +3771,7 @@ package guides
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -3877,8 +3903,19 @@ func (r *Registry) List(cfg *config.Config) []Entry {
 	return out
 }
 
+// forwardedHostRE is what a reverse proxy may legitimately put in
+// X-Forwarded-Host: a host name or an IP literal, with an optional port.
+// Letters, digits, ".", "-", ":", "[" and "]" and nothing else — no space, no
+// ";", no "/", no quote — so that a junk header can never turn a guide's
+// `trusted-host` line or its URLs into something else. Anything the pattern
+// refuses falls back to the request's own Host, as X-Forwarded-Proto already
+// falls back to http/https.
+var forwardedHostRE = regexp.MustCompile(`^[A-Za-z0-9.\-:\[\]]{1,255}$`)
+
 // HostFrom is the instance as the client sees it: the request's Host, or
 // what a reverse proxy in front says (X-Forwarded-Host, X-Forwarded-Proto).
+// Both headers are taken from anyone — there is no trusted_proxies setting
+// yet — so both are checked against what they are allowed to be.
 func HostFrom(r *http.Request) string {
 	scheme := "http"
 	if r.TLS != nil {
@@ -3888,7 +3925,7 @@ func HostFrom(r *http.Request) string {
 		scheme = p
 	}
 	host := r.Host
-	if h := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); h != "" {
+	if h := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); forwardedHostRE.MatchString(h) {
 		host = h
 	}
 	return scheme + "://" + host
@@ -8319,6 +8356,12 @@ func TestRootListingFromTheIndex(t *testing.T) {
 	if got := resp.Header.Get("Cache-Control"); got != "max-age=30" {
 		t.Errorf("Cache-Control = %q", got)
 	}
+	// The listing has no result, so it carries no cache header at all: the
+	// guides tell users the header reads hit, miss, stale or passthrough, and
+	// an empty value says none of those.
+	if _, ok := resp.Header[http.CanonicalHeaderKey(cache.CacheHeader)]; ok {
+		t.Errorf("%s = %q on an answer with no result", cache.CacheHeader, resp.Header.Get(cache.CacheHeader))
+	}
 	// Normalised, sorted and without duplicates.
 	for _, want := range []string{`<a href="flask/">flask</a>`, `<a href="requests/">requests</a>`, `<a href="zope-interface/">zope-interface</a>`} {
 		if !strings.Contains(body, want) {
@@ -9035,7 +9078,13 @@ func (h *repoHandler) send(w http.ResponseWriter, r *http.Request, body []byte, 
 	head.Set("Content-Type", contentType)
 	head.Set("Vary", "Accept")
 	head.Set("Cache-Control", cacheControl)
-	head.Set(cache.CacheHeader, string(res))
+	if res != "" {
+		// An answer with no result (the listing) says nothing about the
+		// cache, so it carries no cache header rather than an empty one: the
+		// guides tell users the header reads hit|miss|stale|passthrough.
+		// cache.Fail follows the same rule.
+		head.Set(cache.CacheHeader, string(res))
+	}
 	if etag != "" {
 		head.Set("ETag", etag)
 	}
@@ -11558,7 +11607,11 @@ func TestStalledClientOnTheHitPathIsDroppedWithinAChunk(t *testing.T) {
 		grace = 100 * time.Millisecond
 		rate  = 1 << 20 // bytes per second
 		chunk = 256 << 10
-		size  = 4 << 20 // sixteen chunks
+		// Sixty-four chunks, and more than a Linux send buffer autotunes to:
+		// a 4 MiB body can be swallowed whole by the kernel, and then nothing
+		// ever blocks and the coverage assertion below has nothing to see.
+		// The pass-through twin above writes 64 MiB for the same reason.
+		size = 16 << 20
 	)
 	g := newRig(t, func(o *rigOptions) {
 		o.WriteGrace, o.WriteRate, o.WriteChunk = grace, rate, chunk
@@ -11583,7 +11636,7 @@ func TestStalledClientOnTheHitPathIsDroppedWithinAChunk(t *testing.T) {
 
 	eventually(t, "the stalled request to end", func() bool { return g.requestLines() > before })
 	// One chunk's budget is grace + chunk/rate = 350 ms; the whole file's is
-	// grace + size/rate = 4.1 s. The bound here is half of the file's, 2.1 s:
+	// grace + size/rate = 16.1 s. The bound here is half of the file's, 8.1 s:
 	// well above one chunk even on a loaded machine, and far below the one
 	// deadline an unchunked copy would have armed.
 	wantUnder := grace + size/rate*time.Second/2
@@ -11892,6 +11945,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // One line per client request, with no query string and the client the
@@ -11989,6 +12043,45 @@ func TestClientAddr(t *testing.T) {
 		if got := ClientAddr(r); got != tc.want {
 			t.Errorf("remote %q xff %q: %q, want %q", tc.remote, tc.xff, got, tc.want)
 		}
+	}
+}
+
+// A client decides how long its own request line is — net/http accepts one up
+// to MaxHeaderBytes — so the path a log line carries is bounded.
+func TestRequestLogBoundsThePath(t *testing.T) {
+	g := newRig(t)
+	g.get("/tools/" + strings.Repeat("a", 3000))
+	var attrs map[string]any
+	eventually(t, "the request to be logged", func() bool {
+		var ok bool
+		attrs, ok = g.logs.find("request")
+		return ok
+	})
+	path, _ := attrs["path"].(string)
+	if len(path) > maxLoggedPath+8 {
+		t.Errorf("the log line carries %d bytes of path", len(path))
+	}
+	if !strings.HasPrefix(path, "/tools/aaa") || !strings.HasSuffix(path, "…") {
+		t.Errorf("path %q, want the head of the request's path and a cut marker", path)
+	}
+}
+
+func TestBoundPath(t *testing.T) {
+	if got := boundPath("/short"); got != "/short" {
+		t.Errorf("a short path was changed: %q", got)
+	}
+	exact := "/" + strings.Repeat("a", maxLoggedPath-1)
+	if got := boundPath(exact); got != exact {
+		t.Errorf("a path of exactly the bound was cut to %d bytes", len(got))
+	}
+	// The cut falls inside a two-byte rune here, and must not leave half of
+	// one in the log.
+	got := boundPath("/" + strings.Repeat("é", 2000))
+	if !strings.HasSuffix(got, "…") || len(got) > maxLoggedPath+len("…") {
+		t.Errorf("%q (%d bytes)", got[max(0, len(got)-16):], len(got))
+	}
+	if !utf8.ValidString(got) {
+		t.Errorf("the cut left an invalid rune: %q", got[max(0, len(got)-16):])
 	}
 }
 ```
@@ -12700,7 +12793,7 @@ import (
 type origPathKey struct{}
 
 // RequestPath is the path the client asked for, without its query string. It
-// is what the request log and the panic log name.
+// is what the request log and the panic log name, bounded by boundedPath.
 func RequestPath(r *http.Request) string {
 	if p, ok := r.Context().Value(origPathKey{}).(string); ok {
 		return p
@@ -12743,7 +12836,7 @@ func recoverer(log *slog.Logger) func(http.Handler) http.Handler {
 					panic(v)
 				}
 				log.Error("panic while answering a request",
-					"method", r.Method, "path", RequestPath(r), "client", ClientAddr(r),
+					"method", r.Method, "path", boundedPath(r), "client", ClientAddr(r),
 					"panic", v, "stack", string(debug.Stack()))
 				if cw, ok := w.(*writer); ok && cw.status != 0 {
 					// The header is already gone. Finishing the response
@@ -12784,6 +12877,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jonhicks/kissmirror/internal/cache"
 )
@@ -12809,7 +12903,7 @@ func RequestLog(log *slog.Logger) func(*http.Request, string, cache.Outcome, tim
 		attrs := []any{
 			"repo", repo,
 			"method", r.Method,
-			"path", RequestPath(r),
+			"path", boundedPath(r),
 			"status", o.Status,
 			"result", result,
 			"bytes", o.Bytes,
@@ -12835,6 +12929,35 @@ func RequestLog(log *slog.Logger) func(*http.Request, string, cache.Outcome, tim
 		}
 		log.Info("request", attrs...)
 	}
+}
+
+// maxLoggedPath bounds what one log line spends on a path. net/http accepts
+// a request line up to MaxHeaderBytes (1 MiB by default), so without a bound
+// an anonymous client decides how large every line of the log is.
+const maxLoggedPath = 1024
+
+// boundedPath is RequestPath truncated to maxLoggedPath bytes, with a marker
+// where it was cut. The cut is made on a rune boundary, so that the line
+// stays valid UTF-8 whatever the client sent.
+func boundedPath(r *http.Request) string {
+	return boundPath(RequestPath(r))
+}
+
+func boundPath(p string) string {
+	if len(p) <= maxLoggedPath {
+		return p
+	}
+	cut := p[:maxLoggedPath]
+	// A truncated or invalid rune at the end is dropped rather than logged as
+	// a replacement character.
+	for len(cut) > 0 {
+		if c, size := utf8.DecodeLastRuneInString(cut); c == utf8.RuneError && size <= 1 {
+			cut = cut[:len(cut)-1]
+			continue
+		}
+		break
+	}
+	return cut + "…"
 }
 
 // ClientAddr is the client as the logs name it: the first value of
@@ -13487,6 +13610,11 @@ func TestServe(t *testing.T) {
 	if !strings.Contains(log, `"path":"/tools/dist/tool.tar.gz"`) || !strings.Contains(log, `"result":"miss"`) {
 		t.Errorf("the request log is missing:\n%s", log)
 	}
+	// Nothing was in flight, so the grace was never reached and the log says
+	// nothing about cut requests.
+	if strings.Contains(log, "cut after the grace") {
+		t.Errorf("a clean shutdown warned about the grace:\n%s", log)
+	}
 }
 
 // Ruling 1: serving never needs the index, so an index that cannot be opened
@@ -13610,6 +13738,66 @@ func eventually(t *testing.T, what string, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// Cutting what is still in flight when the grace runs out is the designed end
+// of a shutdown (spec §11.1), so `serve` warns and exits 0: reported as a
+// failure it would make systemd mark every busy restart `failed`.
+func TestServeGraceTimeoutIsAWarningNotAFailure(t *testing.T) {
+	// The grace is shortened before the server is started, and restored after
+	// it has exited, so that only this goroutine ever touches the variable.
+	saved := shutdownGrace
+	t.Cleanup(func() { shutdownGrace = saved })
+	shutdownGrace = 200 * time.Millisecond
+
+	// An upstream that holds the answer back, so that one request is still in
+	// flight when the listener closes. It is released by the cleanup — which
+	// runs after `serve` has exited — and, as a safety valve should a shutdown
+	// ever wait on the fetch, by a bound far above the grace: nothing here
+	// waits on a sleep for its verdict.
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-time.After(10 * time.Second):
+		}
+		io.WriteString(w, "too late")
+	}))
+	// Registered in this order so that the cleanups run the other way round:
+	// `serve` is stopped, then the handler is released, and only then does
+	// httptest wait for it in Close.
+	t.Cleanup(up.Close)
+	t.Cleanup(func() { close(release) })
+
+	in := startServe(t, t.TempDir(), up.URL)
+	go func() {
+		resp, err := http.Get("http://" + in.addr + "/tools/slow.bin")
+		if err == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the upstream was never asked for the file")
+	}
+
+	if code := in.stop(); code != 0 {
+		t.Fatalf("exit code %d, want 0; log: %s", code, in.log.String())
+	}
+	log := in.log.String()
+	if !strings.Contains(log, "requests still in flight were cut after the grace") {
+		t.Errorf("the grace timeout was not reported as a warning:\n%s", log)
+	}
+	if strings.Contains(log, `"level":"ERROR"`) {
+		t.Errorf("a designed shutdown logged an error:\n%s", log)
+	}
+}
 ```
 
 Create `cmd/kissmirror/client_config_cmd_test.go`:
@@ -13727,6 +13915,33 @@ func TestHostURL(t *testing.T) {
 		t.Errorf("--host with tls: %q", got)
 	}
 }
+
+// The deployment the spec promises: no configuration file at all. The command
+// never opens the store, so it must not demand a `data` directory it has no
+// flag for (spec §11.2); the built-in pypi repo is what it prints, with the
+// default listener turned into a URL a user can paste.
+func TestClientConfigWithoutAConfigurationFile(t *testing.T) {
+	code, out, errs := runCLI("client-config", "pypi", "--env", "pip")
+	if code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	for _, want := range []string{"pip\n===", "http://localhost:8080/pypi/simple/", "index-url"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the pip guide does not contain %q:\n%s", want, out)
+		}
+	}
+	code, out, errs = runCLI("client-config", "pypi")
+	if code != 0 {
+		t.Fatalf("listing: code %d, stderr %q", code, errs)
+	}
+	for _, want := range []string{
+		"Guides for pypi (pypi)", "pip", "uv", "poetry", "docker", "gitlab-ci", "github-actions", "jenkins",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the listing does not contain %q:\n%s", want, out)
+		}
+	}
+}
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -13797,6 +14012,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -13819,8 +14035,9 @@ import (
 )
 
 // shutdownGrace is what requests in flight are given once the listener has
-// closed (spec §11.1). The drain before it comes from the configuration.
-const shutdownGrace = 30 * time.Second
+// closed (spec §11.1). The drain before it comes from the configuration. It
+// is a variable so that a test can shorten it; nothing else writes it.
+var shutdownGrace = 30 * time.Second
 
 func init() {
 	register("serve", "serve the configured repositories", runServe)
@@ -13968,6 +14185,14 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	err = srv.Shutdown(skip, time.Duration(cfg.ShutdownDrain), shutdownGrace)
 	<-served
 	stopBackground()
+	if errors.Is(err, context.DeadlineExceeded) {
+		// The grace ran out and what was still in flight was cut: that is the
+		// designed end of a shutdown (spec §11.1), not a failure of the
+		// process. Reporting it as one makes systemd mark every busy restart
+		// `failed` and an orchestrator count it as a crash.
+		log.Warn("requests still in flight were cut after the grace", "grace", shutdownGrace.String())
+		err = nil
+	}
 	log.Info("stopped")
 	return err
 }
@@ -14031,7 +14256,10 @@ func runClientConfig(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	cfg, err := config.Load(config.Options{Path: *path})
+	// The guides are templates over the configuration; nothing here opens the
+	// store, so a missing `data` must not stop the command — this is the one
+	// deployment the spec promises works with no configuration file at all.
+	cfg, err := config.Load(config.Options{Path: *path, DataOptional: true})
 	if err != nil {
 		fmt.Fprintln(stderr, "kissmirror:", err)
 		return 1
@@ -17348,5 +17576,7 @@ git commit -m "test(e2e): the offline client matrix: fixture upstream, 20 rows, 
 | Plan | Uses from Plan C |
 |---|---|
 | D (workers, admin, dashboard) | `index.Late` (`Fill` is the rebuild the worker takes over; `Ready`, `Names`); `server.Options` (`Engine`, `Now` are stored for `/_status` and the dashboard, which replace the one-line `/`; add the admin listener beside `Listen`); `server.RequestLog`/`ClientAddr`/`RemoteAddr`; `guides.Registry.List` and `guides.Path` for the dashboard's links; `format.Format.PackageName` for the index; `cache.Engine.Status` and `metrics.Events.Recent` (Plan B); the `serve` wiring in `serve_cmd.go` (add the workers there); the fixture upstream and the harness (`test/e2e`) for the crash and live suites, `matrix.yaml`'s `tier` for the edge column. |
-| Deferred minors (the reviews' polish list, none blocking) | `parse_html`: the "resolves to the page itself" check compares against `<base href>` when one is set; `model.go`: a dead `base != nil` guard; `late_test`: the 1 ms retry may open a fresh index before the rename back (the test still passes, but then exercises `!Ready()` rather than `dirty`); uv's `allow-insecure-host` parser accepts no IPv6 literal (upstream limitation); the harness's `bases:` digests are logged, not enforced; poetry is unpinned in its row (`pip install poetry` of the day); the three raw rows share `ExamplePath`, so their assertions are about what the client got; seven rows install a distribution package at run time (full tier only). |
+| Amendments after the reviews (already in the code above) | The plan was executed task by task with a review after each, a whole-branch review at the end and one fix wave; the code blocks above are the repository after every fix. What the reviews changed: the HTML entity decoder looks only as far as a reference can reach (it was quadratic: 88 s for 4 MiB of `&` from any upstream page); a pass-through body (an unknown-length source) is written in 8 MiB chunks with the write deadline re-armed per chunk, like a hit (it was armed once for the whole stream, so a long pass-through dropped a healthy client after a minute); `Flush` records the status so a panic after a flush drops the connection instead of writing a 500 behind a committed header; a short chunk is reported as `io.ErrUnexpectedEOF` so a cut copy is logged as cut; the request log's `remote` comparison is bound to the client value; the stalled-client tests assert the recorded outcome and use 16 MiB bodies; a reader of a fill is done once every declared byte is written and a hit whose copy failed is aborted (Task 1); `Page.Name` is documented as the handler's to set; `client-config` runs without a `data` line (`config.Options.DataOptional`); a shutdown whose 30 s grace cut a request is a warning and exit 0, not a failure; no empty `X-KissMirror-Cache` header on the listing; the logged path is bounded to 1 KiB; a forwarded host reaches a guide only when it is a valid host[:port]. |
+| Deferred minors (the reviews' polish list, none blocking) | `parse_html`: the "resolves to the page itself" check compares against `<base href>` when one is set; `model.go`: a dead `base != nil` guard; `late_test`: the 1 ms retry may open a fresh index before the rename back (the test still passes, but then exercises `!Ready()` rather than `dirty`); uv's `allow-insecure-host` parser accepts no IPv6 literal (upstream limitation); the harness's `bases:` digests are logged, not enforced; poetry is unpinned in its row (`pip install poetry` of the day); the three raw rows share `ExamplePath`, so their assertions are about what the client got; seven rows install a distribution package at run time (full tier only). From execution: the reader's inner copy is bounded by `written - off`, not `size - off`; `countingWriter.fail` has no unit test; two overlapping `Fill` calls could rebuild concurrently (Plan D's worker guards it); `Registry.Envs`/`Snippet` are exercised only by the matrix; JSON `"yanked": ""` reads as not yanked; the tokenizer has no script/style raw-text mode (the filter bounds it); the foreign-host event dedupe is case-sensitive; a non-route path (`/pypi/other`) is a 404 recorded as `notfound`; a file miss re-parses the page from disk (twice when the filename is absent); `root_test.go` mutates `deps.Index` while the server runs; no test of a `stale` page result; `Guides()` re-parses the templates per call; dead `writer.n`/`Server.log`/`engine`/`now` fields (Plan D reads them); the stalled-client tests rely on the kernel not absorbing 16 MiB; no test of a foreign data directory or a port in use in `serve`; the two `docker build` rows build from the snippet's floating `FROM` tag (the base digests are logged, not enforced); `run_after` containers lack the network arguments; a hung row leaks its container past the client timeout; `docker build --network host` needs the embedded BuildKit; `finish` on a panic path records a zero outcome; `renderRoot(nil)` re-renders per request; `forwardedHostRE` rejects `_` and accepts `:::`. |
+| Plan D will have to work around | the router is a hard-coded switch and `serveRoot` is inline (the dashboard and `/_status` replace them); the admin listener needs a second `Server` or `Listen`/`Serve`/`Shutdown` generalised over two listeners; `index.Late.Start` and `retry` call `Fill` themselves, so the rebuild worker adds a single-flight before it takes `Fill` over and reuses the `Late` (its counter is registered in `NewLate`); `format.Lister` is `Names`/`Ready` only (the dashboard reads the index directly); `RequestLog`'s `client` and the guides' `HostFrom` both want `trusted_proxies`; requests that name no repo (`/nope/`, `/_status`, `/_guides/`, `/_health`) are not logged (the log is the engine's hook); the rendered-page LRU is bounded by entries, not bytes (pypi.org's `numpy` page is 2.8 MB: a byte budget beside the 256 entries is a spec amendment); `Options.Health` probes the store per call. |
 | Spec decisions recorded for Plan D | a `trusted_proxies` setting for `X-Forwarded-For`; `Content-Encoding` in the sidecar (today refused); HTTP/2 over TLS; pinning the image tags the Dockerfile guides name (`python:3.13-slim`, `alpine:3`, `actions/checkout@v4`, `actions/setup-python@v5`) with the matrix's digests and the live/edge column. |
