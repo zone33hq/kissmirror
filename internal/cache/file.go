@@ -1,0 +1,225 @@
+package cache
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// FileRequest names an immutable file (spec §6.2): a pypi distribution file
+// or its metadata.
+type FileRequest struct {
+	Repo        *config.Repo
+	Upstream    *config.Upstream
+	Key         string
+	Kind        store.Kind
+	Package     string // the package name, for the index and the pin check
+	ContentType string // used when the upstream sends none
+	// Resolve says where the upstream keeps the file and which hash its index
+	// page gives for it ("" for none). It is called only when the file is not
+	// held, so that a hit never reads a page. Its errors map to answers:
+	// ErrNotFound is a 404, ErrDenied a 403, anything else a 502.
+	Resolve func(ctx context.Context) (url, sha256 string, err error)
+}
+
+// ServeFile answers a GET or a HEAD for an immutable file: from the store,
+// or through a download that every concurrent requester shares.
+func (e *Engine) ServeFile(w http.ResponseWriter, r *http.Request, q FileRequest) (out Outcome) {
+	defer e.finish(r, q.Repo.Name, &out, time.Now())
+	if refused, ok := refuseMethod(w, r); !ok {
+		return refused
+	}
+	// Defence in depth: the format has checked these, and a hand-made URL
+	// must not get past them either (spec §6.5, §8.4). The metadata of a file
+	// is matched under the file's own name too, so that a deny entry written
+	// for a distribution covers its sidecar document.
+	names := []string{q.Package, lastSegment(q.Key)}
+	if q.Kind == store.KindMetadata {
+		names = append(names, strings.TrimSuffix(lastSegment(q.Key), ".metadata"))
+	}
+	if Denied(q.Repo, names...) {
+		return Fail(w, http.StatusForbidden, Refused, "", "blocked by the deny list")
+	}
+	if Candidate(q.Repo, q.Upstream.Name, q.Package) == nil {
+		return Fail(w, http.StatusForbidden, Refused, q.Upstream.Name, "that upstream does not serve this package")
+	}
+	id := store.ID{Repo: q.Repo.Name, Upstream: q.Upstream.Name, Key: q.Key}
+	c := e.client(q.Repo.Name, q.Upstream)
+	if c == nil {
+		return Fail(w, http.StatusInternalServerError, Failed, id.Upstream, "unknown upstream")
+	}
+	var rawurl, want string
+	resolved := false
+	// A second round only happens when an object appeared, or vanished,
+	// between two looks at the store.
+	for round := 0; round < 3; round++ {
+		obj, m, err := e.store.Open(r.Context(), id)
+		if err == nil {
+			return e.serveObject(w, r, id, obj, m, Hit)
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			e.log.Error("store", "id", id.String(), "err", err)
+			return Fail(w, http.StatusInternalServerError, Failed, id.Upstream, "the store failed")
+		}
+		if !resolved {
+			if rawurl, want, err = q.Resolve(r.Context()); err != nil {
+				// Resolving reads a page, which the client can leave in the
+				// middle of: that is a request with no result, not an error.
+				if r.Context().Err() != nil {
+					return Outcome{Status: clientClosedRequest, Upstream: id.Upstream}
+				}
+				return e.unresolved(w, err, id.Upstream)
+			}
+			resolved = true
+		}
+		if e.mustPassThrough(r) || e.cannotStore(id) {
+			out, status := e.passthrough(w, r, c, rawurl)
+			return e.afterPassthrough(w, out, status, id.Upstream)
+		}
+		src := source{client: c, url: rawurl, sha256: want, meta: store.Meta{Kind: q.Kind, Name: q.Package, ContentType: q.ContentType}}
+		f, err := e.startFill(id, src)
+		switch {
+		case err != nil:
+			return Fail(w, http.StatusServiceUnavailable, Failed, id.Upstream, "shutting down")
+		case f == nil:
+			continue // the object is there now
+		}
+		defer f.release()
+		status, err := f.waitStarted(r.Context())
+		switch {
+		case r.Context().Err() != nil:
+			return Outcome{Status: clientClosedRequest, Upstream: id.Upstream}
+		case err != nil:
+			return Fail(w, http.StatusBadGateway, Failed, id.Upstream, "the upstream failed")
+		case status != http.StatusOK:
+			return Fail(w, http.StatusNotFound, NotFound, id.Upstream, "not found upstream")
+		}
+		return e.streamFill(w, r, f, Miss)
+	}
+	return Fail(w, http.StatusBadGateway, Failed, id.Upstream, "the object could not be fetched")
+}
+
+// unresolved maps the error of a Resolve to an answer.
+func (e *Engine) unresolved(w http.ResponseWriter, err error, up string) Outcome {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return Fail(w, http.StatusNotFound, NotFound, up, "not found upstream")
+	case errors.Is(err, ErrDenied):
+		return Fail(w, http.StatusForbidden, Refused, up, "blocked by the deny list")
+	case errors.Is(err, ErrClosed):
+		return Fail(w, http.StatusServiceUnavailable, Failed, up, "shutting down")
+	}
+	return Fail(w, http.StatusBadGateway, Failed, up, "the file could not be located upstream")
+}
+
+// mustPassThrough reports whether a request for an object that is not held
+// is proxied instead of downloaded: a HEAD, a Range, or a nearly full disk
+// (spec §6.6, §10).
+func (e *Engine) mustPassThrough(r *http.Request) bool {
+	return r.Method == http.MethodHead || r.Header.Get("Range") != "" || e.lowDisk.Load()
+}
+
+// afterPassthrough finishes a pass-through whose upstream did not give a
+// body to relay.
+func (e *Engine) afterPassthrough(w http.ResponseWriter, out Outcome, status int, upstream string) Outcome {
+	switch {
+	case out.Result != "":
+		return out
+	case status == http.StatusNotFound || status == http.StatusGone:
+		return Fail(w, http.StatusNotFound, NotFound, upstream, "not found upstream")
+	}
+	return Fail(w, http.StatusBadGateway, Failed, upstream, "the upstream failed")
+}
+
+// streamFill sends a download, in progress or just over, to one client that
+// holds a reference on it.
+func (e *Engine) streamFill(w http.ResponseWriter, r *http.Request, f *fill, res Result) Outcome {
+	ctx := r.Context()
+	// Nothing is written before the download has bytes: until then it can
+	// still fail, and this client can still be answered another way.
+	_, done, ferr := f.waitBytes(ctx)
+	if ctx.Err() != nil {
+		return Outcome{Status: clientClosedRequest, Upstream: f.id.Upstream}
+	}
+	// Over already, and this client has been sent nothing: it deserves a whole
+	// answer, never a 200 that is then cut.
+	if done && ferr != nil {
+		switch {
+		case errors.Is(ferr, errLocal):
+			// The upstream answered; it is this side that could not keep the
+			// bytes. The client still gets them, from the same upstream.
+			out, status := e.passthrough(w, r, f.src.client, f.src.url)
+			return e.afterPassthrough(w, out, status, f.id.Upstream)
+		default:
+			return Fail(w, http.StatusBadGateway, Failed, f.id.Upstream, "the upstream failed")
+		}
+	}
+	f.mu.Lock()
+	upstreamHeader, size := f.header, f.size
+	f.mu.Unlock()
+	if size < 0 && !r.ProtoAtLeast(1, 1) {
+		// Below HTTP/1.1 there is neither a length nor chunking to tell a
+		// truncated body from a complete one: the client waits and is served
+		// from the store.
+		return e.serveWhenStored(w, r, f, res)
+	}
+	h := w.Header()
+	h.Set("Content-Type", contentType(firstNonEmpty(upstreamHeader.Get("Content-Type"), f.src.meta.ContentType)))
+	if size >= 0 {
+		h.Set("Content-Length", formatInt(size)) // so that the client detects a truncated transfer
+	}
+	if immutable(f.src.meta.Kind) {
+		h.Set("Cache-Control", immutableCache)
+	} else if lm := upstreamHeader.Get("Last-Modified"); lm != "" {
+		h.Set("Last-Modified", lm)
+	}
+	h.Set(CacheHeader, string(res))
+	cw := &countingWriter{ResponseWriter: w}
+	cw.WriteHeader(http.StatusOK)
+	_, err := f.stream(ctx, cw, cw.Flush)
+	if err == nil {
+		e.stamps.Record(f.id, e.now()) // a served object, whichever way it was served (spec §6.7)
+	}
+	// A download that fails halfway, or a client that leaves, ends with a
+	// dropped connection: never with a short body that looks complete.
+	return Outcome{Result: res, Status: http.StatusOK, Upstream: f.id.Upstream, Bytes: cw.n, abort: err != nil}
+}
+
+// serveWhenStored waits for the end of the download and answers from the
+// store: what a client that cannot detect a truncated body needs.
+func (e *Engine) serveWhenStored(w http.ResponseWriter, r *http.Request, f *fill, res Result) Outcome {
+	err := f.waitDone(r.Context())
+	switch {
+	case r.Context().Err() != nil:
+		return Outcome{Status: clientClosedRequest, Upstream: f.id.Upstream}
+	case errors.Is(err, errLocal):
+		out, status := e.passthrough(w, r, f.src.client, f.src.url)
+		return e.afterPassthrough(w, out, status, f.id.Upstream)
+	case err != nil:
+		return Fail(w, http.StatusBadGateway, Failed, f.id.Upstream, "the upstream failed")
+	}
+	if out, ok := e.serveHeld(w, r, f.id, res); ok {
+		return out
+	}
+	// The download is over and nothing was stored: a path that cannot be
+	// stored (spec §4.3), which this client cannot be served from the store.
+	return Fail(w, http.StatusBadGateway, Failed, f.id.Upstream, "the object could not be stored")
+}
+
+// finish counts an answered request and, when its body could not be
+// delivered whole, drops the connection. The counting comes first, so that a
+// request log sees aborted transfers too.
+func (e *Engine) finish(r *http.Request, repo string, out *Outcome, start time.Time) {
+	e.Record(r, repo, *out, time.Since(start))
+	if out.abort {
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func formatInt(n int64) string { return strconv.FormatInt(n, 10) }

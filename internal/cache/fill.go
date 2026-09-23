@@ -1,0 +1,415 @@
+package cache
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/jonhicks/kissmirror/internal/upstream"
+)
+
+// copyBuffer is the size of the buffers that move a download to the
+// temporary file and from there to the readers (spec §6.6).
+const copyBuffer = 1 << 20
+
+var buffers = sync.Pool{New: func() any { b := make([]byte, copyBuffer); return &b }}
+
+// errLocal marks a failure of this side of the download — no temporary file,
+// no room on disk, a commit that failed — as opposed to a failure of the
+// upstream. A reader that has not been sent anything yet goes to the upstream
+// itself instead: a full disk must never make the cache serve a stale copy,
+// or move a lookup to the next upstream.
+var errLocal = errors.New("cache: the download could not be stored")
+
+// startFill returns the fill in progress for id, or starts one, and takes a
+// reference on it that the caller gives back with release. It returns no fill
+// and no error when the caller must look at the store again: a fill that just
+// finished is no longer in the table, and what it left has to be looked at
+// before anything is downloaded twice.
+func (e *Engine) startFill(id store.ID, src source) (*fill, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return nil, ErrClosed
+	}
+	if f := e.fills[id]; f != nil {
+		e.m.coalesced.Inc(id.Repo)
+		f.mu.Lock()
+		f.refs++
+		f.mu.Unlock()
+		return f, nil
+	}
+	// Nothing is downloading it: what the caller saw in the store can be one
+	// version old, because the fill that replaced it has just left the table.
+	m, err := e.store.Stat(e.ctx, id)
+	switch {
+	case src.held == nil && err == nil:
+		return nil, nil // it is there now
+	case src.held != nil && (err != nil || !sameCopy(m, src.held)):
+		return nil, nil // it changed, or it went
+	}
+	f := &fill{id: id, src: src, size: -1, refs: 1}
+	f.cond = sync.NewCond(&f.mu)
+	e.fills[id] = f
+	e.wg.Add(1)
+	go e.runFill(f)
+	return f, nil
+}
+
+// sameCopy reports whether two sidecars describe the same version of an
+// object: a download that replaced it, or a 304 that confirmed it, moves one
+// of the two stamps.
+func sameCopy(a, b *store.Meta) bool {
+	return a.FetchedAt.Equal(b.FetchedAt) && a.CheckedAt.Equal(b.CheckedAt)
+}
+
+// release gives back the reference of startFill.
+func (f *fill) release() {
+	f.mu.Lock()
+	f.refs--
+	f.closeIfOver()
+	f.mu.Unlock()
+}
+
+// closeIfOver closes the shared descriptor once nobody can need it. The
+// caller holds f.mu.
+func (f *fill) closeIfOver() {
+	if f.done && f.refs == 0 && f.rd != nil {
+		f.rd.Close()
+		f.rd = nil
+	}
+}
+
+// runFill downloads, verifies and commits. It never retries: clients do.
+func (e *Engine) runFill(f *fill) {
+	defer e.wg.Done()
+	e.m.inFlight.Add(1, f.id.Repo)
+	defer e.m.inFlight.Add(-1, f.id.Repo)
+
+	err := e.download(f)
+
+	// The fill leaves the table first: from here on nobody can join it, so
+	// the count of its holders can only go down.
+	e.mu.Lock()
+	delete(e.fills, f.id)
+	e.mu.Unlock()
+
+	f.mu.Lock()
+	f.started, f.done, f.err = true, true, err
+	f.closeIfOver()
+	f.cond.Broadcast()
+	f.mu.Unlock()
+}
+
+func (e *Engine) download(f *fill) error {
+	// An upstream whose breaker is open is not worth a download slot: the
+	// answer is known before the queue.
+	if f.src.client.Blocked() {
+		return upstream.ErrBreakerOpen
+	}
+	// At most max_downloads fills run per upstream; the others wait.
+	slots := e.slots[clientKey{f.id.Repo, f.id.Upstream}]
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	case <-e.ctx.Done():
+		return e.ctx.Err()
+	}
+	if f.src.client.Blocked() { // it may have opened while this fill waited
+		return upstream.ErrBreakerOpen
+	}
+
+	header := http.Header{}
+	if f.src.held != nil {
+		if f.src.held.ETag != "" {
+			header.Set("If-None-Match", f.src.held.ETag)
+		}
+		if f.src.held.LastModified != "" {
+			header.Set("If-Modified-Since", f.src.held.LastModified)
+		}
+	}
+	resp, err := f.src.client.Fetch(e.ctx, http.MethodGet, f.src.url, header)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == http.StatusOK {
+		defer resp.Body.Close()
+		if f.src.name != "" {
+			e.negative.Forget(f.id.Repo, f.id.Upstream, f.src.name)
+		}
+		return e.receive(f, resp)
+	}
+	// What is left of an answer nobody reads keeps the connection from being
+	// reused; a bounded drain gets it back.
+	defer func() {
+		upstream.Drain(resp.Body)
+		resp.Body.Close()
+	}()
+	switch {
+	case resp.StatusCode == http.StatusNotModified && f.src.held != nil:
+		e.confirm(e.ctx, f.id, f.src.held)
+		f.answered(resp)
+		return nil
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
+		// The consequences of a "not found" are drawn once, here, before the
+		// fill leaves the table: every reader would otherwise delete the same
+		// object and write the same negative entry.
+		e.notFound(f.id, f.src.name, f.src.held != nil)
+		f.answered(resp)
+		return nil
+	}
+	return fmt.Errorf("cache: %s answered %d for %s", f.id.Upstream, resp.StatusCode, f.id.Key)
+}
+
+// notFound records that the upstream does not have the object: a copy that
+// is held goes, because an upstream 404 is an answer, not an outage. It runs
+// on the engine's context, so a client that leaves cannot abort it.
+func (e *Engine) notFound(id store.ID, name string, held bool) {
+	if held {
+		if err := e.Delete(e.ctx, id); err != nil {
+			e.log.Warn("delete after a 404", "id", id.String(), "err", err)
+		}
+	}
+	if name != "" { // immutable files have no negative cache
+		e.negative.Put(id.Repo, id.Upstream, name, e.now())
+	}
+}
+
+// answered publishes an answer that carries no body to download.
+func (f *fill) answered(resp *http.Response) {
+	f.mu.Lock()
+	f.started, f.status, f.header = true, resp.StatusCode, resp.Header
+	f.cond.Broadcast()
+	f.mu.Unlock()
+}
+
+// local marks a failure of this side of the download. A disk with no room
+// left switches the engine to pass-through straight away, before the watcher
+// notices.
+func (e *Engine) local(f *fill, err error) error {
+	if errors.Is(err, syscall.ENOSPC) {
+		e.SetLowDisk(true)
+	}
+	return fmt.Errorf("%w: %s: %w", errLocal, f.id.Key, err)
+}
+
+// receive copies the body of a 200 to a temporary file, publishing its
+// progress, then verifies and commits it.
+func (e *Engine) receive(f *fill, resp *http.Response) error {
+	// The upstream's answer is published before anything local is tried, so
+	// that a failure of this side is never taken for a failure of the
+	// upstream. Nothing is sent to a client before the first bytes exist.
+	f.mu.Lock()
+	f.started, f.status, f.header, f.size = true, http.StatusOK, resp.Header, resp.ContentLength
+	f.cond.Broadcast()
+	f.mu.Unlock()
+
+	tmp, err := e.store.TempFile()
+	if err != nil {
+		return e.local(f, err)
+	}
+	rd, err := os.Open(tmp.Name())
+	if err != nil {
+		store.Discard(tmp)
+		return e.local(f, err)
+	}
+	f.mu.Lock()
+	f.rd = rd
+	f.cond.Broadcast()
+	f.mu.Unlock()
+
+	sum := sha256.New()
+	bufp := buffers.Get().(*[]byte)
+	defer buffers.Put(bufp)
+	var written int64
+	for {
+		n, rerr := resp.Body.Read(*bufp)
+		if n > 0 {
+			if _, werr := tmp.Write((*bufp)[:n]); werr != nil {
+				store.Discard(tmp)
+				return e.local(f, werr)
+			}
+			sum.Write((*bufp)[:n])
+			written += int64(n)
+			f.mu.Lock()
+			f.written = written
+			f.cond.Broadcast()
+			f.mu.Unlock()
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			store.Discard(tmp)
+			return rerr
+		}
+	}
+	if resp.ContentLength >= 0 && written != resp.ContentLength {
+		store.Discard(tmp)
+		return fmt.Errorf("cache: %s sent %d bytes of %d for %s", f.id.Upstream, written, resp.ContentLength, f.id.Key)
+	}
+	digest := hex.EncodeToString(sum.Sum(nil))
+	if f.src.sha256 != "" && !strings.EqualFold(f.src.sha256, digest) {
+		store.Discard(tmp)
+		e.m.hashMismatch.Inc(f.id.Repo, f.id.Upstream)
+		e.event("warn", f.id.Repo, f.id.Upstream, "hash mismatch on %s, discarded", f.id.Key)
+		return fmt.Errorf("cache: hash mismatch on %s: got %s, the index says %s", f.id.Key, digest, f.src.sha256)
+	}
+
+	m := f.src.meta
+	m.URL, m.Size, m.SHA256 = f.src.url, written, digest
+	m.ContentType = contentType(firstNonEmpty(resp.Header.Get("Content-Type"), m.ContentType))
+	m.ETag, m.LastModified = resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
+	m.FetchedAt = e.now()
+	m.CheckedAt = m.FetchedAt
+
+	// The commit moves the temporary file, or removes it when it fails. The
+	// readers do not mind: they read through rd, which follows the file.
+	err = e.commit(e.ctx, f.id, tmp, &m)
+	if errors.Is(err, store.ErrConflict) {
+		// The path cannot be stored (spec §4.3). The readers got their
+		// bytes; nothing is cached, and the next requests for it are proxied
+		// instead of being downloaded again.
+		if e.unstorable.Put(f.id.Repo, f.id.Upstream, f.id.Key, e.now()) {
+			e.event("warn", f.id.Repo, f.id.Upstream, "%s cannot be stored (a path that is both a file and a directory), served without caching", f.id.Key)
+		}
+		return nil
+	}
+	if err != nil {
+		// Every byte reached the temporary file and was verified: the readers
+		// are served from it whether or not this side managed to keep it, and
+		// they read through rd, which follows the file the commit removed. A
+		// disk with no room left still switches the engine to pass-through.
+		e.log.Warn("download not stored", "id", f.id.String(), "err", e.local(f, err))
+	}
+	return nil
+}
+
+// unstorableFor is how long a path that could not be stored is remembered.
+// After that it is downloaded once more: the object it conflicted with may
+// well have been cleaned up since.
+const unstorableFor = time.Hour
+
+// cannotStore reports whether that path was recently found impossible to
+// store: it is proxied instead of being downloaded for nothing (spec §4.3).
+func (e *Engine) cannotStore(id store.ID) bool {
+	at, ok := e.unstorable.Get(id.Repo, id.Upstream, id.Key)
+	return ok && e.now().Sub(at) < unstorableFor
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// waitStarted blocks until the upstream answered or the fill failed.
+func (f *fill) waitStarted(ctx context.Context) (status int, err error) {
+	stop := context.AfterFunc(ctx, f.wake)
+	defer stop()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for !f.started && ctx.Err() == nil {
+		f.cond.Wait()
+	}
+	if !f.started {
+		return 0, ctx.Err()
+	}
+	if f.status == 0 {
+		return 0, f.err
+	}
+	return f.status, nil
+}
+
+// waitBytes blocks until the fill has bytes for its readers or is over. A
+// reader writes nothing before that: until the first bytes exist the fill can
+// still turn out to be a local failure, which the reader answers its own way.
+func (f *fill) waitBytes(ctx context.Context) (written int64, done bool, err error) {
+	stop := context.AfterFunc(ctx, f.wake)
+	defer stop()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for f.written == 0 && !f.done && ctx.Err() == nil {
+		f.cond.Wait()
+	}
+	return f.written, f.done, f.err
+}
+
+// waitDone blocks until the fill is over and returns its error.
+func (f *fill) waitDone(ctx context.Context) error {
+	stop := context.AfterFunc(ctx, f.wake)
+	defer stop()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for !f.done && ctx.Err() == nil {
+		f.cond.Wait()
+	}
+	if !f.done {
+		return ctx.Err()
+	}
+	return f.err
+}
+
+func (f *fill) wake() {
+	f.mu.Lock()
+	f.cond.Broadcast()
+	f.mu.Unlock()
+}
+
+// stream copies the growing file to a client until the fill is over. It is
+// woken by the fill's broadcasts, never by polling.
+func (f *fill) stream(ctx context.Context, w io.Writer, flush func()) (int64, error) {
+	stop := context.AfterFunc(ctx, f.wake)
+	defer stop()
+	bufp := buffers.Get().(*[]byte)
+	defer buffers.Put(bufp)
+	var off int64
+	for {
+		f.mu.Lock()
+		for off >= f.written && !f.done && ctx.Err() == nil {
+			f.cond.Wait()
+		}
+		written, done, ferr, file := f.written, f.done, f.err, f.rd
+		f.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return off, err
+		}
+		if ferr != nil {
+			return off, ferr
+		}
+		for off < written {
+			n, err := file.ReadAt((*bufp)[:min(int64(copyBuffer), written-off)], off)
+			if n > 0 {
+				if _, werr := w.Write((*bufp)[:n]); werr != nil {
+					return off, werr
+				}
+				off += int64(n)
+			}
+			if err == io.EOF && n == 0 {
+				// The file is shorter than the fill says: it was replaced or
+				// truncated under us. Reading again would spin for ever.
+				return off, io.ErrUnexpectedEOF
+			}
+			if err != nil && err != io.EOF {
+				return off, err
+			}
+		}
+		if done {
+			return off, nil
+		}
+		flush() // the client gets what there is while the rest is on its way
+	}
+}
