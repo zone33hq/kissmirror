@@ -1,0 +1,599 @@
+# KissMirror offline client matrix (spec §13.1).
+#
+# A row is a container image pinned by digest, the guide snippets it runs —
+# rendered for the test instance exactly as users read them (§2, §11.7) — the
+# shell that runs them, and what must be true afterwards. The harness
+# (e2e_test.go) starts the real binary and two fixture upstreams, then runs one
+# `docker run` (or `docker build`) per row, in parallel.
+#
+# Digests are the manifest-list digests, so a row is the same image on every
+# architecture. They were taken with
+#   docker buildx imagetools inspect <image>:<tag> --format '{{.Manifest.Digest}}'
+# on 2026-09-23; an automated dependency bot bumps them (§13.1).
+#
+# `network:` says why a row needs the network at run time (a package installed
+# from a distribution repository). Such a row is never `tier: quick`: the quick
+# tier is what every pull request runs, and it must not depend on a
+# distribution mirror.
+#
+# Every row owns a project family in the fixture (`family:`, the row id by
+# default), so that rows running at the same time never see each other's
+# downloads in the fixture's counters.
+#
+# Template values usable in `script`, `setup`, `build.args`, `build.context`
+# and `build.run_after`:
+#   .Host .HostPort .Hostname .Index .RawBase .Example .Large .LargeLen .Work
+#   .Family .App .Lib .Core .AppMod .LibMod .CoreMod .AppVersion
+
+rows:
+  # ---------------------------------------------------------------- pip, distributions
+
+  - id: pip-rhel8
+    title: "RHEL 8 python3-pip — pip 9.0.3 on Python 3.6.8, the oldest client under standard support"
+    image: registry.access.redhat.com/ubi8/ubi
+    tag: "8.10"
+    digest: sha256:e73df389c1e6d3fd591e31e46cb8d23c070fd7c6703b1f6f552ffca9ed2dcaa9
+    tier: full
+    network: "dnf install python3-pip needs the RHEL 8 repositories"
+    format: pypi
+    guide: pip
+    snippets: [pip.conf]
+    place:
+      pip.conf: /etc/pip.conf
+    setup: |
+      dnf -y -q install python3-pip >/dev/null 2>&1
+      python3 -m pip --version
+    script: |
+      python3 -m pip install --no-cache-dir -r requirements.txt
+      python3 -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK 1.1.0", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        pages_min: 1
+
+  - id: pip-rhel9
+    title: "RHEL 9 python3-pip — pip 21.3.1 on Python 3.9.21"
+    image: registry.access.redhat.com/ubi9/ubi
+    tag: "9.6"
+    digest: sha256:dec374e05cc13ebbc0975c9f521f3db6942d27f8ccdf06b180160490eef8bdbc
+    tier: full
+    network: "dnf install python3-pip needs the RHEL 9 repositories"
+    format: pypi
+    guide: pip
+    snippets: [pip.env]
+    setup: |
+      dnf -y -q install python3-pip >/dev/null 2>&1
+      python3 -m pip --version
+    script: |
+      . {{.Work}}/snippets/pip.env
+      python3 -m pip install --no-cache-dir -r requirements.txt
+      python3 -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK 1.1.0", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        pages_min: 1
+
+  - id: pip-rhel8-s2i
+    title: "RHEL 8 ubi8/python-38 — pip 22.2.2, offline after the pull, the oldest quick row"
+    image: registry.access.redhat.com/ubi8/python-38
+    tag: latest
+    digest: sha256:74e5b2d063d424cb06f8e41ef1983a94b1cb890e62ec656c52e81074be21c15e
+    tier: quick
+    user: "0"
+    format: pypi
+    guide: pip
+    snippets: [pip.conf]
+    place:
+      pip.conf: /etc/pip.conf
+    runs: 2
+    script: |
+      python3 -m pip --version
+      python3 -m pip install --no-cache-dir --force-reinstall -r requirements.txt
+      python3 -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK 1.1.0", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        wheels_last: 0
+        pages_min: 1
+
+  - id: pip-debian-oldstable
+    title: "Debian 12 (bookworm, oldstable) python3-pip — pip 23.0.1 on Python 3.11.2"
+    image: debian
+    tag: "12"
+    digest: sha256:f37a335e82bca302e955fa39f9dfe28f1be618f016f8a2b56318e5a5111afc26
+    tier: full
+    network: "apt-get install python3-pip python3-venv needs the Debian repositories"
+    format: pypi
+    guide: pip
+    snippets: [pip.conf]
+    place:
+      pip.conf: /etc/pip.conf
+    setup: |
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get -qq update >/dev/null 2>&1
+      apt-get -qq install -y python3-pip python3-venv >/dev/null 2>&1
+      python3 -m venv {{.Work}}/venv
+    script: |
+      {{.Work}}/venv/bin/python -m pip --version
+      {{.Work}}/venv/bin/python -m pip install --no-cache-dir -r requirements.txt
+      {{.Work}}/venv/bin/python -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK 1.1.0", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        pages_min: 1
+
+  - id: pip-debian-stable
+    title: "Debian 13 (trixie, stable) python3-pip — pip 25.1.1 on Python 3.13.5"
+    image: debian
+    tag: "13"
+    digest: sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c
+    tier: full
+    network: "apt-get install python3-pip python3-venv needs the Debian repositories"
+    format: pypi
+    guide: pip
+    snippets: [pip.env]
+    setup: |
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get -qq update >/dev/null 2>&1
+      apt-get -qq install -y python3-pip python3-venv >/dev/null 2>&1
+      python3 -m venv {{.Work}}/venv
+    script: |
+      . {{.Work}}/snippets/pip.env
+      {{.Work}}/venv/bin/python -m pip --version
+      {{.Work}}/venv/bin/python -m pip install --no-cache-dir -r requirements.txt
+      {{.Work}}/venv/bin/python -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK 1.1.0", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        pages_min: 1
+
+  - id: pip-ubuntu-2404
+    title: "Ubuntu 24.04 LTS python3-pip — pip 24.0 on Python 3.12.3"
+    image: ubuntu
+    tag: "24.04"
+    digest: sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
+    tier: full
+    network: "apt-get install python3-pip python3-venv needs the Ubuntu repositories"
+    format: pypi
+    guide: pip
+    snippets: [pip.conf]
+    place:
+      pip.conf: /etc/pip.conf
+    setup: |
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get -qq update >/dev/null 2>&1
+      apt-get -qq install -y python3-pip python3-venv >/dev/null 2>&1
+      python3 -m venv {{.Work}}/venv
+    script: |
+      {{.Work}}/venv/bin/python -m pip --version
+      {{.Work}}/venv/bin/python -m pip install --no-cache-dir -r requirements.txt
+      {{.Work}}/venv/bin/python -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK 1.1.0", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        pages_min: 1
+
+  - id: pip-ubuntu-2604
+    title: "Ubuntu 26.04 LTS python3-pip — pip 25.1.1 on Python 3.14.4"
+    image: ubuntu
+    tag: "26.04"
+    digest: sha256:da6fc2be547864451aa253836dd926da33623312df4a9a243e35dc877c378a78
+    tier: full
+    network: "apt-get install python3-pip python3-venv needs the Ubuntu repositories"
+    format: pypi
+    guide: pip
+    snippets: [pip.env]
+    setup: |
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get -qq update >/dev/null 2>&1
+      apt-get -qq install -y python3-pip python3-venv >/dev/null 2>&1
+      python3 -m venv {{.Work}}/venv
+    script: |
+      . {{.Work}}/snippets/pip.env
+      {{.Work}}/venv/bin/python -m pip --version
+      {{.Work}}/venv/bin/python -m pip install --no-cache-dir -r requirements.txt
+      {{.Work}}/venv/bin/python -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK 1.1.0", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        pages_min: 1
+
+  # ---------------------------------------------------------------- pip, latest
+
+  - id: pip-latest
+    title: "latest pip — pip 26.2.1 on the official python:3.14-slim image; cold then warm, PEP 658"
+    image: python
+    tag: 3.14-slim
+    digest: sha256:caaf356f40667c496d405780745b9ac25771c189a51dfcc42430d531ea09f8a2
+    tier: quick
+    format: pypi
+    guide: pip
+    snippets: [pip.conf, pip.env]
+    place:
+      pip.conf: /etc/pip.conf
+    runs: 2
+    script: |
+      python3 -m pip --version
+      python3 -m pip install --no-cache-dir --force-reinstall -r requirements.txt
+      python3 -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      # The environment-variable form of the same guide must reach the same
+      # index, with no pip.conf left anywhere.
+      rm -f /etc/pip.conf
+      . {{.Work}}/snippets/pip.env
+      python3 -m pip download --no-cache-dir -d {{.Work}}/dl -r requirements.txt
+      ls {{.Work}}/dl | grep -q '{{.AppMod}}-' && echo KM-PIPENV-OK
+      python3 - <<'PYEOF'
+      import urllib.request
+      r = urllib.request.urlopen("{{.Index}}{{.App}}/")
+      print("KM-CACHE=" + (r.headers.get("X-KissMirror-Cache") or "none"))
+      PYEOF
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK 1.1.0", "KM-PIPENV-OK", "KM-CACHE=hit", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        wheels_last: 0
+        metadata_min: 1
+        pages_min: 1
+
+  - id: pip-require-hashes
+    title: "pip install --require-hashes on the latest pip — every file pinned to a sha256"
+    image: python
+    tag: 3.14-slim
+    digest: sha256:caaf356f40667c496d405780745b9ac25771c189a51dfcc42430d531ea09f8a2
+    tier: full
+    format: pypi
+    guide: pip
+    snippets: [pip.env]
+    script: |
+      . {{.Work}}/snippets/pip.env
+      cat {{.Work}}/requirements-hashes.txt
+      python3 -m pip install --no-cache-dir --require-hashes -r {{.Work}}/requirements-hashes.txt
+      python3 -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK')"
+      # A wrong hash must fail: the mirror serves the bytes the page promised.
+      sed 's/--hash=sha256:.*/--hash=sha256:0000000000000000000000000000000000000000000000000000000000000000/' {{.Work}}/requirements-hashes.txt > {{.Work}}/bad.txt
+      if python3 -m pip install --no-cache-dir --force-reinstall --require-hashes -r {{.Work}}/bad.txt; then
+        echo KM-BAD-HASH-ACCEPTED
+        exit 1
+      fi
+      echo KM-BAD-HASH-REFUSED
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK", "KM-BAD-HASH-REFUSED", "KM-OK"]
+      stdout_absent: ["KM-BAD-HASH-ACCEPTED"]
+      fixture:
+        wheels_first_min: 3
+        pages_min: 1
+
+  # ---------------------------------------------------------------- uv and poetry
+
+  - id: uv
+    title: "uv 0.9.30 on the astral-sh uv image (Python 3.13) — uv.toml then the environment variables"
+    image: ghcr.io/astral-sh/uv
+    tag: python3.13-bookworm-slim
+    digest: sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    tier: full
+    format: pypi
+    guide: uv
+    snippets: [uv.toml, uv.env]
+    place:
+      uv.toml: /tmp/km/uv.toml
+    env:
+      - UV_NO_PROGRESS=1
+    runs: 2
+    script: |
+      uv --version
+      uv venv --python "$(command -v python3)" {{.Work}}/venv
+      uv pip install --python {{.Work}}/venv/bin/python --reinstall -r requirements.txt
+      {{.Work}}/venv/bin/python -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      # Now without the file, with the environment variables the same guide
+      # publishes: they must reach the same index on their own.
+      rm -f {{.Work}}/uv.toml
+      . {{.Work}}/snippets/uv.env
+      uv pip install --python {{.Work}}/venv/bin/python --reinstall -r requirements.txt
+      {{.Work}}/venv/bin/python -c "import {{.AppMod}}; print('KM-UVENV-OK')"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK 1.1.0", "KM-UVENV-OK", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        wheels_last: 0
+        pages_min: 1
+
+  - id: poetry
+    title: "Poetry on python:3.13-slim — poetry source add --priority=primary"
+    image: python
+    tag: 3.13-slim
+    digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    tier: full
+    network: "poetry itself is installed from the real PyPI before the guide is applied"
+    format: pypi
+    guide: poetry
+    snippets: [poetry.config]
+    env:
+      - POETRY_NO_INTERACTION=1
+      - PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring
+      - POETRY_VIRTUALENVS_IN_PROJECT=true
+    setup: |
+      python3 -m pip install --quiet --no-cache-dir poetry
+      poetry --version
+    runs: 2
+    script: |
+      rm -rf {{.Work}}/proj
+      mkdir -p {{.Work}}/proj
+      cd {{.Work}}/proj
+      poetry init -n --name km-e2e --python ">=3.9"
+      sh -e {{.Work}}/snippets/poetry.config
+      poetry source show
+      poetry add {{.App}}
+      poetry run python -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK 1.1.0", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        wheels_last: 0
+        pages_min: 1
+
+  # ---------------------------------------------------------------- Dockerfile and CI
+
+  - id: docker-python
+    title: "the Dockerfile guide on the official python image — docker build, multi-stage, ARG never ENV"
+    kind: build
+    image: python
+    tag: 3.13-slim
+    digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    tier: full
+    format: pypi
+    guide: docker
+    snippets: [dockerfile.python]
+    bases:
+      - ref: python:3.13-slim # 2026-09-23
+        digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    build:
+      dockerfile: dockerfile.python
+      args:
+        PIP_INDEX_URL: "{{.Index}}"
+        # The host name alone: pip refuses a trusted-host that carries a port.
+        PIP_TRUSTED_HOST: "{{.Hostname}}"
+      context:
+        requirements.txt: "{{.App}}\n"
+      run_after: |
+        python -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK')"
+        if env | grep -qi PIP_INDEX_URL; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
+    assert:
+      stdout_contains: ["KM-IMPORT-OK", "KM-NO-LEAK"]
+      stdout_absent: ["KM-LEAKED"]
+      fixture:
+        wheels_first_min: 3
+
+  - id: gitlab-ci
+    title: "the GitLab CI guide — the snippet's YAML parsed, then its variables and script run in its own image"
+    kind: ci
+    image: python
+    tag: 3.13-slim
+    digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    tier: full
+    format: pypi
+    guide: gitlab-ci
+    snippets: [gitlab-ci]
+    ci:
+      flavour: gitlab
+      image: python:3.13-slim
+    bases:
+      - ref: python:3.13-slim # 2026-09-23
+        digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    script: |
+      python3 -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK')"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+
+  - id: github-actions
+    title: "the GitHub Actions guide — the workflow parsed, then its env and run steps executed"
+    kind: ci
+    image: python
+    tag: 3.13-slim
+    digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    tier: full
+    format: pypi
+    guide: github-actions
+    snippets: [github-actions]
+    ci:
+      flavour: github
+    script: |
+      python3 -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK')"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+
+  - id: jenkins
+    title: "the Jenkins guide — the pipeline's braces checked, then its environment block and sh steps run"
+    kind: ci
+    image: python
+    tag: 3.13-slim
+    digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    tier: full
+    format: pypi
+    guide: jenkins
+    snippets: [jenkins]
+    ci:
+      flavour: jenkins
+      image: python:3.13-slim
+    bases:
+      - ref: python:3.13-slim # 2026-09-23
+        digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    script: |
+      python3 -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK')"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+
+  # ---------------------------------------------------------------- the pinned, Nexus-like upstream
+
+  - id: pip-nexus
+    title: "the HTML-only, basic-auth, relative-link upstream — a pinned name resolved through it"
+    image: python
+    tag: 3.14-slim
+    digest: sha256:caaf356f40667c496d405780745b9ac25771c189a51dfcc42430d531ea09f8a2
+    tier: full
+    format: pypi
+    guide: pip
+    snippets: [pip.conf]
+    place:
+      pip.conf: /etc/pip.conf
+    family: internal-nexus
+    upstream: internal
+    script: |
+      python3 -m pip install --no-cache-dir -r requirements.txt
+      python3 -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK 1.1.0", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        pages_min: 1
+
+  - id: pip-pinned-outage
+    title: "the pinning test — a warm install of a pinned name while its own upstream is down (criterion 5)"
+    image: python
+    tag: 3.14-slim
+    digest: sha256:caaf356f40667c496d405780745b9ac25771c189a51dfcc42430d531ea09f8a2
+    tier: full
+    format: pypi
+    guide: pip
+    snippets: [pip.conf]
+    place:
+      pip.conf: /etc/pip.conf
+    family: internal-pin
+    upstream: internal
+    stop_internal: true
+    runs: 2
+    script: |
+      python3 -m pip install --no-cache-dir --force-reinstall -r requirements.txt
+      python3 -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK 1.1.0", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        wheels_last: 0
+        pages_min: 1
+
+  # ---------------------------------------------------------------- raw
+
+  - id: raw-curl
+    title: "curl 8.22 on curlimages/curl — the download, the check block, Range and HEAD"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: quick
+    format: raw
+    guide: curl
+    snippets: [curl]
+    check: true
+    script: |
+      sh -e {{.Work}}/snippets/curl
+      test -s example-1.0.tar.gz
+      test -s example-resumed.tar.gz
+      cmp example-1.0.tar.gz example-resumed.tar.gz && echo KM-SAME-BYTES
+      # The guide's own "how to check" block must print the cache header.
+      sh {{.Work}}/snippets/check.sh > {{.Work}}/hdr.txt
+      cat {{.Work}}/hdr.txt
+      grep -qi 'x-kissmirror-cache' {{.Work}}/hdr.txt && echo KM-CACHE-HEADER-OK
+      # Range and HEAD on a file that is not cached yet are proxied (§8.5).
+      curl -fsS -r 0-1023 -o {{.Work}}/part.bin {{.RawBase}}/{{.Large}}
+      test $(wc -c < {{.Work}}/part.bin) -eq 1024 && echo KM-RANGE-OK
+      curl -fsSI {{.RawBase}}/{{.Large}} | tr -d '\r' | grep -qi '^content-length: {{.LargeLen}}$' && echo KM-HEAD-OK
+      # The first plain GET is what fills the cache; the second is a hit.
+      curl -fsS -o {{.Work}}/full.bin {{.RawBase}}/{{.Large}}
+      test $(wc -c < {{.Work}}/full.bin) -eq {{.LargeLen}} && echo KM-FULL-OK
+      # The fill is committed after the last byte reaches the client, so the
+      # next GET is asked for until it is a hit rather than once at a moment
+      # that is nobody's business.
+      i=0
+      while [ $i -lt 50 ]; do
+        curl -fsS -D {{.Work}}/h2.txt -o {{.Work}}/full2.bin {{.RawBase}}/{{.Large}}
+        if tr -d '\r' < {{.Work}}/h2.txt | grep -qi '^x-kissmirror-cache: hit$'; then break; fi
+        i=$((i+1)); sleep 0.1
+      done
+      cmp {{.Work}}/full.bin {{.Work}}/full2.bin && echo KM-LARGE-SAME
+      tr -d '\r' < {{.Work}}/h2.txt | grep -qi '^x-kissmirror-cache: hit$' && echo KM-HIT-OK
+      echo KM-OK
+    assert:
+      stdout_contains:
+        - KM-SAME-BYTES
+        - KM-CACHE-HEADER-OK
+        - KM-RANGE-OK
+        - KM-HEAD-OK
+        - KM-FULL-OK
+        - KM-LARGE-SAME
+        - KM-HIT-OK
+        - KM-OK
+
+  - id: raw-wget
+    title: "BusyBox wget on alpine:3 — the wget guide, offline after the pull"
+    image: alpine
+    tag: "3"
+    digest: sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+    tier: full
+    format: raw
+    guide: wget
+    snippets: [wget]
+    check: true
+    script: |
+      wget --help 2>&1 | head -1
+      sh -e {{.Work}}/snippets/wget
+      test -s example-1.0.tar.gz
+      tar tzf example-1.0.tar.gz | grep -q 'example-1.0/VERSION' && echo KM-TARBALL-OK
+      sh {{.Work}}/snippets/check.sh > {{.Work}}/hdr.txt 2>&1
+      cat {{.Work}}/hdr.txt
+      grep -qi 'x-kissmirror-cache' {{.Work}}/hdr.txt && echo KM-CACHE-HEADER-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-TARBALL-OK", "KM-CACHE-HEADER-OK", "KM-OK"]
+
+  - id: raw-dockerfile
+    title: "the raw Dockerfile download step — docker build on alpine:3, the mirror an ARG and not an ENV"
+    kind: build
+    image: alpine
+    tag: "3"
+    digest: sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+    tier: full
+    format: raw
+    guide: dockerfile
+    snippets: [dockerfile.download]
+    bases:
+      - ref: alpine:3 # 2026-09-23
+        digest: sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+    build:
+      dockerfile: dockerfile.download
+      args:
+        MIRROR: "{{.RawBase}}"
+      run_after: |
+        test -s /opt/example-1.0.tar.gz && echo KM-ARTIFACT-OK
+        tar tzf /opt/example-1.0.tar.gz | grep -q 'example-1.0/VERSION' && echo KM-TARBALL-OK
+        if env | grep -qi MIRROR; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
+    assert:
+      stdout_contains: ["KM-ARTIFACT-OK", "KM-TARBALL-OK", "KM-NO-LEAK"]
+      stdout_absent: ["KM-LEAKED"]

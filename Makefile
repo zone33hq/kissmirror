@@ -14,10 +14,13 @@ test:
 
 vet:
 	$(GO) vet ./...
+	$(GO) vet -tags e2e ./test/...
 	gofmt -l . | tee /dev/stderr | test -z "$$(cat)"
 
 # Runs every fuzz target for 20 seconds each. Add new targets to FUZZ_TARGETS.
-FUZZ_TARGETS = ./internal/glob:FuzzMatch ./internal/config:FuzzMerge ./internal/store:FuzzValidateKey
+FUZZ_TARGETS = ./internal/glob:FuzzMatch ./internal/config:FuzzMerge ./internal/store:FuzzValidateKey \
+	./internal/format/pypi:FuzzNormalize ./internal/format/pypi:FuzzParseJSON \
+	./internal/format/pypi:FuzzParseHTML ./internal/format/pypi:FuzzNegotiate
 fuzz:
 	@for t in $(FUZZ_TARGETS); do \
 		pkg=$${t%%:*}; name=$${t##*:}; \
@@ -27,13 +30,19 @@ fuzz:
 tidy:
 	$(GO) mod tidy
 
-# Filled in by Plan C and Plan D. e2e is the full offline client matrix;
-# e2e-quick is the subset pull requests run (spec §3 and §13).
+# The offline client matrix (spec §13.1). e2e runs every row of
+# test/e2e/matrix.yaml, e2e-quick the subset every pull request runs: the
+# oldest and the newest pip rows and one raw row. Both need docker; without it
+# the suite skips, unless KISSMIRROR_E2E_REQUIRE=1. The timeout leaves room for
+# the image pulls, which are part of a cold run.
+E2E_TIMEOUT ?= 40m
+E2E_QUICK_TIMEOUT ?= 20m
+
 e2e: build
-	@echo "no end-to-end suite yet"
+	$(GO) test -tags e2e -count=1 -v ./test/e2e/ -timeout $(E2E_TIMEOUT)
 
 e2e-quick: build
-	@echo "no end-to-end suite yet"
+	KISSMIRROR_E2E_TIER=quick $(GO) test -tags e2e -count=1 -v ./test/e2e/ -timeout $(E2E_QUICK_TIMEOUT)
 
 e2e-live: build
 	@echo "no live suite yet"
