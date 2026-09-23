@@ -1,0 +1,112 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jonhicks/kissmirror/internal/config"
+)
+
+// rawConfigFile writes a configuration with one raw repo and returns its path.
+func rawConfigFile(t *testing.T, listen string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "kissmirror.yaml")
+	body := fmt.Sprintf(`builtin_repos: false
+listen: %q
+data: %q
+repos:
+  tools:
+    format: raw
+    upstreams: [{name: up, url: "https://up.example/dist/"}]
+`, listen, t.TempDir())
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestClientConfigListsEnvironments(t *testing.T) {
+	cfg := rawConfigFile(t, "127.0.0.1:8080")
+	code, out, errs := runCLI("client-config", "tools", "--config", cfg)
+	if code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	for _, want := range []string{"Guides for tools (raw)", "curl", "wget", "dockerfile", "--env"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the listing does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestClientConfigPrintsAGuide(t *testing.T) {
+	cfg := rawConfigFile(t, "127.0.0.1:8080")
+	code, out, errs := runCLI("client-config", "tools", "--env", "curl", "--config", cfg)
+	if code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	for _, want := range []string{
+		"curl\n====",
+		"http://127.0.0.1:8080/tools/",
+		"[curl]",
+		"Pitfalls",
+		"Check that traffic goes through KissMirror",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the guide does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
+// --host is what a user behind a reverse proxy passes.
+func TestClientConfigHost(t *testing.T) {
+	cfg := rawConfigFile(t, "127.0.0.1:8080")
+	code, out, _ := runCLI("client-config", "tools", "--env", "curl", "--host", "https://mirror.corp/", "--config", cfg)
+	if code != 0 || !strings.Contains(out, "https://mirror.corp/tools/") {
+		t.Fatalf("code %d, out %q", code, out)
+	}
+	// A host with no scheme is plain HTTP, like the listener.
+	code, out, _ = runCLI("client-config", "tools", "--env", "curl", "--host", "mirror.corp:9000", "--config", cfg)
+	if code != 0 || !strings.Contains(out, "http://mirror.corp:9000/tools/") {
+		t.Fatalf("code %d, out %q", code, out)
+	}
+}
+
+func TestClientConfigErrors(t *testing.T) {
+	cfg := rawConfigFile(t, "127.0.0.1:8080")
+	if code, _, errs := runCLI("client-config", "nope", "--config", cfg); code != 1 || !strings.Contains(errs, "no repo") {
+		t.Errorf("unknown repo: code %d, stderr %q", code, errs)
+	}
+	if code, _, errs := runCLI("client-config", "tools", "--env", "nope", "--config", cfg); code != 1 || !strings.Contains(errs, "curl") {
+		t.Errorf("unknown env: code %d, stderr %q", code, errs)
+	}
+	for _, args := range [][]string{{"client-config"}, {"client-config", "a", "b"}, {"client-config", "--nope", "x"}} {
+		if code, _, _ := runCLI(args...); code != 2 {
+			t.Errorf("%v: code %d, want 2", args, code)
+		}
+	}
+}
+
+// A listen address that binds every interface is not a URL a user can paste.
+func TestHostURL(t *testing.T) {
+	for _, tc := range []struct{ listen, want string }{
+		{":8080", "http://localhost:8080"},
+		{"0.0.0.0:8080", "http://localhost:8080"},
+		{"[::]:8080", "http://localhost:8080"},
+		{"127.0.0.1:8080", "http://127.0.0.1:8080"},
+		{"mirror.corp:8080", "http://mirror.corp:8080"},
+	} {
+		if got := hostURL("", &config.Config{Listen: tc.listen}); got != tc.want {
+			t.Errorf("listen %q: %q, want %q", tc.listen, got, tc.want)
+		}
+	}
+	tls := &config.Config{Listen: ":443", TLS: config.TLS{Cert: "c", Key: "k"}}
+	if got := hostURL("", tls); got != "https://localhost:443" {
+		t.Errorf("with tls: %q", got)
+	}
+	if got := hostURL("mirror.corp", tls); got != "https://mirror.corp" {
+		t.Errorf("--host with tls: %q", got)
+	}
+}
