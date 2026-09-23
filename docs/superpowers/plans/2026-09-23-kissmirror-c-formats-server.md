@@ -97,7 +97,7 @@ Two defects of Plan B's engine that only real clients through a real server show
 
 **Interfaces:**
 - Consumes: `internal/cache` of Plan B.
-- Produces: no API change. `countingWriter` gains `failed bool` (package-private); `fill.stream` takes the declared size. `serve.go`'s `serveObject` sets `abort` when `cw.status == 200 && cw.bytes < m.Size` or a write failed.
+- Produces: no API change. `countingWriter` gains `err error`, the first error the underlying writer returned (package-private); `fill.stream` reads the declared size under `f.mu` with the rest of its snapshot. `serve.go`'s `serveObject` sets `abort` when `cw.err != nil`, or when `cw.status == 200 && r.Method != HEAD && cw.n < m.Size`; `Fail` sends no cache header for an answer with no result.
 
 - [ ] **Step 1: Write the failing tests**
 
