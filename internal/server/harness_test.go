@@ -1,0 +1,273 @@
+package server
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/cache"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/format"
+	"github.com/jonhicks/kissmirror/internal/format/raw"
+	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+var ctx = context.Background()
+
+// nopIndex is the engine's index here: the server never reads it.
+type nopIndex struct{}
+
+func (nopIndex) Upsert(index.Row) error         { return nil }
+func (nopIndex) Delete(_, _, _ string) error    { return nil }
+func (nopIndex) Names(string) ([]string, error) { return nil, nil }
+func (nopIndex) Ready() bool                    { return true }
+
+// stubFormat stands for a format the server does not need to know about: the
+// tests of the front door (panics, a stalled client) drive it directly.
+type stubFormat struct {
+	h *atomic.Pointer[http.HandlerFunc]
+}
+
+func (f stubFormat) Name() string              { return "stub" }
+func (f stubFormat) PackageName(string) string { return "" }
+func (f stubFormat) Guides() []guides.Template { return nil }
+func (f stubFormat) Handler(*config.Repo) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { (*f.h.Load())(w, r) })
+}
+
+// logRecorder keeps the records a test asserts on.
+type logRecorder struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (h *logRecorder) Enabled(context.Context, slog.Level) bool { return true }
+func (h *logRecorder) WithAttrs([]slog.Attr) slog.Handler       { return h }
+func (h *logRecorder) WithGroup(string) slog.Handler            { return h }
+
+func (h *logRecorder) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	h.records = append(h.records, r.Clone())
+	h.mu.Unlock()
+	return nil
+}
+
+// find returns the attributes of the last record with that message.
+func (h *logRecorder) find(msg string) (map[string]any, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := len(h.records) - 1; i >= 0; i-- {
+		if h.records[i].Message != msg {
+			continue
+		}
+		attrs := map[string]any{}
+		h.records[i].Attrs(func(a slog.Attr) bool {
+			attrs[a.Key] = a.Value.Any()
+			return true
+		})
+		return attrs, true
+	}
+	return nil, false
+}
+
+// rigOptions are what a test changes about the instance under it.
+type rigOptions struct {
+	WriteGrace time.Duration
+	WriteRate  int64
+	WriteChunk int64
+	Health     func() bool
+	TLS        bool
+}
+
+// rig is a whole instance: a real engine over a real store, the raw format,
+// the guides, and the server on a port the kernel chose.
+type rig struct {
+	t    *testing.T
+	cfg  *config.Config
+	eng  *cache.Engine
+	st   *store.FS
+	srv  *Server
+	logs *logRecorder
+	stub atomic.Pointer[http.HandlerFunc]
+
+	mu    sync.Mutex
+	files map[string]string
+	hits  map[string]int
+
+	client *http.Client
+	served chan error
+}
+
+func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
+	t.Helper()
+	var o rigOptions
+	for _, fn := range opts {
+		fn(&o)
+	}
+	g := &rig{t: t, logs: &logRecorder{}, files: map[string]string{}, hits: map[string]int{}}
+	def := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "stub\n") })
+	g.stub.Store(&def)
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		g.hits[r.URL.Path]++
+		body, ok := g.files[r.URL.Path]
+		g.mu.Unlock()
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-test")
+		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(body))
+	}))
+	t.Cleanup(up.Close)
+
+	dir := t.TempDir()
+	st, err := store.OpenFS(dir, store.FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.st = st
+	g.cfg = &config.Config{
+		Listen: "127.0.0.1:0",
+		Repos: []*config.Repo{
+			{Name: "stubs", Format: "stub"},
+			{Name: "tools", Format: config.FormatRaw, Upstreams: []*config.Upstream{{
+				Name: "up", URL: up.URL + "/", TTL: config.TTL{D: time.Hour},
+				NotFoundTTL: config.Duration(time.Minute), MaxDownloads: 4,
+			}}},
+		},
+	}
+	var caPEM []byte
+	if o.TLS {
+		var cert, key string
+		cert, key, caPEM = selfSignedCert(t)
+		g.cfg.TLS = config.TLS{Cert: cert, Key: key}
+	}
+	logger := slog.New(g.logs)
+	reg := metrics.NewRegistry()
+	g.eng, err = cache.New(cache.Options{
+		Config: g.cfg, Store: st, Index: nopIndex{}, Registry: reg,
+		Tallies: metrics.NewTallies(), Events: metrics.NewEvents(),
+		Logger: logger, OnRequest: RequestLog(logger),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawFormat := raw.New(format.Deps{Engine: g.eng, Index: nopIndex{}, Logger: logger})
+	guideReg := guides.New()
+	for _, tmpl := range rawFormat.Guides() {
+		guideReg.Add(rawFormat.Name(), tmpl)
+	}
+	g.srv, err = New(Options{
+		Config: g.cfg, Engine: g.eng, Registry: reg, Logger: logger, Guides: guideReg,
+		Formats:    map[string]format.Format{config.FormatRaw: rawFormat, "stub": stubFormat{h: &g.stub}},
+		Health:     o.Health,
+		WriteGrace: o.WriteGrace, WriteRate: o.WriteRate, WriteChunk: o.WriteChunk,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.srv.Listen(); err != nil {
+		t.Fatal(err)
+	}
+	g.served = make(chan error, 1)
+	go func() { g.served <- g.srv.Serve(ctx) }()
+	g.client = newClient(t, caPEM)
+	t.Cleanup(func() {
+		g.srv.Shutdown(ctx, 0, 5*time.Second)
+		<-g.served
+		g.eng.Close()
+		st.Close()
+	})
+	return g
+}
+
+// serveFile makes the upstream answer path with body.
+func (g *rig) serveFile(path, body string) {
+	g.mu.Lock()
+	g.files[path] = body
+	g.mu.Unlock()
+}
+
+func (g *rig) setStub(h http.HandlerFunc) { g.stub.Store(&h) }
+
+func (g *rig) url(path string) string { return g.srv.URL() + path }
+
+// get performs a GET on the instance and reads the whole body.
+func (g *rig) get(path string, header ...string) (*http.Response, string) {
+	g.t.Helper()
+	resp, body, err := g.try(http.MethodGet, path, header...)
+	if err != nil {
+		g.t.Fatalf("GET %s: %v", path, err)
+	}
+	return resp, body
+}
+
+func (g *rig) try(method, path string, header ...string) (*http.Response, string, error) {
+	g.t.Helper()
+	req, err := http.NewRequest(method, g.url(path), nil)
+	if err != nil {
+		return nil, "", err
+	}
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
+	}
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	return resp, string(b), err
+}
+
+// prime fetches a raw path and waits for the object to be committed, so that
+// the next request is a hit served from an *os.File.
+func (g *rig) prime(repoPath, key string) {
+	g.t.Helper()
+	if resp, _ := g.get(repoPath); resp.StatusCode != http.StatusOK {
+		g.t.Fatalf("GET %s: status %d", repoPath, resp.StatusCode)
+	}
+	id := store.ID{Repo: "tools", Upstream: "up", Key: key}
+	eventually(g.t, "the commit of "+id.String(), func() bool {
+		_, err := g.st.Stat(ctx, id)
+		return err == nil
+	})
+}
+
+// requestLines is how many requests the log has recorded: what a test waits
+// for when the client is the one that went away and has nothing to read.
+func (g *rig) requestLines() int {
+	g.logs.mu.Lock()
+	defer g.logs.mu.Unlock()
+	n := 0
+	for _, r := range g.logs.records {
+		if r.Message == "request" {
+			n++
+		}
+	}
+	return n
+}
+
+// eventually waits for something another goroutine brings about.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
