@@ -1,0 +1,215 @@
+package index
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// shortRetry makes the retry ticker fire at once, so that no test waits on a
+// clock. It is restored when the test ends.
+func shortRetry(t *testing.T) {
+	t.Helper()
+	old := RetryInterval
+	RetryInterval = time.Millisecond
+	t.Cleanup(func() { RetryInterval = old })
+}
+
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// newLate builds a Late over a store, with a path a test can make openable or
+// not, and returns it with its registry.
+func newLate(t *testing.T, path string, st store.Store) (*Late, *metrics.Registry) {
+	t.Helper()
+	reg := metrics.NewRegistry()
+	l := NewLate(path, st, nil, metrics.NewEvents(), reg, time.Now)
+	t.Cleanup(l.Close)
+	return l, reg
+}
+
+// rebuildCount reads kissmirror_index_rebuilds_total out of the registry's
+// text, which is the only way in: asking for the counter again would register
+// it a second time.
+func rebuildCount(t *testing.T, reg *metrics.Registry) int {
+	t.Helper()
+	var b strings.Builder
+	if err := reg.WriteText(&b); err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.SplitSeq(b.String(), "\n") {
+		name, value, ok := strings.Cut(line, " ")
+		if !ok || name != "kissmirror_index_rebuilds_total" {
+			continue
+		}
+		n, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		if err != nil {
+			t.Fatalf("%q: %v", line, err)
+		}
+		return int(n)
+	}
+	return 0
+}
+
+// TestLateWithoutAnIndexDropsWrites: an index that cannot be opened must not
+// keep the process from serving. Writes go nowhere, listings are empty, and
+// Ready says so.
+func TestLateWithoutAnIndexDropsWrites(t *testing.T) {
+	st := newStore(t)
+	// A directory where the file should be: Open cannot make a database of it,
+	// and it is not the "unreadable file" case Open repairs by itself.
+	dir := filepath.Join(t.TempDir(), "index.sqlite")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l, _ := newLate(t, dir, st)
+	l.Start(context.Background())
+
+	if l.Ready() {
+		t.Error("Ready without an index")
+	}
+	if err := l.Upsert(Row{Repo: "pypi", Upstream: "up", Key: "a"}); err != nil {
+		t.Errorf("Upsert without an index: %v", err)
+	}
+	if err := l.Delete("pypi", "up", "a"); err != nil {
+		t.Errorf("Delete without an index: %v", err)
+	}
+	names, err := l.Names("pypi")
+	if err != nil || len(names) != 0 {
+		t.Errorf("Names = %v, %v", names, err)
+	}
+}
+
+// The heart of the ruling: an index that opens late missed every write since
+// the process started, so it must be rebuilt even though the file on disk
+// calls itself ready. Without that, everything committed during the outage
+// stays out of the listing until a much later worker notices.
+func TestLateOpenRebuildsEvenWhenTheIndexSaysItIsReady(t *testing.T) {
+	shortRetry(t)
+	st := newStore(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "index.sqlite")
+
+	// An index that is already complete: built once, closed, left on disk.
+	first, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Rebuild(context.Background(), st, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !first.Ready() {
+		t.Fatal("the index did not become ready")
+	}
+	first.Close()
+
+	// Put it aside and leave a directory in its place, which Open cannot make
+	// a database of and does not replace by itself.
+	aside := filepath.Join(dir, "aside")
+	moveIndex(t, path, aside)
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	l, reg := newLate(t, path, st)
+	l.Start(context.Background())
+	if l.Ready() {
+		t.Fatal("the index opened although its path is a directory")
+	}
+	// An object committed during the outage: its Upsert goes nowhere.
+	putObject(t, st, store.ID{Repo: "pypi", Upstream: "up", Key: "files/requests/r-1.whl"}, store.KindFile, "requests", "wheel")
+	if err := l.Upsert(Row{Repo: "pypi", Upstream: "up", Key: "files/requests/r-1.whl", Name: "requests"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The index arrives, ready and stale. The rebuild must run all the same.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	moveIndex(t, aside, path)
+
+	eventually(t, "the late open", l.Ready)
+	eventually(t, "the rebuild after the late open", func() bool { return rebuildCount(t, reg) == 1 })
+
+	names, err := l.Names("pypi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 1 || names[0] != "requests" {
+		t.Errorf("names %v: the object committed during the outage is missing", names)
+	}
+}
+
+// moveIndex moves a SQLite database and whatever journal files it left.
+func moveIndex(t *testing.T, from, to string) {
+	t.Helper()
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if _, err := os.Stat(from + suffix); err != nil {
+			continue
+		}
+		if err := os.Rename(from+suffix, to+suffix); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// An index that opens at once and is already complete is not rebuilt: a
+// restart of a healthy instance must not walk the whole store.
+func TestFillDoesNothingForAReadyIndex(t *testing.T) {
+	st := newStore(t)
+	path := filepath.Join(t.TempDir(), "index.sqlite")
+	l, reg := newLate(t, path, st)
+	l.Start(context.Background())
+	eventually(t, "the first fill", func() bool { return rebuildCount(t, reg) == 1 })
+
+	// A second Fill on the same, now ready, index does nothing.
+	l.Fill(context.Background())
+	if got := rebuildCount(t, reg); got != 1 {
+		t.Errorf("%v rebuilds, want the one at start", got)
+	}
+}
+
+// Close must wait for what Start began: a retry that opens an index after
+// Close returned would leak a handle, and a rebuild would write to a database
+// that is closing.
+func TestCloseStopsTheRetry(t *testing.T) {
+	shortRetry(t)
+	st := newStore(t)
+	blocked := filepath.Join(t.TempDir(), "blocked.sqlite")
+	if err := os.Mkdir(blocked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l := NewLate(blocked, st, nil, metrics.NewEvents(), metrics.NewRegistry(), time.Now)
+	l.Start(context.Background())
+
+	l.Close()
+	// After Close the holder is empty and stays empty, however the retry was
+	// scheduled: it can no longer install anything.
+	l.mu.Lock()
+	closed, ix := l.closed, l.ix
+	l.mu.Unlock()
+	if !closed || ix != nil {
+		t.Fatalf("closed %v, index %v", closed, ix)
+	}
+	// A second Close is harmless, and so is a Start after one.
+	l.Close()
+	l.Start(context.Background())
+	if l.Ready() {
+		t.Error("a Start after Close opened an index")
+	}
+}
