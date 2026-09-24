@@ -1,0 +1,210 @@
+package workers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// The pacing of the walks (spec §9.3). Reconcile runs once a week on a
+// machine that is serving: it must cost nothing anybody notices, so it
+// pauses for a moment every hundred entries. Both are variables so that a
+// test can make a pass finish at once.
+var (
+	pacePause = time.Millisecond
+	paceEvery = 100
+	// reconcileBatch is the page of index rows read at a time. Pages, not a
+	// cursor: Each holds a read transaction open for its whole life, and the
+	// deletes made under one would sit in the WAL until it closed.
+	reconcileBatch = 500
+)
+
+// ReconcileReport is what one reconcile pass did.
+type ReconcileReport struct {
+	// Walked is the sidecars read, Added the rows written for objects the
+	// index did not know.
+	Walked, Added int
+	// Scanned is the index rows examined, Removed the ones whose object is
+	// gone.
+	Scanned, Removed int
+	// Orphans is the files removed, Skipped the ones left alone because they
+	// had changed since they were reported, Unreadable the sidecars that
+	// could not be parsed and were removed with the rest.
+	Orphans, Skipped, Unreadable int
+	// Undescribed is the pairs whose object is on disk but does not carry the
+	// sidecar's stamp. Nothing is done about them here — `index restamp` is
+	// what repairs them — but the operator hears about them once per pass.
+	Undescribed int
+	// Errors counts the failures the pass walked past.
+	Errors int
+}
+
+// RunReconcile walks the store and the index against each other (spec §9.3):
+// it adds a row for every complete object the index does not know, deletes
+// every row whose object is gone, and removes the orphan files older than
+// store.OrphanGrace. Younger orphans are left alone — they can be a commit
+// in progress, here or, on a shared store, on another node.
+//
+// It runs weekly and paces itself, so it is not a rebuild: a rebuild is what
+// fills an index that describes nothing, and this pass refuses to run before
+// one has finished, because every row it would then find missing is a row
+// the rebuild is about to write.
+func (w *Workers) RunReconcile(ctx context.Context) (ReconcileReport, error) {
+	var rep ReconcileReport
+	if !w.deps.Index.Ready() {
+		return rep, ErrIndexNotReady
+	}
+	if err := w.reconcileStore(ctx, &rep); err != nil {
+		return rep, err
+	}
+	if err := w.reconcileIndex(ctx, &rep); err != nil {
+		return rep, err
+	}
+	if err := w.removeOrphans(ctx, &rep); err != nil {
+		return rep, err
+	}
+	w.reportReconcile(rep)
+	return rep, nil
+}
+
+// reconcileStore walks meta/ and adds a row for every object the index does
+// not hold. The access time of a new row is now, like a rebuild's, so that
+// an object the index had forgotten is not evicted the same night.
+func (w *Workers) reconcileStore(ctx context.Context, rep *ReconcileReport) error {
+	now := w.clock.Now()
+	err := w.deps.Store.Walk(ctx, func(m *store.Meta) error {
+		rep.Walked++
+		w.pace(ctx, rep.Walked)
+		if _, ok, err := w.deps.Index.Get(m.Repo, m.Upstream, m.Key); err != nil {
+			return err
+		} else if ok {
+			return nil
+		}
+		if err := w.deps.Index.Upsert(index.RowFromMeta(m, now)); err != nil {
+			return err
+		}
+		rep.Added++
+		return nil
+	})
+	if err != nil && ctx.Err() == nil {
+		return fmt.Errorf("workers: reconcile: %w", err)
+	}
+	return ctx.Err()
+}
+
+// reconcileIndex pages through the rows and deletes the ones whose object is
+// no longer in the store. It deletes through the engine, which looks again
+// under the object's lock: a replace in progress can commit between a look
+// here and a delete here, and the row of a live object would be lost until
+// next week.
+//
+// An object that is there but does not carry its sidecar's stamp keeps its
+// row: the engine answers "not gone" for it, so a whole store restored by a
+// backup tool that rounds timestamps keeps its index while `index restamp`
+// is run.
+func (w *Workers) reconcileIndex(ctx context.Context, rep *ReconcileReport) error {
+	var after index.Row
+	for {
+		rows, err := w.deps.Index.Page(after, reconcileBatch)
+		if err != nil {
+			return fmt.Errorf("workers: reconcile: %w", err)
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		for _, row := range rows {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			rep.Scanned++
+			w.pace(ctx, rep.Scanned)
+			id := store.ID{Repo: row.Repo, Upstream: row.Upstream, Key: row.Key}
+			switch removed, err := w.deps.Engine.DeleteRowIfGone(ctx, id); {
+			case err != nil:
+				rep.Errors++
+				w.log.Warn("reconcile could not remove the row of a missing object", "id", id.String(), "err", err)
+			case removed:
+				rep.Removed++
+			}
+		}
+		after = rows[len(rows)-1]
+	}
+}
+
+// removeOrphans removes the files that belong to no complete, described
+// object and are older than the grace period. A file that was written again
+// since it was reported is left alone: between the report and here a commit
+// can have put a live object at that path.
+func (w *Workers) removeOrphans(ctx context.Context, rep *ReconcileReport) error {
+	notices, err := w.deps.Store.Orphans(ctx, store.OrphanGrace, func(o store.Orphan) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rep.Scanned++
+		w.pace(ctx, rep.Scanned)
+		switch err := w.deps.Store.RemoveOrphan(ctx, o); {
+		case errors.Is(err, store.ErrOrphanChanged):
+			rep.Skipped++
+			return nil
+		case err != nil:
+			rep.Errors++
+			w.log.Warn("reconcile could not remove an orphan", "reason", o.Reason, "err", err)
+			return nil
+		}
+		rep.Orphans++
+		if o.Reason == store.ReasonUnreadable {
+			rep.Unreadable++
+		}
+		return nil
+	})
+	rep.Undescribed = notices.Undescribed
+	if err == nil || ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// Orphans returns this after the walk, counting the entries it could not
+	// examine: they were left alone, which is the safe half of the failure,
+	// but an operator must hear about a store it cannot read.
+	rep.Errors++
+	w.log.Warn("reconcile could not examine part of the store", "err", err)
+	w.event("warn", "reconcile could not examine part of the store")
+	return nil
+}
+
+// pace pauses for a moment every paceEvery entries, so that a weekly walk of
+// a store with millions of files does not compete with what the machine is
+// really for.
+func (w *Workers) pace(ctx context.Context, n int) {
+	if n%paceEvery == 0 {
+		w.clock.Sleep(ctx, pacePause)
+	}
+}
+
+// reportReconcile logs and announces what the pass changed. It is one event
+// per pass, not one per file: the ring holds fifty, and a store that comes
+// back from a bad backup would otherwise push everything else out of it.
+func (w *Workers) reportReconcile(rep ReconcileReport) {
+	// One line and one event, whatever the pass found: a store whose stamps
+	// are all wrong is the case an operator must not miss, and it changes
+	// nothing, so it would otherwise be silent.
+	if rep.Undescribed > 0 {
+		w.log.Warn("objects do not carry their sidecar's stamp and are neither served nor removed",
+			"objects", rep.Undescribed)
+		w.event("warn", "%d objects do not carry their sidecar's stamp: run kissmirror index restamp", rep.Undescribed)
+	}
+	if rep.Added+rep.Removed+rep.Orphans+rep.Errors == 0 {
+		return
+	}
+	w.log.Info("reconcile finished", "walked", rep.Walked, "added", rep.Added, "scanned", rep.Scanned,
+		"removed", rep.Removed, "orphans", rep.Orphans, "skipped", rep.Skipped,
+		"unreadable", rep.Unreadable, "undescribed", rep.Undescribed, "errors", rep.Errors)
+	level := "info"
+	if rep.Unreadable > 0 || rep.Errors > 0 {
+		level = "warn"
+	}
+	w.event(level, "reconcile added %d rows, removed %d rows and %d orphan files (%d unreadable sidecars)",
+		rep.Added, rep.Removed, rep.Orphans, rep.Unreadable)
+}

@@ -1,0 +1,316 @@
+package workers
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// contextDone returns a context that is already over.
+func contextDone() (context.Context, context.CancelFunc) {
+	c, cancel := context.WithCancel(ctx)
+	cancel()
+	return c, cancel
+}
+
+func configClockTime(hour, minute int) config.ClockTime {
+	return config.ClockTime{Hour: hour, Minute: minute}
+}
+
+func TestCleanupRule1DeletesWhatWentUnused(t *testing.T) {
+	g := newRig(t)
+	old := g.put("tools", "up", "old.txt", 100)
+	fresh := g.put("tools", "up", "fresh.txt", 100)
+	// Every row was last read a hundred days ago; the fresh one was read
+	// again this morning.
+	g.index(base.Add(-100 * 24 * time.Hour))
+	g.touch(fresh, base)
+	w := g.start()
+
+	rep, err := w.RunCleanup(ctx, ReasonNightly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deleted != 1 || rep.Bytes != 100 || rep.ByRule[RuleUnused].Deleted != 1 {
+		t.Fatalf("report = %+v", rep)
+	}
+	if g.has(old) {
+		t.Error("the object nobody read for a hundred days is still there")
+	}
+	if !g.has(fresh) {
+		t.Error("the object read this morning was deleted")
+	}
+	if _, ok := g.row(old); ok {
+		t.Error("the row of the deleted object is still in the index")
+	}
+	if v := g.metric(`kissmirror_cleanup_deleted_objects_total{repo="tools",reason="unused"}`); v != "1" {
+		t.Errorf("deleted objects counter = %q", v)
+	}
+	if v := g.metric(`kissmirror_cleanup_deleted_bytes_total{repo="tools",reason="unused"}`); v != "100" {
+		t.Errorf("deleted bytes counter = %q", v)
+	}
+}
+
+func TestCleanupRule1KeepsForEverWithUnusedDaysZero(t *testing.T) {
+	g := newRig(t)
+	g.cfg.Repos[0].UnusedDays = 0
+	id := g.put("tools", "up", "old.txt", 100)
+	g.index(base.Add(-1000 * 24 * time.Hour))
+	w := g.start()
+
+	rep, err := w.RunCleanup(ctx, ReasonNightly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deleted != 0 || !g.has(id) {
+		t.Fatalf("unused_days 0 keeps for ever: %+v", rep)
+	}
+}
+
+func TestCleanupRule2StopsAtNinetyPerCentOfMaxSize(t *testing.T) {
+	g := newRig(t)
+	// Ten objects of 100 bytes against a limit of 500: the store must come
+	// down to 450, which is four objects, and the four least recently read
+	// must be the ones that go.
+	g.cfg.Cleanup.MaxSize = 500
+	g.cfg.Repos[0].UnusedDays = 0 // rule 1 must not do rule 2's work
+	var ids []store.ID
+	for _, key := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"} {
+		ids = append(ids, g.put("tools", "up", key+".txt", 100))
+	}
+	g.index(base)
+	for i, id := range ids {
+		g.touch(id, base.Add(time.Duration(i)*time.Minute))
+	}
+	w := g.start()
+
+	rep, err := w.RunCleanup(ctx, ReasonSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total := g.totalSize(); total > 450 {
+		t.Fatalf("the store holds %d bytes, want at most 90%% of 500", total)
+	}
+	if total := g.totalSize(); total != 400 {
+		t.Fatalf("the store holds %d bytes, want 400: one object more than the target", total)
+	}
+	if rep.ByRule[RuleSize].Deleted != 6 || rep.Deleted != 6 {
+		t.Fatalf("report = %+v", rep)
+	}
+	for _, id := range ids[:6] {
+		if g.has(id) {
+			t.Errorf("%s was read longest ago and is still there", id)
+		}
+	}
+	for _, id := range ids[6:] {
+		if !g.has(id) {
+			t.Errorf("%s was read most recently and was deleted", id)
+		}
+	}
+}
+
+func TestCleanupRule2DoesNothingUnderMaxSize(t *testing.T) {
+	g := newRig(t)
+	g.cfg.Cleanup.MaxSize = 500
+	g.cfg.Repos[0].UnusedDays = 0
+	g.put("tools", "up", "a.txt", 100)
+	g.index(base)
+	w := g.start()
+
+	rep, err := w.RunCleanup(ctx, ReasonSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deleted != 0 {
+		t.Fatalf("report = %+v", rep)
+	}
+}
+
+func TestCleanupRule3FreesWhatTheDiskIsMissing(t *testing.T) {
+	g := newRig(t)
+	g.cfg.Repos[0].UnusedDays = 0
+	var ids []store.ID
+	for _, key := range []string{"a", "b", "c", "d"} {
+		ids = append(ids, g.put("tools", "up", key+".txt", 100))
+	}
+	g.index(base)
+	for i, id := range ids {
+		g.touch(id, base.Add(time.Duration(i)*time.Minute))
+	}
+	// min_free is 5% of 1000, the margin another 1%: 60 bytes must be free,
+	// and 10 are. Deleting the two least recently read gives back 200, which
+	// is more than the 50 that were missing, so the pass stops after them.
+	g.st.setUsage(store.Usage{FreeBytes: 10, TotalBytes: 1000, FreeInodes: 900, TotalInodes: 1000})
+	g.st.mu.Lock()
+	g.st.freeing = true
+	g.st.mu.Unlock()
+	w := g.start()
+
+	rep, err := w.RunCleanup(ctx, ReasonDisk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.ByRule[RuleDisk].Deleted != 1 || rep.Bytes != 100 {
+		t.Fatalf("report = %+v: one object of 100 bytes covers the 50 that were missing", rep)
+	}
+	if g.has(ids[0]) {
+		t.Error("the object read longest ago is still there")
+	}
+	if !g.has(ids[1]) {
+		t.Error("the pass deleted more than the disk was missing")
+	}
+	if v := g.metric(`kissmirror_cleanup_deleted_objects_total{repo="tools",reason="disk"}`); v != "1" {
+		t.Errorf("deleted objects counter = %q", v)
+	}
+}
+
+func TestCleanupRule3StopsOnAStoreWhoseFiguresDoNotMove(t *testing.T) {
+	g := newRig(t)
+	g.cfg.Repos[0].UnusedDays = 0
+	for _, key := range []string{"a", "b", "c", "d", "e"} {
+		g.put("tools", "up", key+".txt", 100)
+	}
+	g.index(base)
+	// The free space never moves, whatever is deleted. The pass must stop
+	// once it has deleted what was missing instead of emptying the store.
+	g.st.setUsage(store.Usage{FreeBytes: 10, TotalBytes: 1000, FreeInodes: 900, TotalInodes: 1000})
+	w := g.start()
+
+	rep, err := w.RunCleanup(ctx, ReasonDisk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deleted != 1 {
+		t.Fatalf("report = %+v, want one object deleted and no second round", rep)
+	}
+}
+
+func TestCleanupMakesProgressWhenADeleteFails(t *testing.T) {
+	g := newRig(t)
+	stuck := g.put("tools", "up", "stuck.txt", 100)
+	other := g.put("tools", "up", "other.txt", 100)
+	g.index(base.Add(-100 * 24 * time.Hour))
+	g.eng.refuse(stuck)
+	w := g.start()
+
+	rep, err := w.RunCleanup(ctx, ReasonNightly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deleted != 1 || rep.Failed != 1 {
+		t.Fatalf("report = %+v: the pass walks past what it cannot delete", rep)
+	}
+	if g.has(other) {
+		t.Error("the object that could go is still there")
+	}
+	if !g.has(stuck) {
+		t.Error("the object that could not go was deleted after all")
+	}
+	if _, ok := g.row(stuck); !ok {
+		t.Error("the row of an object that could not be deleted must stay for the next pass")
+	}
+}
+
+func TestCleanupDropsARowWhoseObjectIsGone(t *testing.T) {
+	g := newRig(t)
+	id := g.put("tools", "up", "ghost.txt", 100)
+	g.index(base.Add(-100 * 24 * time.Hour))
+	// What a purge during a rebuild leaves behind: a row with no object.
+	if err := g.fs.Delete(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	w := g.start()
+
+	rep, err := w.RunCleanup(ctx, ReasonNightly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Failed != 0 {
+		t.Fatalf("report = %+v: a missing object is not a failure", rep)
+	}
+	if _, ok := g.row(id); ok {
+		t.Error("the row of an object that is gone must be dropped")
+	}
+}
+
+func TestCleanupWaitsForTheIndex(t *testing.T) {
+	g := newRig(t)
+	id := g.put("tools", "up", "a.txt", 100)
+	w := g.start() // nothing has rebuilt the index: it describes nothing
+
+	if _, err := w.RunCleanup(ctx, ReasonNightly); !errors.Is(err, ErrIndexNotReady) {
+		t.Fatalf("RunCleanup = %v, want ErrIndexNotReady", err)
+	}
+	if !g.has(id) {
+		t.Fatal("an index that knows nothing must never be read as an empty store")
+	}
+}
+
+func TestCleanupRunsOnePassAtATime(t *testing.T) {
+	g := newRig(t)
+	g.index(base)
+	w := g.start()
+
+	// The semaphore is the guard; a caller whose context is already over
+	// must not wait for it for ever.
+	w.cleanupSem <- struct{}{}
+	over, cancel := contextDone()
+	defer cancel()
+	if _, err := w.RunCleanup(over, ReasonAdmin); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunCleanup = %v, want the context's error", err)
+	}
+	<-w.cleanupSem
+}
+
+func TestTheNightlyRunIsDueOnceADay(t *testing.T) {
+	at := configClockTime(3, 0)
+	day := base.Truncate(24 * time.Hour)
+	beforeIt := day.Add(2 * time.Hour)
+	afterIt := day.Add(4 * time.Hour)
+	if due(beforeIt, day, at) {
+		t.Error("nothing is due before the hour comes round")
+	}
+	if !due(afterIt, day, at) {
+		t.Error("the run is due once the hour has passed")
+	}
+	if due(afterIt.Add(time.Hour), afterIt, at) {
+		t.Error("the run must not happen twice in a day")
+	}
+	if !due(afterIt.AddDate(0, 0, 1), afterIt, at) {
+		t.Error("the run is due again the next day")
+	}
+}
+
+// TestCleanupSeesTheAccessesStillInTheEnginesBatch: rule 1 evicts by
+// last_access, and the engine holds up to ten seconds of stamps in memory. An
+// object that came back into use five seconds ago must not be deleted as
+// ninety days idle and fetched again on the next request.
+func TestCleanupSeesTheAccessesStillInTheEnginesBatch(t *testing.T) {
+	g := newRig(t)
+	id := g.put("tools", "up", "back-in-use.txt", 100)
+	idle := g.put("tools", "up", "really-idle.txt", 100)
+	// Both rows were last read a hundred days ago, past unused_days.
+	g.index(base.AddDate(0, 0, -100))
+	w := g.start()
+
+	// One of them was served a moment ago; the stamp is still in the batch.
+	g.eng.Stamps().Record(id, g.clock.Now())
+
+	rep, err := w.RunCleanup(ctx, ReasonNightly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.has(idle) {
+		t.Error("an object nobody has read for a hundred days survived rule 1")
+	}
+	if !g.has(id) {
+		t.Fatalf("an object served a moment ago was deleted as unused: %+v", rep)
+	}
+	if row, ok := g.row(id); !ok || !row.LastAccess.Equal(g.clock.Now().Truncate(time.Second)) {
+		t.Errorf("row = %+v: the pass must flush the stamps before it reads them", row)
+	}
+}
