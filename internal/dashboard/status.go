@@ -1,0 +1,461 @@
+// Package dashboard is the read-only face of a running instance (spec
+// §11.3): the JSON document of /_status, which `kissmirror admin status`
+// prints, and the one server-rendered page at /.
+//
+// # Nothing here queries the index
+//
+// The page and the document are anonymous-reachable and refresh every 30
+// seconds, so a figure that costs a SQL query would let any client decide how
+// much work the database does. Everything expensive — per-repo sizes, the
+// hourly series, the ten most downloaded packages — comes from a Snapshot the
+// aggregates worker refreshes on its own schedule; what is free comes live
+// (the engine's own state, the event ring). A request
+// that arrives before the first snapshot renders the live half and says the
+// figures are not in yet.
+//
+// # Every change of state goes elsewhere
+//
+// Nothing in this package writes anything. Purging, invalidating and cleaning
+// up are the admin listener's, on loopback (spec §11.1).
+package dashboard
+
+import (
+	"encoding/json"
+	"net/http"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/buildinfo"
+	"github.com/jonhicks/kissmirror/internal/cache"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/workers"
+)
+
+// StatusVersion is the "v" of the /_status document. It is the promise this
+// package makes to whatever reads it — `admin status`, a script, a later
+// release's own tooling — and it changes only when a field's meaning does.
+const StatusVersion = 1
+
+// HourlyWindow is how many hourly rows the 24-hour figures and the sparklines
+// cover (spec §11.3).
+const HourlyWindow = 24
+
+// Source is where the figures that cost a query come from: the aggregates
+// worker publishes one Snapshot every 30 seconds and this package reads the
+// last one published (spec §10, §11.3).
+//
+// It is workers.Snapshotter under this package's own name. The interface
+// belongs to the consumer, but the producer already declares exactly it, and
+// two names for one method set would only invite them to drift; the alias
+// keeps the dashboard's vocabulary and the workers' single definition. A nil
+// Source, and a Snapshot from a worker that has not run a pass yet, are both
+// "no figures in yet".
+type Source = workers.Snapshotter
+
+// Snapshot and RepoFigures are the workers' types, named here so that the
+// rest of this package — and its tests — do not have to spell the producer's
+// package on every line.
+type (
+	Snapshot    = workers.Snapshot
+	RepoFigures = workers.RepoFigures
+	HourPoint   = workers.HourPoint
+)
+
+// figuresOf returns one repo's figures, or the zero value: a repo that has
+// never held an object has no row anywhere.
+func figuresOf(s *Snapshot, repo string) RepoFigures {
+	if s == nil {
+		return RepoFigures{}
+	}
+	for _, r := range s.Repos {
+		if r.Repo == repo {
+			return r
+		}
+	}
+	return RepoFigures{}
+}
+
+// Statuser is the engine as this package reads it: what is downloading and
+// how the upstreams are doing (cache.Engine.Status).
+type Statuser interface {
+	Status() cache.Status
+}
+
+// Deps are what the document and the page are built from. Source, Engine,
+// Events, Tallies, Guides and IndexReady may all be nil: an instance that is
+// still starting renders what it has.
+type Deps struct {
+	Config *config.Config
+	Source Source
+	Engine Statuser
+	Events *metrics.Events
+	// Tallies are the live per-repo counters, the same ones /_metrics reads.
+	// The document adds what they hold beyond the snapshot's flushed mark to
+	// the stored figures, so that /_status and /_metrics agree at every
+	// instant; without them the document lags by up to a flush period.
+	Tallies *metrics.Tallies
+	Guides  *guides.Registry
+	// IndexReady is the live answer (index.Late.Ready), which is exact,
+	// where the snapshot's own flag is as of the last pass. The page says
+	// "index rebuilding", so it must not be up to thirty seconds late.
+	IndexReady func() bool
+	// Trusted says which peers may set X-Forwarded-* (`trusted_proxies`).
+	// The page renders the guide snippets with the host it yields, exactly
+	// as /_guides/ does.
+	Trusted guides.Trusted
+	// Started is when the process began serving; Now is the clock.
+	Started time.Time
+	Now     func() time.Time
+}
+
+func (d Deps) now() time.Time {
+	if d.Now != nil {
+		return d.Now()
+	}
+	return time.Now()
+}
+
+// StatusDoc is the /_status document (spec §11.3). Its shape is the contract
+// of StatusVersion.
+type StatusDoc struct {
+	V             int       `json:"v"`
+	Version       string    `json:"version"`
+	StartedAt     time.Time `json:"started_at"`
+	UptimeSeconds float64   `json:"uptime_seconds"`
+	// IndexReady is false while the index is being rebuilt: listings are
+	// empty and the figures below are the last ones the workers published.
+	IndexReady bool `json:"index_ready"`
+	// LowDisk says that what is not held is proxied, not cached (spec §10).
+	LowDisk           bool       `json:"low_disk"`
+	DownloadsInFlight int        `json:"downloads_in_flight"`
+	Store             StoreDoc   `json:"store"`
+	FiguresAt         *time.Time `json:"figures_at"` // null before the first snapshot
+	Repos             []RepoDoc  `json:"repos"`
+	Events            []EventDoc `json:"events"`
+}
+
+// StoreDoc is the header's store line: size against max_size, free disk.
+type StoreDoc struct {
+	Bytes          int64  `json:"bytes"`
+	MaxBytes       int64  `json:"max_bytes"` // 0 means no limit
+	DiskFreeBytes  uint64 `json:"disk_free_bytes"`
+	DiskTotalBytes uint64 `json:"disk_total_bytes"`
+}
+
+// RepoDoc is one repo of the document.
+type RepoDoc struct {
+	Name   string `json:"name"`
+	Format string `json:"format"`
+	// Configured is false for a repo whose objects are still in the store
+	// although it has left the configuration: its files take room, and an
+	// operator has to be able to see that before wondering where the disk
+	// went (spec §11.2's purge of an unconfigured repo).
+	Configured        bool          `json:"configured"`
+	DownloadsInFlight int           `json:"downloads_in_flight"`
+	Upstreams         []UpstreamDoc `json:"upstreams"`
+	Bytes             int64         `json:"bytes"`
+	Objects           int64         `json:"objects"`
+	Packages          int64         `json:"packages"`
+	Day               CountersDoc   `json:"day"`
+	Total             CountersDoc   `json:"total"`
+	TopPackages       []PackageDoc  `json:"top_packages"`
+	Hourly            []HourDoc     `json:"hourly"`
+}
+
+// UpstreamDoc is one upstream's state. LastError carries the message the
+// upstream client kept, which never holds a credential or a query string
+// (spec §11.5).
+type UpstreamDoc struct {
+	Name        string     `json:"name"`
+	BreakerOpen bool       `json:"breaker_open"`
+	LastError   string     `json:"last_error,omitempty"`
+	LastErrorAt *time.Time `json:"last_error_at,omitempty"`
+}
+
+// CountersDoc is one period's counters, with the two figures §11.3 asks for
+// that are not stored: the hit ratio and the bytes saved.
+type CountersDoc struct {
+	ClientRequests    int64 `json:"client_requests"`
+	Hits              int64 `json:"hits"`
+	Misses            int64 `json:"misses"`
+	Stale             int64 `json:"stale"`
+	NotFound          int64 `json:"not_found"`
+	Passthrough       int64 `json:"passthrough"`
+	Denied            int64 `json:"denied"`
+	Errors            int64 `json:"errors"`
+	UpstreamRequests  int64 `json:"upstream_requests"`
+	UpstreamErrors    int64 `json:"upstream_errors"`
+	BytesFromCache    int64 `json:"bytes_from_cache"`
+	BytesFromUpstream int64 `json:"bytes_from_upstream"`
+	BytesFetched      int64 `json:"bytes_fetched"`
+	// HitRatio is hits over the requests that could have been hits — hits,
+	// misses and stale. A 404 or a denied name is not a cache failure, so it
+	// does not count against the ratio. -1 means "nothing to divide".
+	HitRatio float64 `json:"hit_ratio"`
+	// BytesSaved is what was served from the cache instead of being fetched
+	// again: the bytes that never crossed the egress link.
+	BytesSaved int64 `json:"bytes_saved"`
+}
+
+// PackageDoc is one of the ten most downloaded packages.
+type PackageDoc struct {
+	Name string `json:"name"`
+	Hits int64  `json:"hits"`
+}
+
+// HourDoc is one point of the 24-hour history.
+type HourDoc struct {
+	Hour           int64   `json:"hour"` // the Unix hour
+	ClientRequests int64   `json:"client_requests"`
+	Hits           int64   `json:"hits"`
+	HitRatio       float64 `json:"hit_ratio"`
+}
+
+// EventDoc is one line of the event ring (spec §11.3).
+type EventDoc struct {
+	Time     time.Time `json:"time"`
+	Level    string    `json:"level"`
+	Repo     string    `json:"repo,omitempty"`
+	Upstream string    `json:"upstream,omitempty"`
+	Message  string    `json:"message"`
+}
+
+// Build assembles the document. It never fails: a missing piece is a zero
+// field, because an operator looking at a half-started instance needs the
+// half that works, not an error page.
+func Build(d Deps) StatusDoc {
+	now := d.now()
+	var snap *Snapshot
+	if d.Source != nil {
+		snap = d.Source.Snapshot()
+	}
+
+	doc := StatusDoc{
+		V: StatusVersion, Version: buildinfo.Version,
+		StartedAt: d.Started.UTC(), IndexReady: d.IndexReady == nil || d.IndexReady(),
+	}
+	if !d.Started.IsZero() {
+		doc.UptimeSeconds = now.Sub(d.Started).Seconds()
+	}
+	if snap != nil {
+		at := snap.At.UTC()
+		doc.FiguresAt = &at
+		doc.Store.Bytes = snap.Bytes
+		doc.Store.MaxBytes = snap.MaxBytes
+		doc.Store.DiskFreeBytes, doc.Store.DiskTotalBytes = snap.Disk.FreeBytes, snap.Disk.TotalBytes
+		if d.IndexReady == nil {
+			doc.IndexReady = snap.IndexReady
+		}
+	}
+	if doc.Store.MaxBytes == 0 && d.Config != nil {
+		// Before the first pass the limit still comes from the
+		// configuration: it is the one header figure that needs no query.
+		doc.Store.MaxBytes = int64(d.Config.Cleanup.MaxSize)
+	}
+
+	var status cache.Status
+	if d.Engine != nil {
+		status = d.Engine.Status()
+	}
+	doc.LowDisk = status.LowDisk
+	byRepo := make(map[string]cache.RepoStatus, len(status.Repos))
+	for _, r := range status.Repos {
+		byRepo[r.Name] = r
+		doc.DownloadsInFlight += r.DownloadsInFlight
+	}
+
+	// The configuration is the list of repos, so that a repo that has never
+	// held an object still appears — with zeroes, which is the answer to
+	// "why is nothing being cached?". A repo that has left the configuration
+	// but still holds objects follows, so that the room it takes is visible.
+	var live map[string]metrics.Counts
+	if d.Tallies != nil {
+		live = d.Tallies.Snapshot()
+	}
+	seen := map[string]bool{}
+	for _, repo := range reposOf(d, status, snap) {
+		seen[repo.Name] = true
+		doc.Repos = append(doc.Repos, repoDoc(repo, figuresOf(snap, repo.Name), byRepo[repo.Name], sinceFlush(live, snap, repo.Name)))
+	}
+	if snap != nil {
+		for _, rf := range snap.Repos {
+			if seen[rf.Repo] {
+				continue
+			}
+			doc.Repos = append(doc.Repos, repoDoc(repoSummary{Name: rf.Repo}, rf, cache.RepoStatus{}, sinceFlush(live, snap, rf.Repo)))
+		}
+	}
+
+	if d.Events != nil {
+		for _, e := range d.Events.Recent() {
+			doc.Events = append(doc.Events, EventDoc{
+				Time: e.Time.UTC(), Level: e.Level, Repo: e.Repo, Upstream: e.Upstream, Message: e.Message,
+			})
+		}
+	}
+	return doc
+}
+
+// repoSummary is what the document iterates over: the configured repos, or
+// the engine's or the snapshot's list when there is no configuration (a
+// test, or an instance whose configuration named none).
+type repoSummary struct {
+	Name, Format string
+	Configured   bool
+}
+
+func reposOf(d Deps, status cache.Status, snap *Snapshot) []repoSummary {
+	if d.Config != nil {
+		out := make([]repoSummary, 0, len(d.Config.Repos))
+		for _, r := range d.Config.Repos {
+			out = append(out, repoSummary{Name: r.Name, Format: r.Format, Configured: true})
+		}
+		return out
+	}
+	out := make([]repoSummary, 0, len(status.Repos))
+	for _, r := range status.Repos {
+		out = append(out, repoSummary{Name: r.Name, Format: r.Format, Configured: true})
+	}
+	return out
+}
+
+// sinceFlush is what a repo has counted since the last statistics flush: the
+// live tallies minus the mark the snapshot was built against.
+//
+// The mark is the flush, not the snapshot: the stored rows are behind the
+// tallies by however long ago the last flush was, and subtracting a mark
+// taken at the aggregates pass would leave that period missing — the bug this
+// replaces. The aggregates pass reads the rows and the mark under one lock,
+// so the two always describe the same moment.
+//
+// Clamped at zero: a flush can land between the tallies and the snapshot
+// pointer being read here, and a negative figure on a dashboard is worse than
+// a figure that is a second stale.
+func sinceFlush(live map[string]metrics.Counts, snap *Snapshot, repo string) index.Counters {
+	if live == nil {
+		return index.Counters{}
+	}
+	c := index.Counters(live[repo])
+	if snap != nil {
+		c.Sub(index.Counters(snap.Flushed[repo]))
+	}
+	c.ClampZero()
+	return c
+}
+
+// repoDoc assembles one repo from its four sources: the configuration (name
+// and format), the snapshot (everything that costs a query), the engine (what
+// is happening right now) and the traffic counted since the last flush, which
+// is added to the periods the flush has not reached yet.
+func repoDoc(repo repoSummary, rf RepoFigures, st cache.RepoStatus, since index.Counters) RepoDoc {
+	day, total := rf.Window, rf.Totals
+	day.Add(since)
+	total.Add(since)
+	rd := RepoDoc{
+		Name: repo.Name, Format: repo.Format, Configured: repo.Configured,
+		Bytes: rf.Bytes, Objects: rf.Objects, Packages: rf.Packages,
+		Day:   counters(day),
+		Total: counters(total),
+	}
+	if st.Name != "" {
+		rd.DownloadsInFlight = st.DownloadsInFlight
+		if rd.Format == "" {
+			rd.Format = st.Format
+		}
+		for _, up := range st.Upstreams {
+			ud := UpstreamDoc{Name: up.Name, BreakerOpen: up.BreakerOpen, LastError: up.LastError}
+			if !up.LastErrorAt.IsZero() {
+				at := up.LastErrorAt.UTC()
+				ud.LastErrorAt = &at
+			}
+			rd.Upstreams = append(rd.Upstreams, ud)
+		}
+	}
+	for _, p := range rf.Top {
+		rd.TopPackages = append(rd.TopPackages, PackageDoc{Name: p.Name, Hits: p.Hits})
+	}
+	for i, h := range rf.Hourly {
+		c := h.Counters
+		if i == len(rf.Hourly)-1 {
+			// The last point is the hour in progress, which is where the
+			// traffic since the flush belongs. The snapshot's own slice is
+			// never touched: it is shared by every reader.
+			c.Add(since)
+		}
+		rd.Hourly = append(rd.Hourly, HourDoc{
+			Hour: h.Hour, ClientRequests: c.ClientRequests, Hits: c.Hits, HitRatio: ratio(c),
+		})
+	}
+	return rd
+}
+
+// counters projects one period onto the document.
+//
+// The figures are the stored rows plus the traffic since the last flush (see
+// sinceFlush), so that /_status and /_metrics agree at every instant for this
+// process: both are the live tallies. figures_at is still in the document,
+// because the figures that cannot be counted live — the store's size, the
+// object counts, the top packages — are as of that pass.
+//
+// One thing to know when the two are compared after a restart: the all-time
+// row here is the history in the index plus this process, while /_metrics is
+// this process alone. A comparison must either be of deltas over a period, or
+// run in a fresh data directory.
+func counters(c index.Counters) CountersDoc {
+	return CountersDoc{
+		ClientRequests: c.ClientRequests, Hits: c.Hits, Misses: c.Misses, Stale: c.Stale,
+		NotFound: c.NotFound, Passthrough: c.Passthrough, Denied: c.Denied, Errors: c.Errors,
+		UpstreamRequests: c.UpstreamRequests, UpstreamErrors: c.UpstreamErrors,
+		BytesFromCache: c.BytesFromCache, BytesFromUpstream: c.BytesFromUpstream, BytesFetched: c.BytesFetched,
+		HitRatio: ratio(c), BytesSaved: c.BytesFromCache,
+	}
+}
+
+// ratio is hits over what could have been a hit. -1 says there is nothing to
+// divide, which a renderer shows as "—" rather than as 0 %.
+func ratio(c index.Counters) float64 {
+	n := c.Hits + c.Misses + c.Stale
+	if n == 0 {
+		return -1
+	}
+	return float64(c.Hits) / float64(n)
+}
+
+// StatusHandler serves GET /_status. It is never cached: a cached status is
+// a lie by one polling interval, like /_health.
+func StatusHandler(d Deps) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !allowGetHead(w, r) {
+			return
+		}
+		// Marshalled into memory first: a failure halfway would otherwise
+		// leave half a document under a 200.
+		b, err := json.Marshal(Build(d))
+		if err != nil {
+			http.Error(w, "the status could not be rendered", http.StatusInternalServerError)
+			return
+		}
+		b = append(b, '\n')
+		h := w.Header()
+		h.Set("Content-Type", "application/json; charset=utf-8")
+		h.Set("Cache-Control", "no-store")
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Write(b)
+	})
+}
+
+// allowGetHead answers 405 to anything but a GET or a HEAD: the dashboard is
+// strictly read-only (spec §11.3).
+func allowGetHead(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return true
+	}
+	w.Header().Set("Allow", "GET, HEAD")
+	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	return false
+}
