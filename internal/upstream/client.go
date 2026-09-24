@@ -153,14 +153,24 @@ func New(repo string, up *config.Upstream, egress config.Egress, o Options) (*Cl
 }
 
 // checkRedirect keeps Go's limit of ten redirects and holds the credentials
-// to the upstream's own host name and scheme. Go is not strict enough on
-// either count: it keeps the Authorization header for any sub-domain of the
-// host that was asked, so a redirect to a storage host under the same domain
-// would carry the upstream's password, and it decides from the host name
-// alone, so a redirect to plain http on the same name would send it in clear.
-// The scheme half is deliberately downgrade-only — an upstream configured as
-// http:// that redirects to https keeps working — and the host is compared
-// without its port, so a redirect between two ports of one name keeps them.
+// to the host name and scheme that were asked (step 1's rule, restated by
+// OCI spec §7.2). Go is not strict enough on either count: it keeps the
+// Authorization header for any sub-domain of the host that was asked, so a
+// redirect to a storage host under the same domain would carry the upstream's
+// password, and it decides from the host name alone, so a redirect to plain
+// http on the same name would send it in clear. The scheme half is
+// deliberately downgrade-only, so that an upstream configured as http:// that
+// redirects to https keeps working, and the host is compared without its
+// port, so that a redirect between two ports of one name keeps them.
+//
+// The anchor is the first hop of the request, via[0], and not the upstream's
+// URL, because the same client asks two kinds of host. An ordinary request
+// starts on the upstream (checkURL sees to that, and send only sets
+// credentials for the upstream's own scheme and host), so there the two are
+// the same. A token request starts on the realm, whose host is by design
+// another one (auth.docker.io for registry-1.docker.io): held to the
+// upstream's host, a realm that redirects on its own host would lose its own
+// basic credentials and answer 401.
 //
 // A blob download (FetchBlob) has a rule of its own, in blobRedirect.
 func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
@@ -170,8 +180,9 @@ func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 	if isBlobFetch(req.Context()) {
 		return c.blobRedirect(req)
 	}
-	if !strings.EqualFold(req.URL.Hostname(), c.base.Hostname()) ||
-		(c.base.Scheme == "https" && req.URL.Scheme != "https") {
+	asked := via[0].URL
+	if !strings.EqualFold(req.URL.Hostname(), asked.Hostname()) ||
+		(asked.Scheme == "https" && req.URL.Scheme != "https") {
 		req.Header.Del("Authorization")
 	}
 	return nil

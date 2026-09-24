@@ -1,11 +1,13 @@
 package upstream
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -603,41 +605,240 @@ func TestFetchBlobRefusesAMethodThatIsNotARead(t *testing.T) {
 	}
 }
 
-// The token request that a blob fetch triggers is not a blob fetch (review
-// 1, F11): a realm that redirects follows step 1's rule, which keeps the
-// basic credentials on the host they were sent to, and not the blob rule,
-// which drops them on every hop. OCI spec §7.2: "manifests and tokens follow
-// step 1's rule".
-func TestTheTokenRequestOfABlobFollowsStepOnesRedirectRule(t *testing.T) {
-	var realmAuth atomic.Value
-	realm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// dialNames makes the client reach host names that do not resolve at the
+// listeners of the test servers: an address is looked up as "host:port"
+// first, then as the host alone, which then stands for any port. A name that
+// is not in the map fails to dial. The redirect rules compare host names, and
+// two httptest servers share 127.0.0.1, so a test of those rules must give
+// its servers names that genuinely differ. Nothing of the production client
+// changes: the test replaces the dialer of the transport New built, and
+// turns the proxy off so that the environment cannot reroute the names.
+func dialNames(t *testing.T, c *Client, names map[string]string) {
+	t.Helper()
+	tr, ok := c.http.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("the client's transport is a %T", c.http.Transport)
+	}
+	tr.Proxy = nil
+	var d net.Dialer
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		to, ok := names[addr]
+		if !ok {
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if to, ok = names[host]; !ok {
+				return nil, fmt.Errorf("test dialer: %s is not a test host", addr)
+			}
+		}
+		return d.DialContext(ctx, network, to)
+	}
+}
+
+// addr is the listening address of a test server, for dialNames.
+func addr(srv *httptest.Server) string { return srv.Listener.Addr().String() }
+
+// testRealm is a token realm whose /token redirects where route says, and
+// which records the Authorization header of every request it gets, by path.
+// Past the redirect it hands out tok-1 only to the basic credentials
+// ci:s3cret, as the realm of an account does.
+type testRealm struct {
+	*httptest.Server
+	mu   sync.Mutex
+	seen map[string][]string
+}
+
+func newRealm(t *testing.T, route func(r *http.Request) string) *testRealm {
+	t.Helper()
+	rl := &testRealm{seen: map[string][]string{}}
+	rl.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rl.mu.Lock()
+		rl.seen[r.URL.Path] = append(rl.seen[r.URL.Path], r.Header.Get("Authorization"))
+		rl.mu.Unlock()
 		if r.URL.Path == "/token" {
-			http.Redirect(w, r, "/v2/token?"+r.URL.RawQuery, http.StatusTemporaryRedirect)
+			http.Redirect(w, r, route(r), http.StatusTemporaryRedirect)
 			return
 		}
-		user, pass, _ := r.BasicAuth()
-		realmAuth.Store(user + ":" + pass)
-		if user != "ci" || pass != "s3cret" {
+		if user, pass, ok := r.BasicAuth(); !ok || user != "ci" || pass != "s3cret" {
 			http.Error(w, "no", http.StatusUnauthorized)
 			return
 		}
 		io.WriteString(w, `{"token":"tok-1"}`)
 	}))
-	defer realm.Close()
-	reg := newRegistry(t, realm.URL+"/token", "tok-1")
+	t.Cleanup(rl.Close)
+	return rl
+}
+
+func (rl *testRealm) authorizations(path string) []string {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	return append([]string(nil), rl.seen[path]...)
+}
+
+// wantBasic fails unless at least one header was seen and every one of them
+// is the basic credentials ci:s3cret.
+func wantBasic(t *testing.T, what string, seen []string) {
+	t.Helper()
+	if len(seen) == 0 {
+		t.Errorf("%s was never asked", what)
+	}
+	for _, h := range seen {
+		r := &http.Request{Header: http.Header{"Authorization": {h}}}
+		if user, pass, ok := r.BasicAuth(); !ok || user != "ci" || pass != "s3cret" {
+			t.Errorf("%s saw %q, want the basic credentials", what, h)
+		}
+	}
+}
+
+// The token request that a blob fetch triggers is not a blob fetch (review
+// 1, F11): a realm that redirects follows step 1's rule, which keeps the
+// basic credentials on the host they were sent to, and not the blob rule,
+// which drops them on every hop. OCI spec §7.2: "manifests and tokens follow
+// step 1's rule". The realm and the registry have names that differ, as
+// auth.docker.io and registry-1.docker.io do: the host the credentials are
+// held to is the realm's, the one that was asked, and not the upstream's.
+func TestTheTokenRequestOfABlobFollowsStepOnesRedirectRule(t *testing.T) {
+	realm := newRealm(t, func(r *http.Request) string { return "/v2/token?" + r.URL.RawQuery })
+	reg := newRegistry(t, "http://realm.test/token", "tok-1")
 	reg.extra = func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "layer bytes") }
 	auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "s3cret"})
-	c, _ := clockedClient(t, newDeps(), reg.URL, auth, config.Egress{})
+	c, _ := clockedClient(t, newDeps(), "http://registry.test", auth, config.Egress{})
+	dialNames(t, c, map[string]string{"registry.test": addr(reg.Server), "realm.test": addr(realm.Server)})
 
-	resp, err := c.FetchBlob(ctx, http.MethodGet, reg.URL+"/v2/library/nginx/blobs/sha256:abc", nil)
+	resp, err := c.FetchBlob(ctx, http.MethodGet, "http://registry.test/v2/library/nginx/blobs/sha256:abc", nil)
 	if err != nil {
-		t.Fatalf("FetchBlob = %v (the realm saw %q)", err, realmAuth.Load())
+		t.Fatalf("FetchBlob = %v (the realm saw %q after its redirect)", err, realm.authorizations("/v2/token"))
 	}
 	if got := body(t, resp); got != "layer bytes" {
 		t.Errorf("body %q", got)
 	}
-	if v := realmAuth.Load(); v != "ci:s3cret" {
-		t.Errorf("the redirected realm saw %q, want the basic credentials", v)
+	wantBasic(t, "the realm before its redirect", realm.authorizations("/token"))
+	wantBasic(t, "the realm after its redirect", realm.authorizations("/v2/token"))
+}
+
+// A realm that normalises its own path (/token to /token/) keeps the basic
+// credentials: the redirect does not leave the host that was asked, although
+// that host is not the upstream's.
+func TestARealmThatRedirectsOnItsOwnHostKeepsTheCredentials(t *testing.T) {
+	realm := newRealm(t, func(r *http.Request) string { return "/token/?" + r.URL.RawQuery })
+	reg := newRegistry(t, "http://realm.test/token", "tok-1")
+	auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "s3cret"})
+	c, _ := clockedClient(t, newDeps(), "http://registry.test", auth, config.Egress{})
+	dialNames(t, c, map[string]string{"registry.test": addr(reg.Server), "realm.test": addr(realm.Server)})
+
+	resp, err := c.Fetch(ctx, http.MethodGet, "http://registry.test/v2/myco/app/manifests/v1", nil)
+	if err != nil {
+		t.Fatalf("Fetch = %v (the realm saw %q after its redirect)", err, realm.authorizations("/token/"))
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("status %d", resp.StatusCode)
+	}
+	body(t, resp)
+	wantBasic(t, "the realm after its redirect", realm.authorizations("/token/"))
+	if got := reg.authorizations(); len(got) != 2 || got[1] != "Bearer tok-1" {
+		t.Errorf("the registry saw %q", got)
+	}
+}
+
+// A realm that redirects to another host, even to one of its own sub-domains
+// (which Go alone would let the header follow), does not hand that host the
+// basic credentials.
+func TestARealmThatRedirectsToAnotherHostDropsTheCredentials(t *testing.T) {
+	var mu sync.Mutex
+	var elsewhere []string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		elsewhere = append(elsewhere, r.Header.Get("Authorization"))
+		mu.Unlock()
+		io.WriteString(w, `{"token":"tok-1"}`)
+	}))
+	defer other.Close()
+	realm := newRealm(t, func(r *http.Request) string { return "http://tokens.realm.test/token?" + r.URL.RawQuery })
+	reg := newRegistry(t, "http://realm.test/token", "tok-1")
+	auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "s3cret"})
+	c, _ := clockedClient(t, newDeps(), "http://registry.test", auth, config.Egress{})
+	dialNames(t, c, map[string]string{
+		"registry.test": addr(reg.Server), "realm.test": addr(realm.Server), "tokens.realm.test": addr(other),
+	})
+
+	resp, err := c.Fetch(ctx, http.MethodGet, "http://registry.test/v2/myco/app/manifests/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body(t, resp)
+	wantBasic(t, "the realm", realm.authorizations("/token"))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(elsewhere) != 1 || elsewhere[0] != "" {
+		t.Errorf("the host the realm redirected to saw %q, want no credentials", elsewhere)
+	}
+}
+
+// An ordinary fetch keeps step 1's rule under distinct host names: a
+// manifest redirected on the upstream's own host keeps the credentials, and
+// one redirected to another host (its sub-domain cdn.example.com, which Go
+// alone would let the header follow) or to plain http loses them. The
+// upstream is https for the downgrade case, so its names are example.com and
+// *.example.com, the ones the certificate of every httptest TLS server
+// covers.
+func TestAManifestRedirectFollowsStepOnesRule(t *testing.T) {
+	for _, tc := range []struct {
+		name, to string
+		keep     bool
+	}{
+		{"same host", "https://example.com/v2/x/manifests/sha256:abc", true},
+		{"another host", "https://cdn.example.com/v2/x/manifests/sha256:abc", false},
+		{"plain http", "http://example.com:8080/v2/x/manifests/sha256:abc", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var first, target []string
+			record := func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				target = append(target, r.Header.Get("Authorization"))
+				mu.Unlock()
+				io.WriteString(w, "manifest")
+			}
+			front := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/latest") {
+					mu.Lock()
+					first = append(first, r.Header.Get("Authorization"))
+					mu.Unlock()
+					http.Redirect(w, r, tc.to, http.StatusTemporaryRedirect)
+					return
+				}
+				record(w, r)
+			}))
+			defer front.Close()
+			cdn := httptest.NewTLSServer(http.HandlerFunc(record))
+			defer cdn.Close()
+			plain := httptest.NewServer(http.HandlerFunc(record))
+			defer plain.Close()
+
+			auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "s3cret"})
+			c := newClient(t, newDeps(), "https://example.com", auth, trustTLS(t, front))
+			dialNames(t, c, map[string]string{
+				"example.com:443":  addr(front),
+				"example.com:8080": addr(plain),
+				"cdn.example.com":  addr(cdn),
+			})
+			resp, err := c.Fetch(ctx, http.MethodGet, "https://example.com/v2/x/manifests/latest", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := body(t, resp); got != "manifest" {
+				t.Fatalf("body %q", got)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			wantBasic(t, "the upstream", first)
+			if tc.keep {
+				wantBasic(t, "the redirect on the upstream's own host", target)
+			} else if len(target) != 1 || target[0] != "" {
+				t.Errorf("the redirect target saw %q, want no credentials", target)
+			}
+		})
 	}
 }
 
