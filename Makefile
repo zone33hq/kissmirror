@@ -3,7 +3,8 @@ export CGO_ENABLED = 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -X github.com/jonhicks/kissmirror/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-live bench
+.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-live crash bench loadgen \
+	bench-cloud bench-cloud-up bench-cloud-down
 
 build:
 	$(GO) build -ldflags "$(LDFLAGS)" -o bin/kissmirror ./cmd/kissmirror
@@ -15,6 +16,9 @@ test:
 vet:
 	$(GO) vet ./...
 	$(GO) vet -tags e2e ./test/...
+	$(GO) vet -tags live ./test/...
+	$(GO) vet -tags crash ./test/...
+	$(GO) vet -tags bench ./test/...
 	gofmt -l . | tee /dev/stderr | test -z "$$(cat)"
 
 # Runs every fuzz target for 20 seconds each. Add new targets to FUZZ_TARGETS.
@@ -37,6 +41,8 @@ tidy:
 # the image pulls, which are part of a cold run.
 E2E_TIMEOUT ?= 40m
 E2E_QUICK_TIMEOUT ?= 20m
+LIVE_TIMEOUT ?= 90m
+CRASH_TIMEOUT ?= 15m
 
 e2e: build
 	$(GO) test -tags e2e -count=1 -v ./test/e2e/ -timeout $(E2E_TIMEOUT)
@@ -44,8 +50,43 @@ e2e: build
 e2e-quick: build
 	KISSMIRROR_E2E_TIER=quick $(GO) test -tags e2e -count=1 -v ./test/e2e/ -timeout $(E2E_QUICK_TIMEOUT)
 
+# The live suite (spec §13.1, acceptance §13.2 item 1): the real binary with no
+# configuration file against pypi.org, with pip, uv and poetry in the matrix's
+# own images. Nightly in CI, never blocking; skipped without the network or
+# docker unless KISSMIRROR_E2E_REQUIRE=1. It listens on the default :8080,
+# because "no configuration file" is the thing being tested.
 e2e-live: build
-	@echo "no live suite yet"
+	$(GO) test -tags live -count=1 -v ./test/live/ -timeout $(LIVE_TIMEOUT)
 
-bench: build
-	@echo "no benchmark yet"
+# The crash suite and the figures test (spec §13.1): kill -9 during fills, a
+# deleted index, and the three places that count hits, misses and bytes agreeing
+# with each other. No docker and no network: the upstream is the e2e fixture.
+crash: build
+	CGO_ENABLED=1 $(GO) test -tags crash -race -count=1 -v ./test/crash/ -timeout $(CRASH_TIMEOUT)
+
+loadgen:
+	$(GO) build -o bin/loadgen ./test/bench/loadgen
+
+# `make bench` is the local smoke run: the load generator against a loopback
+# instance for 30 seconds, printing its table. The figure that is published per
+# release comes from bench-cloud — a laptop is not the reference node of HA
+# design §8, and this target records nothing.
+BENCH_DURATION ?= 30s
+BENCH_CLIENTS ?= 50
+bench: build loadgen
+	DURATION=$(BENCH_DURATION) CLIENTS=$(BENCH_CLIENTS) test/bench/local.sh
+
+# The Scaleway benchmark (bench/scaleway/README.md). bench-cloud is the
+# ephemeral run: it creates the two machines, measures, reports and destroys
+# them. bench-cloud-up leaves them up for manual work — and then they are
+# billed until bench-cloud-down. Credentials come from .env's SCW_ lines.
+bench-cloud:
+	YES=1 bench/scaleway/run.sh all
+	YES=1 bench/scaleway/run.sh down
+
+bench-cloud-up:
+	bench/scaleway/run.sh all
+	@echo "the machines are still up; 'make bench-cloud-down' destroys them"
+
+bench-cloud-down:
+	YES=1 bench/scaleway/run.sh down

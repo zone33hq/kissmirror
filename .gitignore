@@ -10,6 +10,18 @@ coverage.*
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+# Benchmark: Terraform state and provider plugins stay local, and a run's
+# captures (binaries, /_metrics snapshots, sar and iostat logs) are not source.
+# bench/scaleway/.terraform.lock.hcl is NOT ignored — it pins the provider
+# versions, so two people benchmarking get the same ones — and neither is
+# bench/results/, which is the recorded figure per release (§13.1).
+bench/scaleway/.terraform/
+bench/scaleway/.terraform.tfstate*
+bench/scaleway/out/
+bench/scaleway/__pycache__/
+*.tfstate
+*.tfstate.*
+*.tfplan
 # Editors / OS
 .DS_Store
 .idea/

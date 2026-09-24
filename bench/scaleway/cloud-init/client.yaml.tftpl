@@ -1,0 +1,37 @@
+#cloud-config
+# KissMirror benchmark client: the machine the load generator runs on. It
+# generates the seed tree, serves it as the mirror's raw upstream during the
+# seed phase, and then drives the measurement. cloud-init prepares the
+# directory and the kernel settings; run.sh pushes bin/loadgen.
+ssh_authorized_keys:
+  - ${ssh_public_key}
+package_update: true
+packages:
+  - curl
+  - jq
+  - sysstat
+  - ca-certificates
+write_files:
+  - path: /etc/sysctl.d/99-kissmirror-bench.conf
+    permissions: "0644"
+    content: |
+      # The client opens one connection per simulated client and closes none
+      # until the run ends; what it needs is ports and sockets.
+      net.core.somaxconn = 65535
+      net.ipv4.ip_local_port_range = 10240 65535
+      net.ipv4.tcp_tw_reuse = 1
+      net.core.rmem_max = 16777216
+      net.core.wmem_max = 16777216
+      net.ipv4.tcp_rmem = 4096 87380 16777216
+      net.ipv4.tcp_wmem = 4096 65536 16777216
+      fs.file-max = 1000000
+  - path: /etc/security/limits.d/99-kissmirror-bench.conf
+    permissions: "0644"
+    content: |
+      # The load generator runs as root over ssh; its descriptor limit is what
+      # bounds the number of clients a run can ask for.
+      root soft nofile 262144
+      root hard nofile 262144
+runcmd:
+  - mkdir -p /root/bench
+  - sysctl --system

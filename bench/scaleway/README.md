@@ -1,0 +1,177 @@
+# Scaleway benchmark
+
+One KissMirror server and one load-generating client on Scaleway, driven by
+`run.sh`. The client generates a deterministic tree (10 000 small files of
+4 KiB and 8 large ones of 512 MiB by default), serves it as the mirror's raw
+upstream long enough to fill the cache, and then asks for it again from 200
+concurrent clients — over plain HTTP, and then over HTTPS with a self-signed
+certificate. `/_metrics`, `sar` and `iostat` are captured around each leg and
+rendered into `out/run-<timestamp>/results.md`.
+
+This is the benchmark of spec §13.1 and the acceptance criterion of §13.2
+item 10: *"on the reference node (16 cores, 64 GiB of RAM, local NVMe, 10 GbE),
+cache hits saturate the link over plain HTTP with at least 200 concurrent
+clients. The figure over HTTPS is measured and published."*
+
+`make bench` is the local smoke run (a loopback instance, 30 seconds, recorded
+nowhere). This directory is where the published figure comes from.
+
+## Prerequisites
+
+- `terraform` (>= 1.5), `go`, `ssh`, `python3` on this machine.
+- A `.env` at the repository root with `SCW_ACCESS_KEY`, `SCW_SECRET_KEY` and
+  `SCW_DEFAULT_PROJECT_ID` (an API key allowed to manage instances, block
+  volumes, security groups and flexible IPs in the project). `run.sh` sources
+  only the `SCW_` lines of it and never prints them.
+- Your SSH public key at `~/.ssh/id_ed25519.pub`, or `TF_VAR_ssh_public_key_path`
+  pointing at another one.
+
+## Run
+
+    bench/scaleway/run.sh all      # build, apply, provision, seed, bench, report
+    bench/scaleway/run.sh down     # destroy everything (YES=1 skips the prompt)
+
+Or step by step: `build`, `up`, `provision`, `seed`, `bench`, `report`, `down`.
+From the repository root, `make bench-cloud` is `all` followed by `down`, and
+`make bench-cloud-up` is `all` without it.
+
+Tunables (environment): `YES=1` (no Terraform prompt), `HTTPS=0` (skip the TLS
+leg), `RECORD=1` (also write `bench/results/<version>-<date>.md`), `CLIENTS`
+(200), `DURATION` (60s), `SMALL` (10000), `SMALL_SIZE` (4KiB), `LARGE` (8),
+`LARGE_SIZE` (512MiB), `MIX` (90:10), `CONCURRENCY` (32, the fill's
+parallelism).
+
+## What the figures mean
+
+`MIX` is a share of the **clients**, not of the requests: `90:10` with 200
+clients is 180 clients looping on 4 KiB files and 20 looping on 512 MiB files,
+each on its own keep-alive connection, from the first second to the last. Each
+row of the report is then a measurement of its own:
+
+- **small** — metadata service *under load*: how many 4 KiB files the mirror
+  answers per second, and the latency of one, while the large clients are
+  saturating the link. This is what a build farm's `simple/` traffic feels.
+- **large** — the link: the throughput of the 20 clients pulling whole files
+  through the cache. This is the number HA design §8's "hits saturate a 10 GbE
+  link" is read against; its latency is the time of a complete 512 MiB file.
+- **total** — the two added. Its throughput is the large clients' and its p50
+  the small clients', because the classes never share a client.
+
+A mix by request count would measure neither: a 512 MiB transfer takes about a
+thousand times as long as a 4 KiB one, so a client choosing per request spends
+~99 % of the run inside a large file, the small figure becomes a handful of
+requests made in the first second, and the large p50 becomes the whole run.
+
+The window is exact. Whatever is still in flight when `DURATION` is up is cut
+there through the request's context and the bytes it had already read are
+counted, so the throughput is bytes over the duration and not bytes over a
+duration stretched by a drain in which fewer and fewer clients were active.
+
+## The machines, and why these types
+
+The reference node of HA design §8 is 16 cores, 64 GiB and a 10 GbE link.
+Scaleway sells bandwidth with vCPUs, and no 16-core type comes near 10 Gbit/s —
+`POP2-16C-64G` is 3.2 Gbit/s and `STANDARD3-X16C-64G` is 4.0. The link is what
+the criterion is about, so the link is what was chosen:
+
+| type | vCPU | RAM | bandwidth | EUR/hour | note |
+|---|---:|---:|---:|---:|---|
+| `POP2-HC-48C-96G` | 48 | 96 GiB | **9.6 Gbit/s** | 1.2700 | the default, server and client |
+| `COMPUTE3-X48C-96G` | 48 | 96 GiB | 16.0 Gbit/s | 1.3970 | headroom above 10 GbE |
+| `POP2-HN-10` | 4 | 8 GiB | 10.0 Gbit/s | 0.7264 | the cheapest exact 10 GbE; too few cores for the TLS leg |
+| `GP1-XL` | 48 | 256 GiB | 10.0 Gbit/s | 1.6738 | an older generation, exactly 10 GbE |
+| `COMPUTE3-X32C-64G` | 32 | 64 GiB | 8.0 Gbit/s | 0.9363 | the reference's RAM, 80 % of its link |
+| `POP2-16C-64G` | 16 | 64 GiB | 3.2 Gbit/s | 0.5900 | the reference's shape, a third of its link |
+
+(Bandwidth from the Instance API's `network.sum_internal_bandwidth` per type in
+`fr-par-1`, read on 2026-09-23; prices exclude VAT and change — check the
+current ones before quoting a cost.)
+
+`POP2-HC-48C-96G` is 96 % of the reference link and its block-storage bandwidth
+(5.9 GB/s) is far above its NIC, so a large object read from the volume rather
+than from the page cache never becomes the limit. Its **48 cores are three
+times the reference's 16**: that does not matter for plain HTTP, which leaves
+through `sendfile`, but it flatters the HTTPS leg, where Go encrypts every byte
+in user space. Read the TLS figure as an upper bound for a 16-core node, and
+say so wherever it is published; `report.py` prints that note with the results.
+
+The client is the same type on purpose. A client with a narrower link caps the
+whole run, and the figure would be the client's rather than the mirror's.
+
+Other defaults: a 100 GB `sbs_15k` block volume mounted at `/var/lib/kissmirror`
+(the store), a 60 GB root volume on the client (the generated tree is about
+4 GiB, with room to raise `LARGE`), Ubuntu 24.04, zone `fr-par-1`.
+
+## Cost per run
+
+Two `POP2-HC-48C-96G` at EUR 1.27/hour is EUR 2.54/hour, plus a few cents an
+hour for the block volume, the two root volumes and the two flexible IPs: about
+**EUR 2.60 per hour**. A default run — apply, provision, seed about 4 GiB, two
+60-second legs, report — takes 20 to 30 minutes, so roughly **EUR 1 to 1.50**,
+and nothing is billed once `down` completes. Raising `LARGE` or `DURATION`
+mostly costs time, not money; leaving the machines up costs EUR 2.60 an hour
+until they are destroyed.
+
+## Keeping the machines up
+
+`run.sh all` never destroys anything: when it ends, both machines are still
+there. That is how to poke at a running instance.
+
+    bench/scaleway/run.sh all
+    ssh root@$(terraform -chdir=bench/scaleway output -raw server_ip)
+
+On the server: `systemctl status kissmirror`, `journalctl -u kissmirror -f`,
+`curl -s http://127.0.0.1:8081/status | jq` (the admin listener stays on
+loopback, spec §11.1), and the dashboard at
+`http://<server_ip>:8080/` from an address in the allow-list. The load
+generator is on the client as `/usr/local/bin/loadgen`, with its tree in
+`/root/bench/tree`; another measurement is one `run.sh bench` away, and
+`loadgen run --help` lists what can be changed without touching anything else.
+
+When you are done:
+
+    bench/scaleway/run.sh down       # or: make bench-cloud-down
+
+## What is opened to whom
+
+Both security groups drop everything inbound except what is named here:
+
+- **server**: SSH from `var.allowed_cidrs`; ports 8080 and 8443 from
+  `var.allowed_cidrs` and from the client's address. The admin listener
+  (127.0.0.1:8081) is not opened at all — it is reached over SSH.
+- **client**: SSH from `var.allowed_cidrs`; the seed port (9080) from the
+  server's address only, because the tree is the mirror's upstream and nothing
+  else has any business reading it.
+
+`var.allowed_cidrs` defaults to the public IP of the machine running Terraform,
+as a /32 (the `http` provider asks `api.ipify.org` for it). Run it from behind
+the VPN whose egress you want whitelisted, or pass
+`-var 'allowed_cidrs=["a.b.c.d/32"]'`.
+
+## The two legs
+
+One listener serves one scheme, so the legs are sequential: `provision` writes
+`/etc/kissmirror/http.yaml` and `/etc/kissmirror/https.yaml`, and `bench` copies
+one over `/etc/kissmirror/kissmirror.yaml` and restarts the service between
+them. The store is the same directory both times, so the TLS leg measures the
+same hits as the plain one; only the transport changes. The certificate is a
+self-signed ECDSA P-256 certificate for the server's IP, written by `provision`
+(the load generator is given `--insecure` for that leg, which is the only thing
+it turns off).
+
+`HTTPS=0` skips the second leg. Spec §13.2 item 10 asks for that figure to be
+measured and published, so a recorded result should have it; the report says so
+when it is missing.
+
+## Output
+
+`out/run-<timestamp>/` holds `run.env` (the parameters and the instance types),
+`seed.json`, `results-<leg>.json` (the load generator's own measurement),
+`metrics-<leg>-{before,after}.prom`, `sar-<leg>.log`, `iostat-<leg>.log`,
+`status-after.json` and `results.md`. `report.py` renders the Markdown; it reads
+only those files, so a run directory can be re-rendered later
+(`run.sh report out/run-<ts>`).
+
+`RECORD=1` copies `results.md` to `bench/results/<version>-<date>.md`, which is
+the per-release record of spec §13.1. `out/` and the Terraform state are
+git-ignored.
