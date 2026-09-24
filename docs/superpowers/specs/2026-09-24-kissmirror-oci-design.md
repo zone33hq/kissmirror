@@ -36,11 +36,11 @@ Every OCI request is `/v2/<path>`. The router reads the first segment of `<path>
 
 This one shape covers every client: dockerd's `registry-mirrors` sends `/v2/library/nginx/...` (rule 2); an image reference rewritten to `<mirror>/ghcr/owner/image` sends `/v2/ghcr/owner/image/...` (rule 1); containerd's `hosts.toml` with `override_path` on `<mirror>/v2/ghcr`, podman's mirror `location = "<mirror>/ghcr"`, BuildKit's `mirrors = ["<mirror>/v2/ghcr"]` and kaniko's `--registry-map` all send the same. The client matrix proves each (§10).
 
-A Docker Hub namespace whose name equals a repo name (`quay/…` on Docker Hub, say) is reachable as `/v2/docker/quay/...`, since `docker` is itself a repo name. The guides say so.
+**The default repo is exempt from rule 1** (ruling of the review, 2026-09-24): `/v2/docker/<x>` is Docker Hub's own `docker/<x>` namespace, where `docker/dockerfile`, the frontend of every `# syntax=` line, lives; without the exemption dockerd's `registry-mirrors` would silently bypass the mirror for it. So the default repo has no named form, which no client needs: the bare form is what `registry-mirrors` sends and what the guides print for it. A Docker Hub namespace whose name equals a **non-default** repo (`quay/…`, `ghcr/…` on Docker Hub) reaches that repo instead and cannot be pulled from Docker Hub through the main listener at all; the default repo's own listener (§4.4), which has no repo prefixes, serves it. The guides say both.
 
 ### 4.2 Names
 
-`<name>` is one to N path segments, each matching the distribution spec's grammar `[a-z0-9]+(?:[._-][a-z0-9]+)*`, at most 255 bytes in total. Anything else is 400. On an upstream whose preset says `library_prefix: true` (Docker Hub), a single-segment name becomes `library/<name>` before the upstream is asked and in the store key. That is what dockerd, and kaniko through a registry map, send for official images.
+`<name>` is one to N path segments, each matching the distribution spec's own grammar (`[a-z0-9]+(?:(?:[._]|__|[-]*)[a-z0-9]+)*`, which allows `__` and runs of `-`; refusing a name a registry accepts would turn a working pull into a 400), at most 255 bytes in total. A name segment is never `-`, which is what the key layouts of §6 rely on. Anything else is 400. On an upstream whose preset says `library_prefix: true` (Docker Hub), a single-segment name becomes `library/<name>` before the upstream is asked and in the store key. That is what dockerd, and kaniko through a registry map, send for official images.
 
 ### 4.3 Endpoints
 
@@ -59,7 +59,7 @@ A pinned name (§5.3) is never asked from another upstream. The deny list of ste
 
 ### 4.4 Path aliases (Nexus drop-in)
 
-Any repo may declare `aliases`, a list of URL prefixes. A request whose path starts with an alias is routed to the repo exactly as if the alias were `/<repo>`:
+Any path-format repo (pypi, raw, and the path formats of later steps) may declare `aliases`, a list of URL prefixes. An oci repo takes no alias, because its images live under `/v2/` and an alias would route nothing; validation refuses one with a message pointing at `listen`. A request whose path starts with an alias is routed to the repo exactly as if the alias were `/<repo>`:
 
 ```yaml
 repos:
@@ -160,15 +160,17 @@ The sidecar is the step-1 sidecar with `kind: blob`, `key: blobs/sha256/<hex>`, 
 
 Blobs are immutable and verified by digest while streaming (a mismatch fails the fill and nothing is served). The **stamp check** of step 1 (§4.5 there) does not apply to `blobs/`: a blob has one set of bytes and many references, each with its own `fetched_at`. The size check does apply.
 
-sha512 digests are accepted from clients and upstreams and stored under `blobs/sha512/<hex>`; nothing dedups across algorithms.
+**sha256 only** (ruling of the drafting brief): a sha512 digest from a client is answered 400 `unsupported digest algorithm`, from an upstream it is an upstream error. The OCI spec requires sha256 and makes sha512 optional, no public registry uses it, and a second algorithm would put a digest field in every sidecar for nothing.
+
+**Linking.** When a repo's reference is missing but the blob exists (pulled through another repo, or left by a crash between a blob commit and its reference), the store's `LinkBlob` writes the reference without a download. Its size check: the size comes from an existing sibling reference sidecar when there is one and the file must match it exactly; an orphan with no sibling is hashed once before it is linked. A file that fails either test is `ErrNotFound` to the link, the request downloads, and reconcile removes the bad file. A blob of the right size with wrong bytes and a sibling that describes it is the one damage this does not catch; `index verify` is where a full hash belongs.
 
 ### 6.2 Manifests by digest
 
-`objects/<repo>/<upstream>/manifests/<name>/sha256/<hex>`, kind `manifest`, immutable, stored as received with the upstream's `Content-Type` (the media type is part of what a client needs back). Verified by digest. Served with `Docker-Content-Digest`, `Content-Type` and `Cache-Control: public, max-age=31536000, immutable`. Manifests are small; they are ordinary objects because a manifest's bytes are one image's, not shared like a layer, and because natural paths keep `admin ls docker` readable.
+`objects/<repo>/<upstream>/manifests/<name>/-/sha256/<hex>`, kind `manifest`, immutable, stored as received with the upstream's `Content-Type` (the media type is part of what a client needs back). Verified by digest. Served with `Docker-Content-Digest`, `Content-Type` and `Cache-Control: public, max-age=31536000, immutable`. Manifests are small; they are ordinary objects because a manifest's bytes are one image's, not shared like a layer, and because natural paths keep `admin ls docker` readable.
 
 ### 6.3 Tags
 
-`objects/<repo>/<upstream>/tags/<name>/<tag>`, kind `tag`, a small JSON body:
+`objects/<repo>/<upstream>/tags/<name>/-/<tag>`, kind `tag`, a small JSON body (the `-` separator, which no name segment can be, keeps image `org/app` tag `v1` apart from image `org/app/v1`; the fuzz target asserts that no accepted route's key is a directory prefix of another's):
 
 ```json
 {"digest": "sha256:…", "media_type": "application/vnd.oci.image.index.v1+json", "size": 1234}
@@ -190,7 +192,7 @@ A cached manifest whose layers were evicted is not an error: the next pull refet
 
 ### 7.1 Bearer tokens
 
-A registry answers 401 with `WWW-Authenticate: Bearer realm="…",service="…",scope="…"`. The client fetches a token from the realm (basic credentials from `auth` when set, anonymous otherwise), caches it per (upstream, scope) until its `expires_in` minus 30 seconds, and retries the request once. A second 401 with the token is an upstream error under step 1's rules. Basic auth registries (`auth` set, no Bearer challenge) work as in step 1. Tokens never appear in logs or events.
+A registry answers 401 with `WWW-Authenticate: Bearer realm="…",service="…",scope="…"`. The client fetches a token from the realm (basic credentials from `auth` when set, anonymous otherwise), caches it per (upstream, scope) until its `expires_in` minus 30 seconds, and retries the request once. A second 401 that carries a Bearer challenge, or a 403, means **not found** (ruling of the review): Docker Hub answers 401 `insufficient_scope` for an unknown or private image and never 404, so the tag lookup writes a negative entry, tries the next candidate and answers 404. A 401 without a Bearer challenge (a Basic registry refusing the configured credentials) stays an upstream error, so that a wrong password never turns into silent 404s. Basic auth registries (`auth` set, no Bearer challenge) work as in step 1. Tokens never appear in logs or events.
 
 ### 7.2 Blob redirects
 
@@ -287,3 +289,26 @@ The `Store` interface gains nothing a second backend cannot do: on S3, `blobs/sh
 - The public registries listed keep answering the distribution API as they do on 2026-09-24; the matrix's live tier is what notices a change.
 - Docker Hub's rate-limit headers keep their names; when they go, the gauges read zero and nothing else breaks.
 - The company's Nexus Docker repositories are served on connector ports with Basic authentication, which §5.3 covers; checked during roll-out.
+
+---
+
+## 15. Amendments after the drafting and the review (2026-09-24)
+
+The code of Plan E was drafted, reviewed with a live probe and fixed before this plan was assembled; where it departs from the sections above, the code is right and the section is amended here (the five sentences that were wrong are also corrected in place: §4.1, §4.2, §4.4, §6.1, §6.3, §7.1).
+
+- §4.1: the default repo is exempt from rule 1; a Docker Hub namespace named like a non-default repo is unreachable through the main listener.
+- §4.2: the name grammar is the distribution spec's own.
+- §4.3 and §6: a manifest or blob by digest is asked from the upstream that last resolved a tag of that image (an in-memory, bounded origins map) else the first candidate, with no fall-through on 404; the pins of §5.3 are the model, and a repo with two unpinned registries may answer 404 for a `FROM image@sha256:…` never tag-resolved since the start.
+- §4.4: repo listeners answer 404 for everything outside `/v2`, `/` included; aliases are refused on oci repos.
+- §5.2: `oci.default_repo` is required whenever an oci repo is enabled; the built-in default counts as empty when the user did not write it and the repo it names is disabled, so `builtin_repos: false` with a repo of one's own gets the readable message; `ttl` 30 s and `not_found_ttl` 10 min for oci upstreams.
+- §6.1: sha256 only; `LinkBlob` and its size rule; the stamp check does not apply to blobs; a wrong-size blob is `ErrNotFound`, not `ErrNotDescribed`, so that reconcile clears it; "nothing is served" on a digest mismatch applies to fills, and the fill withholds its last byte until the digest is verified; a HEAD or a Range for an unheld blob, and the low-disk or local-failure relay, pass the upstream's bytes through unverified.
+- §6.3: the key layouts `tags/<name>/-/<tag>` and `manifests/<name>/-/sha256/<hex>`; the negative cache exists for manifests (keyed by the manifest key, written only when the fixed Accept list was sent upstream) and for tags (keyed `<name>:<tag>`), not for blobs; a HEAD revalidation that returns no `Docker-Content-Digest` falls back to a GET; 404 and 410 delete a held tag, other statuses serve it stale.
+- §6.4: the last-reference check is always the store's bounded directory read, never an index query; cleanup measures the bytes a delete actually freed (a non-last reference frees none) and re-reads the total after each batch.
+- §7.1: token life `expires_in` minus 30 s, 300 s when absent; the realm host is allowed for the token request only; token requests count in the tallies but never open the breaker; the 401/403 rule above.
+- §7.2: `FetchBlob` (GET and HEAD) follows redirects to any https host with `Authorization` dropped on every hop, refuses https to http, and lets an http upstream redirect to http; the token request follows step 1's rule.
+- §7.3 and §9: the rate-limit figures are three fields of the upstream status doc (`ratelimit_limit`, `ratelimit_remaining`, `ratelimit_at`) and one line per upstream on the page.
+- §8: the digest-to-platform map is an in-memory hint filled from the indexes served (4096 entries, bodies read up to 4 MiB); a manifest fetched after a restart, or by a client that never fetched its index here, carries no platform and is never rewritten; `unknown/unknown` attestation manifests are not counted.
+- §9: the request log has no name field (the path carries the name and, for blobs, the digest); a tag request logs the tag lookup's result and the whole duration, while the `X-KissMirror-Cache` header carries the manifest's; a linked reference logs as a hit; oci repos show platforms and dedup on the dashboard and no "most downloaded" list, which counts files.
+- §10: BuildKit prepends `/v2` to a mirror's path itself, so its mirror is `<mirror>/ghcr`, and the bare host for the default repo; containerd speaks plain HTTP when the host line says `http://`, and needs `config_path` set on every version; buildx 0.13 renamed `--config` to `--buildkitd-config`; kaniko's maintained fork publishes `ghcr.io/osscontainertools/kaniko`; the containerd row drives `ctr`; two rows were added (`buildx`, so that `buildx.create` is executed, and the Docker Hub `docker/` namespace through `registry-mirrors`), sixteen in all; every snippet rendered for the default repo uses the bare form.
+- §11: the crash leg for the window between a blob commit and its reference builds the state offline, because the binary has no fault-injection hook, and runs the reconcile rule directly; a cut upstream body yields no response at all (EOF before headers) and nothing stored.
+- §12: the `Store` interface gains `LinkBlob` and `BlobReferences`; `format.WithPrefix`/`Prefix` carry a rule-1 prefix to a format; `guides.Data.DefaultRepo`.
