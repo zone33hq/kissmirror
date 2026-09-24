@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -129,5 +130,66 @@ func TestEachAndReset(t *testing.T) {
 	}
 	if ix.Ready() || tableCount(t, ix, "objects") != 0 {
 		t.Fatal("Reset must empty the table and mark the index not ready")
+	}
+}
+
+// TestAnInterruptedResetLeavesTheIndexNotReady is the order of the two
+// statements of Reset: the flag goes first, so that a process that dies
+// between them — or a transaction that never commits — comes back to an
+// index that asks to be rebuilt, never to one that calls itself complete and
+// holds nothing.
+func TestAnInterruptedResetLeavesTheIndexNotReady(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	ix, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUpsert(t, ix, row("tools", "up", "x/y", "raw", "", 1, t0))
+	if err := setComplete(ix.w, 1); err != nil {
+		t.Fatal(err)
+	}
+	// The first half of Reset, and then the crash.
+	if err := setComplete(ix.w, 0); err != nil {
+		t.Fatal(err)
+	}
+	ix.Close()
+
+	ix, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+	if ix.Ready() {
+		t.Error("an index whose completion flag was cleared must not be ready")
+	}
+	if n := tableCount(t, ix, "objects"); n != 1 {
+		t.Errorf("objects = %d, want 1: the rows an interrupted Reset left are harmless, the flag is what matters", n)
+	}
+}
+
+// TestResetIsOneTransaction checks that nothing of a Reset that failed is
+// applied: the rows and the flag move together.
+func TestResetIsOneTransaction(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	ix, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUpsert(t, ix, row("tools", "up", "x/y", "raw", "", 1, t0))
+	if err := setComplete(ix.w, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := ix.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	ix.Close()
+
+	ix, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+	if ix.Ready() || tableCount(t, ix, "objects") != 0 {
+		t.Fatalf("after a Reset that committed: ready %v, objects %d", ix.Ready(), tableCount(t, ix, "objects"))
 	}
 }

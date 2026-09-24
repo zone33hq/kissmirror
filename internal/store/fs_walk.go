@@ -20,6 +20,11 @@ var _ Store = (*FS)(nil)
 // (it vanished, or a newer version wrote it); or an error, when it could
 // not be examined. "I could not read this" never becomes a reason: what is
 // reported as an orphan gets deleted.
+//
+// ErrNotDescribed is the one error with a meaning of its own: the object is
+// there and does not carry the stamp. That is not an orphan — deleting the
+// pair is what would destroy a store restored by a backup tool that rounds
+// timestamps — so the caller counts it and leaves both files alone.
 func (s *FS) sidecarAt(path string) (m *Meta, reason string, err error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -41,6 +46,8 @@ func (s *FS) sidecarAt(path string) (m *Meta, reason string, err error) {
 	switch err := s.checkObject(m.ID(), m); {
 	case err == nil:
 		return m, "", nil
+	case errors.Is(err, ErrNotDescribed):
+		return nil, "", ErrNotDescribed
 	case errors.Is(err, ErrNotFound):
 		return nil, ReasonNoObject, nil
 	default:
@@ -87,13 +94,19 @@ func (s *FS) Walk(ctx context.Context, fn func(*Meta) error) error {
 // Files that could not be examined are never reported; the walk goes on, and
 // Orphans returns an error that counts them once it is over.
 //
+// A pair whose object is there but does not carry the stamp is neither: it
+// is counted in the Notices and both files are left alone. A whole store in
+// that state is the one a backup restored, and `index restamp` repairs it —
+// removing it as "sidecars without objects" would be a data loss.
+//
 // The age is the file's modification time. For a sidecar that is when it
 // was written, so the grace period protects a commit in progress. For an
 // object it is the fetched_at stamp, which says nothing about when the file
 // arrived; that is sound here, because the sidecar is always written first:
 // an object without a sidecar is never a commit in progress.
-func (s *FS) Orphans(ctx context.Context, olderThan time.Duration, fn func(Orphan) error) error {
+func (s *FS) Orphans(ctx context.Context, olderThan time.Duration, fn func(Orphan) error) (Notices, error) {
 	cutoff := time.Now().Add(-olderThan)
+	var notices Notices
 	var unexamined int
 	var first error
 	visit := func(root string, check func(path string) (string, error)) error {
@@ -122,16 +135,20 @@ func (s *FS) Orphans(ctx context.Context, olderThan time.Duration, fn func(Orpha
 				return nil
 			}
 			if reason != "" {
-				return fn(Orphan{Path: path, Reason: reason})
+				return fn(Orphan{Path: path, Reason: reason, ModTime: info.ModTime()})
 			}
 			return nil
 		})
 	}
 	if err := visit(s.meta, func(path string) (string, error) {
 		_, reason, err := s.sidecarAt(path)
+		if errors.Is(err, ErrNotDescribed) {
+			notices.Undescribed++
+			return "", nil
+		}
 		return reason, err
 	}); err != nil {
-		return err
+		return notices, err
 	}
 	if err := visit(s.objects, func(path string) (string, error) {
 		rel, err := filepath.Rel(s.objects, path)
@@ -153,17 +170,23 @@ func (s *FS) Orphans(ctx context.Context, olderThan time.Duration, fn func(Orpha
 		}
 		return "", nil
 	}); err != nil {
-		return err
+		return notices, err
 	}
 	if unexamined > 0 {
-		return fmt.Errorf("store: orphans: %d entries could not be examined and were left alone, the first: %w", unexamined, first)
+		return notices, fmt.Errorf("store: orphans: %d entries could not be examined and were left alone, the first: %w", unexamined, first)
 	}
-	return nil
+	return notices, nil
 }
 
 // RemoveOrphan removes a file that Orphans reported, and the directories
 // that became empty. It refuses any path outside objects/ and meta/, and
 // anything that is not a file.
+//
+// A file whose modification time is no longer the one Orphans reported is
+// refused with ErrOrphanChanged: it is a new file at an old path, which a
+// commit wrote while the caller was working through its list. An Orphan with
+// no ModTime — one the caller built itself rather than received — skips that
+// check, because there is nothing to compare against.
 func (s *FS) RemoveOrphan(ctx context.Context, o Orphan) error {
 	for _, root := range []string{s.objects, s.meta} {
 		if !strings.HasPrefix(o.Path, root+string(filepath.Separator)) || filepath.Clean(o.Path) != o.Path {
@@ -178,6 +201,9 @@ func (s *FS) RemoveOrphan(ctx context.Context, o Orphan) error {
 		}
 		if fi.IsDir() {
 			return fmt.Errorf("store: remove orphan: %s is a directory", o.Path)
+		}
+		if !o.ModTime.IsZero() && !fi.ModTime().Equal(o.ModTime) {
+			return fmt.Errorf("%w: %s", ErrOrphanChanged, o.Path)
 		}
 		if err := os.Remove(o.Path); err != nil && !absent(err) {
 			return fmt.Errorf("store: remove orphan: %w", err)

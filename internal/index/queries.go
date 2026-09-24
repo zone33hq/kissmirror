@@ -29,6 +29,22 @@ func (ix *Index) LRU(limit int) ([]Row, error) {
 		ORDER BY last_access, repo, upstream, key LIMIT ?`, sqlLimit(limit))
 }
 
+// Page returns up to limit rows ordered by repo, upstream and key, starting
+// after the one given (a zero Row starts at the beginning). It is how a long
+// scan that writes walks the table: Each holds a read transaction open for
+// its whole life, so every write made under it stays in the WAL, which
+// cannot be checkpointed until the cursor closes. Reconcile reads a page,
+// closes the cursor, writes, and asks for the next page from its last row.
+//
+// The comparison is spelled out rather than written as a row value, so that
+// it does not depend on the SQLite version underneath.
+func (ix *Index) Page(after Row, limit int) ([]Row, error) {
+	return ix.queryRows(`SELECT `+rowColumns+` FROM objects
+		WHERE repo > ? OR (repo = ? AND (upstream > ? OR (upstream = ? AND key > ?)))
+		ORDER BY repo, upstream, key LIMIT ?`,
+		after.Repo, after.Repo, after.Upstream, after.Upstream, after.Key, sqlLimit(limit))
+}
+
 // TotalSize returns the bytes of every indexed object.
 func (ix *Index) TotalSize() (int64, error) {
 	var n int64

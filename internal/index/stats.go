@@ -38,6 +38,31 @@ func (c *Counters) Add(o Counters) {
 	}
 }
 
+// Sub subtracts o from c. The statistics worker uses it to turn two
+// snapshots of the process's tallies, which only ever grow, into the delta
+// of one period.
+func (c *Counters) Sub(o Counters) {
+	theirs := o.fields()
+	for i, mine := range c.fields() {
+		*mine -= *theirs[i]
+	}
+}
+
+// ClampZero raises every negative counter to zero. A difference of two
+// snapshots is negative only when the two were not taken of the same thing —
+// a flush that landed between two reads — and a negative figure on a
+// dashboard is worse than one that is a second stale.
+func (c *Counters) ClampZero() {
+	for _, p := range c.fields() {
+		if *p < 0 {
+			*p = 0
+		}
+	}
+}
+
+// IsZero reports whether nothing was counted.
+func (c Counters) IsZero() bool { return c == Counters{} }
+
 // scanDest returns the Scan destinations for the stat columns.
 func (c *Counters) scanDest() []any {
 	dest := make([]any, 0, len(statColumns))

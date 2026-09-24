@@ -226,6 +226,18 @@ func caseInsensitive(dir string) (bool, error) {
 // Root returns the absolute data directory.
 func (s *FS) Root() string { return s.root }
 
+// MetaRoot and ObjectRoot are the two trees of spec §4.1, and ObjectPath is
+// where the object of an id lives. The offline `index verify` and `index
+// restamp` commands need them: the fault they repair — an object whose
+// modification time is no longer its sidecar's fetched_at, after a restore
+// by a backup tool that rounds timestamps — is invisible to Walk, which
+// skips such a pair, and Orphans only counts it in its Notices, because
+// neither file is garbage. Nothing else walks the trees by hand.
+func (s *FS) MetaRoot() string   { return s.meta }
+func (s *FS) ObjectRoot() string { return s.objects }
+
+func (s *FS) ObjectPath(id ID) string { return s.objectPath(id) }
+
 // Close releases the lock.
 func (s *FS) Close() error {
 	if s.lock == nil {

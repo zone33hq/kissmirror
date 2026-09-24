@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -92,6 +93,41 @@ func TestLateWithoutAnIndexDropsWrites(t *testing.T) {
 	names, err := l.Names("pypi")
 	if err != nil || len(names) != 0 {
 		t.Errorf("Names = %v, %v", names, err)
+	}
+	// The two writes whose content exists nowhere else say so, instead: their
+	// callers keep the period and the batch and write them after the open.
+	if err := l.AddStats(1, map[string]Counters{"pypi": {ClientRequests: 1}}); !errors.Is(err, ErrNoIndex) {
+		t.Errorf("AddStats without an index = %v, want ErrNoIndex", err)
+	}
+	if err := l.ApplyAccess([]Access{{Repo: "pypi", Upstream: "up", Key: "a"}}); !errors.Is(err, ErrNoIndex) {
+		t.Errorf("ApplyAccess without an index = %v, want ErrNoIndex", err)
+	}
+}
+
+// The weekly reconcile's schedule outlives the process: it is the data
+// directory's, or an instance restarted every week never reconciles.
+func TestReconciledAtIsRemembered(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index.sqlite")
+	ix, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at, err := ix.ReconciledAt(); err != nil || !at.IsZero() {
+		t.Fatalf("a new index = %s, %v, want the zero time", at, err)
+	}
+	when := time.Date(2026, 9, 18, 11, 30, 0, 0, time.UTC)
+	if err := ix.SetReconciledAt(when); err != nil {
+		t.Fatal(err)
+	}
+	ix.Close()
+
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if at, err := again.ReconciledAt(); err != nil || !at.Equal(when) {
+		t.Fatalf("after a restart = %s, %v, want %s", at, err, when)
 	}
 }
 

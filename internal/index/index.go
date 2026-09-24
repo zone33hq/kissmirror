@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -29,6 +30,13 @@ const (
 	// an interrupted rebuild leaves a table that exists and describes only
 	// part of the store.
 	completeName = "objects_complete"
+	// reconciledName is the row of the schema table that holds the Unix time
+	// of the last finished reconcile pass. The schema table is a name/integer
+	// store and this is an integer about the store's own state, so it needs
+	// no table of its own; it survives a restart, which is the point — an
+	// instance restarted every week for updates would otherwise never
+	// reconcile.
+	reconciledName = "reconciled_at"
 	// walLimit caps the WAL file. SQLite never shrinks one without it, and
 	// a long cursor whose callback writes can grow it without end.
 	walLimit = 64 << 20
@@ -205,6 +213,31 @@ func setComplete(e interface {
 	_, err := e.Exec(`INSERT INTO schema (name, version) VALUES (?, ?)
 		ON CONFLICT (name) DO UPDATE SET version = excluded.version`, completeName, version)
 	return err
+}
+
+// ReconciledAt returns when the last reconcile pass finished, or the zero
+// time when none ever did here. It is read once per process and then kept in
+// memory by the worker.
+func (ix *Index) ReconciledAt() (time.Time, error) {
+	var at int64
+	err := ix.r.QueryRow(`SELECT version FROM schema WHERE name = ?`, reconciledName).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("index: %w", err)
+	}
+	return time.Unix(at, 0), nil
+}
+
+// SetReconciledAt records when a reconcile pass finished.
+func (ix *Index) SetReconciledAt(at time.Time) error {
+	_, err := ix.w.Exec(`INSERT INTO schema (name, version) VALUES (?, ?)
+		ON CONFLICT (name) DO UPDATE SET version = excluded.version`, reconciledName, at.Unix())
+	if err != nil {
+		return fmt.Errorf("index: %w", err)
+	}
+	return nil
 }
 
 // ensureTable keeps the table when it exists at the wanted version, and

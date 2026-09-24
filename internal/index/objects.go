@@ -178,13 +178,31 @@ func (ix *Index) Each(ctx context.Context, fn func(Row) error) error {
 
 // Reset empties the objects table and marks the index not ready, before an
 // explicit rebuild. The statistics are kept.
+//
+// The flag is cleared before the rows go, and both happen in one
+// transaction: the other order leaves, for the instant between the two
+// statements and for ever if the process dies there, a table that is empty
+// and a flag that says it describes the whole store — an index that calls
+// itself complete and knows nothing. This way round the worst case is rows
+// that are still there under a flag that says "rebuild me", which is what a
+// rebuild fixes anyway (upserts are idempotent).
 func (ix *Index) Reset() error {
-	if _, err := ix.w.Exec(`DELETE FROM objects`); err != nil {
-		return fmt.Errorf("index: reset: %w", err)
-	}
-	if err := setComplete(ix.w, 0); err != nil {
-		return fmt.Errorf("index: reset: %w", err)
-	}
+	// In memory too, before anything is deleted: nothing may read this index
+	// as complete once Reset has begun.
 	ix.ready.Store(false)
+	tx, err := ix.w.Begin()
+	if err != nil {
+		return fmt.Errorf("index: reset: %w", err)
+	}
+	defer tx.Rollback()
+	if err := setComplete(tx, 0); err != nil {
+		return fmt.Errorf("index: reset: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM objects`); err != nil {
+		return fmt.Errorf("index: reset: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("index: reset: %w", err)
+	}
 	return nil
 }

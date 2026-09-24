@@ -159,3 +159,48 @@ func TestTopPackages(t *testing.T) {
 		t.Errorf("limit: %+v", one)
 	}
 }
+
+// TestPageWalksEveryRowOnce is the paging the reconcile worker needs: a scan
+// that writes cannot hold a cursor open, so it asks for the rows after the
+// last one it saw.
+func TestPageWalksEveryRowOnce(t *testing.T) {
+	ix := seed(t)
+	var seen []string
+	var after Row
+	for {
+		rows, err := ix.Page(after, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		if len(rows) > 2 {
+			t.Fatalf("a page of %d rows, want at most 2", len(rows))
+		}
+		for _, r := range rows {
+			seen = append(seen, r.Repo+"/"+r.Upstream+"/"+r.Key)
+		}
+		after = rows[len(rows)-1]
+	}
+	want := []string{
+		"pypi/internal/files/acme-lib/acme_lib-1.0.whl",
+		"pypi/pypi.org/files/requests/requests-2.0.whl",
+		"pypi/pypi.org/files/requests/requests-2.1.whl",
+		"pypi/pypi.org/simple/requests/page",
+		"tools/up/dist/Node-v20.tar.gz",
+	}
+	if !reflect.DeepEqual(seen, want) {
+		t.Errorf("paging saw\n%v\nwant\n%v", seen, want)
+	}
+}
+
+// TestPageWithoutALimitReadsEverything covers the call the admin API and the
+// tests make when they want the whole table.
+func TestPageWithoutALimitReadsEverything(t *testing.T) {
+	ix := seed(t)
+	rows, err := ix.Page(Row{}, 0)
+	if err != nil || len(rows) != 5 {
+		t.Fatalf("%d rows, %v", len(rows), err)
+	}
+}

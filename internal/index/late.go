@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -13,6 +14,13 @@ import (
 // RetryInterval is how long Late waits before trying to open the index again.
 // It is a variable so that a test can shorten it; nothing else changes it.
 var RetryInterval = 30 * time.Second
+
+// ErrNoIndex says that there is no index open to write to. It is returned by
+// the two writes whose caller keeps what it could not write — the access
+// stamps and the hourly statistics — so that a minute of traffic before a
+// late open is not silently lost. The writes that a rebuild finds again
+// (Upsert, Delete) still return nil: the index is a cache of the sidecars.
+var ErrNoIndex = errors.New("index: there is no index open")
 
 // Late is the index as a running instance holds it: possibly absent, and
 // possibly arriving later.
@@ -48,6 +56,11 @@ type Late struct {
 	// closed is set by Close under the mutex, so that a retry that wins the
 	// race against a shutdown does not install an index nobody will close.
 	closed bool
+
+	// filling is the single-flight guard of Fill. It is separate from mu,
+	// which is only ever held for the length of a field read: a rebuild walks
+	// the whole store, and holding mu for that would block every query.
+	filling sync.Mutex
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -99,6 +112,133 @@ func (l *Late) Names(repo string) ([]string, error) {
 		return ix.Names(repo)
 	}
 	return nil, nil
+}
+
+// The rest of the index, for the workers and the dashboard (the admin API's
+// own queries are in late_query.go).
+// Every query answers "nothing, and that is not an error" while there is no
+// index: the callers that must not act on an empty answer ask Ready first,
+// which is false in that state, so a single nil check here is enough and no
+// caller ever holds a handle across a rebuild.
+//
+// The two writes below are the exception: they return ErrNoIndex, because
+// what they carry — the access stamps and the counters of a period — exists
+// nowhere else, and their callers put it back and write it after the late
+// open instead of dropping it.
+
+func (l *Late) ApplyAccess(batch []Access) error {
+	if ix := l.get(); ix != nil {
+		return ix.ApplyAccess(batch)
+	}
+	return ErrNoIndex
+}
+
+func (l *Late) AddStats(hour int64, deltas map[string]Counters) error {
+	if ix := l.get(); ix != nil {
+		return ix.AddStats(hour, deltas)
+	}
+	return ErrNoIndex
+}
+
+func (l *Late) PruneStats(beforeHour int64) error {
+	if ix := l.get(); ix != nil {
+		return ix.PruneStats(beforeHour)
+	}
+	return nil
+}
+
+func (l *Late) HourlyStats(repo string, fromHour, toHour int64) (map[int64]Counters, error) {
+	if ix := l.get(); ix != nil {
+		return ix.HourlyStats(repo, fromHour, toHour)
+	}
+	return nil, nil
+}
+
+func (l *Late) WindowStats(repo string, fromHour int64) (Counters, error) {
+	if ix := l.get(); ix != nil {
+		return ix.WindowStats(repo, fromHour)
+	}
+	return Counters{}, nil
+}
+
+func (l *Late) Totals(repo string) (Counters, error) {
+	if ix := l.get(); ix != nil {
+		return ix.Totals(repo)
+	}
+	return Counters{}, nil
+}
+
+func (l *Late) Aggregates() ([]Aggregate, error) {
+	if ix := l.get(); ix != nil {
+		return ix.Aggregates()
+	}
+	return nil, nil
+}
+
+func (l *Late) TopPackages(repo string, n int) ([]NameHits, error) {
+	if ix := l.get(); ix != nil {
+		return ix.TopPackages(repo, n)
+	}
+	return nil, nil
+}
+
+func (l *Late) Unused(repo string, before time.Time, limit int) ([]Row, error) {
+	if ix := l.get(); ix != nil {
+		return ix.Unused(repo, before, limit)
+	}
+	return nil, nil
+}
+
+func (l *Late) LRU(limit int) ([]Row, error) {
+	if ix := l.get(); ix != nil {
+		return ix.LRU(limit)
+	}
+	return nil, nil
+}
+
+func (l *Late) TotalSize() (int64, error) {
+	if ix := l.get(); ix != nil {
+		return ix.TotalSize()
+	}
+	return 0, nil
+}
+
+func (l *Late) Get(repo, upstream, key string) (Row, bool, error) {
+	if ix := l.get(); ix != nil {
+		return ix.Get(repo, upstream, key)
+	}
+	return Row{}, false, nil
+}
+
+func (l *Late) Page(after Row, limit int) ([]Row, error) {
+	if ix := l.get(); ix != nil {
+		return ix.Page(after, limit)
+	}
+	return nil, nil
+}
+
+func (l *Late) Each(ctx context.Context, fn func(Row) error) error {
+	if ix := l.get(); ix != nil {
+		return ix.Each(ctx, fn)
+	}
+	return nil
+}
+
+// ReconciledAt and SetReconciledAt carry the weekly reconcile's schedule
+// across restarts. Without an index there is nothing recorded and nothing to
+// record: the worker then falls back to "an hour after this start".
+func (l *Late) ReconciledAt() (time.Time, error) {
+	if ix := l.get(); ix != nil {
+		return ix.ReconciledAt()
+	}
+	return time.Time{}, nil
+}
+
+func (l *Late) SetReconciledAt(at time.Time) error {
+	if ix := l.get(); ix != nil {
+		return ix.SetReconciledAt(at)
+	}
+	return nil
 }
 
 func (l *Late) Ready() bool {
@@ -190,7 +330,27 @@ func (l *Late) retry(ctx context.Context) {
 // or an index that opened late and so missed every write since the process
 // started. It is exported because the rebuild worker of a later step owns
 // this call (Plan C ruling 1).
-func (l *Late) Fill(ctx context.Context) {
+//
+// It reports whether this call was the one that held the guard. One rebuild
+// at a time, and the guard lives here rather than in the worker because this
+// holder starts a rebuild of its own: Start fills in the background, and the
+// rebuild worker's first tick a minute later finds an index that is still not
+// ready. Without the try-lock those two walk the store at once, on exactly
+// the stores whose rebuild takes longer than a minute.
+//
+// A second caller returns false at once rather than queueing a second walk;
+// there is nothing to wait for, since the pass that is running will leave the
+// index ready or not ready, and the worker tries again a minute later.
+func (l *Late) Fill(ctx context.Context) bool {
+	if !l.filling.TryLock() {
+		return false
+	}
+	defer l.filling.Unlock()
+	l.fill(ctx)
+	return true
+}
+
+func (l *Late) fill(ctx context.Context) {
 	l.mu.Lock()
 	ix, dirty := l.ix, l.dirty
 	l.dirty = false

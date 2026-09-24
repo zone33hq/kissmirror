@@ -212,7 +212,7 @@ func (s *FS) Open(ctx context.Context, id ID) (Object, *Meta, error) {
 	}
 	if !described(fi, m) {
 		f.Close()
-		return nil, nil, ErrNotFound
+		return nil, nil, ErrNotDescribed
 	}
 	return f, m, nil
 }
@@ -232,7 +232,12 @@ func (s *FS) Stat(ctx context.Context, id ID) (*Meta, error) {
 	return m, nil
 }
 
-// checkObject returns ErrNotFound unless the object of id is described by m.
+// checkObject returns nil when the object of id is described by m. It tells
+// the two halves of "not cached" apart: ErrNotFound when the file is not
+// there at all, ErrNotDescribed when it is there but does not carry the
+// sidecar's size and modification time. ErrNotDescribed wraps ErrNotFound, so
+// every caller that only asks "is this cached?" is unaffected; the one that
+// must not delete such a pair is reconcile.
 func (s *FS) checkObject(id ID, m *Meta) error {
 	fi, err := os.Stat(s.objectPath(id))
 	if err != nil {
@@ -242,7 +247,7 @@ func (s *FS) checkObject(id ID, m *Meta) error {
 		return failed("stat", id, err)
 	}
 	if !described(fi, m) {
-		return ErrNotFound
+		return ErrNotDescribed
 	}
 	return nil
 }

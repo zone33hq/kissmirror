@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"time"
@@ -12,12 +13,27 @@ var (
 	// ErrNotFound means the object is not cached: absent, incomplete, not
 	// described by its sidecar, or not carrying its sidecar's stamp.
 	ErrNotFound = errors.New("store: not found")
+	// ErrNotDescribed is the half of ErrNotFound where the object is on disk
+	// but does not carry its sidecar's size and modification time (the stamp
+	// of spec §4.5): a backup that rounded timestamps, a copy made without
+	// -a, or a crash between the sidecar rename and the object rename.
+	//
+	// It wraps ErrNotFound, so nothing that asks "is this cached?" changes:
+	// the object is not served and is fetched again. What it buys is the one
+	// caller that must not treat it as "the object is gone" — reconcile,
+	// which would otherwise delete a whole restorable store. `kissmirror
+	// index restamp` is what repairs it.
+	ErrNotDescribed = fmt.Errorf("%w: the object does not carry its sidecar's stamp", ErrNotFound)
 	// ErrConflict means the object cannot be stored because its path is
 	// both a file and a directory (spec §4.3). The caller serves it
 	// without caching.
 	ErrConflict = errors.New("store: the path is both a file and a directory")
 	// ErrLocked means another process owns the data directory.
 	ErrLocked = errors.New("store: the data directory is in use by another process")
+	// ErrOrphanChanged means the file an Orphan named was written again
+	// between the report and the removal, so it is no longer the orphan that
+	// was reported and must be left alone.
+	ErrOrphanChanged = errors.New("store: the orphan changed since it was reported")
 )
 
 // OrphanGrace is how old an orphan must be before reconcile removes it
@@ -34,9 +50,15 @@ type Object interface {
 // Orphan is a file of the store that does not belong to a complete,
 // described object. Path is opaque to callers: it is the backend's own name
 // for the file, and only RemoveOrphan of the same store understands it.
+//
+// ModTime is what the file carried when it was reported. Reconcile paces
+// itself, so minutes can pass between the report and the removal, and in
+// those minutes a commit can write a live sidecar at exactly that path;
+// RemoveOrphan refuses then, rather than delete somebody's object.
 type Orphan struct {
-	Path   string
-	Reason string
+	Path    string
+	Reason  string
+	ModTime time.Time
 }
 
 // Usage is what the storage of the data directory has left. Inodes matter
@@ -46,6 +68,17 @@ type Orphan struct {
 type Usage struct {
 	FreeBytes, TotalBytes   uint64
 	FreeInodes, TotalInodes uint64
+}
+
+// Notices is what a walk of the store saw and deliberately did nothing
+// about. It is the walk's report to an operator, not a list of work.
+type Notices struct {
+	// Undescribed counts the pairs whose sidecar and object are both there
+	// but whose object does not carry the sidecar's stamp (ErrNotDescribed).
+	// Neither file is an orphan — the pair is left alone, exactly like a
+	// sidecar written by a newer version — and `kissmirror index restamp`
+	// repairs the whole store in one pass.
+	Undescribed int
 }
 
 // Reasons of an Orphan.
@@ -83,10 +116,12 @@ type Store interface {
 	Delete(ctx context.Context, id ID) error
 	// Walk calls fn for every complete, described object.
 	Walk(ctx context.Context, fn func(*Meta) error) error
-	// Orphans calls fn for every orphan older than olderThan.
-	Orphans(ctx context.Context, olderThan time.Duration, fn func(Orphan) error) error
+	// Orphans calls fn for every orphan older than olderThan, and returns
+	// what it saw and left alone.
+	Orphans(ctx context.Context, olderThan time.Duration, fn func(Orphan) error) (Notices, error)
 	// RemoveOrphan removes what Orphans reported, by the Path of that same
-	// store.
+	// store. It returns ErrOrphanChanged when the file was written again
+	// since the report.
 	RemoveOrphan(ctx context.Context, o Orphan) error
 	// DiskUsage returns what the underlying storage has left.
 	DiskUsage(ctx context.Context) (Usage, error)

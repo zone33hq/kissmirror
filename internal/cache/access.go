@@ -10,8 +10,7 @@ import (
 
 const stampShards = 64
 
-// The constants of FNV-1a, which Record computes inline: hash/fnv allocates
-// a hash on every call, and Record is on the path of every served object.
+// The constants of FNV-1a, which shardOf computes inline.
 const (
 	fnvOffset32 = 2166136261
 	fnvPrime32  = 16777619
@@ -41,15 +40,22 @@ func newStamps() *Stamps {
 	return s
 }
 
-// Record notes that an object was served at the given time.
-func (s *Stamps) Record(id store.ID, at time.Time) {
+// shardOf hashes an id onto a shard with FNV-1a, computed inline: hash/fnv
+// allocates a hash on every call, and Record is on the path of every served
+// object.
+func (s *Stamps) shardOf(id store.ID) uint32 {
 	h := uint32(fnvOffset32)
 	for _, part := range [3]string{id.Repo, id.Upstream, id.Key} {
 		for i := 0; i < len(part); i++ {
 			h = (h ^ uint32(part[i])) * fnvPrime32
 		}
 	}
-	shard := &s.shards[h%stampShards]
+	return h % stampShards
+}
+
+// Record notes that an object was served at the given time.
+func (s *Stamps) Record(id store.ID, at time.Time) {
+	shard := &s.shards[s.shardOf(id)]
 	shard.mu.Lock()
 	st := shard.m[id]
 	if st == nil {
@@ -61,6 +67,30 @@ func (s *Stamps) Record(id store.ID, at time.Time) {
 		st.at = at
 	}
 	shard.mu.Unlock()
+}
+
+// Restore puts a drained batch back, merging it with what was recorded since
+// the drain. It is what the statistics worker calls when the index write
+// failed: the stamps are what cleanup evicts by, and a cache that forgets
+// them evicts what is in daily use. Putting them back here rather than
+// keeping them in the worker bounds the memory: the batch is a map of one
+// entry per object, however many flushes failed in a row.
+func (s *Stamps) Restore(batch []index.Access) {
+	for _, a := range batch {
+		id := store.ID{Repo: a.Repo, Upstream: a.Upstream, Key: a.Key}
+		shard := &s.shards[s.shardOf(id)]
+		shard.mu.Lock()
+		st := shard.m[id]
+		if st == nil {
+			st = &stamp{}
+			shard.m[id] = st
+		}
+		st.hits += a.Hits
+		if a.At.After(st.at) {
+			st.at = a.At
+		}
+		shard.mu.Unlock()
+	}
 }
 
 // Drain returns the batch, one entry per object, and empties it.

@@ -78,7 +78,7 @@ func TestWalkStops(t *testing.T) {
 func orphans(t *testing.T, s *FS, olderThan time.Duration) map[string]string {
 	t.Helper()
 	found := map[string]string{}
-	err := s.Orphans(ctx, olderThan, func(o Orphan) error {
+	_, err := s.Orphans(ctx, olderThan, func(o Orphan) error {
 		rel, _ := filepath.Rel(s.Root(), o.Path)
 		found[filepath.ToSlash(rel)] = o.Reason
 		return nil
@@ -129,6 +129,58 @@ func TestOrphans(t *testing.T) {
 	}
 }
 
+// TestOrphansLeaveAPairWhoseObjectLostItsStamp is the store half of the one
+// failure that could delete a whole cache: a data directory restored by a
+// backup tool that rounds modification times to the second. Both files are
+// there, the object simply no longer carries the sidecar's fetched_at. It is
+// not an orphan on either side — it is what `index restamp` repairs — and the
+// walk only counts it.
+func TestOrphansLeaveAPairWhoseObjectLostItsStamp(t *testing.T) {
+	s := newFS(t)
+	id := rawID("restored.tar.gz")
+	put(t, s, id, "abc")
+	object, sidecar := s.objectPath(id), s.metaPath(id)
+	// What tar's default format does: the nanoseconds go.
+	m, err := s.readMeta(id)
+	must(t, err)
+	rounded := m.FetchedAt.Truncate(time.Second)
+	if rounded.Equal(m.FetchedAt) {
+		rounded = rounded.Add(-time.Second)
+	}
+	must(t, os.Chtimes(object, rounded, rounded))
+	// Both files are two hours old, past the grace period.
+	age(t, object)
+	age(t, sidecar)
+	must(t, os.Chtimes(object, rounded, rounded))
+
+	if _, err := s.Stat(ctx, id); !errors.Is(err, ErrNotDescribed) {
+		t.Fatalf("Stat = %v, want ErrNotDescribed", err)
+	}
+	if !errors.Is(ErrNotDescribed, ErrNotFound) {
+		t.Fatal("ErrNotDescribed must still be a cache miss")
+	}
+	var reported []Orphan
+	notices, err := s.Orphans(ctx, 0, func(o Orphan) error {
+		reported = append(reported, o)
+		return nil
+	})
+	must(t, err)
+	if len(reported) != 0 {
+		t.Fatalf("a restamped pair was reported as garbage: %v", reported)
+	}
+	if notices.Undescribed != 1 {
+		t.Errorf("Undescribed = %d, want 1", notices.Undescribed)
+	}
+	for _, path := range []string{object, sidecar} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+	if keys := walkKeys(t, s); len(keys) != 0 {
+		t.Errorf("Walk must still skip the pair: %v", keys)
+	}
+}
+
 func TestRemoveOrphanStaysInside(t *testing.T) {
 	s := newFS(t)
 	outside := filepath.Join(t.TempDir(), "precious")
@@ -156,6 +208,38 @@ func TestRemoveOrphanStaysInside(t *testing.T) {
 	}
 	if err := s.RemoveOrphan(ctx, Orphan{Path: filepath.Join(s.Root(), "objects", "gone")}); err != nil {
 		t.Errorf("a missing orphan is not an error: %v", err)
+	}
+}
+
+// TestRemoveOrphanRefusesAFileThatChanged is what protects a live object
+// from a list of orphans that is minutes old: reconcile paces itself, and a
+// commit can write a real sidecar at the path of one it reported.
+func TestRemoveOrphanRefusesAFileThatChanged(t *testing.T) {
+	s := newFS(t)
+	put(t, s, rawID("no-sidecar"), "abc")
+	must(t, os.Remove(s.metaPath(rawID("no-sidecar"))))
+
+	var reported Orphan
+	_, err := s.Orphans(ctx, 0, func(o Orphan) error {
+		reported = o
+		return nil
+	})
+	must(t, err)
+	if reported.ModTime.IsZero() {
+		t.Fatal("an orphan must carry the modification time it was reported with")
+	}
+	// The file is written again: it is a new file at an old path now.
+	later := reported.ModTime.Add(time.Second)
+	must(t, os.Chtimes(reported.Path, later, later))
+	if err := s.RemoveOrphan(ctx, reported); !errors.Is(err, ErrOrphanChanged) {
+		t.Fatalf("RemoveOrphan = %v, want ErrOrphanChanged", err)
+	}
+	if _, err := os.Stat(reported.Path); err != nil {
+		t.Fatalf("the file was removed anyway: %v", err)
+	}
+	reported.ModTime = later
+	if err := s.RemoveOrphan(ctx, reported); err != nil {
+		t.Fatalf("the same orphan, reported again: %v", err)
 	}
 }
 
@@ -187,7 +271,7 @@ func TestOrphansNeverReportWhatTheyCannotExamine(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(sidecar, 0o600) })
 
 	var reported []Orphan
-	err := s.Orphans(ctx, OrphanGrace, func(o Orphan) error {
+	_, err := s.Orphans(ctx, OrphanGrace, func(o Orphan) error {
 		reported = append(reported, o)
 		return nil
 	})
@@ -267,7 +351,7 @@ func TestWalkAndOrphansStopWhenCancelled(t *testing.T) {
 	if err := s.Walk(cancelled, func(*Meta) error { return nil }); !errors.Is(err, context.Canceled) {
 		t.Errorf("Walk: %v", err)
 	}
-	if err := s.Orphans(cancelled, 0, func(Orphan) error { return nil }); !errors.Is(err, context.Canceled) {
+	if _, err := s.Orphans(cancelled, 0, func(Orphan) error { return nil }); !errors.Is(err, context.Canceled) {
 		t.Errorf("Orphans: %v", err)
 	}
 }

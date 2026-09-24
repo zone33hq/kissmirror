@@ -230,6 +230,29 @@ func (e *Engine) Delete(ctx context.Context, id store.ID) error {
 	return nil
 }
 
+// DeleteRowIfGone removes the index row of an object that is no longer in
+// the store, and reports whether it did. It is reconcile's delete: the row is
+// a ghost, but the check and the delete must happen under the object's lock,
+// or a commit that lands between them loses the row of a live object until
+// the next weekly pass.
+//
+// An object that is there but does not carry its sidecar's stamp keeps its
+// row: the file is on disk and takes room, `index restamp` repairs it, and
+// the next fill upserts the row anyway.
+func (e *Engine) DeleteRowIfGone(ctx context.Context, id store.ID) (bool, error) {
+	defer e.keys.Lock(id)()
+	switch _, err := e.store.Stat(ctx, id); {
+	case err == nil, errors.Is(err, store.ErrNotDescribed):
+		return false, nil
+	case !errors.Is(err, store.ErrNotFound):
+		return false, err
+	}
+	if err := e.index.Delete(id.Repo, id.Upstream, id.Key); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // Invalidate makes the next lookup of an object ask the upstream again, and
 // keeps the copy for outages (spec §11.2).
 func (e *Engine) Invalidate(ctx context.Context, id store.ID) error {
