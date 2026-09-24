@@ -1,0 +1,307 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/admin"
+	"github.com/jonhicks/kissmirror/internal/config"
+)
+
+// The `kissmirror admin` commands of spec §11.2. They are a client of the
+// admin API and nothing more: everything they do, the running instance does,
+// under its own locks. A command that changed the store itself would race the
+// instance that is serving it.
+//
+// The URL comes from --admin, or from `admin_listen` in the configuration —
+// the same file the instance was started with, which is why --config is
+// accepted here too.
+
+func init() {
+	register("admin", "administer a running instance (status, ls, search, purge, invalidate, cleanup)", runAdmin)
+}
+
+const adminUsage = `Usage: kissmirror admin <command> [flags]
+
+Commands:
+  status                                  print the instance's /_status document
+  ls <repo> [glob] [--upstream name]      list cached objects
+  search <text>                           find objects by key or package name
+  purge <repo> (<glob> | --all) [--upstream name]
+                                          delete objects, sidecars and rows
+  invalidate <repo> [glob]                revalidate on the next request, keeping the bytes
+  cleanup                                 run one cleanup pass now
+
+Flags:
+  --admin URL     the instance's admin listener (default: admin_listen from the configuration)
+  --config file   the configuration file to read admin_listen from
+  --walk          walk the store instead of the index, for use while the index is rebuilding
+  --limit n       at most n rows (ls, search)
+  --upstream name only this upstream (ls, purge, invalidate)
+  --all           the whole repo (purge)`
+
+func runAdmin(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, adminUsage)
+		return 2
+	}
+	fs := flag.NewFlagSet("admin", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	adminURL := fs.String("admin", "", "the instance's admin listener, such as http://127.0.0.1:8081")
+	cfgPath := fs.String("config", "", "configuration file to read admin_listen from")
+	upstream := fs.String("upstream", "", "only this upstream")
+	all := fs.Bool("all", false, "the whole repo (purge)")
+	walk := fs.Bool("walk", false, "walk the store instead of the index (while the index is rebuilding)")
+	limit := fs.Int("limit", 0, "at most this many rows; 0 means all")
+	// flag stops at the first argument that is not a flag, so the set is
+	// parsed again after each one: a command a person types puts its flags
+	// where it likes — `admin --admin URL ls tools`, `admin ls tools --limit
+	// 20`, `admin purge tools --all` — and all three must work.
+	var pos []string
+	for rest := args; ; {
+		if err := fs.Parse(rest); err != nil {
+			return 2
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		pos = append(pos, fs.Arg(0))
+		rest = fs.Args()[1:]
+	}
+	if len(pos) == 0 {
+		fmt.Fprintln(stderr, adminUsage)
+		return 2
+	}
+	sub, args := pos[0], pos[1:]
+
+	base, err := adminBase(*adminURL, *cfgPath)
+	if err != nil {
+		fmt.Fprintln(stderr, "kissmirror:", err)
+		return 1
+	}
+	client := &admin.Client{Base: base}
+	ctx := context.Background()
+
+	var runErr error
+	switch sub {
+	case "status":
+		if len(args) != 0 {
+			return adminUsageError(stderr)
+		}
+		runErr = adminStatus(ctx, client, stdout)
+	case "ls":
+		if len(args) < 1 || len(args) > 2 {
+			return adminUsageError(stderr)
+		}
+		glob := ""
+		if len(args) == 2 {
+			glob = args[1]
+		}
+		runErr = adminLs(ctx, client, stdout, admin.ObjectsQuery{
+			Repo: args[0], Glob: glob, Upstream: *upstream, Limit: *limit, Walk: *walk,
+		})
+	case "search":
+		if len(args) != 1 {
+			return adminUsageError(stderr)
+		}
+		runErr = adminSearch(ctx, client, stdout, args[0], *limit, *walk)
+	case "purge":
+		req := admin.PurgeRequest{Upstream: *upstream, All: *all}
+		switch {
+		case len(args) == 1 && *all:
+			req.Repo = args[0]
+		case len(args) == 2 && !*all:
+			req.Repo, req.Glob = args[0], args[1]
+		default:
+			return adminUsageError(stderr)
+		}
+		runErr = adminPurge(ctx, client, stdout, req, *walk)
+	case "invalidate":
+		if len(args) < 1 || len(args) > 2 {
+			return adminUsageError(stderr)
+		}
+		req := admin.InvalidateRequest{Repo: args[0], Upstream: *upstream}
+		if len(args) == 2 {
+			req.Glob = args[1]
+		}
+		runErr = adminInvalidate(ctx, client, stdout, req, *walk)
+	case "cleanup":
+		if len(args) != 0 {
+			return adminUsageError(stderr)
+		}
+		runErr = adminCleanup(ctx, client, stdout)
+	default:
+		fmt.Fprintf(stderr, "kissmirror: unknown admin command %q\n\n%s\n", sub, adminUsage)
+		return 2
+	}
+	if runErr != nil {
+		fmt.Fprintln(stderr, "kissmirror:", runErr)
+		// The instance says "pass walk=1", which is its own query parameter.
+		// Here the operator has a flag, and it is the flag they must be told
+		// about: a message that names an HTTP parameter sends them to the API.
+		var apiErr *admin.Error
+		if errors.As(runErr, &apiErr) && apiErr.NotReady() {
+			fmt.Fprintln(stderr, "kissmirror: retry in a moment, or pass --walk to walk the store instead")
+		}
+		return 1
+	}
+	return 0
+}
+
+func adminUsageError(stderr io.Writer) int {
+	fmt.Fprintln(stderr, adminUsage)
+	return 2
+}
+
+// adminBase is the URL of the admin listener. --admin wins; otherwise the
+// configuration is read, which is how the command works with no flags on the
+// machine that runs the instance. The configuration is loaded with
+// DataOptional, because an operator on that machine may not be the user that
+// owns the data directory and this command never opens it.
+func adminBase(flagURL, cfgPath string) (string, error) {
+	if flagURL != "" {
+		return admin.URLFor(flagURL), nil
+	}
+	cfg, err := config.Load(config.Options{Path: cfgPath, DataOptional: true})
+	if err != nil {
+		return "", err
+	}
+	if cfg.AdminListen == "" {
+		return "", fmt.Errorf("no admin listener is configured; pass --admin")
+	}
+	return admin.URLFor(cfg.AdminListen), nil
+}
+
+// adminStatus prints the document as the instance sent it, indented. It is
+// the same JSON as /_status, so a field a later version adds reaches the
+// operator without a change here.
+func adminStatus(ctx context.Context, c *admin.Client, out io.Writer) error {
+	raw, err := c.Status(ctx)
+	if err != nil {
+		return err
+	}
+	return printJSON(out, raw)
+}
+
+func adminLs(ctx context.Context, c *admin.Client, out io.Writer, q admin.ObjectsQuery) error {
+	res, err := c.Objects(ctx, q)
+	if err != nil {
+		return err
+	}
+	return printObjects(out, res)
+}
+
+func adminSearch(ctx context.Context, c *admin.Client, out io.Writer, text string, limit int, walk bool) error {
+	res, err := c.Search(ctx, text, limit, walk)
+	if err != nil {
+		return err
+	}
+	return printObjects(out, res)
+}
+
+func adminPurge(ctx context.Context, c *admin.Client, out io.Writer, req admin.PurgeRequest, walk bool) error {
+	res, err := c.Purge(ctx, req, walk)
+	if err != nil {
+		return err
+	}
+	what := "deleted"
+	if !res.Configured {
+		what = "deleted from a repo that is no longer configured"
+	}
+	fmt.Fprintf(out, "%d objects %s, %s freed\n", res.Deleted, what, humanBytes(res.Bytes))
+	return nil
+}
+
+func adminInvalidate(ctx context.Context, c *admin.Client, out io.Writer, req admin.InvalidateRequest, walk bool) error {
+	res, err := c.Invalidate(ctx, req, walk)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "%d objects will be revalidated on their next request; their bytes are kept\n", res.Invalidated)
+	return nil
+}
+
+func adminCleanup(ctx context.Context, c *admin.Client, out io.Writer) error {
+	raw, err := c.Cleanup(ctx)
+	if err != nil {
+		return err
+	}
+	return printJSON(out, raw)
+}
+
+// printObjects writes the table of `ls` and `search`: one line per object,
+// columns aligned, so that it can be read and also cut with awk.
+func printObjects(out io.Writer, res admin.ObjectsResult) error {
+	if res.Count == 0 {
+		fmt.Fprintln(out, "no object matches")
+		return nil
+	}
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "REPO\tUPSTREAM\tKEY\tKIND\tNAME\tSIZE\tHITS\tLAST ACCESS")
+	for _, o := range res.Objects {
+		last := "-"
+		if o.LastAccess != nil {
+			last = o.LastAccess.Format(time.RFC3339)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
+			o.Repo, o.Upstream, o.Key, o.Kind, dash(o.Name), humanBytes(o.Size), o.Hits, last)
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if res.Source == "store" {
+		// A walk knows nothing about accesses, and the operator asked for it:
+		// say so, rather than let the dashes read as "never used".
+		fmt.Fprintf(out, "\n%d objects, walked from the store (the index was not used: hits and last access are unknown)\n", res.Count)
+		return nil
+	}
+	fmt.Fprintf(out, "\n%d objects\n", res.Count)
+	return nil
+}
+
+func dash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// printJSON indents a document the instance sent. It is printed as it
+// arrived, only re-indented: nothing here interprets it.
+func printJSON(out io.Writer, raw []byte) error {
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, raw, "", "  "); err != nil {
+		// Not JSON after all: print what came, so that the operator sees it
+		// instead of an error about it.
+		_, err := out.Write(append(bytes.TrimRight(raw, "\n"), '\n'))
+		return err
+	}
+	_, err := fmt.Fprintln(out, strings.TrimRight(buf.String(), "\n"))
+	return err
+}
+
+// humanBytes prints a size the way an operator reads it, in the binary units
+// `max_size` is written in.
+func humanBytes(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	units := []string{"KiB", "MiB", "GiB", "TiB", "PiB"}
+	v, i := float64(n), -1
+	for v >= 1024 && i < len(units)-1 {
+		v /= 1024
+		i++
+	}
+	if v >= 100 {
+		return fmt.Sprintf("%.0f %s", v, units[i])
+	}
+	return fmt.Sprintf("%.1f %s", v, units[i])
+}

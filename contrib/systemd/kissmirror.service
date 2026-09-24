@@ -1,0 +1,87 @@
+[Unit]
+Description=KissMirror, a pull-through cache for package repositories
+Documentation=https://github.com/jonhicks/kissmirror
+# The cache is useless before the network and must not delay it either.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Create the user and the data directory before the first start:
+#   useradd --system --home-dir /var/lib/kissmirror --shell /usr/sbin/nologin kissmirror
+#   install -d -o kissmirror -g kissmirror -m 0750 /var/lib/kissmirror
+User=kissmirror
+Group=kissmirror
+# No --config: the built-in defaults serve /pypi/ from pypi.org, and a unit
+# that names a file which does not exist fails at start. To configure the
+# instance, write /etc/kissmirror/kissmirror.yaml and add the flag with a
+# drop-in, which survives an upgrade of this file:
+#
+#   systemctl edit kissmirror
+#   [Service]
+#   ExecStart=
+#   ExecStart=/usr/local/bin/kissmirror serve --config /etc/kissmirror/kissmirror.yaml --data /var/lib/kissmirror
+#
+# On a shared filesystem — /var/lib on a volume the mirror is a minor tenant of
+# — set `cleanup.max_size` in that file: without it only the free-space rule
+# applies, and a disk that something else filled makes cleanup delete the whole
+# cache to no effect (spec §10, rule 3).
+ExecStart=/usr/local/bin/kissmirror serve --data /var/lib/kissmirror
+# No ExecReload: `serve` handles SIGINT and SIGTERM only (spec §11.1), and
+# SIGHUP's default action kills a Go process — `systemctl reload` would be a
+# crash followed by Restart=on-failure. A configuration change is a restart.
+
+# A cache that stops serving is an outage for every build on the network, so
+# it comes back; a configuration error exits non-zero and keeps coming back
+# slowly rather than in a loop.
+Restart=on-failure
+RestartSec=5s
+
+# SIGTERM is the orderly shutdown of spec §11.1: /_health answers 503 for
+# shutdown_drain while requests are still served, then the listener closes and
+# what is in flight is given 30 seconds. TimeoutStopSec must outlast both, or
+# systemd would SIGKILL the process in the middle of a download and leave a
+# temporary file behind: drain (10s by default) + grace (30s) + 10s of margin.
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=50s
+
+# Many concurrent downloads mean many descriptors: one per client connection,
+# one per upstream connection and one per file being written.
+LimitNOFILE=65536
+
+# The process needs its data directory and nothing else.
+StateDirectory=kissmirror
+WorkingDirectory=/var/lib/kissmirror
+ReadWritePaths=/var/lib/kissmirror
+
+# Hardening. Nothing here is required for KissMirror to work; all of it is
+# what a cache that answers anonymous requests from the whole network should
+# not be able to do if it is ever taken over.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# Credentials for private upstreams belong here, read by password_file or
+# token_file in the configuration; never in the unit's environment, where
+# `systemctl show` prints them.
+# LoadCredential=upstream-token:/etc/kissmirror/upstream-token
+
+[Install]
+WantedBy=multi-user.target
