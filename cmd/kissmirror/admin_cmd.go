@@ -26,7 +26,7 @@ import (
 // accepted here too.
 
 func init() {
-	register("admin", "administer a running instance (status, ls, search, purge, invalidate, cleanup)", runAdmin)
+	register("admin", "administer a running instance (status, ls, search, purge, invalidate, cleanup, blobs)", runAdmin)
 }
 
 const adminUsage = `Usage: kissmirror admin <command> [flags]
@@ -39,15 +39,17 @@ Commands:
                                           delete objects, sidecars and rows
   invalidate <repo> [glob]                revalidate on the next request, keeping the bytes
   cleanup                                 run one cleanup pass now
+  blobs [--after digest]                  list the shared image layers and how many references each has
 
 Flags:
   --admin URL     the instance's admin listener (default: admin_listen from the configuration)
   --config file   the configuration file to read admin_listen from
   --walk          walk the store instead of the index, for use while the index is rebuilding
-                  (ls, search, purge, invalidate; cleanup ignores it)
-  --limit n       at most n rows (ls, search); 0 lists every row (default 1000)
+                  (ls, search, purge, invalidate, blobs; cleanup ignores it)
+  --limit n       at most n rows (ls, search, blobs); 0 lists every row (default 1000)
   --upstream name only this upstream (ls, purge, invalidate)
-  --all           the whole repo (purge)`
+  --all           the whole repo (purge)
+  --after digest  start after this digest, the last one of the previous page (blobs)`
 
 // defaultRows is what `ls` and `search` list without --limit: enough to read,
 // bounded enough not to print a repo of a million objects by accident.
@@ -69,6 +71,7 @@ func runAdmin(args []string, stdout, stderr io.Writer) int {
 	// into a table nobody asked for; 0 is still there for a script that wants
 	// all of them.
 	limit := fs.Int("limit", defaultRows, "at most this many rows; 0 means every row")
+	after := fs.String("after", "", "list the blobs after this digest (blobs)")
 	// flag stops at the first argument that is not a flag, so the set is
 	// parsed again after each one: a command a person types puts its flags
 	// where it likes — `admin --admin URL ls tools`, `admin ls tools --limit
@@ -146,6 +149,11 @@ func runAdmin(args []string, stdout, stderr io.Writer) int {
 			return adminUsageError(stderr)
 		}
 		runErr = adminCleanup(ctx, client, stdout)
+	case "blobs":
+		if len(args) != 0 {
+			return adminUsageError(stderr)
+		}
+		runErr = adminBlobs(ctx, client, stdout, *after, *limit, *walk)
 	default:
 		fmt.Fprintf(stderr, "kissmirror: unknown admin command %q\n\n%s\n", sub, adminUsage)
 		return 2
@@ -251,6 +259,47 @@ func adminCleanup(ctx context.Context, c *admin.Client, out io.Writer) error {
 		return err
 	}
 	return printJSON(out, raw)
+}
+
+// adminBlobs prints the blobs of the shared tree, one line per blob with its
+// size and its reference count (OCI spec §9), then what the page adds up to:
+// the bytes held once, the references, and what dedup saved on this page.
+// The API pages by digest, so a full page ends with the command that lists
+// the next one.
+func adminBlobs(ctx context.Context, c *admin.Client, out io.Writer, after string, limit int, walk bool) error {
+	res, err := c.Blobs(ctx, after, limit, walk)
+	if err != nil {
+		return err
+	}
+	if res.Count == 0 {
+		fmt.Fprintln(out, "no blob is held")
+		return nil
+	}
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "HEX\tSIZE\tREFS\tLAST ACCESS")
+	var bytes, refs, saved int64
+	for _, b := range res.Blobs {
+		last := "-"
+		if b.LastAccess != nil {
+			last = b.LastAccess.Format(time.RFC3339)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", b.Hex, humanBytes(b.Size), b.References, last)
+		bytes += b.Size
+		refs += b.References
+		saved += (b.References - 1) * b.Size
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "\n%d blobs, %s held once, referenced %d times, %s saved\n",
+		res.Count, humanBytes(bytes), refs, humanBytes(saved))
+	if res.Source == "store" {
+		fmt.Fprintln(out, "walked from the store (the index was not used: last access is unknown)")
+	}
+	if limit > 0 && res.Count == limit {
+		fmt.Fprintf(out, "more may follow: kissmirror admin blobs --after %s\n", res.Blobs[len(res.Blobs)-1].Hex)
+	}
+	return nil
 }
 
 // printObjects writes the table of `ls` and `search`: one line per object,

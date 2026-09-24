@@ -239,3 +239,65 @@ func TestAdminReportsAnIndexThatIsBeingRebuilt(t *testing.T) {
 		}
 	}
 }
+
+// `admin blobs` prints one line per blob with its reference count (OCI spec
+// §9), and tells the operator how to ask for the next page when the answer
+// filled the one they asked for.
+func TestAdminBlobs(t *testing.T) {
+	first, second := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	var asked []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/blobs" {
+			http.NotFound(w, r)
+			return
+		}
+		asked = append(asked, r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"source":"index","count":2,"blobs":[` +
+			`{"hex":"` + first + `","size":31457280,"references":3,"last_access":"2026-09-24T10:00:00Z"},` +
+			`{"hex":"` + second + `","size":1024,"references":1,"last_access":"2026-09-23T08:30:00Z"}]}`))
+	}))
+	defer api.Close()
+
+	code, out, errs := runCLI("admin", "--admin", api.URL, "blobs", "--limit", "2")
+	if code != 0 {
+		t.Fatalf("code %d: %s", code, errs)
+	}
+	for _, want := range []string{
+		"HEX", "SIZE", "REFS", "LAST ACCESS",
+		first, "30.0 MiB", "2026-09-24T10:00:00Z",
+		second, "1.0 KiB",
+		"2 blobs, 30.0 MiB held once, referenced 4 times, 60.0 MiB saved",
+		"--after " + second,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in\n%s", want, out)
+		}
+	}
+	if line := lineWith(out, first); !strings.Contains(line, " 3 ") {
+		t.Errorf("the reference count is not on the blob's line: %q", line)
+	}
+
+	if code, _, errs := runCLI("admin", "--admin", api.URL, "blobs", "--after", first, "--walk"); code != 0 {
+		t.Fatalf("code %d: %s", code, errs)
+	}
+	if len(asked) != 2 || asked[0] != "limit=2" || asked[1] != "after="+first+"&limit=1000&walk=1" {
+		t.Errorf("the queries were %q", asked)
+	}
+	if code, _, _ := runCLI("admin", "--admin", api.URL, "blobs", "extra"); code != 2 {
+		t.Errorf("blobs with an argument: code %d, want a usage error", code)
+	}
+	if _, _, usage := runCLI("admin"); !strings.Contains(usage, "blobs") {
+		t.Errorf("the usage text does not name blobs:\n%s", usage)
+	}
+}
+
+// lineWith returns the first line of text that contains s.
+func lineWith(text, s string) string {
+	for line := range strings.SplitSeq(text, "\n") {
+		if strings.Contains(line, s) {
+			return line
+		}
+	}
+	return ""
+}

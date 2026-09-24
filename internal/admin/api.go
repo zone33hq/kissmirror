@@ -45,6 +45,7 @@ type Index interface {
 	Ready() bool
 	List(repo, upstream, pattern string, limit int) ([]index.Row, error)
 	Search(text string, limit int) ([]index.Row, error)
+	Blobs(afterHex string, limit int) ([]index.BlobRow, error)
 	Delete(repo, upstream, key string) error
 }
 
@@ -159,8 +160,8 @@ type errorDoc struct {
 	Bytes   int64  `json:"bytes,omitempty"`
 }
 
-// Paths of the six endpoints (spec §11.2). They are constants because the
-// client and the tests name them too.
+// Paths of the endpoints: the six of spec §11.2 and the blobs listing of OCI
+// spec §9. They are constants because the client and the tests name them too.
 const (
 	PathStatus     = "/status"
 	PathObjects    = "/objects"
@@ -168,6 +169,7 @@ const (
 	PathPurge      = "/purge"
 	PathInvalidate = "/invalidate"
 	PathCleanup    = "/cleanup"
+	PathBlobs      = "/blobs"
 )
 
 // Handler is the whole admin API. Every answer is JSON, an unknown path and a
@@ -209,6 +211,7 @@ func Handler(d Deps) http.Handler {
 	route(PathPurge, http.MethodPost, d.purge)
 	route(PathInvalidate, http.MethodPost, d.invalidate)
 	route(PathCleanup, http.MethodPost, d.cleanup)
+	route(PathBlobs, http.MethodGet, d.blobs)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, fmt.Sprintf("no admin endpoint %s %s", r.Method, r.URL.Path))
 	})

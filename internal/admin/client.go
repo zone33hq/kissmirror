@@ -119,6 +119,25 @@ func (c *Client) Search(ctx context.Context, text string, limit int, walk bool) 
 	return res, err
 }
 
+// Blobs lists the blobs of the shared tree with their reference counts, one
+// page at a time: after is the last digest of the previous page, empty for
+// the first.
+func (c *Client) Blobs(ctx context.Context, after string, limit int, walk bool) (BlobsResult, error) {
+	values := url.Values{}
+	if after != "" {
+		values.Set("after", after)
+	}
+	if limit > 0 {
+		values.Set("limit", strconv.Itoa(limit))
+	}
+	if walk {
+		values.Set("walk", "1")
+	}
+	var res BlobsResult
+	err := c.do(ctx, http.MethodGet, PathBlobs, values, nil, &res)
+	return res, err
+}
+
 // Purge deletes objects, sidecars and rows.
 func (c *Client) Purge(ctx context.Context, req PurgeRequest, walk bool) (PurgeResult, error) {
 	var res PurgeResult
