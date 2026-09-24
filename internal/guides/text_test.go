@@ -57,16 +57,21 @@ func TestDataForHost(t *testing.T) {
 	}
 }
 
-// HostFrom is what the guides put in every snippet, so a reverse proxy in
-// front of the instance must be able to change it — the scheme on its own as
-// well as the host, which is the common TLS-terminating setup.
+// HostFrom is what the guides put in every snippet, so a trusted reverse
+// proxy in front of the instance must be able to change it — the scheme on
+// its own as well as the host, which is the common TLS-terminating setup —
+// and nobody else may.
 func TestHostFrom(t *testing.T) {
+	// Every case below connects from httptest's 192.0.2.1, which this
+	// predicate is the operator naming as the proxy in front.
+	trusted := Trusted(func(remote string) bool { return strings.HasPrefix(remote, "192.0.2.1:") })
 	for _, tc := range []struct {
-		name string
-		tls  bool
-		host string
-		hdr  map[string]string
-		want string
+		name      string
+		tls       bool
+		host      string
+		hdr       map[string]string
+		untrusted bool
+		want      string
 	}{
 		{name: "plain", host: "mirror.corp:8080", want: "http://mirror.corp:8080"},
 		{name: "tls", tls: true, host: "mirror.corp", want: "https://mirror.corp"},
@@ -90,6 +95,12 @@ func TestHostFrom(t *testing.T) {
 			hdr:  map[string]string{"X-Forwarded-Proto": "gopher"},
 			want: "http://mirror.corp",
 		},
+		{
+			name: "an untrusted peer decides nothing", host: "mirror.corp:8080",
+			hdr:       map[string]string{"X-Forwarded-Proto": "https", "X-Forwarded-Host": "evil.example"},
+			untrusted: true,
+			want:      "http://mirror.corp:8080",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, "/_guides/", nil)
@@ -100,7 +111,11 @@ func TestHostFrom(t *testing.T) {
 			for k, v := range tc.hdr {
 				r.Header.Set(k, v)
 			}
-			if got := HostFrom(r); got != tc.want {
+			who := trusted
+			if tc.untrusted {
+				who = nil // no trusted_proxies at all: the default
+			}
+			if got := HostFrom(r, who); got != tc.want {
 				t.Errorf("HostFrom = %q, want %q", got, tc.want)
 			}
 		})

@@ -149,28 +149,42 @@ func (r *Registry) List(cfg *config.Config) []Entry {
 // falls back to http/https.
 var forwardedHostRE = regexp.MustCompile(`^[A-Za-z0-9.\-:\[\]]{1,255}$`)
 
+// Trusted reports whether the connection's own address — the request's
+// RemoteAddr, with or without its port — is a reverse proxy whose
+// X-Forwarded-* headers may be believed. config.Config.TrustsProxy is the
+// implementation the server and this package pass around; a nil Trusted
+// trusts nobody, which is the default of spec §11.5.
+type Trusted func(remote string) bool
+
 // HostFrom is the instance as the client sees it: the request's Host, or
 // what a reverse proxy in front says (X-Forwarded-Host, X-Forwarded-Proto).
-// Both headers are taken from anyone — there is no trusted_proxies setting
-// yet — so both are checked against what they are allowed to be.
-func HostFrom(r *http.Request) string {
+//
+// The headers decide only when the connection came from a trusted proxy
+// (`trusted_proxies`). The listener is anonymous, so from anyone else they
+// are a stranger's opinion about what URLs this instance should tell users
+// to configure — a copy-and-paste redirection of a whole organisation's
+// installers. What a trusted proxy sends is still checked against what the
+// headers are allowed to hold, because a proxy can pass a client's header on.
+func HostFrom(r *http.Request, trusted Trusted) string {
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	if p := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])); p == "http" || p == "https" {
-		scheme = p
-	}
 	host := r.Host
-	if h := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); forwardedHostRE.MatchString(h) {
-		host = h
+	if trusted != nil && trusted(r.RemoteAddr) {
+		if p := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])); p == "http" || p == "https" {
+			scheme = p
+		}
+		if h := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); forwardedHostRE.MatchString(h) {
+			host = h
+		}
 	}
 	return scheme + "://" + host
 }
 
 // DataFor is the Data of a repo for a request.
-func DataFor(r *http.Request, repo *config.Repo) Data {
-	return DataForHost(HostFrom(r), repo)
+func DataFor(r *http.Request, repo *config.Repo, trusted Trusted) Data {
+	return DataForHost(HostFrom(r, trusted), repo)
 }
 
 // DataForHost is DataFor without a request: what `kissmirror client-config`

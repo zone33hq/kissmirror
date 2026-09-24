@@ -45,6 +45,11 @@ func testRig(t *testing.T) (http.Handler, *config.Config) {
 		{Name: "pkgs", Format: config.FormatRaw, Upstreams: []*config.Upstream{{Name: "up", URL: "https://up.example/"}}},
 		{Name: "tools", Format: config.FormatRaw},
 	}}
+	// httptest.NewRequest connects from 192.0.2.1, so the rig trusts it: the
+	// forwarding tests below are about a proxy the operator named.
+	if err := cfg.SetTrustedProxies([]string{"192.0.2.1"}); err != nil {
+		t.Fatal(err)
+	}
 	reg := New()
 	reg.Add(config.FormatRaw, fakeTemplate{env: "curl", title: "curl", body: "# <b>not markup</b>"})
 	reg.Add(config.FormatRaw, fakeTemplate{env: "wget", title: "wget", body: "# wget"})
@@ -137,10 +142,10 @@ func TestGuideUsesTheForwardedHost(t *testing.T) {
 	}
 }
 
-// Nothing decides yet which proxies are trusted, so X-Forwarded-Host is taken
-// from anyone: a value that is not a host[:port] is ignored, and the guide
-// keeps rendering the request's own Host. A junk header must never end up in
-// a `trusted-host` line or in a command a user copies.
+// A trusted proxy can still pass a client's header on, so a value that is not
+// a host[:port] is ignored and the guide keeps rendering the request's own
+// Host. A junk header must never end up in a `trusted-host` line or in a
+// command a user copies.
 func TestGuideIgnoresAJunkForwardedHost(t *testing.T) {
 	h, _ := testRig(t)
 	for _, bad := range []string{
@@ -159,6 +164,20 @@ func TestGuideIgnoresAJunkForwardedHost(t *testing.T) {
 		if !strings.Contains(w.Body.String(), "index = http://"+good+"/pkgs") {
 			t.Errorf("X-Forwarded-Host %q was refused:\n%s", good, w.Body.String())
 		}
+	}
+}
+
+// Without trusted_proxies nobody is a proxy: an anonymous client cannot make
+// an instance print somebody else's URLs in the snippets a whole organisation
+// copies (spec §11.5, recorded for Plan D by Plan C).
+func TestGuideIgnoresAForwardedHostFromAnUntrustedPeer(t *testing.T) {
+	cfg := &config.Config{Repos: []*config.Repo{{Name: "pkgs", Format: config.FormatRaw}}}
+	reg := New()
+	reg.Add(config.FormatRaw, fakeTemplate{env: "curl", title: "curl", body: "# curl"})
+	h := Handler(reg, cfg)
+	w := get(t, h, Path+"pkgs/curl", "X-Forwarded-Host", "evil.example", "X-Forwarded-Proto", "https")
+	if body := w.Body.String(); !strings.Contains(body, "index = http://example.com/pkgs") {
+		t.Errorf("an untrusted peer's forwarding headers were believed:\n%s", body)
 	}
 }
 

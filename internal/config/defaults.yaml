@@ -5,6 +5,10 @@ admin_listen: "127.0.0.1:8081"
 dashboard: true
 shutdown_drain: 10s
 builtin_repos: true
+# Networks whose X-Forwarded-For and X-Forwarded-Host are believed. Empty
+# trusts nobody: the listener is anonymous, so a header from an untrusted
+# peer must never decide what the log or a guide says.
+trusted_proxies: []
 log: { level: info, format: json }
 cleanup: { max_size: 0, unused_days: 90, min_free: 5%, at: "03:00" }
 

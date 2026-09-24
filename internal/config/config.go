@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"net"
+	"net/netip"
 )
 
 // Formats of a repo.
@@ -24,7 +26,87 @@ type Config struct {
 	Log           Log
 	Egress        Egress
 	Cleanup       Cleanup
-	Repos         []*Repo // enabled repos only, sorted by name
+	// TrustedProxies is the list of networks whose X-Forwarded-* headers are
+	// believed, as it was written. Empty — the default — trusts nobody.
+	// SetTrustedProxies is what fills it, because the parsed form beside it
+	// has to stay in step.
+	TrustedProxies []string
+	Repos          []*Repo // enabled repos only, sorted by name
+
+	// trusted is TrustedProxies parsed once, at load. It is unexported so
+	// that it can never disagree with the strings above: TrustsProxy reads
+	// it on every request and a Config built by hand (a test) is simply
+	// trusting nobody until SetTrustedProxies is called.
+	trusted []netip.Prefix
+}
+
+// SetTrustedProxies validates the list and keeps both forms. An entry is a
+// CIDR ("10.0.0.0/8", "2001:db8::/32") or a plain address, which stands for
+// the single host (/32 or /128): an operator naming the one reverse proxy in
+// front should not have to think about masks.
+//
+// It is a method rather than a field so that no caller can set the strings
+// without the parsed prefixes; the server and the guides ask TrustsProxy.
+func (c *Config) SetTrustedProxies(list []string) error {
+	prefixes := make([]netip.Prefix, 0, len(list))
+	for _, entry := range list {
+		p, err := parsePrefix(entry)
+		if err != nil {
+			return fmt.Errorf("trusted_proxies: %w", err)
+		}
+		prefixes = append(prefixes, p)
+	}
+	c.TrustedProxies = list
+	c.trusted = prefixes
+	return nil
+}
+
+// parsePrefix accepts a CIDR or a bare address.
+func parsePrefix(entry string) (netip.Prefix, error) {
+	if p, err := netip.ParsePrefix(entry); err == nil {
+		// Masked, so that "10.0.0.7/8" means the network the operator meant
+		// rather than never matching anything.
+		return p.Masked(), nil
+	}
+	addr, err := netip.ParseAddr(entry)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("%q is neither a CIDR network (10.0.0.0/8) nor an address", entry)
+	}
+	addr = addr.Unmap()
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
+}
+
+// TrustsProxy reports whether a connection from this address may set the
+// X-Forwarded-* headers: the client address of the request log (spec §11.5)
+// and the host the guides and the dashboard print (spec §11.7).
+//
+// The default is to trust nobody, because both headers are public input: a
+// listener reachable by clients would otherwise let anyone decide what the
+// log says about them. remote is the connection's own address, with or
+// without its port; anything that is not an IP address — a Unix socket —
+// matches nothing.
+func (c *Config) TrustsProxy(remote string) bool {
+	if len(c.trusted) == 0 {
+		return false
+	}
+	if host, _, err := net.SplitHostPort(remote); err == nil {
+		remote = host
+	}
+	addr, err := netip.ParseAddr(remote)
+	if err != nil {
+		return false
+	}
+	// The zone goes with the mapping: netip.Prefix.Contains is false for any
+	// address that carries one, so a link-local proxy — "fe80::1%eth0" as the
+	// peer of a Unix-less local hop — would never match a prefix that names
+	// it. The zone says which interface, not which address.
+	addr = addr.Unmap().WithZone("")
+	for _, p := range c.trusted {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // Repo returns the enabled repo of that name, or nil.

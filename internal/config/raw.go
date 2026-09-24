@@ -4,18 +4,21 @@ package config
 // that presets and defaults can fill the gaps in resolve.go.
 
 type rawConfig struct {
-	Listen        string               `yaml:"listen"`
-	AdminListen   string               `yaml:"admin_listen"`
-	Data          string               `yaml:"data"`
-	TLS           TLS                  `yaml:"tls"`
-	Dashboard     bool                 `yaml:"dashboard"`
-	ShutdownDrain Duration             `yaml:"shutdown_drain"`
-	BuiltinRepos  bool                 `yaml:"builtin_repos"`
-	Log           Log                  `yaml:"log"`
-	Egress        rawEgress            `yaml:"egress"`
-	Cleanup       Cleanup              `yaml:"cleanup"`
-	Presets       map[string]rawPreset `yaml:"presets"`
-	Repos         map[string]*rawRepo  `yaml:"repos"`
+	Listen        string   `yaml:"listen"`
+	AdminListen   string   `yaml:"admin_listen"`
+	Data          string   `yaml:"data"`
+	TLS           TLS      `yaml:"tls"`
+	Dashboard     bool     `yaml:"dashboard"`
+	ShutdownDrain Duration `yaml:"shutdown_drain"`
+	BuiltinRepos  bool     `yaml:"builtin_repos"`
+	// TrustedProxies replaces whole, like every list: an operator who names
+	// one proxy is not adding to a default set, because there is none.
+	TrustedProxies []string             `yaml:"trusted_proxies"`
+	Log            Log                  `yaml:"log"`
+	Egress         rawEgress            `yaml:"egress"`
+	Cleanup        Cleanup              `yaml:"cleanup"`
+	Presets        map[string]rawPreset `yaml:"presets"`
+	Repos          map[string]*rawRepo  `yaml:"repos"`
 }
 
 type rawEgress struct {

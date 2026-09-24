@@ -8,17 +8,21 @@ import (
 
 // showDoc is the shape of the configuration file.
 type showDoc struct {
-	Listen        string     `yaml:"listen"`
-	AdminListen   string     `yaml:"admin_listen"`
-	Data          string     `yaml:"data"`
-	TLS           TLS        `yaml:"tls"`
-	Dashboard     bool       `yaml:"dashboard"`
-	ShutdownDrain Duration   `yaml:"shutdown_drain"`
-	BuiltinRepos  bool       `yaml:"builtin_repos"`
-	Log           Log        `yaml:"log"`
-	Egress        Egress     `yaml:"egress"`
-	Cleanup       Cleanup    `yaml:"cleanup"`
-	Repos         *yaml.Node `yaml:"repos"`
+	Listen        string   `yaml:"listen"`
+	AdminListen   string   `yaml:"admin_listen"`
+	Data          string   `yaml:"data"`
+	TLS           TLS      `yaml:"tls"`
+	Dashboard     bool     `yaml:"dashboard"`
+	ShutdownDrain Duration `yaml:"shutdown_drain"`
+	BuiltinRepos  bool     `yaml:"builtin_repos"`
+	// TrustedProxies has no omitempty: an explicit empty list is the
+	// default and must be written, so that a reload of Show's own output
+	// keeps trusting nobody whatever a later version defaults to.
+	TrustedProxies []string   `yaml:"trusted_proxies"`
+	Log            Log        `yaml:"log"`
+	Egress         Egress     `yaml:"egress"`
+	Cleanup        Cleanup    `yaml:"cleanup"`
+	Repos          *yaml.Node `yaml:"repos"`
 }
 
 // Show writes the effective configuration as YAML. The output is a valid
@@ -40,7 +44,8 @@ func (c *Config) Show(w io.Writer) error {
 	doc := showDoc{
 		Listen: c.Listen, AdminListen: c.AdminListen, Data: c.Data, TLS: c.TLS,
 		Dashboard: c.Dashboard, ShutdownDrain: c.ShutdownDrain, BuiltinRepos: false,
-		Log: c.Log, Egress: c.Egress, Cleanup: c.Cleanup, Repos: repos,
+		TrustedProxies: c.TrustedProxies,
+		Log:            c.Log, Egress: c.Egress, Cleanup: c.Cleanup, Repos: repos,
 	}
 	enc := yaml.NewEncoder(w)
 	enc.SetIndent(2)

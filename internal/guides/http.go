@@ -45,8 +45,11 @@ type guidePage struct {
 }
 
 // Handler serves GET /_guides/ (the index) and GET /_guides/<repo>/<env>
-// (one guide), rendered for the host the client used.
+// (one guide), rendered for the host the client used. The configuration is
+// also where the trusted proxies come from, so that a forwarded host reaches
+// a guide only from a peer the operator named.
 func Handler(reg *Registry, cfg *config.Config) http.Handler {
+	trusted := Trusted(cfg.TrustsProxy)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -73,7 +76,7 @@ func Handler(reg *Registry, cfg *config.Config) http.Handler {
 				notFound(w)
 				return
 			}
-			g, err := reg.Render(repo.Format, env, DataFor(r, repo))
+			g, err := reg.Render(repo.Format, env, DataFor(r, repo, trusted))
 			if err != nil {
 				// Either the environment is unknown or its template is
 				// broken; the client is told nothing about which.

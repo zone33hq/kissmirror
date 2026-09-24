@@ -59,6 +59,11 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 			return nil, err
 		}
 	}
+	// Parsed at load, not per request: a malformed network must stop the
+	// process, not silently widen or narrow what the log believes.
+	if err := cfg.SetTrustedProxies(raw.TrustedProxies); err != nil {
+		return nil, err
+	}
 	// With DataOptional and nothing naming a directory there is no path to
 	// make absolute; Data stays empty and no caller of such a Config opens a
 	// store.
