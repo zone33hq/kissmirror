@@ -51,15 +51,22 @@ type Metrics struct {
 	Duration    *metrics.Histogram
 	Bytes       *metrics.Counter
 	BreakerOpen *metrics.Gauge
+	// RateLimit and RateRemaining are Docker Hub's pull budget, as its last
+	// answer gave it (OCI spec §7.3). An upstream that never sent the headers
+	// has no series.
+	RateLimit     *metrics.Gauge
+	RateRemaining *metrics.Gauge
 }
 
 // NewMetrics registers the families.
 func NewMetrics(r *metrics.Registry) *Metrics {
 	return &Metrics{
-		Requests:    r.Counter("kissmirror_upstream_requests_total", "Requests sent to upstreams, by class of answer.", "repo", "upstream", "code_class"),
-		Duration:    r.Histogram("kissmirror_upstream_request_duration_seconds", "Time to the response headers of upstream requests.", metrics.DurationBuckets, "repo", "upstream"),
-		Bytes:       r.Counter("kissmirror_upstream_bytes_total", "Body bytes received from upstreams.", "repo", "upstream"),
-		BreakerOpen: r.Gauge("kissmirror_upstream_breaker_open", "1 while the circuit breaker of an upstream is open.", "repo", "upstream"),
+		Requests:      r.Counter("kissmirror_upstream_requests_total", "Requests sent to upstreams, by class of answer.", "repo", "upstream", "code_class"),
+		Duration:      r.Histogram("kissmirror_upstream_request_duration_seconds", "Time to the response headers of upstream requests.", metrics.DurationBuckets, "repo", "upstream"),
+		Bytes:         r.Counter("kissmirror_upstream_bytes_total", "Body bytes received from upstreams.", "repo", "upstream"),
+		BreakerOpen:   r.Gauge("kissmirror_upstream_breaker_open", "1 while the circuit breaker of an upstream is open.", "repo", "upstream"),
+		RateLimit:     r.Gauge("kissmirror_upstream_ratelimit_limit", "The pull limit an upstream last announced (Docker Hub's ratelimit-limit).", "repo", "upstream"),
+		RateRemaining: r.Gauge("kissmirror_upstream_ratelimit_remaining", "The pulls an upstream last said were left (Docker Hub's ratelimit-remaining).", "repo", "upstream"),
 	}
 }
 
@@ -89,6 +96,14 @@ type Client struct {
 	lastErr   string
 	lastErrAt time.Time
 	lastEvent time.Time // when the last failure was announced
+
+	tokens tokens // the Bearer tokens of the registry, per scope (registry.go)
+
+	rateMu        sync.Mutex
+	rateLimit     int64
+	rateRemaining int64
+	rateAt        time.Time
+	budgetEvent   time.Time // when a low budget was last announced
 }
 
 // New builds the client of an upstream (spec §7.1).
@@ -121,7 +136,7 @@ func New(repo string, up *config.Upstream, egress config.Egress, o Options) (*Cl
 		tr.TLSClientConfig = &tls.Config{RootCAs: pool}
 	}
 	c := &Client{
-		Repo: repo, Upstream: up, base: base, o: o, idle: idleTimeout, sleep: sleepCtx,
+		Repo: repo, Upstream: up, base: base, o: o, idle: idleTimeout, sleep: sleepCtx, tokens: newTokens(),
 		// The zero CheckRedirect follows up to 10 redirects, and drops the
 		// Authorization header when a redirect leaves the host, so that
 		// credentials never reach a storage back end.
@@ -146,9 +161,14 @@ func New(repo string, up *config.Upstream, egress config.Egress, o Options) (*Cl
 // The scheme half is deliberately downgrade-only — an upstream configured as
 // http:// that redirects to https keeps working — and the host is compared
 // without its port, so a redirect between two ports of one name keeps them.
+//
+// A blob download (FetchBlob) has a rule of its own, in blobRedirect.
 func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
+	}
+	if isBlobFetch(req.Context()) {
+		return c.blobRedirect(req)
 	}
 	if !strings.EqualFold(req.URL.Hostname(), c.base.Hostname()) ||
 		(c.base.Scheme == "https" && req.URL.Scheme != "https") {
@@ -325,12 +345,48 @@ func (c *Client) checkURL(rawurl string) error {
 	return fmt.Errorf("upstream %s/%s: %s is neither the upstream's host nor one of its file_hosts", c.Repo, c.Upstream.Name, u.Host)
 }
 
-// do sends one request through the breaker, counts it, and wraps the body
-// so that it is counted and fails when it stays idle.
+// do sends one request, and answers a Bearer challenge once (OCI spec
+// §7.1): a 401 that names a token realm fetches a token for its scope, and
+// the request is sent again with it. A token already held for the image the
+// URL names goes with the first attempt, so that a registry challenges once
+// per scope and not once per request. A second 401 is the upstream's answer
+// and is returned as it is; so is a 401 that names no realm, which is the
+// Basic auth of step 1.
 func (c *Client) do(ctx context.Context, method, rawurl string, header http.Header, identity bool) (*http.Response, error) {
 	if err := c.checkURL(rawurl); err != nil {
 		return nil, err
 	}
+	scope := scopeOf(rawurl)
+	bearer := c.tokens.get(scope, c.now())
+	resp, err := c.send(ctx, method, rawurl, header, identity, bearer)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
+	}
+	ch, ok := parseChallenge(resp.Header)
+	if !ok {
+		return resp, nil
+	}
+	// The challenge is replaced by the retry: nobody reads its body, and a
+	// bounded drain gives the connection back for the retry to use.
+	Drain(resp.Body)
+	resp.Body.Close()
+	if bearer != "" {
+		// The registry refused a token it issued: it rotated its keys, or
+		// the token's life was shorter than it said. It is not asked for again.
+		c.tokens.forget(scope, bearer)
+		c.tokens.forget(ch.scope, bearer)
+	}
+	token, err := c.token(ctx, ch)
+	if err != nil {
+		return nil, err
+	}
+	return c.send(ctx, method, rawurl, header, identity, token)
+}
+
+// send sends one request through the breaker, counts it, and wraps the body
+// so that it is counted and fails when it stays idle. bearer is a registry
+// token to send instead of the credentials of auth, "" for none.
+func (c *Client) send(ctx context.Context, method, rawurl string, header http.Header, identity bool, bearer string) (*http.Response, error) {
 	allowed, probe := c.breaker.Allow()
 	if !allowed {
 		return nil, ErrBreakerOpen
@@ -357,8 +413,13 @@ func (c *Client) do(ctx context.Context, method, rawurl string, header http.Head
 	// compares it, so that the two rules agree. Out of scope, a caller's own
 	// Authorization goes too: the rule belongs to the client, not to its
 	// caller, and a copied header would carry credentials just as far.
+	//
+	// A registry token takes the place of the configured credentials: they
+	// went to the realm, which is what issued it (registry.go).
 	if req.URL.Scheme != c.base.Scheme || !strings.EqualFold(req.URL.Host, c.base.Host) {
 		req.Header.Del("Authorization")
+	} else if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
 	} else if a := c.Upstream.Auth; a != nil {
 		if a.Token() != "" {
 			req.Header.Set("Authorization", "Bearer "+a.Token())
@@ -397,6 +458,7 @@ func (c *Client) do(ctx context.Context, method, rawurl string, header http.Head
 	}
 	c.observe(took)
 	c.trace(method, req.URL, resp.StatusCode, nil, took)
+	c.noteRateLimit(resp.Header)
 	// Exactly one report per allowed request. A 5xx is the upstream's own
 	// verdict and is reported here, its body silent afterwards. Every other
 	// answer is only half known at its headers — it can still break or go
