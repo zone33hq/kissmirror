@@ -5,6 +5,7 @@ import (
 
 	"github.com/jonhicks/kissmirror/internal/buildinfo"
 	"github.com/jonhicks/kissmirror/internal/format"
+	"github.com/jonhicks/kissmirror/internal/format/oci"
 	"github.com/jonhicks/kissmirror/internal/format/pypi"
 	"github.com/jonhicks/kissmirror/internal/format/raw"
 	"github.com/jonhicks/kissmirror/internal/guides"
@@ -21,6 +22,7 @@ func newFormats(deps format.Deps) map[string]format.Format {
 	for _, f := range []format.Format{
 		pypi.New(deps),
 		raw.New(deps),
+		oci.New(deps),
 	} {
 		out[f.Name()] = f
 	}

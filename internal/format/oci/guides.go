@@ -1,0 +1,296 @@
+package oci
+
+import (
+	"embed"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
+	"text/template"
+
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/guides"
+)
+
+// The guide templates are embedded, so that an instance in an air gap serves
+// its own documentation (OCI spec §10). They are text templates, as pypi's
+// are: what they render is a file or a command a user copies, and escaping
+// belongs to the page that shows it.
+//
+//go:embed guides/*.tmpl
+var guideFiles embed.FS
+
+// snippetSpec declares one unit of a guide. The identifiers are the fixed
+// vocabulary the client matrix runs (OCI spec §10). when, if set, says
+// whether the snippet applies to the repo at all: the connector-port form
+// exists only for a repo with a listener of its own.
+type snippetSpec struct {
+	id, title, lang string
+	when            func(view) bool
+}
+
+type guideSpec struct {
+	env, title string
+	snippets   []snippetSpec
+}
+
+// specs are the six environments of OCI spec §10, in the order the index
+// lists them: the engines first, then the builders, then the Dockerfile.
+var specs = []guideSpec{
+	{env: "dockerd", title: "Docker Engine", snippets: []snippetSpec{
+		{id: "daemon.json", title: "/etc/docker/daemon.json", lang: "json"},
+		{id: "docker.pull", title: "Pull through this repo", lang: "bash"},
+		{id: "daemon.json.port", title: "daemon.json for this repo's own port", lang: "json",
+			when: func(v view) bool { return v.PortHost != "" }},
+	}},
+	{env: "containerd", title: "containerd and Kubernetes nodes", snippets: []snippetSpec{
+		{id: "hosts.toml.hub", title: "Docker Hub through the default repo", lang: "toml"},
+		{id: "hosts.toml.registry", title: "This repo's registry", lang: "toml"},
+	}},
+	{env: "podman", title: "podman, buildah, skopeo", snippets: []snippetSpec{
+		{id: "registries.conf", title: "registries.conf", lang: "toml"},
+	}},
+	{env: "buildkit", title: "BuildKit and buildx", snippets: []snippetSpec{
+		{id: "buildkitd.toml", title: "buildkitd.toml", lang: "toml"},
+		{id: "buildx.create", title: "A buildx builder that reads it", lang: "bash"},
+	}},
+	{env: "kaniko", title: "kaniko", snippets: []snippetSpec{
+		{id: "kaniko.args", title: "Executor arguments", lang: "bash"},
+	}},
+	{env: "dockerfile", title: "Dockerfile", snippets: []snippetSpec{
+		{id: "dockerfile.from", title: "Dockerfile", lang: "dockerfile"},
+	}},
+}
+
+// Guides returns the oci guide templates, one per environment.
+func Guides() []guides.Template {
+	out := make([]guides.Template, 0, len(specs))
+	for _, s := range specs {
+		out = append(out, newGuideTemplate(s))
+	}
+	return out
+}
+
+type guideTemplate struct {
+	spec guideSpec
+	tmpl *template.Template
+}
+
+// commonFile holds the blocks every environment's template may use: what is
+// true of an image reference whichever client writes it.
+const commonFile = "guides/common.tmpl"
+
+// newGuideTemplate parses an environment's template file, with the common
+// blocks. A template that does not parse is a programming error caught by
+// the package's tests.
+func newGuideTemplate(s guideSpec) *guideTemplate {
+	t := template.New(s.env)
+	for _, name := range []string{commonFile, "guides/" + s.env + ".tmpl"} {
+		body, err := guideFiles.ReadFile(name)
+		if err != nil {
+			panic(fmt.Sprintf("oci: guide %s: %v", s.env, err))
+		}
+		if t, err = t.Parse(string(body)); err != nil {
+			panic(fmt.Sprintf("oci: guide %s: %v", s.env, err))
+		}
+	}
+	return &guideTemplate{spec: s, tmpl: t}
+}
+
+func (g *guideTemplate) Env() string   { return g.spec.env }
+func (g *guideTemplate) Title() string { return g.spec.title }
+
+// Render produces the guide for one instance and one repo.
+func (g *guideTemplate) Render(d guides.Data) (guides.Guide, error) {
+	v, err := newView(d)
+	if err != nil {
+		return guides.Guide{}, err
+	}
+	out := guides.Guide{Format: config.FormatOCI, Env: g.spec.env, Title: g.spec.title}
+	if out.Purpose, err = g.block("purpose", v); err != nil {
+		return guides.Guide{}, err
+	}
+	if out.Check, err = g.block("check", v); err != nil {
+		return guides.Guide{}, err
+	}
+	pitfalls, err := g.block("pitfalls", v)
+	if err != nil {
+		return guides.Guide{}, err
+	}
+	for _, line := range strings.Split(pitfalls, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			out.Pitfalls = append(out.Pitfalls, line)
+		}
+	}
+	for _, s := range g.spec.snippets {
+		if s.when != nil && !s.when(v) {
+			continue
+		}
+		body, err := g.block("snippet:"+s.id, v)
+		if err != nil {
+			return guides.Guide{}, err
+		}
+		if body == "" {
+			return guides.Guide{}, fmt.Errorf("oci: guide %s: snippet %s is empty", g.spec.env, s.id)
+		}
+		out.Snippets = append(out.Snippets, guides.Snippet{ID: s.id, Title: s.title, Lang: s.lang, Body: body})
+	}
+	return out, nil
+}
+
+// block executes one named block of the environment's template.
+func (g *guideTemplate) block(name string, v view) (string, error) {
+	t := g.tmpl.Lookup(name)
+	if t == nil {
+		return "", fmt.Errorf("oci: guide %s: no block %q", g.spec.env, name)
+	}
+	var b strings.Builder
+	if err := t.Execute(&b, v); err != nil {
+		return "", fmt.Errorf("oci: guide %s: %s: %w", g.spec.env, name, err)
+	}
+	return strings.Trim(b.String(), "\n"), nil
+}
+
+// view is what a guide template sees: every string a user copies, built
+// here so that no template assembles a reference or a URL itself.
+type view struct {
+	Host     string // scheme://host[:port], the main listener
+	HostPort string // host[:port]: how an image reference names this instance
+	Repo     string
+	Insecure bool // plain http
+
+	// DefaultRepo is the configuration's default oci repo, "" for none, and
+	// Default says whether the guide's repo is that one. The default repo
+	// owns the bare /v2/<name> and is exempt from rule 1 (OCI spec §4.1):
+	// a path that starts with its name is an image of that namespace, as
+	// docker/dockerfile is on Docker Hub. So a client reaches it by the
+	// host alone, and every other repo by the host and the repo's name.
+	DefaultRepo string
+	Default     bool
+	// Ref is what an image reference through this repo starts with, as
+	// podman, BuildKit, kaniko and docker pull write it: host[:port] for
+	// the default repo, host[:port]/<repo> for any other. RepoURL is the
+	// same as a URL, as containerd's host table writes it: the main
+	// listener's URL, or that URL and /v2/<repo>.
+	Ref, RepoURL string
+
+	// Registry is the registry the repo mirrors, as image references and
+	// client configurations name it (docker.io, ghcr.io, nexus.corp:8083);
+	// Server is its URL, where a client that falls back goes.
+	Registry, Server string
+	// DockerHub is set when the registry is Docker Hub, whose official
+	// images are library/<name> and whose pulls are rate-limited.
+	DockerHub bool
+	// KanikoRegistry is the registry as kaniko's --registry-map names it:
+	// index.docker.io for Docker Hub, the registry itself otherwise.
+	KanikoRegistry string
+	// Image is an image of the registry, without the registry, for the
+	// snippets that pull one; empty for a registry of the user's own, whose
+	// images this instance cannot guess.
+	Image string
+
+	// PortHost is host:port of the repo's own listener (OCI spec §4.4) and
+	// PortURL its URL; both empty when the repo has none.
+	PortHost, PortURL string
+}
+
+// examples are images the presets' registries serve, for the snippets that
+// pull one. Each is public and small.
+var examples = map[string]string{
+	"docker.io":         "alpine:3.20",
+	"ghcr.io":           "oras-project/oras:v1.2.0",
+	"quay.io":           "prometheus/busybox:latest",
+	"gcr.io":            "distroless/static-debian12:latest",
+	"mcr.microsoft.com": "dotnet/runtime-deps:8.0",
+	"registry.k8s.io":   "pause:3.10",
+	"public.ecr.aws":    "docker/library/alpine:3.20",
+}
+
+func newView(d guides.Data) (view, error) {
+	if d.Repo == nil {
+		return view{}, errors.New("oci: the guide has no repo")
+	}
+	if len(d.Repo.Upstreams) == 0 {
+		return view{}, errors.New("oci: the guide's repo has no upstream")
+	}
+	host := strings.TrimSuffix(d.Host, "/")
+	scheme, hostPort, ok := strings.Cut(host, "://")
+	if !ok {
+		scheme, hostPort = "http", host
+		if !d.Insecure {
+			scheme = "https"
+		}
+	}
+	up := mirrored(d.Repo)
+	registry, server := registryOf(up)
+	v := view{
+		Host: host, HostPort: hostPort, Repo: d.Repo.Name, Insecure: d.Insecure,
+		DefaultRepo: d.DefaultRepo, Default: d.DefaultRepo != "" && d.DefaultRepo == d.Repo.Name,
+		Ref: hostPort + "/" + d.Repo.Name, RepoURL: host + "/v2/" + d.Repo.Name,
+		Registry: registry, Server: server, DockerHub: registry == "docker.io",
+		KanikoRegistry: registry, Image: examples[registry],
+	}
+	if v.Default {
+		v.Ref, v.RepoURL = hostPort, host
+	}
+	if v.DockerHub {
+		v.KanikoRegistry = "index.docker.io"
+	}
+	if d.Repo.Listen != "" {
+		v.PortHost = net.JoinHostPort(hostname(hostPort), listenPort(d.Repo.Listen))
+		v.PortURL = scheme + "://" + v.PortHost
+	}
+	return v, nil
+}
+
+// mirrored is the upstream whose registry the guide is about: the first one
+// that is not pinned to some names, which is where a name nobody pins goes;
+// the first one when every upstream is pinned.
+func mirrored(repo *config.Repo) *config.Upstream {
+	for _, up := range repo.Upstreams {
+		if len(up.Names) == 0 {
+			return up
+		}
+	}
+	return repo.Upstreams[0]
+}
+
+// registryOf names an upstream's registry the way image references do. A
+// preset is named after its registry (OCI spec §5.1), docker.io included,
+// although Docker Hub's API lives at registry-1.docker.io; an upstream of
+// the user's own is named by its URL's host.
+func registryOf(up *config.Upstream) (registry, server string) {
+	server = strings.TrimSuffix(up.URL, "/")
+	if up.Preset != "" {
+		return up.Preset, server
+	}
+	registry = server
+	if _, rest, ok := strings.Cut(server, "://"); ok {
+		registry = rest
+	}
+	if i := strings.IndexByte(registry, '/'); i >= 0 {
+		registry = registry[:i]
+	}
+	return registry, server
+}
+
+// hostname is host[:port] without the port.
+func hostname(hostPort string) string {
+	if h, _, err := net.SplitHostPort(hostPort); err == nil {
+		return h
+	}
+	return hostPort
+}
+
+// listenPort is the port of a listen address, as a number when it was given
+// as a service name, since a client configuration needs the number.
+func listenPort(listen string) string {
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return listen
+	}
+	if n, err := net.LookupPort("tcp", port); err == nil {
+		return fmt.Sprint(n)
+	}
+	return port
+}

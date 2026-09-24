@@ -54,6 +54,7 @@ pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; 
   overflow-x: auto; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .links { display: flex; flex-wrap: wrap; gap: 0.4rem 0.9rem; font-size: 0.85rem; }
 .muted { color: var(--dim); }
+.dedup { flex-basis: 100%; margin: 0.25rem 0 0; font-size: 0.9rem; }
 footer { color: var(--dim); font-size: 0.8rem; margin-top: 2rem; }
 .events td:first-child { white-space: nowrap; color: var(--dim); font-size: 0.8rem; }
 .events tr.warn td:last-child { color: var(--warn); }
@@ -79,6 +80,7 @@ footer { color: var(--dim); font-size: 0.8rem; margin-top: 2rem; }
   <div class="fact"><small>disk free</small><b>{{.Store.DiskFree}}{{if .Store.DiskKnown}} of {{.Store.DiskTotal}}{{end}}</b></div>
   <div class="fact"><small>downloads in flight</small><b>{{.Downloads}}</b></div>
   <div class="fact"><small>figures</small><b>{{.FiguresAt}}</b></div>
+  {{if .Store.Dedup}}<p class="dedup"><b>{{.Store.Dedup}}</b> <span class="muted">by sharing image layers; the store size counts each blob once, each repo's size counts it once per reference</span></p>{{end}}
 </section>
 
 {{range .Repos}}
@@ -97,6 +99,8 @@ footer { color: var(--dim); font-size: 0.8rem; margin-top: 2rem; }
     <div class="fact"><small>files</small><b>{{.Objects}}</b></div>
     <div class="fact"><small>packages</small><b>{{.Packages}}</b></div>
   </div>
+  {{if .Platforms}}<p class="muted">platforms: {{.Platforms}}</p>{{end}}
+  {{range .Upstreams}}{{if .Budget}}<p class="muted">{{.Name}}: {{.Budget}}</p>{{end}}{{end}}
 
   <h3>traffic</h3>
   <div style="overflow-x:auto">

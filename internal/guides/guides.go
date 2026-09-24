@@ -23,6 +23,11 @@ type Data struct {
 	Repo     *config.Repo // the repo the guide is for
 	Insecure bool         // plain http: pip needs trusted-host, uv allow-insecure-host
 	Pinned   bool         // the repo pins names to an internal upstream: lead with the single-index setup
+	// DefaultRepo is the configuration's oci.default_repo, "" for none. The
+	// oci guides need it: the default repo owns the bare /v2/<name> and is
+	// never a prefix of a path (OCI spec §4.1), so a reference to it names
+	// the host alone, where any other repo's names the repo.
+	DefaultRepo string
 }
 
 // Snippet is one unit of a guide: something to copy, run by the client
@@ -182,14 +187,16 @@ func HostFrom(r *http.Request, trusted Trusted) string {
 	return scheme + "://" + host
 }
 
-// DataFor is the Data of a repo for a request.
-func DataFor(r *http.Request, repo *config.Repo, trusted Trusted) Data {
-	return DataForHost(HostFrom(r, trusted), repo)
+// DataFor is the Data of a repo for a request; defaultRepo is the
+// configuration's oci.default_repo.
+func DataFor(r *http.Request, repo *config.Repo, defaultRepo string, trusted Trusted) Data {
+	return DataForHost(HostFrom(r, trusted), repo, defaultRepo)
 }
 
 // DataForHost is DataFor without a request: what `kissmirror client-config`
-// renders with, where the host comes from --host or from `listen`.
-func DataForHost(host string, repo *config.Repo) Data {
+// and the dashboard render with, where the host comes from --host, from
+// `listen` or from the page's request.
+func DataForHost(host string, repo *config.Repo, defaultRepo string) Data {
 	host = strings.TrimSuffix(host, "/")
 	pinned := false
 	for _, up := range repo.Upstreams {
@@ -197,5 +204,5 @@ func DataForHost(host string, repo *config.Repo) Data {
 			pinned = true
 		}
 	}
-	return Data{Host: host, Repo: repo, Insecure: strings.HasPrefix(host, "http://"), Pinned: pinned}
+	return Data{Host: host, Repo: repo, Insecure: strings.HasPrefix(host, "http://"), Pinned: pinned, DefaultRepo: defaultRepo}
 }

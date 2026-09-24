@@ -67,7 +67,7 @@ func runClientConfig(args []string, stdout, stderr io.Writer) int {
 		listEnvironments(stdout, repo, entries)
 		return 0
 	}
-	g, err := reg.Render(repo.Format, *env, guides.DataForHost(hostURL(*host, cfg), repo))
+	g, err := reg.Render(repo.Format, *env, guides.DataForHost(hostURL(*host, cfg), repo, cfg.OCI.DefaultRepo))
 	if err != nil {
 		fmt.Fprintf(stderr, "kissmirror: %s has no guide for %q; it has: %s\n", repo.Name, *env, envNames(entries))
 		return 1

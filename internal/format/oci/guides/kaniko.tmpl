@@ -1,0 +1,27 @@
+{{define "purpose"}}
+Make a kaniko build pull its {{.Registry}} base images through {{.Repo}}.
+{{end}}
+
+{{define "snippet:kaniko.args"}}
+# The kaniko executor, in a CI job or a Kubernetes pod. Replace --no-push
+# with --destination=<image> to publish what it builds.
+/kaniko/executor \
+  --context "${CONTEXT:-/workspace}" \
+  --dockerfile Dockerfile \
+  --no-push \
+  --registry-map {{.KanikoRegistry}}={{.Ref}}{{if .Insecure}} \
+  --insecure-pull{{end}}
+{{end}}
+
+{{define "check"}}
+Run the same build twice: kaniko keeps nothing between runs, so both pull the base image. The dashboard at {{.Host}}/ counts both in the {{.Repo}} row, misses for the first run and hits for the second. Builds carry no `X-KissMirror-Cache` header a user sees, so these counters are the way to tell.
+{{end}}
+
+{{define "pitfalls"}}
+Google archived kaniko in June 2025. Use the maintained fork, osscontainertools/kaniko, whose executor takes the same flags.
+The map's key is the registry as kaniko names it: `index.docker.io` for Docker Hub, the registry's host otherwise. Several maps go in one flag, separated by `;`.
+{{if .Insecure}}`--insecure-pull` is what lets kaniko pull over plain HTTP. HTTPS with your organisation's CA is the setting for production.{{else}}If this instance uses a private certificate authority, give kaniko the CA with `--registry-certificate {{.HostPort}}=/kaniko/ssl/certs/ca.pem`, or it refuses the mirror.{{end}}
+A multi-platform build runs kaniko once per platform, and each run pulls its platform of the base image through the mirror.
+{{if .DockerHub}}Docker Hub's official images are `library/<name>`. kaniko sends that already, and the mirror adds `library/` to a one-segment name from any other client.{{end}}
+{{template "pitfall:namespaces" .}}
+{{end}}

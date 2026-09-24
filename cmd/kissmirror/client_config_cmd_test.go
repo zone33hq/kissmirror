@@ -137,3 +137,23 @@ func TestClientConfigWithoutAConfigurationFile(t *testing.T) {
 		}
 	}
 }
+
+// The oci guides are written for the configuration's default repo, which
+// takes the bare form of a reference (OCI spec §4.1): with the built-in
+// repos, docker is the default and ghcr is named.
+func TestClientConfigKnowsTheDefaultRepo(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kissmirror.yaml")
+	body := fmt.Sprintf("listen: \"127.0.0.1:8080\"\ndata: %q\n", t.TempDir())
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for repo, want := range map[string]string{
+		"docker": "docker pull 127.0.0.1:8080/$IMAGE",
+		"ghcr":   "docker pull 127.0.0.1:8080/ghcr/$IMAGE",
+	} {
+		code, out, errs := runCLI("client-config", repo, "--env", "dockerd", "--config", path)
+		if code != 0 || !strings.Contains(out, want) {
+			t.Errorf("%s: code %d, stderr %q, the guide lacks %q:\n%s", repo, code, errs, want, out)
+		}
+	}
+}

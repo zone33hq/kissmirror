@@ -1,0 +1,36 @@
+{{define "purpose"}}
+Make BuildKit, and the builders buildx starts, pull the {{.Registry}} images your builds start from through {{.Repo}}.
+{{end}}
+
+{{define "snippet:buildkitd.toml"}}
+# /etc/buildkit/buildkitd.toml
+[registry."{{.Registry}}"]
+  mirrors = ["{{.Ref}}"]
+{{- if .Insecure}}
+
+[registry."{{.HostPort}}"]
+  http = true
+{{- end}}
+{{end}}
+
+{{define "snippet:buildx.create"}}
+docker buildx create --name kissmirror --driver docker-container \
+  --buildkitd-config /etc/buildkit/buildkitd.toml --use
+docker buildx inspect --bootstrap kissmirror
+{{end}}
+
+{{define "check"}}
+Run `docker buildx build --pull --no-cache .` twice on a Dockerfile whose `FROM` is a {{.Registry}} image. The dashboard at {{.Host}}/ counts both in the {{.Repo}} row, misses for the first build and hits for the second, which only asks for the manifest: BuildKit keeps the layers it pulled. Builds carry no `X-KissMirror-Cache` header a user sees, so these counters are the way to tell.
+{{end}}
+
+{{define "pitfalls"}}
+`localhost` in `buildkitd.toml` is the BuildKit container, not your host: name this instance by an address the builder can reach.
+buildx reads the file when it creates the builder: after a change, run `docker buildx rm kissmirror` and create it again. buildx before 0.13 names the flag `--config`.
+{{if .Default}}BuildKit puts `/v2` in front of a mirror itself: write the host alone, `{{.Ref}}`, never `{{.Ref}}/v2`.{{else}}BuildKit puts `/v2` in front of a mirror's path itself: write `{{.Ref}}`, never `{{.HostPort}}/v2/{{.Repo}}`.{{end}}
+Docker Engine's default builder does not read this file: it follows dockerd's own settings, which the Docker Engine guide covers.
+A multi-platform build (`--platform linux/amd64,linux/arm64`) pulls every platform of every base image through the mirror, one set of layers per platform.
+{{if .Insecure}}`http = true` on this instance's own entry is what makes BuildKit speak plain HTTP to it. HTTPS with your organisation's CA is the setting for production.{{else}}If this instance uses a private certificate authority, give its own `[registry."{{.HostPort}}"]` entry `ca = ["/etc/buildkit/ca.pem"]`, or the builder refuses the mirror.{{end}}
+{{if .DockerHub}}Docker Hub's official images are `library/<name>`. BuildKit sends that already, and the mirror adds `library/` to a one-segment name from any other client.{{end}}
+{{template "pitfall:namespaces" .}}
+The mirror never holds an image as a whole, only what was pulled: a platform or a layer nobody asked for yet is fetched from {{.Registry}} on first use, so this instance must keep reaching it.
+{{end}}

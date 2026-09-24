@@ -309,3 +309,38 @@ func TestTheDocumentWithoutTalliesIsTheStoredRows(t *testing.T) {
 		t.Errorf("all time %d, 24 hours %d", pypi.Total.ClientRequests, pypi.Day.ClientRequests)
 	}
 }
+
+// Docker Hub's pull budget reaches /_status per upstream (OCI spec §7.3):
+// the limit, what remains and when it was seen, and nothing at all for an
+// upstream that never sent one. What remains is there even at zero, since an
+// exhausted budget is the one an operator needs to see.
+func TestStatusCarriesTheRateLimit(t *testing.T) {
+	deps, _ := testDeps(t)
+	seen := testTime.Add(-time.Minute)
+	deps.Engine = fakeEngine{st: cache.Status{Repos: []cache.RepoStatus{
+		{Name: "pypi", Upstreams: []cache.UpstreamStatus{
+			{Name: "hub", RateLimit: 100, RateRemaining: 94, RateLimitAt: seen},
+			{Name: "empty", RateLimit: 100, RateRemaining: 0, RateLimitAt: seen},
+		}},
+		{Name: "tools", Upstreams: []cache.UpstreamStatus{{Name: "up"}}},
+	}}}
+	doc := Build(deps)
+	hub := doc.Repos[0].Upstreams[0]
+	if hub.RateLimitLimit != 100 || hub.RateLimitRemaining == nil || *hub.RateLimitRemaining != 94 ||
+		hub.RateLimitAt == nil || !hub.RateLimitAt.Equal(seen) {
+		t.Errorf("the budget of hub: %+v", hub)
+	}
+	b, err := json.Marshal(doc.Repos[0].Upstreams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"ratelimit_limit":100`, `"ratelimit_remaining":94`, `"ratelimit_remaining":0`, `"ratelimit_at":"` + seen.UTC().Format(time.RFC3339)} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("the upstreams lack %s:\n%s", want, b)
+		}
+	}
+	b, _ = json.Marshal(doc.Repos[1].Upstreams)
+	if strings.Contains(string(b), "ratelimit") {
+		t.Errorf("an upstream that sent no budget has one:\n%s", b)
+	}
+}

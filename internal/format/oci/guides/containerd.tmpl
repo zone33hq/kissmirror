@@ -1,0 +1,38 @@
+{{define "purpose"}}
+Make containerd, and the Kubernetes nodes that run it, pull through this instance without changing an image reference: one `hosts.toml` per registry. The first file sends Docker Hub to the default oci repo; the second sends {{.Registry}} to {{.Repo}}.{{if .DockerHub}} For Docker Hub both are the same file: use one of them.{{end}}
+{{end}}
+
+{{define "snippet:hosts.toml.hub"}}
+# /etc/containerd/certs.d/docker.io/hosts.toml
+server = "https://registry-1.docker.io"
+
+[host."{{.Host}}"]
+  capabilities = ["pull", "resolve"]
+{{end}}
+
+{{define "snippet:hosts.toml.registry"}}
+# /etc/containerd/certs.d/{{.Registry}}/hosts.toml
+server = "{{.Server}}"
+
+[host."{{.RepoURL}}"]
+  capabilities = ["pull", "resolve"]
+{{- if not .Default}}
+  override_path = true
+{{- end}}
+{{end}}
+
+{{define "check"}}
+Run `nerdctl pull {{.Registry}}/<image>` twice, with `nerdctl rmi` of the same image in between; on a Kubernetes node, `crictl pull` and `crictl rmi`. The dashboard at {{.Host}}/ counts both in the {{.Repo}} row, misses for the first pull and hits for the second. Image pulls carry no `X-KissMirror-Cache` header a user sees, so these counters are the way to tell.
+{{end}}
+
+{{define "pitfalls"}}
+Set `config_path = "/etc/containerd/certs.d"` in `/etc/containerd/config.toml` on every containerd version, then restart containerd: under `[plugins."io.containerd.grpc.v1.cri".registry]` for 1.x, under `[plugins."io.containerd.cri.v1.images".registry]` for 2.x. Without it the CRI plugin reads none of these files. nerdctl reads the directory on its own.
+k3s and RKE2 write containerd's configuration themselves: give them the mirror in `/etc/rancher/k3s/registries.yaml` or `/etc/rancher/rke2/registries.yaml`, not in `certs.d`.
+`hosts.toml.hub` reaches {{template "default" .}}, which takes no path.{{if not .Default}} {{.Repo}} is another repo, so it needs the `/v2/{{.Repo}}` path and `override_path = true`, as in the second file.{{end}}
+{{template "pitfall:namespaces" .}}
+The `server` line is where containerd goes when this instance does not answer: pulls keep working while it is down, around the cache.
+{{if .Insecure}}The `http://` of the host line is what makes containerd speak plain HTTP to this instance. HTTPS with your organisation's CA is the setting for production.{{else}}If this instance uses a private certificate authority, add `ca = "/etc/containerd/certs.d/{{.Registry}}/ca.crt"` to the host table, or containerd refuses the mirror.{{end}}
+{{if .DockerHub}}Docker Hub's official images are `library/<name>`. containerd sends that already, and the mirror adds `library/` to a one-segment name from any other client.{{end}}
+An image index is served as the registry sent it. containerd 1.6 and later read one.
+The mirror never holds an image as a whole, only what was pulled: a platform or a layer nobody asked for yet is fetched from {{.Registry}} on first use, so this instance must keep reaching it.
+{{end}}

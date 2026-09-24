@@ -1,0 +1,39 @@
+{{define "purpose"}}
+Point Docker Engine at this instance: Docker Hub through `registry-mirrors`, and {{.Registry}} images through references that start with {{.Ref}}/.
+{{end}}
+
+{{define "snippet:daemon.json"}}
+{
+  "registry-mirrors": ["{{.Host}}"]{{if .Insecure}},
+  "insecure-registries": ["{{.HostPort}}"]{{end}}
+}
+{{end}}
+
+{{define "snippet:docker.pull"}}
+# Any image of {{.Registry}}, named without its registry.
+{{if .Image}}IMAGE="${IMAGE:-{{.Image}}}"{{else}}IMAGE="${IMAGE:?set IMAGE to an image of {{.Registry}}, such as team/app:1.0}"{{end}}
+docker pull {{.Ref}}/$IMAGE
+{{end}}
+
+{{define "snippet:daemon.json.port"}}
+{
+  "registry-mirrors": ["{{.PortURL}}"]{{if .Insecure}},
+  "insecure-registries": ["{{.PortHost}}"]{{end}}
+}
+{{end}}
+
+{{define "check"}}
+Run `docker pull {{.Ref}}/<image>`, then `docker rmi` of the same reference, then `docker pull` of it again: pull the image twice. The dashboard at {{.Host}}/ counts both in the {{.Repo}} row, misses for the first pull and hits for the second. Image pulls carry no `X-KissMirror-Cache` header a user sees, so these counters are the way to tell.
+{{end}}
+
+{{define "pitfalls"}}
+`registry-mirrors` is for Docker Hub only: dockerd sends no other registry to a mirror. It reaches {{template "default" .}}; every other registry goes through a reference that names this instance, as in the pull above.
+{{if .DockerHub}}Docker Hub's official images are `library/<name>`. The mirror adds `library/` to a one-segment name, so `alpine` and `library/alpine` are the same image here.
+Docker Hub limits pulls per address: 100 pulls per 6 hours anonymously, 200 with a free account. Behind this instance the whole network shares one budget, so give the docker.io upstream an account (`auth`).{{end}}
+{{if .Insecure}}This instance is served over plain HTTP, so dockerd needs it in `insecure-registries`, as above. HTTPS with your organisation's CA is the setting for production.{{else}}If this instance uses a private certificate authority, put the CA in `/etc/docker/certs.d/{{.HostPort}}/ca.crt` on each host, or dockerd refuses the mirror.{{end}}
+{{template "pitfall:namespaces" .}}
+dockerd reads `daemon.json` when it starts: run `sudo systemctl restart docker` after a change.
+An image index is served as the registry sent it. Docker Engine 20.10 and later read one; an older client fails here exactly as it would against {{.Registry}}.
+The mirror never holds an image as a whole, only what was pulled: a platform or a layer nobody asked for yet is fetched from {{.Registry}} on first use, so this instance must keep reaching it.
+{{if .PortHost}}With its own port, {{.PortHost}}, this repo serves clients that pulled from a Nexus connector port with no change on their side: point the Nexus host name at this instance in DNS, and nothing else.{{end}}
+{{end}}

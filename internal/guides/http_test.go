@@ -243,3 +243,28 @@ func TestCopyButtonWorksWithoutTheClipboardAPI(t *testing.T) {
 		t.Errorf("the fallback does not select the snippet and say what to press:\n%s", page)
 	}
 }
+
+// defaultTemplate shows the default oci repo it was rendered with.
+type defaultTemplate struct{}
+
+func (defaultTemplate) Env() string   { return "registry" }
+func (defaultTemplate) Title() string { return "registry" }
+
+func (defaultTemplate) Render(d Data) (Guide, error) {
+	return Guide{Snippets: []Snippet{{ID: "x", Title: "x", Lang: "bash", Body: "default=" + d.DefaultRepo}}}, nil
+}
+
+// An oci guide is written for the default repo of the configuration, which
+// takes the bare form of a reference while every other repo takes its name
+// (OCI spec §4.1): the page renders it with that repo.
+func TestGuideKnowsTheDefaultRepo(t *testing.T) {
+	cfg := &config.Config{OCI: config.OCI{DefaultRepo: "docker"}, Repos: []*config.Repo{
+		{Name: "docker", Format: config.FormatOCI, Upstreams: []*config.Upstream{{Name: "docker.io"}}},
+	}}
+	reg := New()
+	reg.Add(config.FormatOCI, defaultTemplate{})
+	w := get(t, Handler(reg, cfg), Path+"docker/registry")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "default=docker") {
+		t.Fatalf("%d:\n%s", w.Code, w.Body.String())
+	}
+}

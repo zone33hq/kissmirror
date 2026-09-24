@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -83,6 +84,10 @@ type storeLine struct {
 	DiskFree  string
 	DiskTotal string
 	DiskKnown bool // false before the first snapshot: "free of 0 B" is worse than nothing
+	// Dedup is the line of the shared blob tree (OCI spec §9), "" when the
+	// store holds no blob: a line of zeroes would be noise on every
+	// instance that serves no image.
+	Dedup string
 }
 
 type pageRepo struct {
@@ -95,6 +100,7 @@ type pageRepo struct {
 	Requests, Ratio          template.HTML
 	PeakRequests, HoursShown string
 	Top                      []PackageDoc
+	Platforms                string // "" for a repo that holds no image manifest
 	Guide                    *pageGuide
 	Links                    []pageLink
 }
@@ -102,6 +108,9 @@ type pageRepo struct {
 type pageUpstream struct {
 	Name, State, Detail string
 	Bad                 bool
+	// Budget is Docker Hub's pull budget as the upstream last announced it
+	// (OCI spec §7.3), "" for an upstream that announced none.
+	Budget string
 }
 
 type pageCounters struct {
@@ -149,6 +158,10 @@ func build(d Deps, r *http.Request) pageData {
 	if doc.Store.DiskTotalBytes > 0 {
 		p.Store.DiskKnown = true
 	}
+	if s := doc.Store; s.Blobs > 0 {
+		p.Store.Dedup = fmt.Sprintf("%s blobs, %s, referenced %s times, %s saved",
+			count(s.Blobs), humanBytes(s.BlobBytes), count(s.BlobReferences), humanBytes(s.BlobSavedBytes))
+	}
 	if doc.FiguresAt != nil {
 		p.FiguresAt = doc.FiguresAt.Format(time.RFC3339)
 	}
@@ -158,6 +171,7 @@ func build(d Deps, r *http.Request) pageData {
 			Name: rd.Name, Format: rd.Format, Unconfigured: !rd.Configured, Downloads: rd.DownloadsInFlight,
 			Size: humanBytes(rd.Bytes), Objects: count(rd.Objects), Packages: count(rd.Packages),
 			Day: countersLine(rd.Day), Total: countersLine(rd.Total), Top: rd.TopPackages,
+			Platforms: platformsLine(rd.Platforms),
 		}
 		for _, up := range rd.Upstreams {
 			// "up" is the state, and a past failure is said as a past failure.
@@ -177,6 +191,10 @@ func build(d Deps, r *http.Request) pageData {
 					pu.Detail += " (" + up.LastErrorAt.Format(time.RFC3339) + ")"
 				}
 				pu.State += " · last error" + when
+			}
+			if up.RateLimitLimit != 0 && up.RateLimitRemaining != nil && up.RateLimitAt != nil {
+				pu.Budget = fmt.Sprintf("pull budget %s of %s, seen %s",
+					count(*up.RateLimitRemaining), count(up.RateLimitLimit), up.RateLimitAt.Format(time.RFC3339))
 			}
 			pr.Upstreams = append(pr.Upstreams, pu)
 		}
@@ -231,7 +249,7 @@ func guideFor(d Deps, repo, host string) (*pageGuide, []pageLink) {
 		return nil, nil
 	}
 	env := envs[0]
-	g, err := d.Guides.Render(cfgRepo.Format, env, guides.DataForHost(host, cfgRepo))
+	g, err := d.Guides.Render(cfgRepo.Format, env, guides.DataForHost(host, cfgRepo, d.Config.OCI.DefaultRepo))
 	if err != nil {
 		// A broken template must not take the page with it; the guides
 		// endpoint reports it in its own way.
@@ -249,6 +267,26 @@ func guideFor(d Deps, repo, host string) (*pageGuide, []pageLink) {
 		}
 	}
 	return pg, links
+}
+
+// platformsLine is a repo's platforms, the most common first: the line that
+// tells an operator that arm64 runners pull through this instance (OCI spec
+// §8). Ties are broken by name, so that the line does not shuffle on every
+// refresh.
+func platformsLine(platforms map[string]int64) string {
+	names := make([]string, 0, len(platforms))
+	for name := range platforms {
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		a, b := platforms[names[i]], platforms[names[j]]
+		return a > b || (a == b && names[i] < names[j])
+	})
+	parts := make([]string, len(names))
+	for i, name := range names {
+		parts[i] = name + " (" + count(platforms[name]) + ")"
+	}
+	return strings.Join(parts, " · ")
 }
 
 func countersLine(c CountersDoc) pageCounters {

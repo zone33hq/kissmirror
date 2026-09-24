@@ -1,0 +1,31 @@
+{{define "purpose"}}
+Make podman, buildah and skopeo pull {{.Registry}} images through {{.Repo}}, with image references left as they are: the three read the same `registries.conf`.
+{{end}}
+
+{{define "snippet:registries.conf"}}
+# /etc/containers/registries.conf.d/kissmirror-{{.Repo}}.conf
+[[registry]]
+prefix = "{{.Registry}}"
+location = "{{.Registry}}"
+
+[[registry.mirror]]
+location = "{{.Ref}}"
+{{- if .Insecure}}
+insecure = true
+{{- end}}
+{{end}}
+
+{{define "check"}}
+Run `podman pull {{.Registry}}/<image>` twice, with `podman rmi` of the same image in between. The dashboard at {{.Host}}/ counts both in the {{.Repo}} row, misses for the first pull and hits for the second. Image pulls carry no `X-KissMirror-Cache` header a user sees, so these counters are the way to tell.
+{{end}}
+
+{{define "pitfalls"}}
+Rootless podman reads `$HOME/.config/containers/registries.conf` instead of the system file when it exists; put the snippet in `$HOME/.config/containers/registries.conf.d/` then.
+A mirror serves pulls only: `podman push` still goes to {{.Registry}}.
+skopeo reads through the mirror too, for `skopeo inspect` and for the source of `skopeo copy`; `skopeo copy --all` copies every platform of an index through it.
+{{if .Insecure}}`insecure = true` is what lets podman speak plain HTTP to this instance. HTTPS with your organisation's CA is the setting for production.{{else}}If this instance uses a private certificate authority, put the CA in `/etc/containers/certs.d/{{.HostPort}}/ca.crt`, or podman refuses the mirror.{{end}}
+{{if .DockerHub}}Docker Hub's official images are `library/<name>`. podman sends that already, and the mirror adds `library/` to a one-segment name from any other client.{{end}}
+{{template "pitfall:namespaces" .}}
+An image index is served as the registry sent it. podman 4 and later read one.
+The mirror never holds an image as a whole, only what was pulled: a platform or a layer nobody asked for yet is fetched from {{.Registry}} on first use, so this instance must keep reaching it.
+{{end}}

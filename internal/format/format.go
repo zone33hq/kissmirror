@@ -5,6 +5,7 @@
 package format
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
@@ -44,4 +45,26 @@ type Format interface {
 	PackageName(key string) string
 	// Guides are the format's integration guides.
 	Guides() []guides.Template
+}
+
+// prefixKey carries the path prefix a router replaced before a format saw
+// the request.
+type prefixKey struct{}
+
+// WithPrefix returns r carrying prefix: what the client's path had where the
+// format's path now begins. The oci router sets "/v2/<repo>" for a request
+// that named its repo (OCI spec §4.1, rule 1), whose format sees "/v2"
+// there. A format that writes a URL for the client to follow, such as the
+// Link of a tags/list page, puts the prefix back, so that the client stays
+// on the route it chose.
+func WithPrefix(r *http.Request, prefix string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), prefixKey{}, prefix))
+}
+
+// Prefix returns what WithPrefix set, or def when nothing did.
+func Prefix(r *http.Request, def string) string {
+	if p, ok := r.Context().Value(prefixKey{}).(string); ok {
+		return p
+	}
+	return def
 }

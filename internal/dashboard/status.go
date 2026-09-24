@@ -127,11 +127,24 @@ type StatusDoc struct {
 }
 
 // StoreDoc is the header's store line: size against max_size, free disk.
+//
+// Bytes counts every blob of the shared tree once; each repo's bytes count it
+// once per reference (OCI spec §6.1), so the repos add up to more than the
+// store by BlobSavedBytes. The four blob figures were added in step 2 under
+// the same version: fields added, none renamed.
 type StoreDoc struct {
 	Bytes          int64  `json:"bytes"`
 	MaxBytes       int64  `json:"max_bytes"` // 0 means no limit
 	DiskFreeBytes  uint64 `json:"disk_free_bytes"`
 	DiskTotalBytes uint64 `json:"disk_total_bytes"`
+	// Blobs and BlobBytes are the shared tree's blobs and their bytes counted
+	// once, BlobReferences how many (repo, upstream) references they have,
+	// and BlobSavedBytes what dedup saves: the sum over blobs of
+	// (references - 1) * size (OCI spec §9).
+	Blobs          int64 `json:"blobs"`
+	BlobBytes      int64 `json:"blob_bytes"`
+	BlobReferences int64 `json:"blob_references"`
+	BlobSavedBytes int64 `json:"blob_saved_bytes"`
 }
 
 // RepoDoc is one repo of the document.
@@ -152,6 +165,10 @@ type RepoDoc struct {
 	Total             CountersDoc   `json:"total"`
 	TopPackages       []PackageDoc  `json:"top_packages"`
 	Hourly            []HourDoc     `json:"hourly"`
+	// Platforms is the platforms of the image manifests the repo holds, with
+	// how many carry each (OCI spec §8). It is absent from a repo that holds
+	// none, which is every repo of another format.
+	Platforms map[string]int64 `json:"platforms,omitempty"`
 }
 
 // UpstreamDoc is one upstream's state. LastError carries the message the
@@ -162,6 +179,14 @@ type UpstreamDoc struct {
 	BreakerOpen bool       `json:"breaker_open"`
 	LastError   string     `json:"last_error,omitempty"`
 	LastErrorAt *time.Time `json:"last_error_at,omitempty"`
+	// The pull budget the upstream last announced (Docker Hub's
+	// ratelimit-limit and ratelimit-remaining, OCI spec §7.3) and when it
+	// was seen. All three are absent while the upstream has sent none.
+	// What remains is a pointer so that a spent budget reads 0 rather than
+	// vanishing with the zero value: it is the figure an operator looks for.
+	RateLimitLimit     int64      `json:"ratelimit_limit,omitempty"`
+	RateLimitRemaining *int64     `json:"ratelimit_remaining,omitempty"`
+	RateLimitAt        *time.Time `json:"ratelimit_at,omitempty"`
 }
 
 // CountersDoc is one period's counters, with the two figures §11.3 asks for
@@ -235,6 +260,8 @@ func Build(d Deps) StatusDoc {
 		doc.Store.Bytes = snap.Bytes
 		doc.Store.MaxBytes = snap.MaxBytes
 		doc.Store.DiskFreeBytes, doc.Store.DiskTotalBytes = snap.Disk.FreeBytes, snap.Disk.TotalBytes
+		doc.Store.Blobs, doc.Store.BlobBytes = snap.Blobs.Blobs, snap.Blobs.Bytes
+		doc.Store.BlobReferences, doc.Store.BlobSavedBytes = snap.Blobs.References, snap.Blobs.SavedBytes
 		if d.IndexReady == nil {
 			doc.IndexReady = snap.IndexReady
 		}
@@ -348,6 +375,9 @@ func repoDoc(repo repoSummary, rf RepoFigures, st cache.RepoStatus, since index.
 		Bytes: rf.Bytes, Objects: rf.Objects, Packages: rf.Packages,
 		Day:   counters(day),
 		Total: counters(total),
+		// The snapshot's map is shared by every reader and never written
+		// after it is published, so the document may hold it as it is.
+		Platforms: rf.Platforms,
 	}
 	if st.Name != "" {
 		rd.DownloadsInFlight = st.DownloadsInFlight
@@ -359,6 +389,10 @@ func repoDoc(repo repoSummary, rf RepoFigures, st cache.RepoStatus, since index.
 			if !up.LastErrorAt.IsZero() {
 				at := up.LastErrorAt.UTC()
 				ud.LastErrorAt = &at
+			}
+			if up.RateLimit != 0 {
+				remaining, at := up.RateRemaining, up.RateLimitAt.UTC()
+				ud.RateLimitLimit, ud.RateLimitRemaining, ud.RateLimitAt = up.RateLimit, &remaining, &at
 			}
 			rd.Upstreams = append(rd.Upstreams, ud)
 		}

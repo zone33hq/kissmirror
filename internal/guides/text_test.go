@@ -47,12 +47,12 @@ func TestTextOfAnEmptyGuide(t *testing.T) {
 
 func TestDataForHost(t *testing.T) {
 	repo := &config.Repo{Name: "tools", Format: config.FormatRaw, Upstreams: []*config.Upstream{{Name: "up"}}}
-	d := DataForHost("http://localhost:8080/", repo)
-	if d.Host != "http://localhost:8080" || !d.Insecure || d.Pinned {
+	d := DataForHost("http://localhost:8080/", repo, "docker")
+	if d.Host != "http://localhost:8080" || !d.Insecure || d.Pinned || d.DefaultRepo != "docker" {
 		t.Errorf("%+v", d)
 	}
 	repo.Upstreams[0].Names = []string{"a/*"}
-	if d := DataForHost("https://mirror.corp", repo); d.Insecure || !d.Pinned {
+	if d := DataForHost("https://mirror.corp", repo, ""); d.Insecure || !d.Pinned || d.DefaultRepo != "" {
 		t.Errorf("%+v", d)
 	}
 }

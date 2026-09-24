@@ -1,0 +1,18 @@
+{{/*
+Blocks shared by every environment. Each renders one line, since a pitfall
+is one line of the guide.
+*/}}
+
+{{define "default"}}
+{{- if .DefaultRepo}}this instance's default oci repo, {{.DefaultRepo}}
+{{- else}}this instance's default oci repo, and there is none: with no default oci repo in `oci.default_repo`, nothing answers there
+{{- end}}
+{{- end}}
+
+{{define "pitfall:namespaces"}}
+{{- if .DockerHub}}
+{{- if .Default}}Docker Hub images take the bare form, `{{.HostPort}}/<image>`, as `registry-mirrors` sends them: {{.Repo}} is the default repo, so a reference that starts with `{{.HostPort}}/{{.Repo}}/` names Docker Hub's {{.Repo}}/ namespace{{if eq .Repo "docker"}}, where docker/dockerfile, the frontend of `# syntax=` lines, lives{{end}}, never this repo. A Docker Hub namespace named like another oci repo here, such as `quay/…`{{if ne .Repo "docker"}} or, while a repo called docker is enabled, `docker/dockerfile`{{end}}, reaches that repo instead and cannot be pulled from Docker Hub through {{.HostPort}} at all; {{if .PortHost}}this repo's own port, {{.PortHost}}, has no repo prefixes and serves it{{else}}a port of this repo's own (`listen`) has no repo prefixes and would serve it{{end}}.
+{{- else}}This repo takes Docker Hub images as `{{.Ref}}/<image>`, where everything after `{{.Repo}}/` is Docker Hub's name, `docker/dockerfile` and `quay/…` included. The bare form, `{{.HostPort}}/<image>`, and `registry-mirrors` are for Docker Hub through {{template "default" .}}.
+{{- end}}
+{{- end}}
+{{- end}}

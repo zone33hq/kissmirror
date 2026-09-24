@@ -299,3 +299,19 @@ func TestTheEventsTableScrollsInsideItsOwnBox(t *testing.T) {
 		t.Error("a long message does not wrap")
 	}
 }
+
+// One line per upstream that announced a pull budget (OCI spec §7.3), and
+// none for the others.
+func TestPageShowsThePullBudget(t *testing.T) {
+	deps, _ := testDeps(t)
+	seen := testTime.Add(-time.Minute)
+	deps.Engine = fakeEngine{st: cache.Status{Repos: []cache.RepoStatus{
+		{Name: "pypi", Upstreams: []cache.UpstreamStatus{{Name: "docker.io", RateLimit: 100, RateRemaining: 94, RateLimitAt: seen}}},
+		{Name: "tools", Upstreams: []cache.UpstreamStatus{{Name: "up"}}},
+	}}}
+	body := render(t, deps).Body.String()
+	want := "docker.io: pull budget 94 of 100, seen " + seen.UTC().Format(time.RFC3339)
+	if strings.Count(body, "pull budget") != 1 || !strings.Contains(body, want) {
+		t.Errorf("the page does not say %q once:\n%s", want, body)
+	}
+}

@@ -1,0 +1,30 @@
+{{define "purpose"}}
+Take a Dockerfile's base image through {{.Repo}} when the build asks for it, and from {{.Registry}} when it does not, without the mirror's name in the repository.
+{{end}}
+
+{{define "snippet:dockerfile.from"}}
+# Build through KissMirror:
+#   docker build --build-arg REGISTRY={{.Ref}} .
+# Without the argument, the base image comes from {{.Registry}} itself.
+ARG REGISTRY={{.Registry}}
+{{- if .Image}}
+ARG IMAGE={{.Image}}
+{{- else}}
+# An image of {{.Registry}}, without the registry: --build-arg IMAGE=team/app:1.0
+ARG IMAGE
+{{- end}}
+FROM ${REGISTRY}/${IMAGE}
+{{end}}
+
+{{define "check"}}
+Run `docker build --pull --no-cache --build-arg REGISTRY={{.Ref}} .` twice. The dashboard at {{.Host}}/ counts both in the {{.Repo}} row, misses for the first build and hits for the second, which only asks for the manifest. Builds carry no `X-KissMirror-Cache` header a user sees, so these counters are the way to tell.
+{{end}}
+
+{{define "pitfalls"}}
+`ARG` before `FROM` beats a mirror written into the `FROM` line: the Dockerfile keeps building anywhere, a CI job picks the mirror with one flag, and the mirror's host never lands in the repository.
+An `ARG` declared before `FROM` is visible in `FROM` lines only: declare it again after `FROM` to use it in a `RUN`.
+{{if .Insecure}}This instance is served over plain HTTP, so the builder needs it as an insecure registry: `insecure-registries` in dockerd's `daemon.json`, or `http = true` for a buildx builder (the Docker Engine and BuildKit guides). HTTPS with your organisation's CA is the setting for production.{{else}}If this instance uses a private certificate authority, the host that builds must trust it: the Docker Engine and BuildKit guides say where the CA goes.{{end}}
+A multi-platform build pulls every platform of the base image through the mirror, one set of layers per platform.
+{{if .DockerHub}}Docker Hub's official images are `library/<name>`; the mirror adds `library/` to a one-segment name, so `alpine` and `library/alpine` are the same image here.{{end}}
+{{template "pitfall:namespaces" .}}
+{{end}}
