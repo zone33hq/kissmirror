@@ -87,6 +87,15 @@ type rigOptions struct {
 	WriteChunk int64
 	Health     func() bool
 	TLS        bool
+	// TrustedProxies defaults to loopback, because that is where the tests
+	// connect from and most of them are about what a proxy in front says. A
+	// test about an untrusted peer sets it to an address nothing uses.
+	TrustedProxies []string
+	// Dashboard, Status and Admin are the handlers of §11.2 and §11.3. The
+	// server mounts whatever it is given; what they answer is their packages'
+	// business, so the rig passes stubs.
+	Dashboard, Status, Admin http.Handler
+	AdminListen              string
 }
 
 // rig is a whole instance: a real engine over a real store, the raw format,
@@ -149,6 +158,12 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 			}}},
 		},
 	}
+	if o.TrustedProxies == nil {
+		o.TrustedProxies = []string{"127.0.0.1", "::1"}
+	}
+	if err := g.cfg.SetTrustedProxies(o.TrustedProxies); err != nil {
+		t.Fatal(err)
+	}
 	var caPEM []byte
 	if o.TLS {
 		var cert, key string
@@ -160,7 +175,7 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 	g.eng, err = cache.New(cache.Options{
 		Config: g.cfg, Store: st, Index: nopIndex{}, Registry: reg,
 		Tallies: metrics.NewTallies(), Events: metrics.NewEvents(),
-		Logger: logger, OnRequest: g.record(RequestLog(logger)),
+		Logger: logger, OnRequest: g.record(RequestLog(logger, g.cfg.TrustsProxy)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -170,11 +185,18 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 	for _, tmpl := range rawFormat.Guides() {
 		guideReg.Add(rawFormat.Name(), tmpl)
 	}
+	if o.Admin != nil && o.AdminListen == "" {
+		o.AdminListen = "127.0.0.1:0"
+	}
 	g.srv, err = New(Options{
 		Config: g.cfg, Engine: g.eng, Registry: reg, Logger: logger, Guides: guideReg,
-		Formats:    map[string]format.Format{config.FormatRaw: rawFormat, "stub": stubFormat{h: &g.stub}},
-		Health:     o.Health,
-		WriteGrace: o.WriteGrace, WriteRate: o.WriteRate, WriteChunk: o.WriteChunk,
+		Formats:     map[string]format.Format{config.FormatRaw: rawFormat, "stub": stubFormat{h: &g.stub}},
+		Health:      o.Health,
+		Dashboard:   o.Dashboard,
+		Status:      o.Status,
+		Admin:       o.Admin,
+		AdminListen: o.AdminListen,
+		WriteGrace:  o.WriteGrace, WriteRate: o.WriteRate, WriteChunk: o.WriteChunk,
 	})
 	if err != nil {
 		t.Fatal(err)

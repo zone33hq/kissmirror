@@ -88,6 +88,9 @@ func TestRequestLogOfARefusedMethod(t *testing.T) {
 }
 
 func TestClientAddr(t *testing.T) {
+	// The proxy in front of these cases is 10.1.2.3, the only address the
+	// operator named.
+	trusted := func(remote string) bool { return strings.HasPrefix(remote, "10.1.2.3:") }
 	for _, tc := range []struct{ remote, xff, want string }{
 		{"10.1.2.3:4567", "", "10.1.2.3"},
 		{"10.1.2.3:4567", "203.0.113.7", "203.0.113.7"},
@@ -100,7 +103,7 @@ func TestClientAddr(t *testing.T) {
 		if tc.xff != "" {
 			r.Header.Set("X-Forwarded-For", tc.xff)
 		}
-		if got := ClientAddr(r); got != tc.want {
+		if got := ClientAddr(r, trusted); got != tc.want {
 			t.Errorf("remote %q xff %q: %q, want %q", tc.remote, tc.xff, got, tc.want)
 		}
 	}

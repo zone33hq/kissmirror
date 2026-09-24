@@ -65,6 +65,23 @@ type Options struct {
 	Health func() bool
 	Now    func() time.Time
 
+	// Dashboard and Status are the two pages of spec §11.3, mounted at / and
+	// /_status when they are not nil. A nil Dashboard keeps the one-line text
+	// page, which is what `dashboard: false` asks for; a nil Status answers
+	// 404, which is what an instance built without one has to say.
+	Dashboard http.Handler
+	Status    http.Handler
+
+	// Admin is the API of spec §11.2 and AdminListen the address it binds
+	// (the configuration's admin_listen). Both are needed for the second
+	// listener to exist: a handler with no address has nowhere to listen, and
+	// an address with no handler would open a port that answers nothing.
+	//
+	// It carries no authentication, which is why binding it away from
+	// loopback is warned about here, at start, where an operator sees it.
+	Admin       http.Handler
+	AdminListen string
+
 	// WriteGrace and WriteRate are the rolling write deadline: a write of n
 	// bytes is given WriteGrace + n/WriteRate. WriteChunk is how much of a
 	// cached file one deadline covers, so that a long transfer is given its
@@ -88,14 +105,27 @@ type Server struct {
 	tlsCfg   *tls.Config
 	draining atomic.Bool
 
-	// engine and now are not read by any endpoint of this step. /_status and
-	// the dashboard of §11.3 read them, and the Options they arrive in are
-	// fixed, so they are kept here rather than dropped and added back.
+	// engine and now are what the endpoints of this package do not read: the
+	// dashboard and /_status are built outside and arrive as handlers, and
+	// these stay for whatever a later step mounts here.
 	engine *cache.Engine
 	now    func() time.Time
 
-	mu sync.Mutex
-	ln net.Listener
+	// trusted decides whether a connection's X-Forwarded-* headers are
+	// believed (`trusted_proxies`, spec §11.5).
+	trusted func(remote string) bool
+
+	// admin is the second listener of spec §11.1. It carries no TLS and is
+	// not drained: it is the operator's own socket on loopback, and an
+	// operator who stops the process is not waiting for their own request to
+	// be load-balanced away.
+	adminAddr string
+	adminSrv  *http.Server
+	adminOnce sync.Once
+
+	mu      sync.Mutex
+	ln      net.Listener
+	adminLn net.Listener
 }
 
 // New builds the server. It fails when a repo's format has no handler, which
@@ -122,6 +152,7 @@ func New(o Options) (*Server, error) {
 	s := &Server{
 		cfg: o.Config, log: o.Logger, health: o.Health,
 		grace: o.WriteGrace, rate: o.WriteRate, chunk: o.WriteChunk, engine: o.Engine, now: o.Now,
+		trusted: o.Config.TrustsProxy,
 	}
 
 	repos := map[string]http.Handler{}
@@ -136,7 +167,14 @@ func New(o Options) (*Server, error) {
 	if o.Guides != nil {
 		guideHandler = guides.Handler(o.Guides, o.Config)
 	}
-	s.handler = s.instrument(recoverer(o.Logger)(s.router(repos, guideHandler, o.Registry)))
+	s.handler = s.instrument(s.recoverer(s.router(routes{
+		repos: repos, guides: guideHandler, registry: o.Registry,
+		dashboard: o.Dashboard, status: o.Status,
+	})))
+
+	if err := s.setUpAdmin(o); err != nil {
+		return nil, err
+	}
 
 	if o.Config.TLS.Enabled() {
 		cert, err := tls.LoadX509KeyPair(o.Config.TLS.Cert, o.Config.TLS.Key)
@@ -160,30 +198,46 @@ func New(o Options) (*Server, error) {
 // the same value.
 func (s *Server) Handler() http.Handler { return s.handler }
 
+// routes is what the router dispatches to.
+type routes struct {
+	repos             map[string]http.Handler
+	guides            http.Handler
+	registry          *metrics.Registry
+	dashboard, status http.Handler
+}
+
 // router dispatches a request to a repo or to a fixed endpoint. Repo names
 // cannot begin with '_' (store.ValidateRepo), so the reserved paths of spec
 // §8.1 collide with nothing.
-func (s *Server) router(repos map[string]http.Handler, guideHandler http.Handler, reg *metrics.Registry) http.Handler {
+func (s *Server) router(rt routes) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
 		case p == "/":
+			if rt.dashboard != nil {
+				rt.dashboard.ServeHTTP(w, r)
+				return
+			}
 			s.serveRoot(w, r)
 		case strings.HasPrefix(p, "/_"):
 			switch {
 			case p == "/_health":
 				s.serveHealth(w, r)
 			case p == "/_metrics":
-				serveMetrics(w, r, reg)
-			case guideHandler != nil && (p == strings.TrimSuffix(guides.Path, "/") || strings.HasPrefix(p, guides.Path)):
-				guideHandler.ServeHTTP(w, r)
+				serveMetrics(w, r, rt.registry)
+			case p == "/_status" && rt.status != nil:
+				rt.status.ServeHTTP(w, r)
+			case rt.guides != nil && (p == strings.TrimSuffix(guides.Path, "/") || strings.HasPrefix(p, guides.Path)):
+				rt.guides.ServeHTTP(w, r)
 			default:
-				// /_status and the dashboard belong to a later step.
 				http.NotFound(w, r)
 			}
 		default:
 			name, _, _ := strings.Cut(strings.TrimPrefix(p, "/"), "/")
-			if h := repos[name]; h != nil {
+			if h := rt.repos[name]; h != nil {
+				// The engine logs this one, with its repo and its cache
+				// result; instrument must not log it a second time.
+				dispatched(r)
 				h.ServeHTTP(w, r)
 				return
 			}
@@ -244,26 +298,36 @@ func serveMetrics(w http.ResponseWriter, r *http.Request, reg *metrics.Registry)
 	_ = reg.WriteText(w)
 }
 
-// Listen binds the public listener. It is separate from Serve so that the
-// bound address is known before the first request: `listen` may name port 0,
-// and the operator — or a test — reads the port that was chosen.
+// Listen binds both listeners. It is separate from Serve so that the bound
+// addresses are known before the first request: `listen` may name port 0, and
+// the operator — or a test — reads the ports that were chosen. Binding the
+// admin listener here rather than in Serve also means that a port already in
+// use stops the process at start, beside the public one.
 func (s *Server) Listen() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ln != nil {
-		return nil
+	if s.ln == nil {
+		ln, err := net.Listen("tcp", s.cfg.Listen)
+		if err != nil {
+			return fmt.Errorf("server: listen on %q: %w", s.cfg.Listen, err)
+		}
+		if s.tlsCfg != nil {
+			// HTTP/1.1 only, on purpose: see the package comment. srv.Serve
+			// on a TLS listener negotiates nothing else, where srv.ServeTLS
+			// would add h2 and with it a second deadline model.
+			ln = tls.NewListener(ln, s.tlsCfg)
+		}
+		s.ln = ln
 	}
-	ln, err := net.Listen("tcp", s.cfg.Listen)
-	if err != nil {
-		return fmt.Errorf("server: listen on %q: %w", s.cfg.Listen, err)
+	if s.adminSrv != nil && s.adminLn == nil {
+		ln, err := net.Listen("tcp", s.adminAddr)
+		if err != nil {
+			// The public listener is left bound: Shutdown closes it, and a
+			// caller that gives up here exits anyway.
+			return fmt.Errorf("server: admin listen on %q: %w", s.adminAddr, err)
+		}
+		s.adminLn = ln
 	}
-	if s.tlsCfg != nil {
-		// HTTP/1.1 only, on purpose: see the package comment. srv.Serve on a
-		// TLS listener negotiates nothing else, where srv.ServeTLS would add
-		// h2 and with it a second deadline model.
-		ln = tls.NewListener(ln, s.tlsCfg)
-	}
-	s.ln = ln
 	return nil
 }
 
@@ -298,15 +362,19 @@ func (s *Server) URL() string {
 	return scheme + "://" + net.JoinHostPort(host, port)
 }
 
-// Serve accepts until Shutdown is called. A cancelled ctx is not an orderly
-// stop: it closes the listener and drops what is in flight, which is what a
-// caller that has given up wants.
+// Serve accepts on both listeners until Shutdown is called. A cancelled ctx
+// is not an orderly stop: it closes them and drops what is in flight, which
+// is what a caller that has given up wants.
+//
+// It returns when the public listener stops. The admin listener is closed
+// then, whatever it was doing: an admin request that outlives the service it
+// administers has nothing left to administer.
 func (s *Server) Serve(ctx context.Context) error {
 	if err := s.Listen(); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	ln := s.ln
+	ln, adminLn := s.ln, s.adminLn
 	s.mu.Unlock()
 
 	done := make(chan struct{})
@@ -315,9 +383,22 @@ func (s *Server) Serve(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			s.srv.Close()
+			s.closeAdmin()
 		case <-done:
 		}
 	}()
+	if adminLn != nil {
+		admin := make(chan error, 1)
+		go func() { admin <- s.adminSrv.Serve(adminLn) }()
+		defer func() {
+			s.closeAdmin()
+			if err := <-admin; err != nil && !errors.Is(err, http.ErrServerClosed) {
+				// Nothing can be returned from here — the public listener's
+				// error is the one the caller acts on — so it is logged.
+				s.log.Error("the admin listener stopped", "err", err)
+			}
+		}()
+	}
 	if err := s.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("server: %w", err)
 	}
@@ -332,6 +413,10 @@ func (s *Server) Serve(ctx context.Context) error {
 // middle of a download is not the reason the operator is in a hurry.
 func (s *Server) Shutdown(ctx context.Context, drain, grace time.Duration) error {
 	s.draining.Store(true)
+	// The admin listener closes at once: it is not behind a load balancer,
+	// nothing retries against it, and an operator who asked for a shutdown is
+	// not waiting to be taken out of rotation.
+	s.closeAdmin()
 	if drain > 0 {
 		t := time.NewTimer(drain)
 		defer t.Stop()

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -14,14 +15,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/admin"
 	"github.com/jonhicks/kissmirror/internal/buildinfo"
 	"github.com/jonhicks/kissmirror/internal/cache"
 	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/dashboard"
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/metrics"
 	"github.com/jonhicks/kissmirror/internal/server"
 	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/jonhicks/kissmirror/internal/workers"
 )
 
 // shutdownGrace is what requests in flight are given once the listener has
@@ -38,7 +42,9 @@ func init() {
 // `listen` names port 0. A real run leaves both nil.
 type serveHooks struct {
 	signals <-chan os.Signal
-	ready   func(addr string)
+	// ready is called with the public and the admin addresses, in that
+	// order; the admin one is empty when there is no admin listener.
+	ready func(addr, adminAddr string)
 }
 
 func runServe(args []string, stdout, stderr io.Writer) int {
@@ -95,7 +101,8 @@ func newLogger(c config.Log, w io.Writer) (*slog.Logger, error) {
 
 // serve runs the instance until a signal stops it. Everything it opens is
 // closed in the reverse order, so that the data directory's lock is the last
-// thing to go.
+// thing to go — and the workers stop before the index and the store, because
+// their last flush writes to both.
 func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hooks serveHooks) error {
 	st, err := store.OpenFS(cfg.Data, store.FSOptions{AllowCaseInsensitive: allowCaseInsensitive})
 	if err != nil {
@@ -111,7 +118,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 
 	eng, err := cache.New(cache.Options{
 		Config: cfg, Store: st, Index: ix, Registry: reg, Tallies: tallies, Events: events,
-		Logger: log, OnRequest: server.RequestLog(log),
+		Logger: log, OnRequest: server.RequestLog(log, cfg.TrustsProxy),
 	})
 	if err != nil {
 		return err
@@ -119,29 +126,88 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	defer eng.Close()
 
 	formats := newFormats(format.Deps{Engine: eng, Index: ix, Logger: log, Events: events, Now: time.Now})
-	srv, err := server.New(server.Options{
-		Config: cfg, Engine: eng, Formats: formats, Guides: newGuides(formats),
-		Registry: reg, Logger: log,
-		Health: func() bool { return writable(st) },
-		Now:    time.Now,
+	guideReg := newGuides(formats)
+
+	background, stopBackground := context.WithCancel(context.Background())
+	defer stopBackground()
+
+	// The index is opened before the workers start, so that their first
+	// aggregates pass — which runs before the first tick — sees the store's
+	// figures instead of an index that is not there yet; the rebuild, when one
+	// is needed, stays in the index's own goroutine. The workers are stopped
+	// before the index and the store, which their last flush writes to.
+	ix.Start(background)
+	work, err := workers.Start(background, workers.Deps{
+		Config: cfg, Store: st, Index: ix, Engine: eng,
+		Registry: reg, Tallies: tallies, Events: events, Logger: log,
 	})
 	if err != nil {
 		return err
 	}
-	// The listener is bound before anything is served, so that the address it
-	// really took — `listen` may name port 0 — is in the first log line.
+	defer func() {
+		if err := work.Close(); err != nil {
+			log.Error("the workers did not stop cleanly", "err", err)
+		}
+	}()
+
+	deps := dashboard.Deps{
+		Config: cfg, Source: work, Engine: eng, Events: events, Tallies: tallies, Guides: guideReg,
+		IndexReady: ix.Ready, Trusted: cfg.TrustsProxy, Started: time.Now(), Now: time.Now,
+	}
+	statusHandler := dashboard.StatusHandler(deps)
+	// `dashboard: false` replaces the page with the server's one-line text
+	// page; /_status is not a page and stays either way, because it is what
+	// `admin status` and any monitoring read (spec §11.1, §11.3).
+	var pageHandler http.Handler
+	if cfg.Dashboard {
+		pageHandler = dashboard.Handler(deps)
+	}
+
+	adminHandler := admin.Handler(admin.Deps{
+		Config: cfg, Store: st, Index: ix, Engine: eng, Status: statusHandler,
+		Cleanup: func(ctx context.Context, reason string) (any, error) {
+			rep, err := work.RunCleanup(ctx, reason)
+			if errors.Is(err, workers.ErrIndexNotReady) {
+				// The workers' sentinel is theirs; the status the operator
+				// sees is the admin API's, so that every endpoint answers the
+				// same 503 and the same sentence.
+				err = admin.ErrIndexNotReady
+			}
+			return rep, err
+		},
+		Logger: log,
+	})
+
+	srv, err := server.New(server.Options{
+		Config: cfg, Engine: eng, Formats: formats, Guides: guideReg,
+		Registry: reg, Logger: log,
+		Health:    func() bool { return writable(st) },
+		Now:       time.Now,
+		Dashboard: pageHandler,
+		Status:    statusHandler,
+		Admin:     adminHandler,
+	})
+	if err != nil {
+		return err
+	}
+	// The listeners are bound before anything is served, so that the
+	// addresses they really took — `listen` may name port 0 — are in the
+	// first log line, and so that a port in use stops the process at start.
 	if err := srv.Listen(); err != nil {
 		return err
 	}
-	log.Info("listening", "addr", srv.Addr(), "url", srv.URL(), "version", buildinfo.Version,
-		"repos", len(cfg.Repos), "data", st.Root(), "tls", cfg.TLS.Enabled())
-	if hooks.ready != nil {
-		hooks.ready(srv.Addr())
+	log.Info("listening", "addr", srv.Addr(), "url", srv.URL(), "admin", srv.AdminAddr(),
+		"version", buildinfo.Version, "repos", len(cfg.Repos), "data", st.Root(),
+		"tls", cfg.TLS.Enabled(), "dashboard", cfg.Dashboard)
+	if !server.IsLoopback(cfg.AdminListen) {
+		// The log line above says where it is; this one is what the dashboard
+		// shows, because an admin API reachable from the network is the one
+		// configuration mistake that hands the cache to anyone (spec §11.1).
+		events.Add(metrics.Event{Level: "warn", Message: "the admin listener is not on loopback and has no authentication"})
 	}
-
-	background, stopBackground := context.WithCancel(context.Background())
-	defer stopBackground()
-	ix.Start(background)
+	if hooks.ready != nil {
+		hooks.ready(srv.Addr(), srv.AdminAddr())
+	}
 
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(context.Background()) }()

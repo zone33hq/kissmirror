@@ -41,13 +41,15 @@ func (s *syncBuffer) String() string {
 // instance is a `serve` running in this process, with the signals and the
 // bound address in the test's hands.
 type instance struct {
-	t      *testing.T
-	addr   string
-	data   string
-	signal chan os.Signal
-	code   chan int
-	out    *syncBuffer
-	log    *syncBuffer
+	t          *testing.T
+	addr       string
+	adminAddr  string
+	data       string
+	configPath string
+	signal     chan os.Signal
+	code       chan int
+	out        *syncBuffer
+	log        *syncBuffer
 
 	stopped bool
 	exit    int
@@ -57,35 +59,46 @@ type instance struct {
 // `serve` until the test signals it.
 func startServe(t *testing.T, data, upURL string, extra ...string) *instance {
 	t.Helper()
+	return startServeWith(t, data, upURL, "", extra...)
+}
+
+// startServeWith is startServe with extra lines added to the configuration,
+// so that a test can turn the dashboard off or move the admin listener.
+func startServeWith(t *testing.T, data, upURL, extraYAML string, extra ...string) *instance {
+	t.Helper()
 	cfg := filepath.Join(t.TempDir(), "kissmirror.yaml")
 	body := fmt.Sprintf(`builtin_repos: false
 listen: "127.0.0.1:0"
+admin_listen: "127.0.0.1:0"
 data: %q
 shutdown_drain: 0s
+%s
 repos:
   tools:
     format: raw
     upstreams:
       - name: up
         url: %q
-`, data, upURL+"/")
+`, data, extraYAML, upURL+"/")
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	in := &instance{
-		t: t, data: data, signal: make(chan os.Signal, 2), code: make(chan int, 1),
+		t: t, data: data, configPath: cfg, signal: make(chan os.Signal, 2), code: make(chan int, 1),
 		out: &syncBuffer{}, log: &syncBuffer{},
 	}
 	args := append([]string{"--config", cfg, "--allow-case-insensitive-fs"}, extra...)
-	ready := make(chan string, 1)
+	type addrs struct{ public, admin string }
+	ready := make(chan addrs, 1)
 	go func() {
 		in.code <- serveWith(args, in.out, in.log, serveHooks{
 			signals: in.signal,
-			ready:   func(addr string) { ready <- addr },
+			ready:   func(a, admin string) { ready <- addrs{a, admin} },
 		})
 	}()
 	select {
-	case in.addr = <-ready:
+	case got := <-ready:
+		in.addr, in.adminAddr = got.public, got.admin
 	case code := <-in.code:
 		t.Fatalf("serve exited with %d before listening: %s", code, in.log.String())
 	case <-time.After(20 * time.Second):
@@ -95,9 +108,14 @@ repos:
 	return in
 }
 
+// harnessClient bounds every request the harness makes. An instance that
+// stalls must fail this package's tests with a log, not hang them until the
+// whole `go test` run is killed and nothing at all is known.
+var harnessClient = &http.Client{Timeout: 10 * time.Second}
+
 func (in *instance) get(path string) (*http.Response, string) {
 	in.t.Helper()
-	resp, err := http.Get("http://" + in.addr + path)
+	resp, err := harnessClient.Get("http://" + in.addr + path)
 	if err != nil {
 		in.t.Fatalf("GET %s: %v", path, err)
 	}
@@ -148,8 +166,13 @@ func TestServe(t *testing.T) {
 	if resp, body := in.get("/tools/dist/tool.tar.gz"); resp.StatusCode != http.StatusOK || body != "the bytes" {
 		t.Fatalf("raw: status %d, body %q", resp.StatusCode, body)
 	}
-	if resp, body := in.get("/"); resp.StatusCode != http.StatusOK || !strings.HasPrefix(body, "KissMirror ") {
+	// The dashboard is on by default and replaces the one-line page (§11.3).
+	if resp, body := in.get("/"); resp.StatusCode != http.StatusOK ||
+		!strings.Contains(body, `<meta http-equiv="refresh" content="30">`) || !strings.Contains(body, "tools") {
 		t.Fatalf("root: status %d, body %q", resp.StatusCode, body)
+	}
+	if resp, body := in.get("/_status"); resp.StatusCode != http.StatusOK || !strings.Contains(body, `"v":1`) {
+		t.Fatalf("status: status %d, body %q", resp.StatusCode, body)
 	}
 	if resp, body := in.get("/_guides/tools/curl"); resp.StatusCode != http.StatusOK || !strings.Contains(body, in.addr) {
 		t.Fatalf("guides: status %d, body %q", resp.StatusCode, body)
@@ -244,14 +267,14 @@ repos:
 	ready := make(chan string, 1)
 	go func() {
 		code <- serveWith([]string{"--config", cfg, "--allow-case-insensitive-fs"}, io.Discard, logs,
-			serveHooks{signals: signals, ready: func(a string) { ready <- a }})
+			serveHooks{signals: signals, ready: func(a, _ string) { ready <- a }})
 	}()
 	addr := <-ready
 
 	signals <- syscall.SIGTERM
 	// The drain is ten minutes: the server answers 503 and keeps serving.
 	eventually(t, "the drain to begin", func() bool {
-		resp, err := http.Get("http://" + addr + "/_health")
+		resp, err := harnessClient.Get("http://" + addr + "/_health")
 		if err != nil {
 			return false
 		}
@@ -347,7 +370,7 @@ func TestServeGraceTimeoutIsAWarningNotAFailure(t *testing.T) {
 
 	in := startServe(t, t.TempDir(), up.URL)
 	go func() {
-		resp, err := http.Get("http://" + in.addr + "/tools/slow.bin")
+		resp, err := harnessClient.Get("http://" + in.addr + "/tools/slow.bin")
 		if err == nil {
 			io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
@@ -368,5 +391,98 @@ func TestServeGraceTimeoutIsAWarningNotAFailure(t *testing.T) {
 	}
 	if strings.Contains(log, `"level":"ERROR"`) {
 		t.Errorf("a designed shutdown logged an error:\n%s", log)
+	}
+}
+
+// `dashboard: false` replaces the page with the one-line text page. /_status
+// is not a page: it is what `admin status` and any monitoring read, so it
+// stays (spec §11.1, §11.3).
+func TestServeWithoutTheDashboard(t *testing.T) {
+	up := upstreamServing(t, nil)
+	in := startServeWith(t, t.TempDir(), up.URL, "dashboard: false")
+	resp, body := in.get("/")
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(body, "KissMirror ") || strings.Count(body, "\n") != 1 {
+		t.Fatalf("root: status %d, body %q", resp.StatusCode, body)
+	}
+	if resp, body := in.get("/_status"); resp.StatusCode != http.StatusOK || !strings.Contains(body, `"v":1`) {
+		t.Fatalf("status: status %d, body %q", resp.StatusCode, body)
+	}
+}
+
+// The admin API answers on its own listener and nowhere else (spec §11.1).
+func TestServeAdminListenerIsSeparate(t *testing.T) {
+	up := upstreamServing(t, nil)
+	in := startServe(t, t.TempDir(), up.URL)
+	if in.adminAddr == "" || in.adminAddr == in.addr {
+		t.Fatalf("admin %q, public %q", in.adminAddr, in.addr)
+	}
+	resp, err := harnessClient.Get("http://" + in.adminAddr + "/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), `"v":1`) {
+		t.Fatalf("admin status: %d, %s", resp.StatusCode, b)
+	}
+	if resp, _ := in.get("/status"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("the admin API answers on the public listener: %d", resp.StatusCode)
+	}
+}
+
+// Requests that name no repo are logged too, which they were not before
+// (spec §11.5).
+func TestServeLogsNonRepoRequests(t *testing.T) {
+	up := upstreamServing(t, nil)
+	in := startServe(t, t.TempDir(), up.URL)
+	in.get("/_status")
+	in.get("/nope/x")
+	if code := in.stop(); code != 0 {
+		t.Fatalf("exit code %d", code)
+	}
+	log := in.log.String()
+	for _, want := range []string{`"path":"/_status"`, `"path":"/nope/x"`, `"status":404`} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log does not contain %s:\n%s", want, log)
+		}
+	}
+}
+
+// A restart over a healthy index shows the store's figures at once: the index
+// is opened before the workers start, so their first aggregates pass (which
+// runs before the first tick) reads it instead of finding it absent for a
+// whole period.
+func TestServeRestartShowsTheStoreFiguresAtOnce(t *testing.T) {
+	up := upstreamServing(t, map[string]string{"/dist/tool.tar.gz": "the bytes"})
+	data := t.TempDir()
+	in := startServe(t, data, up.URL)
+	if resp, body := in.get("/tools/dist/tool.tar.gz"); resp.StatusCode != http.StatusOK || body != "the bytes" {
+		t.Fatalf("raw: status %d, body %q", resp.StatusCode, body)
+	}
+	eventually(t, "the object to be indexed", func() bool {
+		ix, err := index.Open(filepath.Join(data, index.FileName))
+		if err != nil {
+			return false
+		}
+		defer ix.Close()
+		n, err := ix.TotalSize()
+		return err == nil && n > 0
+	})
+	if code := in.stop(); code != 0 {
+		t.Fatalf("first stop: exit %d", code)
+	}
+
+	in = startServe(t, data, up.URL)
+	// The first pass runs in the workers' goroutine, so the figures are there
+	// within moments of the port binding — the poll's ten seconds are far
+	// under the thirty of the first tick, which is what this pins.
+	var last string
+	eventually(t, "the store's figures after a restart", func() bool {
+		resp, body := in.get("/_status")
+		last = body
+		return resp.StatusCode == http.StatusOK && strings.Contains(body, `"index_ready":true`) && strings.Contains(body, `"store":{"bytes":9,`)
+	})
+	if strings.Contains(last, `"disk_free_bytes":0,`) {
+		t.Fatalf("the disk figures must be in with the store's:\n%s", last)
 	}
 }

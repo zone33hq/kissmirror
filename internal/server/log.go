@@ -20,7 +20,9 @@ import (
 // of what KissMirror serves, and an upstream's can carry the signature of a
 // pre-signed URL (spec §11.5). Nothing here reads a header that could hold a
 // credential.
-func RequestLog(log *slog.Logger) func(*http.Request, string, cache.Outcome, time.Duration) {
+// trusted decides whether the connection's X-Forwarded-For may name the
+// client (`trusted_proxies`); nil trusts nobody, which is the default.
+func RequestLog(log *slog.Logger, trusted func(remote string) bool) func(*http.Request, string, cache.Outcome, time.Duration) {
 	return func(r *http.Request, repo string, o cache.Outcome, took time.Duration) {
 		result := string(o.Result)
 		if result == "" {
@@ -28,7 +30,7 @@ func RequestLog(log *slog.Logger) func(*http.Request, string, cache.Outcome, tim
 			// histogram labels it the same way (spec §6.8).
 			result = "none"
 		}
-		client := ClientAddr(r)
+		client := ClientAddr(r, trusted)
 		attrs := []any{
 			"repo", repo,
 			"method", r.Method,
@@ -39,12 +41,9 @@ func RequestLog(log *slog.Logger) func(*http.Request, string, cache.Outcome, tim
 			"duration_ms", float64(took.Microseconds()) / 1000,
 			"client", client,
 		}
-		// X-Forwarded-For is trusted from anyone, which is right for a log
-		// behind a reverse proxy and wrong for anyone who reaches the listener
-		// directly. So whenever a header replaced the client address, the
-		// connection's own address is logged beside it: a spoofed header adds
-		// a line to the log, it never erases who really connected. (A
-		// trusted_proxies setting is a later step.)
+		// Whenever a header replaced the client address, the connection's own
+		// address is logged beside it: even from a trusted proxy the header is
+		// a claim the proxy passed on, so the log keeps who really connected.
 		if remote := RemoteAddr(r); remote != client {
 			attrs = append(attrs, "remote", remote)
 		}
@@ -90,12 +89,21 @@ func boundPath(p string) string {
 }
 
 // ClientAddr is the client as the logs name it: the first value of
-// X-Forwarded-For when a reverse proxy set one, the connection's address
-// otherwise. The port is dropped; it says nothing and changes every request.
-func ClientAddr(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if first := strings.TrimSpace(strings.Split(xff, ",")[0]); first != "" {
-			return first
+// X-Forwarded-For when a trusted reverse proxy set one, the connection's
+// address otherwise. The port is dropped; it says nothing and changes every
+// request.
+//
+// trusted is asked about the connection's own address (`trusted_proxies`).
+// A nil trusted trusts nobody, which is the default of spec §11.5 and the
+// only safe one for an anonymous listener: without it any client could
+// decide what the log says about it, and a log that can be dictated by the
+// thing it records is not evidence.
+func ClientAddr(r *http.Request, trusted func(remote string) bool) string {
+	if trusted != nil && trusted(r.RemoteAddr) {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			if first := strings.TrimSpace(strings.Split(xff, ",")[0]); first != "" {
+				return first
+			}
 		}
 	}
 	return RemoteAddr(r)
