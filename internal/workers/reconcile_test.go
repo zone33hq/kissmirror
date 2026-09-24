@@ -2,6 +2,8 @@ package workers
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -327,5 +329,135 @@ func TestAFailedReconcileDoesNotMarkTheWeekDone(t *testing.T) {
 	w.reconcilePass(ctx)
 	if at, _ := g.ix.ReconciledAt(); !at.Equal(g.clock.Now()) {
 		t.Errorf("ReconciledAt = %s, want %s: the retry must record the pass", at, g.clock.Now())
+	}
+}
+
+// putBlob commits a blob reference through the store, the way a fill does
+// (OCI spec §6.1), and returns its id and the digest.
+func (g *rig) putBlob(repo, upstream, body string) (store.ID, string) {
+	g.t.Helper()
+	sum := sha256.Sum256([]byte(body))
+	digest := hex.EncodeToString(sum[:])
+	id := store.ID{Repo: repo, Upstream: upstream, Key: "blobs/sha256/" + digest}
+	tmp, err := g.fs.TempFile()
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	if _, err := tmp.WriteString(body); err != nil {
+		g.t.Fatal(err)
+	}
+	m := &store.Meta{
+		Kind: store.KindBlob, Name: "library/nginx", URL: "https://upstream.invalid/v2/library/nginx/blobs/sha256:" + digest,
+		Size: int64(len(body)), SHA256: digest, ContentType: "application/octet-stream",
+		FetchedAt: g.clock.Now(), CheckedAt: g.clock.Now(),
+	}
+	if err := g.fs.Commit(ctx, id, tmp, m); err != nil {
+		g.t.Fatal(err)
+	}
+	return id, digest
+}
+
+// The first rule of OCI spec §6.4: a blob that no sidecar references is
+// removed once it is older than an hour. A younger one can be a commit
+// between its blob and its reference, here or on a shared store.
+func TestReconcileRemovesAnOrphanBlobOnlyAfterTheGrace(t *testing.T) {
+	g := newRig(t)
+	g.index(base)
+	sum := func(body string) string {
+		s := sha256.Sum256([]byte(body))
+		return hex.EncodeToString(s[:])
+	}
+	old := g.stray("blobs", "sha256/"+sum("an old orphan"), "an old orphan", 2*time.Hour)
+	young := g.stray("blobs", "sha256/"+sum("a commit in progress"), "a commit in progress", time.Minute)
+	w := g.start()
+
+	rep, err := w.RunReconcile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Orphans != 1 {
+		t.Fatalf("report = %+v, want the one old blob removed", rep)
+	}
+	if _, err := os.Lstat(old); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an orphan blob older than an hour is still there: %v", err)
+	}
+	if _, err := os.Lstat(young); err != nil {
+		t.Errorf("a young orphan blob can be a commit in progress and must stay: %v", err)
+	}
+}
+
+// The second rule of OCI spec §6.4: a reference whose blob is gone is removed
+// with its row, so that the next request fills it again and the dedup figures
+// stop counting bytes that are not there.
+func TestReconcileRemovesAReferenceWhoseBlobIsGone(t *testing.T) {
+	g := newRig(t)
+	kept, _ := g.putBlob("tools", "up", "a layer that is still there")
+	dangling, digest := g.putBlob("tools", "mirror", "a layer whose blob went")
+	g.index(base)
+	if err := os.Remove(g.fs.BlobPath(digest)); err != nil {
+		t.Fatal(err)
+	}
+	_, sidecar := g.paths(dangling)
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(sidecar, old, old); err != nil {
+		t.Fatal(err)
+	}
+	w := g.start()
+
+	rep, err := w.RunReconcile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Removed != 1 || rep.Orphans != 1 {
+		t.Fatalf("report = %+v, want the row and the sidecar of the reference removed", rep)
+	}
+	if _, ok := g.row(dangling); ok {
+		t.Error("the row of a reference without its blob is still there")
+	}
+	if _, err := os.Lstat(sidecar); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the reference sidecar is still there: %v", err)
+	}
+	if _, ok := g.row(kept); !ok || !g.has(kept) {
+		t.Error("a healthy reference was touched")
+	}
+}
+
+// A blob whose bytes were damaged (another size than its references say) is
+// not a restamp case: it is not cached, its references go in one pass, and
+// the blob follows them in the same pass, since it is then referenced by
+// nothing.
+func TestReconcileClearsADamagedBlobAndItsReferences(t *testing.T) {
+	g := newRig(t)
+	first, digest := g.putBlob("tools", "up", "a layer that will be truncated")
+	second, _ := g.putBlob("tools", "mirror", "a layer that will be truncated")
+	g.index(base)
+	blob := g.fs.BlobPath(digest)
+	if err := os.Truncate(blob, 4); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	for _, id := range []store.ID{first, second} {
+		_, sidecar := g.paths(id)
+		if err := os.Chtimes(sidecar, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(blob, old, old); err != nil {
+		t.Fatal(err)
+	}
+	w := g.start()
+
+	rep, err := w.RunReconcile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Removed != 2 || rep.Orphans != 3 || rep.Undescribed != 0 {
+		t.Fatalf("report = %+v, want two rows and three files (two references, one blob) removed", rep)
+	}
+	if _, err := os.Lstat(blob); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the damaged blob is still there: %v", err)
+	}
+	if g.rows() != 0 {
+		t.Errorf("%d rows are left", g.rows())
 	}
 }

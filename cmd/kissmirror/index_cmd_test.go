@@ -239,3 +239,55 @@ func TestIndexVerifyIgnoresASidecarItCannotRead(t *testing.T) {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 }
+
+// A blob has one file and many references, each with its own fetched_at
+// (OCI spec §6.1): verify must find the file in blobs/ and must not read the
+// references' different times as stamp faults, and restamp must not move the
+// blob's time back and forth between them.
+func TestIndexVerifyAndRestampUnderstandSharedBlobs(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.OpenFS(dir, store.FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "a layer two registries serve"
+	sum := sha256.Sum256([]byte(body))
+	digest := hex.EncodeToString(sum[:])
+	for i, id := range []store.ID{{Repo: "docker", Upstream: "docker.io"}, {Repo: "ghcr", Upstream: "ghcr.io"}} {
+		tmp, _ := st.TempFile()
+		tmp.WriteString(body)
+		fetched := time.Now().Add(-time.Duration(i) * time.Hour)
+		id.Key = "blobs/sha256/" + digest
+		m := &store.Meta{
+			Kind: store.KindBlob, URL: "https://up.example/v2/x/blobs/sha256:" + digest, Size: int64(len(body)),
+			SHA256: digest, ContentType: "application/octet-stream", FetchedAt: fetched, CheckedAt: fetched,
+		}
+		if err := st.Commit(context.Background(), id, tmp, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blob := st.BlobPath(digest)
+	st.Close()
+	before, err := os.Stat(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, sub := range []string{"verify", "restamp"} {
+		code, out, errs := runCLI("index", sub, "--data", dir, "--allow-case-insensitive-fs")
+		if code != 0 || !strings.Contains(out, "checked 2 sidecars: 0 with a wrong modification time, 0 of another size, 0 without an object") {
+			t.Fatalf("index %s: code %d\n%s%s", sub, code, out, errs)
+		}
+	}
+	if after, err := os.Stat(blob); err != nil || !after.ModTime().Equal(before.ModTime()) {
+		t.Errorf("restamp moved the blob's time: %v, %v", after.ModTime(), err)
+	}
+
+	if err := os.Remove(blob); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := runCLI("index", "verify", "--data", dir, "--allow-case-insensitive-fs")
+	if code != 1 || !strings.Contains(out, "2 without an object") {
+		t.Fatalf("verify of references without their blob: code %d\n%s", code, out)
+	}
+}

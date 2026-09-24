@@ -43,7 +43,7 @@ func (s *FS) sidecarAt(path string) (m *Meta, reason string, err error) {
 	if s.metaPath(m.ID()) != path {
 		return nil, ReasonUnreadable, nil
 	}
-	switch err := s.checkObject(m.ID(), m); {
+	switch err := s.checkObject(m); {
 	case err == nil:
 		return m, "", nil
 	case errors.Is(err, ErrNotDescribed):
@@ -104,6 +104,16 @@ func (s *FS) Walk(ctx context.Context, fn func(*Meta) error) error {
 // object it is the fetched_at stamp, which says nothing about when the file
 // arrived; that is sound here, because the sidecar is always written first:
 // an object without a sidecar is never a commit in progress.
+//
+// The blobs/ tree is walked after meta/ (OCI spec §6.4): a blob no sidecar
+// references is an orphan. A blob is the one file written before its sidecar,
+// so a young one can be a commit in progress and the grace period is what
+// protects it; a commit that has held its download for longer than that is
+// protected by RemoveOrphan, which counts the references again under the
+// digest's stripe. A reference whose blob is gone is reported from meta/ as
+// ReasonNoObject, like any sidecar without its object, before the blobs are
+// examined: a caller that removes what it is told, as reconcile does, clears
+// the references of a damaged blob and then the blob itself in one pass.
 func (s *FS) Orphans(ctx context.Context, olderThan time.Duration, fn func(Orphan) error) (Notices, error) {
 	cutoff := time.Now().Add(-olderThan)
 	var notices Notices
@@ -150,6 +160,9 @@ func (s *FS) Orphans(ctx context.Context, olderThan time.Duration, fn func(Orpha
 	}); err != nil {
 		return notices, err
 	}
+	if err := visit(s.blobs, func(path string) (string, error) { return s.blobOrphan(ctx, path) }); err != nil {
+		return notices, err
+	}
 	if err := visit(s.objects, func(path string) (string, error) {
 		rel, err := filepath.Rel(s.objects, path)
 		if err != nil {
@@ -179,37 +192,49 @@ func (s *FS) Orphans(ctx context.Context, olderThan time.Duration, fn func(Orpha
 }
 
 // RemoveOrphan removes a file that Orphans reported, and the directories
-// that became empty. It refuses any path outside objects/ and meta/, and
-// anything that is not a file.
+// that became empty. It refuses any path outside objects/, meta/ and blobs/,
+// and anything that is not a file.
 //
 // A file whose modification time is no longer the one Orphans reported is
 // refused with ErrOrphanChanged: it is a new file at an old path, which a
 // commit wrote while the caller was working through its list. An Orphan with
 // no ModTime — one the caller built itself rather than received — skips that
-// check, because there is nothing to compare against.
+// check, because there is nothing to compare against. A blob is also refused
+// when it has gained a reference since the report, which a commit in another
+// repo gives it without writing the blob again (removeOrphanBlob).
 func (s *FS) RemoveOrphan(ctx context.Context, o Orphan) error {
-	for _, root := range []string{s.objects, s.meta} {
-		if !strings.HasPrefix(o.Path, root+string(filepath.Separator)) || filepath.Clean(o.Path) != o.Path {
-			continue
+	if filepath.Clean(o.Path) == o.Path {
+		switch {
+		case strings.HasPrefix(o.Path, s.blobs+string(filepath.Separator)):
+			return s.removeOrphanBlob(ctx, o)
+		case strings.HasPrefix(o.Path, s.objects+string(filepath.Separator)):
+			return s.removeFile(o, s.objects)
+		case strings.HasPrefix(o.Path, s.meta+string(filepath.Separator)):
+			return s.removeFile(o, s.meta)
 		}
-		fi, err := os.Lstat(o.Path)
-		if err != nil {
-			if absent(err) {
-				return nil
-			}
-			return fmt.Errorf("store: remove orphan: %w", err)
-		}
-		if fi.IsDir() {
-			return fmt.Errorf("store: remove orphan: %s is a directory", o.Path)
-		}
-		if !o.ModTime.IsZero() && !fi.ModTime().Equal(o.ModTime) {
-			return fmt.Errorf("%w: %s", ErrOrphanChanged, o.Path)
-		}
-		if err := os.Remove(o.Path); err != nil && !absent(err) {
-			return fmt.Errorf("store: remove orphan: %w", err)
-		}
-		s.prune(filepath.Dir(o.Path), root)
-		return nil
 	}
 	return fmt.Errorf("store: remove orphan: %s is outside the store", o.Path)
+}
+
+// removeFile removes the file of an orphan inside root, unless it changed
+// since it was reported, and prunes the directories it leaves empty.
+func (s *FS) removeFile(o Orphan, root string) error {
+	fi, err := os.Lstat(o.Path)
+	if err != nil {
+		if absent(err) {
+			return nil
+		}
+		return fmt.Errorf("store: remove orphan: %w", err)
+	}
+	if fi.IsDir() {
+		return fmt.Errorf("store: remove orphan: %s is a directory", o.Path)
+	}
+	if !o.ModTime.IsZero() && !fi.ModTime().Equal(o.ModTime) {
+		return fmt.Errorf("%w: %s", ErrOrphanChanged, o.Path)
+	}
+	if err := os.Remove(o.Path); err != nil && !absent(err) {
+		return fmt.Errorf("store: remove orphan: %w", err)
+	}
+	s.prune(filepath.Dir(o.Path), root)
+	return nil
 }

@@ -173,8 +173,13 @@ func stampCheck(st *store.FS, repair bool, stdout io.Writer) (int, error) {
 // when it is asked to. A size that does not match is never repaired: the
 // bytes are not the ones the sidecar describes, and only a fresh download
 // can fix that.
+//
+// A blob reference is checked against the shared blob (OCI spec §6.1), and by
+// its size alone: the blob carries one modification time and each of its
+// references its own fetched_at, so a time that differs is no fault and
+// restamp leaves the blob's alone.
 func checkStamp(st *store.FS, m *store.Meta, repair bool) (fault, bool) {
-	path := st.ObjectPath(m.ID())
+	path := st.DataPath(m)
 	fi, err := os.Lstat(path)
 	switch {
 	case err != nil && os.IsNotExist(err):
@@ -185,7 +190,7 @@ func checkStamp(st *store.FS, m *store.Meta, repair bool) (fault, bool) {
 		return fault{id: m.ID(), kind: "missing"}, true
 	case fi.Size() != m.Size:
 		return fault{id: m.ID(), kind: "size"}, true
-	case fi.ModTime().Equal(m.FetchedAt):
+	case m.Kind == store.KindBlob || fi.ModTime().Equal(m.FetchedAt):
 		return fault{}, false
 	}
 	f := fault{id: m.ID(), kind: "stamp"}

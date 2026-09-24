@@ -49,6 +49,13 @@ type ReconcileReport struct {
 // store.OrphanGrace. Younger orphans are left alone — they can be a commit
 // in progress, here or, on a shared store, on another node.
 //
+// The two rules OCI spec §6.4 adds are the store's orphans like any other,
+// so this pass needs nothing of its own for them: a blob that no sidecar
+// references is reported once it is older than the grace period and removed
+// only if nothing referenced it in between (store.FS.RemoveOrphan), and a
+// reference whose blob is gone loses its row in phase 2, because the store
+// answers "not cached" for it, and its sidecar in phase 3.
+//
 // It runs weekly and paces itself, so it is not a rebuild: a rebuild is what
 // fills an index that describes nothing, and this pass refuses to run before
 // one has finished, because every row it would then find missing is a row

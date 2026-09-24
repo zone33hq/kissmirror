@@ -24,3 +24,11 @@ func (l *Late) Search(text string, limit int) ([]Row, error) {
 	}
 	return nil, nil
 }
+
+// Blobs is Index.Blobs of the index that is open, or nothing.
+func (l *Late) Blobs(afterHex string, limit int) ([]BlobRow, error) {
+	if ix := l.get(); ix != nil {
+		return ix.Blobs(afterHex, limit)
+	}
+	return nil, nil
+}

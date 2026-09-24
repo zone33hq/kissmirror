@@ -44,8 +44,13 @@ type Snapshot struct {
 	// Repos holds the configured repos in the order of the configuration,
 	// followed by any repo that is in the store but no longer configured.
 	Repos []RepoFigures
-	// Bytes is every repo together.
+	// Bytes is what the store holds: every repo together, with each blob
+	// counted once however many repos reference it (OCI spec §6.1). It is the
+	// sum of the repos' Bytes less Blobs.SavedBytes.
 	Bytes int64
+	// Blobs is the shared blob tree: its blobs, their bytes counted once,
+	// their references, and what dedup saves (OCI spec §9).
+	Blobs index.BlobFigures
 	// MaxBytes is cleanup.max_size, or zero when there is no limit.
 	MaxBytes int64
 	// Disk is what the filesystem of the data directory has left.
@@ -73,6 +78,9 @@ type RepoFigures struct {
 	Bytes, Objects, Packages int64
 	// Top is the ten most downloaded packages (spec §11.3).
 	Top []index.NameHits
+	// Platforms is the platforms of the manifests the repo holds, with their
+	// counts (OCI spec §8). It is refreshed with Top, for the same reason.
+	Platforms map[string]int64
 	// Hourly is the last 24 hours, oldest first, one point per hour with the
 	// empty hours included, so that a sparkline needs no gap filling.
 	Hourly []HourPoint
@@ -135,6 +143,20 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 			figures[a.Repo] = a
 		}
 	}
+	prev := w.snap.Load()
+	// The blob figures follow the same rule as the repos' figures: a pass
+	// that could not read them carries the last ones over, gauge included,
+	// because the store total below subtracts them: zeroes there would show a
+	// store that grew by everything dedup saves, for thirty seconds.
+	snap.Blobs = prev.Blobs
+	if ready {
+		if blobs, err := w.deps.Index.BlobFigures(); err != nil {
+			errs = append(errs, err)
+		} else {
+			snap.Blobs = blobs
+			w.m.dedupSaved.Set(float64(blobs.SavedBytes))
+		}
+	}
 
 	toHour := index.HourOf(now)
 	fromHour := toHour - windowHours + 1
@@ -165,7 +187,6 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 		snap.Flushed = map[string]metrics.Counts{}
 	}
 
-	prev := w.snap.Load()
 	refreshTop := now.Sub(time.Unix(0, w.topAt.Load())) >= topPeriod
 	topFailed := false
 	for _, name := range order {
@@ -206,8 +227,13 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 				errs, topFailed, top = append(errs, err), true, was.Top
 			}
 			f.Top = top
+			platforms, err := w.deps.Index.Platforms(name)
+			if err != nil {
+				errs, topFailed, platforms = append(errs, err), true, was.Platforms
+			}
+			f.Platforms = platforms
 		case ready:
-			f.Top = was.Top
+			f.Top, f.Platforms = was.Top, was.Platforms
 		}
 		f.Hourly = make([]HourPoint, 0, windowHours)
 		for h := fromHour; h <= toHour; h++ {
@@ -221,6 +247,8 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 	if refreshTop && !topFailed {
 		w.topAt.Store(now.UnixNano())
 	}
+	// Each repo counted its references; the store holds each blob once.
+	snap.Bytes = max(snap.Bytes-snap.Blobs.SavedBytes, 0)
 
 	w.snap.Store(snap)
 	if len(errs) > 0 {

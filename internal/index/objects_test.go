@@ -42,6 +42,11 @@ func TestRowFromMeta(t *testing.T) {
 	if got != want {
 		t.Fatalf("got %+v", got)
 	}
+	// The platform of a manifest is a column of its own (OCI spec §8).
+	m.Kind, m.Key, m.Platform = store.KindManifest, "manifests/library/nginx/-/sha256/"+m.SHA256, "linux/arm64/v8"
+	if got := RowFromMeta(m, t0); got.Platform != "linux/arm64/v8" || got.Kind != "manifest" {
+		t.Fatalf("manifest row: %+v", got)
+	}
 }
 
 func TestUpsertGetDelete(t *testing.T) {

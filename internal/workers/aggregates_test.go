@@ -2,6 +2,8 @@ package workers
 
 import (
 	"errors"
+	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -336,5 +338,128 @@ func TestTheTopPackagesAreNotQueriedEveryPass(t *testing.T) {
 	}
 	if n := counting.calls.Load(); n != 2 {
 		t.Errorf("%d queries after the refresh period, want 2", n)
+	}
+}
+
+// manifestRow indexes a manifest with the platform its index named, the way
+// a fill of the oci format records it (OCI spec §8).
+func (g *rig) manifestRow(key, platform string) {
+	g.t.Helper()
+	row := index.Row{
+		Repo: "tools", Upstream: "up", Key: key, Kind: string(store.KindManifest), Name: "library/nginx",
+		Size: 500, SHA256: "", FetchedAt: base, LastAccess: base, Platform: platform,
+	}
+	if err := g.ix.Upsert(row); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// A layer two upstreams serve is stored once: the repo's figure counts it per
+// reference, the store total once, and the difference is the dedup gauge
+// (OCI spec §6.1, §9).
+func TestRefreshAggregatesCountsABlobOnceInTheStoreTotal(t *testing.T) {
+	g := newRig(t)
+	g.put("tools", "up", "a.txt", 100)
+	layer := strings.Repeat("l", 1000)
+	g.putBlob("tools", "up", layer)
+	g.putBlob("tools", "mirror", layer)
+	g.index(base)
+	g.manifestRow("manifests/library/nginx/-/sha256/"+strings.Repeat("01", 32), "linux/amd64")
+	g.manifestRow("manifests/library/nginx/-/sha256/"+strings.Repeat("02", 32), "linux/arm64/v8")
+	g.manifestRow("manifests/library/redis/-/sha256/"+strings.Repeat("03", 32), "linux/amd64")
+	g.manifestRow("manifests/library/nginx/-/sha256/"+strings.Repeat("04", 32), "")
+	w := g.start()
+	if err := w.RefreshAggregates(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := w.Snapshot()
+	r := snap.Repos[0]
+	if r.Bytes != 100+2*1000+4*500 {
+		t.Errorf("repo bytes = %d: each reference counts in its repo", r.Bytes)
+	}
+	if snap.Bytes != 100+1000+4*500 {
+		t.Errorf("store bytes = %d: a blob counts once in the store total", snap.Bytes)
+	}
+	if want := (index.BlobFigures{Blobs: 1, Bytes: 1000, References: 2, SavedBytes: 1000}); snap.Blobs != want {
+		t.Errorf("blob figures = %+v, want %+v", snap.Blobs, want)
+	}
+	if want := map[string]int64{"linux/amd64": 2, "linux/arm64/v8": 1}; !reflect.DeepEqual(r.Platforms, want) {
+		t.Errorf("platforms = %v, want %v", r.Platforms, want)
+	}
+	if v := g.metric("kissmirror_blob_dedup_saved_bytes"); v != "1000" {
+		t.Errorf("kissmirror_blob_dedup_saved_bytes = %q, want 1000", v)
+	}
+}
+
+// failingBlobs is an index whose blob query fails, which is how a busy SQLite
+// looks to the pass.
+type failingBlobs struct {
+	Index
+	fail atomic.Bool
+}
+
+func (f *failingBlobs) BlobFigures() (index.BlobFigures, error) {
+	if f.fail.Load() {
+		return index.BlobFigures{}, errors.New("test: the index is busy")
+	}
+	return f.Index.BlobFigures()
+}
+
+// Like every store figure, the dedup gauge is never dropped to zero by a pass
+// that could not read the index: the last figures known are carried over, in
+// the snapshot and on the gauge, and the store total keeps subtracting them.
+func TestTheDedupFiguresAreCarriedOverWhenTheQueryFails(t *testing.T) {
+	g := newRig(t)
+	layer := strings.Repeat("l", 1000)
+	g.putBlob("tools", "up", layer)
+	g.putBlob("tools", "mirror", layer)
+	g.index(base)
+	failing := &failingBlobs{Index: g.ix}
+	g.deps.Index = failing
+	w := g.start()
+	if err := w.RefreshAggregates(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	failing.fail.Store(true)
+	if err := w.RefreshAggregates(ctx); err == nil {
+		t.Fatal("a pass whose query failed must say so")
+	}
+	snap := w.Snapshot()
+	if snap.Blobs.SavedBytes != 1000 || snap.Bytes != 1000 {
+		t.Errorf("blobs %+v, store bytes %d: the last dedup figures known are kept", snap.Blobs, snap.Bytes)
+	}
+	if v := g.metric("kissmirror_blob_dedup_saved_bytes"); v != "1000" {
+		t.Errorf("kissmirror_blob_dedup_saved_bytes = %q, want the last figure known", v)
+	}
+}
+
+// The platforms are a GROUP BY over a repo's manifests, and they change as
+// slowly as the top packages: they are refreshed on the same period and
+// carried over in between.
+func TestThePlatformsAreRefreshedWithTheTopPackages(t *testing.T) {
+	g := newRig(t)
+	g.index(base)
+	g.manifestRow("manifests/library/nginx/-/sha256/"+strings.Repeat("01", 32), "linux/amd64")
+	w := g.start()
+	if got := w.Snapshot().Repos[0].Platforms; got["linux/amd64"] != 1 {
+		t.Fatalf("the first pass published %v", got)
+	}
+
+	g.manifestRow("manifests/library/nginx/-/sha256/"+strings.Repeat("02", 32), "linux/arm64/v8")
+	g.clock.advance(aggregatesEvery)
+	if err := w.RefreshAggregates(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.Snapshot().Repos[0].Platforms; len(got) != 1 {
+		t.Errorf("platforms = %v a pass later, want the list carried over", got)
+	}
+	g.clock.advance(topPeriod)
+	if err := w.RefreshAggregates(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.Snapshot().Repos[0].Platforms; got["linux/arm64/v8"] != 1 {
+		t.Errorf("platforms = %v after the refresh period", got)
 	}
 }

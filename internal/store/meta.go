@@ -18,6 +18,12 @@ const (
 	KindFile     Kind = "file"     // a pypi distribution file
 	KindMetadata Kind = "metadata" // PEP 658 metadata of a distribution file
 	KindRaw      Kind = "raw"      // a file of a raw repo
+	// Step 2 (OCI spec §6): a layer or config blob in the shared blobs/ tree,
+	// referenced by this sidecar; an image manifest or index by digest; a
+	// tag, the small pointer to a manifest digest.
+	KindBlob     Kind = "blob"
+	KindManifest Kind = "manifest"
+	KindTag      Kind = "tag"
 )
 
 // kindRE is what a well-formed kind looks like. Decoding accepts any of
@@ -30,6 +36,12 @@ var kindRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 // format: the digest is served as the ETag of the object.
 var sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// platformRE is "<os>/<arch>[/<variant>]" (OCI spec §8), in the lower case
+// every registry writes them in: linux/amd64, linux/arm64/v8, windows/amd64.
+// The parts are bounded so that a hostile index cannot make the dashboard
+// print a paragraph as a platform.
+var platformRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}/[a-z0-9][a-z0-9._-]{0,31}(/[a-z0-9][a-z0-9._-]{0,31})?$`)
+
 // Meta is the JSON sidecar of one object (spec §4.4). The path of an object
 // is a hint; the sidecar is the truth.
 //
@@ -39,16 +51,20 @@ var sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // needs a bump of MetaVersion, which makes the older version leave the
 // sidecar alone instead.
 type Meta struct {
-	V            int    `json:"v"`
-	Repo         string `json:"repo"`
-	Upstream     string `json:"upstream"`
-	Key          string `json:"key"`
-	Kind         Kind   `json:"kind"`
-	Name         string `json:"name"` // the package name; empty for raw
-	URL          string `json:"url"`
-	Size         int64  `json:"size"`
-	SHA256       string `json:"sha256"`
-	ContentType  string `json:"content_type"`
+	V           int    `json:"v"`
+	Repo        string `json:"repo"`
+	Upstream    string `json:"upstream"`
+	Key         string `json:"key"`
+	Kind        Kind   `json:"kind"`
+	Name        string `json:"name"` // the package name; empty for raw
+	URL         string `json:"url"`
+	Size        int64  `json:"size"`
+	SHA256      string `json:"sha256"`
+	ContentType string `json:"content_type"`
+	// Platform is "<os>/<arch>[/<variant>]" for an image manifest whose
+	// platform is known from the index that named it (OCI spec §8); empty
+	// otherwise, and for every other kind.
+	Platform     string `json:"platform,omitempty"`
 	ETag         string `json:"etag,omitempty"`          // the upstream's validator
 	LastModified string `json:"last_modified,omitempty"` // the upstream's validator
 	// FetchedAt is when the bytes were fetched. It keeps its nanoseconds,
@@ -81,6 +97,18 @@ func (m *Meta) validate() error {
 	if m.FetchedAt.IsZero() {
 		return fmt.Errorf("store: sidecar of %s: fetched_at is not set", m.ID())
 	}
+	// A blob reference is mapped to its bytes by its digest (FS.DataPath),
+	// so a sidecar whose key names another digest would describe bytes it
+	// does not name. It is not a sidecar this version can use, in either
+	// direction.
+	if m.Kind == KindBlob {
+		if hex, ok := IsBlobKey(m.Key); !ok || hex != m.SHA256 {
+			return fmt.Errorf("store: sidecar of %s: a blob's key must be blobs/sha256/<its sha256>", m.ID())
+		}
+	}
+	if m.Platform != "" && !platformRE.MatchString(m.Platform) {
+		return fmt.Errorf("store: sidecar of %s: malformed platform %.80q", m.ID(), m.Platform)
+	}
 	return nil
 }
 
@@ -91,9 +119,12 @@ func (m *Meta) Encode() ([]byte, error) {
 		return nil, err
 	}
 	switch m.Kind {
-	case KindPage, KindFile, KindMetadata, KindRaw:
+	case KindPage, KindFile, KindMetadata, KindRaw, KindBlob, KindManifest, KindTag:
 	default:
 		return nil, fmt.Errorf("store: sidecar of %s: unknown kind %q", m.ID(), m.Kind)
+	}
+	if m.Platform != "" && m.Kind != KindManifest {
+		return nil, fmt.Errorf("store: sidecar of %s: only a manifest has a platform", m.ID())
 	}
 	c := *m
 	c.FetchedAt = m.FetchedAt.UTC()

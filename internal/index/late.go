@@ -175,6 +175,20 @@ func (l *Late) Aggregates() ([]Aggregate, error) {
 	return nil, nil
 }
 
+func (l *Late) BlobFigures() (BlobFigures, error) {
+	if ix := l.get(); ix != nil {
+		return ix.BlobFigures()
+	}
+	return BlobFigures{}, nil
+}
+
+func (l *Late) Platforms(repo string) (map[string]int64, error) {
+	if ix := l.get(); ix != nil {
+		return ix.Platforms(repo)
+	}
+	return nil, nil
+}
+
 func (l *Late) TopPackages(repo string, n int) ([]NameHits, error) {
 	if ix := l.get(); ix != nil {
 		return ix.TopPackages(repo, n)

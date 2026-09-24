@@ -86,6 +86,10 @@ const (
 	ReasonUnreadable = "unreadable sidecar"
 	ReasonNoObject   = "sidecar without a described object"
 	ReasonNoSidecar  = "object without a sidecar"
+	// ReasonNoReference is a blob of the shared tree that no sidecar
+	// references (OCI spec §6.4): a crash between the blob's commit and its
+	// reference's, or a reference write that failed.
+	ReasonNoReference = "blob without a reference"
 )
 
 // Store is where cached objects live. Downloads in progress always live on
@@ -112,8 +116,21 @@ type Store interface {
 	// The caller must not change FetchedAt.
 	PutMeta(ctx context.Context, id ID, m *Meta) error
 	// Delete removes an object and its sidecar. A missing object is not an
-	// error.
+	// error. For a blob reference it also removes the blob when that was its
+	// last reference (OCI spec §6.4); BlobReferences tells a caller that
+	// needs to know which happened.
 	Delete(ctx context.Context, id ID) error
+	// LinkBlob writes a blob reference for bytes the store already holds, so
+	// that a request "refills the reference without downloading" (OCI spec
+	// §11). It returns ErrNotFound when the blob is absent or of another
+	// size, and the caller then fills as for any miss. A zero m.Size is
+	// "unknown": the size is then the one another reference records, or,
+	// with no reference, the blob is hashed before it is linked.
+	LinkBlob(ctx context.Context, id ID, m *Meta) error
+	// BlobReferences counts the reference sidecars of a blob across every
+	// repo and upstream. Zero after a Delete of a reference means that the
+	// blob went with it, which is how cleanup counts only the bytes it freed.
+	BlobReferences(ctx context.Context, hex string) (int, error)
 	// Walk calls fn for every complete, described object.
 	Walk(ctx context.Context, fn func(*Meta) error) error
 	// Orphans calls fn for every orphan older than olderThan, and returns

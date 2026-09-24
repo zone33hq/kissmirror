@@ -21,7 +21,10 @@ import (
 const FileName = "index.sqlite"
 
 const (
-	objectsVersion = 1
+	// objectsVersion 2 is step 2's: the platform column of OCI spec §8 and
+	// the index of blob references. A step-1 index is dropped and rebuilt
+	// from the sidecars, which is what "never migrated" means here.
+	objectsVersion = 2
 	statsVersion   = 1
 	readers        = 4
 	// completeName is the row of the schema table that says whether a
@@ -54,11 +57,13 @@ CREATE TABLE objects (
   fetched_at  INTEGER NOT NULL,
   last_access INTEGER NOT NULL,
   hits        INTEGER NOT NULL DEFAULT 0,
+  platform    TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (repo, upstream, key)
 ) WITHOUT ROWID;
 CREATE INDEX objects_lru      ON objects (last_access);
 CREATE INDEX objects_repo_lru ON objects (repo, last_access);
 CREATE INDEX objects_name     ON objects (repo, name);
+CREATE INDEX objects_blobs    ON objects (key) WHERE kind = 'blob';
 `
 
 const createStats = `

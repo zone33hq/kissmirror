@@ -73,7 +73,7 @@ func TestMetaValidation(t *testing.T) {
 		"repo":    func(m *Meta) { m.Repo = "Bad" },
 		"key":     func(m *Meta) { m.Key = "../x" },
 		// Encode stays strict: this version writes only the kinds it knows.
-		"kind":           func(m *Meta) { m.Kind = "blob" },
+		"kind":           func(m *Meta) { m.Kind = "layer" },
 		"malformed kind": func(m *Meta) { m.Kind = "Page" },
 		"size":           func(m *Meta) { m.Size = -1 },
 		"sha256":         func(m *Meta) { m.SHA256 = "abc" },
@@ -112,7 +112,7 @@ func TestDecodeAcceptsAnUnknownKind(t *testing.T) {
 		}
 		return []byte(out)
 	}
-	for _, kind := range []string{"blob", "index_2", "x", strings.Repeat("k", 32)} {
+	for _, kind := range []string{"chart", "index_2", "x", strings.Repeat("k", 32)} {
 		m, err := DecodeMeta(sidecar(kind))
 		if err != nil || string(m.Kind) != kind {
 			t.Errorf("DecodeMeta with kind %q: %v", kind, err)
@@ -121,6 +121,76 @@ func TestDecodeAcceptsAnUnknownKind(t *testing.T) {
 	for _, kind := range []string{"", "Page", "2fast", "a b", "with.dot", strings.Repeat("k", 33)} {
 		if _, err := DecodeMeta(sidecar(kind)); err == nil {
 			t.Errorf("DecodeMeta with kind %q: want an error", kind)
+		}
+	}
+}
+
+// Platform is "<os>/<arch>[/<variant>]", or empty (OCI spec §8). It is read
+// back into the index and the dashboard, so a malformed one is refused at
+// both ends; writing is strict about the kind too, since only a manifest has
+// a platform.
+func TestMetaPlatform(t *testing.T) {
+	manifest := func(platform string) *Meta {
+		m := sampleMeta()
+		m.Kind, m.Key, m.Name = KindManifest, "manifests/library/nginx/-/sha256/"+m.SHA256, "library/nginx"
+		m.Platform = platform
+		return m
+	}
+	for _, platform := range []string{"", "linux/amd64", "linux/arm64/v8", "windows/amd64", "linux/ppc64le", "linux/arm/v7"} {
+		b, err := manifest(platform).Encode()
+		if err != nil {
+			t.Errorf("Encode with platform %q: %v", platform, err)
+			continue
+		}
+		if m, err := DecodeMeta(b); err != nil || m.Platform != platform {
+			t.Errorf("DecodeMeta with platform %q: %+v, %v", platform, m, err)
+		}
+		if platform == "" && strings.Contains(string(b), "platform") {
+			t.Errorf("an empty platform must be omitted:\n%s", b)
+		}
+	}
+	for _, platform := range []string{"linux", "Linux/amd64", "linux//amd64", "linux/amd64/v8/x", "/amd64", "linux/amd64/", "linux/am d64", strings.Repeat("a", 40) + "/amd64"} {
+		if _, err := manifest(platform).Encode(); err == nil {
+			t.Errorf("Encode with platform %q: want an error", platform)
+		}
+	}
+	file := sampleMeta()
+	file.Platform = "linux/amd64"
+	if _, err := file.Encode(); err == nil {
+		t.Error("Encode must refuse a platform on a kind that has none")
+	}
+}
+
+// A blob reference names its blob by its key, and the blob is stored under
+// its digest: a sidecar in which the two disagree cannot be mapped to any
+// bytes, so it is not a sidecar at all (OCI spec §6.1).
+func TestMetaOfABlobNamesItsDigest(t *testing.T) {
+	blob := sampleMeta()
+	blob.Kind, blob.Key = KindBlob, "blobs/sha256/"+blob.SHA256
+	b, err := blob.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeMeta(b); err != nil {
+		t.Fatalf("DecodeMeta: %v", err)
+	}
+	for name, breakIt := range map[string]func(*Meta){
+		"another digest":    func(m *Meta) { m.Key = "blobs/sha256/" + strings.Repeat("cd", 32) },
+		"not a blob key":    func(m *Meta) { m.Key = "files/requests/requests-2.32.3.whl" },
+		"another algorithm": func(m *Meta) { m.Key = "blobs/sha512/" + m.SHA256 },
+	} {
+		m := sampleMeta()
+		m.Kind, m.Key = KindBlob, "blobs/sha256/"+m.SHA256
+		breakIt(m)
+		if _, err := m.Encode(); err == nil {
+			t.Errorf("%s: Encode must fail", name)
+		}
+		good := sampleMeta()
+		good.Kind, good.Key = KindBlob, "blobs/sha256/"+good.SHA256
+		b, _ := good.Encode()
+		bad := strings.Replace(string(b), `"key": "`+good.Key+`"`, `"key": "`+m.Key+`"`, 1)
+		if _, err := DecodeMeta([]byte(bad)); err == nil {
+			t.Errorf("%s: DecodeMeta must fail", name)
 		}
 	}
 }

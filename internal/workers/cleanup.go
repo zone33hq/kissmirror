@@ -155,8 +155,8 @@ func (w *Workers) cleanUnused(ctx context.Context, p *pass) error {
 					p.rep.add(RuleUnused, deleted, bytes)
 					return err
 				}
-				if n, ok := w.delete(ctx, RuleUnused, row, p); ok {
-					deleted, bytes = deleted+1, bytes+n
+				if f, ok := w.delete(ctx, RuleUnused, row, p); ok {
+					deleted, bytes = deleted+1, bytes+f.bytes
 				}
 			}
 			p.rep.add(RuleUnused, deleted, bytes)
@@ -173,6 +173,13 @@ func (w *Workers) cleanUnused(ctx context.Context, p *pass) error {
 // least recently used objects until it is at ninety per cent of it. The
 // margin is what keeps the pass from running again on the next byte
 // committed.
+//
+// The store is measured again after every batch rather than debited with
+// what the batch deleted: deleting a reference to a layer that another
+// reference still holds frees nothing (OCI spec §6.4), and a rule that
+// subtracted the reference's size would stop with the store still over its
+// limit. Within a batch the rule stops on the bytes actually freed, which the
+// delete reports.
 func (w *Workers) cleanOverSize(ctx context.Context, p *pass) error {
 	max := int64(w.deps.Config.Cleanup.MaxSize)
 	if max <= 0 {
@@ -200,15 +207,17 @@ func (w *Workers) cleanOverSize(ctx context.Context, p *pass) error {
 				p.rep.add(RuleSize, deleted, bytes)
 				return err
 			}
-			if n, ok := w.delete(ctx, RuleSize, row, p); ok {
-				deleted, bytes = deleted+1, bytes+n
+			if f, ok := w.delete(ctx, RuleSize, row, p); ok {
+				deleted, bytes = deleted+1, bytes+f.bytes
 			}
 		}
 		p.rep.add(RuleSize, deleted, bytes)
 		if deleted == 0 {
 			return nil
 		}
-		total -= bytes
+		if total, err = w.deps.Index.TotalSize(); err != nil {
+			return fmt.Errorf("workers: cleanup: %w", err)
+		}
 	}
 	return nil
 }
@@ -224,8 +233,10 @@ func (w *Workers) cleanOverSize(ctx context.Context, p *pass) error {
 // files runs out of inodes while the free space still looks healthy, and a
 // rule that only ever freed bytes would leave such a filesystem latched into
 // pass-through with a cleanup every minute that frees nothing. Every object
-// deleted gives back two inodes, its own and its sidecar's. The pass stops
-// when both targets are met — whichever is reached last.
+// deleted gives back two inodes, its own and its sidecar's; a reference to a
+// layer that another reference still holds gives back one, its sidecar
+// (OCI spec §6.4). The pass stops when both targets are met, whichever is
+// reached last.
 //
 // The filesystem is asked again after every batch, because it is the truth
 // and because something else may be filling or freeing it at the same time.
@@ -235,8 +246,6 @@ func (w *Workers) cleanOverSize(ctx context.Context, p *pass) error {
 // compared against the targets is what this pass deleted, not what the
 // filesystem now reports.
 func (w *Workers) cleanLowDisk(ctx context.Context, p *pass) error {
-	// Two inodes per object: the object and its sidecar.
-	const inodesPerObject = 2
 	for {
 		usage, err := w.deps.Store.DiskUsage(ctx)
 		if err != nil {
@@ -261,9 +270,9 @@ func (w *Workers) cleanLowDisk(ctx context.Context, p *pass) error {
 		if len(rows) == 0 {
 			return nil
 		}
-		deleted, bytes := 0, int64(0)
+		deleted, bytes, inodes := 0, int64(0), int64(0)
 		enough := func() bool {
-			return bytes >= missingBytes && int64(deleted)*inodesPerObject >= missingInodes
+			return bytes >= missingBytes && inodes >= missingInodes
 		}
 		for _, row := range rows {
 			if enough() {
@@ -273,8 +282,8 @@ func (w *Workers) cleanLowDisk(ctx context.Context, p *pass) error {
 				p.rep.add(RuleDisk, deleted, bytes)
 				return err
 			}
-			if n, ok := w.delete(ctx, RuleDisk, row, p); ok {
-				deleted, bytes = deleted+1, bytes+n
+			if f, ok := w.delete(ctx, RuleDisk, row, p); ok {
+				deleted, bytes, inodes = deleted+1, bytes+f.bytes, inodes+f.inodes
 			}
 		}
 		p.rep.add(RuleDisk, deleted, bytes)
@@ -317,24 +326,58 @@ func (r *Report) noteDiskTarget(missingBytes, missingInodes int64) {
 // object would otherwise warn about it every five hundred rows it frees, and
 // a round of nothing but failures would never end its rule.
 //
-// The bytes counted are the row's, not the file's. A row whose object is
-// already gone therefore counts bytes that were freed earlier; asking the
-// store first would cost a stat and a sidecar read per deleted object to
-// make a housekeeping counter a little more exact.
-func (w *Workers) delete(ctx context.Context, rule string, row index.Row, p *pass) (int64, bool) {
+// The bytes counted are what the delete freed (freedBy): the row's size for
+// an object, and for a blob reference the layer's size only when it was the
+// last. A row whose object is already gone still counts bytes that were
+// freed earlier; asking the store first would cost a stat and a sidecar read
+// per deleted object to make a housekeeping counter a little more exact.
+func (w *Workers) delete(ctx context.Context, rule string, row index.Row, p *pass) (freed, bool) {
 	id := store.ID{Repo: row.Repo, Upstream: row.Upstream, Key: row.Key}
 	if p.failed[id.String()] {
-		return 0, false
+		return freed{}, false
 	}
 	if err := w.deps.Engine.Delete(ctx, id); err != nil {
 		p.rep.Failed++
 		p.failed[id.String()] = true
 		w.log.Warn("cleanup could not delete an object", "id", id.String(), "err", err)
-		return 0, false
+		return freed{}, false
 	}
+	f := w.freedBy(ctx, row)
 	w.m.deletedObjects.Inc(row.Repo, rule)
-	if row.Size > 0 {
-		w.m.deletedBytes.Add(uint64(row.Size), row.Repo, rule)
+	if f.bytes > 0 {
+		w.m.deletedBytes.Add(uint64(f.bytes), row.Repo, rule)
 	}
-	return row.Size, true
+	return f, true
+}
+
+// freed is what one delete gave back to the filesystem.
+type freed struct {
+	bytes, inodes int64
+}
+
+// freedBy is what deleting row gave back. An object gives its bytes and two
+// inodes, its own and its sidecar's. A blob reference gives its sidecar's
+// inode and nothing else, unless it was the layer's last reference: the store
+// then removed the blob with it (OCI spec §6.4), which it tells by counting
+// no reference left, and the layer's bytes and inode are freed too.
+//
+// The count is taken after the delete, so a purge that removes the layer's
+// other reference in between makes both claim the bytes; that is a counter
+// off by one layer in a race nobody schedules, and rule 2 measures the store
+// again anyway. A count that fails claims nothing, which errs towards
+// deleting a little more rather than stopping over a limit.
+func (w *Workers) freedBy(ctx context.Context, row index.Row) freed {
+	hex, ok := store.IsBlobKey(row.Key)
+	if !ok || row.Kind != string(store.KindBlob) {
+		return freed{bytes: row.Size, inodes: 2}
+	}
+	n, err := w.deps.Store.BlobReferences(ctx, hex)
+	if err != nil {
+		w.log.Warn("cleanup could not count the references of a layer", "blob", hex, "err", err)
+		return freed{inodes: 1}
+	}
+	if n > 0 {
+		return freed{inodes: 1}
+	}
+	return freed{bytes: row.Size, inodes: 2}
 }

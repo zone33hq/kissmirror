@@ -22,7 +22,7 @@ func newFS(t *testing.T) *FS {
 
 func TestOpenFSCreatesTheLayout(t *testing.T) {
 	s := newFS(t)
-	for _, name := range []string{"objects", "meta", "tmp"} {
+	for _, name := range []string{"objects", "meta", "tmp", "blobs"} {
 		fi, err := os.Stat(filepath.Join(s.Root(), name))
 		if err != nil || !fi.IsDir() {
 			t.Errorf("%s: %v", name, err)

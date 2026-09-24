@@ -80,6 +80,8 @@ type Index interface {
 	AddStats(hour int64, deltas map[string]index.Counters) error
 	PruneStats(beforeHour int64) error
 	Aggregates() ([]index.Aggregate, error)
+	BlobFigures() (index.BlobFigures, error)
+	Platforms(repo string) (map[string]int64, error)
 	TopPackages(repo string, n int) ([]index.NameHits, error)
 	HourlyStats(repo string, fromHour, toHour int64) (map[int64]index.Counters, error)
 	Totals(repo string) (index.Counters, error)
@@ -232,6 +234,7 @@ type Workers struct {
 type workerMetrics struct {
 	storeBytes, storeObjects, storePackages *metrics.Gauge
 	storeMax, diskFree                      *metrics.Gauge
+	dedupSaved                              *metrics.Gauge
 	deletedObjects, deletedBytes            *metrics.Counter
 }
 
@@ -358,6 +361,10 @@ func (w *Workers) registerMetrics() {
 		storePackages: r.Gauge("kissmirror_store_packages", "Distinct package names held, by repo.", "repo"),
 		storeMax:      r.Gauge("kissmirror_store_max_bytes", "The configured size limit of the store; zero when there is none."),
 		diskFree:      r.Gauge("kissmirror_disk_free_bytes", "Free bytes on the filesystem that holds the data directory."),
+		// OCI spec §9: what the blobs/ tree saves, store-wide. It has no
+		// label, because a blob belongs to no single repo.
+		dedupSaved: r.Gauge("kissmirror_blob_dedup_saved_bytes",
+			"Bytes the shared blob tree saves: the sum over blobs of (references - 1) * size."),
 		deletedObjects: r.Counter("kissmirror_cleanup_deleted_objects_total",
 			"Objects deleted by cleanup, by the rule that deleted them.", "repo", "reason"),
 		deletedBytes: r.Counter("kissmirror_cleanup_deleted_bytes_total",

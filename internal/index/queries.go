@@ -45,10 +45,15 @@ func (ix *Index) Page(after Row, limit int) ([]Row, error) {
 		after.Repo, after.Repo, after.Upstream, after.Upstream, after.Key, sqlLimit(limit))
 }
 
-// TotalSize returns the bytes of every indexed object.
+// TotalSize returns the bytes the store holds: every object, and every blob
+// once however many references it has (OCI spec §6.1). It is what max_size
+// is held against, and a layer shared by ten repos takes its room once.
 func (ix *Index) TotalSize() (int64, error) {
 	var n int64
-	if err := ix.r.QueryRow(`SELECT COALESCE(SUM(size), 0) FROM objects`).Scan(&n); err != nil {
+	err := ix.r.QueryRow(`SELECT
+		(SELECT COALESCE(SUM(size), 0) FROM objects WHERE kind != 'blob') +
+		(SELECT COALESCE(SUM(size), 0) FROM (SELECT MAX(size) AS size FROM objects WHERE kind = 'blob' GROUP BY key))`).Scan(&n)
+	if err != nil {
 		return 0, fmt.Errorf("index: %w", err)
 	}
 	return n, nil
@@ -61,7 +66,10 @@ type Aggregate struct {
 }
 
 // Aggregates returns the figures of every repo that has objects, sorted by
-// repo. Packages counts the distinct non-empty names.
+// repo. Packages counts the distinct non-empty names. A blob counts once per
+// reference here, in the repo of each (OCI spec §6.1): it is what that repo
+// would hold on its own, and the sum over repos is therefore more than the
+// store total by BlobFigures.SavedBytes.
 func (ix *Index) Aggregates() ([]Aggregate, error) {
 	rows, err := ix.r.Query(`SELECT repo, COALESCE(SUM(size), 0), COUNT(*), COUNT(DISTINCT NULLIF(name, ''))
 		FROM objects GROUP BY repo ORDER BY repo`)

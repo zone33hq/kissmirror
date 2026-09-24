@@ -27,15 +27,18 @@ type FSOptions struct {
 }
 
 // FS is the filesystem backend (spec §4): objects/<repo>/<upstream>/<key>,
-// meta/<repo>/<upstream>/<key>.json and tmp/ under one data directory.
+// meta/<repo>/<upstream>/<key>.json and tmp/ under one data directory, plus
+// the blobs/sha256/<hex> tree of OCI spec §6.1.
 type FS struct {
-	root, objects, meta, tmp string
-	lock                     *os.File
+	root, objects, meta, tmp, blobs string
+	lock                            *os.File
 	// mu orders the renames into the trees (read side) against the pruning
 	// of empty directories (write side), so that a directory cannot vanish
 	// between its creation and the rename that fills it. One process owns
 	// the data directory, so a lock inside the process is enough.
 	mu sync.RWMutex
+	// blobLocks order what decides whether a blob exists: see lockBlob.
+	blobLocks [blobStripes]sync.Mutex
 }
 
 // OpenFS prepares the data directory and takes its lock. Nothing but the
@@ -52,6 +55,7 @@ func OpenFS(dir string, opts FSOptions) (*FS, error) {
 		objects: filepath.Join(root, "objects"),
 		meta:    filepath.Join(root, "meta"),
 		tmp:     filepath.Join(root, "tmp"),
+		blobs:   filepath.Join(root, "blobs"),
 	}
 	// 0750 applies to a directory this call creates; an existing one keeps
 	// the mode its owner chose, so MkdirAll and never a chmod.
@@ -74,9 +78,10 @@ func (s *FS) prepare(opts FSOptions) error {
 	if err := s.checkFormat(); err != nil {
 		return err
 	}
-	// The three trees keep the 0755 of every directory inside the store;
-	// the root above them is what keeps other users out.
-	for _, d := range []string{s.objects, s.meta, s.tmp} {
+	// The four trees keep the 0755 of every directory inside the store;
+	// the root above them is what keeps other users out. blobs/ is created
+	// here for a data directory of step 1 too: the layout only grows.
+	for _, d := range []string{s.objects, s.meta, s.tmp, s.blobs} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return fmt.Errorf("store: %w", err)
 		}

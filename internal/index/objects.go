@@ -20,6 +20,9 @@ type Row struct {
 	FetchedAt           time.Time
 	LastAccess          time.Time
 	Hits                int64
+	// Platform is the sidecar's: "<os>/<arch>[/<variant>]" for a manifest
+	// whose index named it, empty otherwise (OCI spec §8).
+	Platform string
 }
 
 // RowFromMeta projects a sidecar onto a Row.
@@ -27,6 +30,7 @@ func RowFromMeta(m *store.Meta, lastAccess time.Time) Row {
 	return Row{
 		Repo: m.Repo, Upstream: m.Upstream, Key: m.Key, Kind: string(m.Kind), Name: m.Name,
 		Size: m.Size, SHA256: m.SHA256, FetchedAt: m.FetchedAt, LastAccess: lastAccess,
+		Platform: m.Platform,
 	}
 }
 
@@ -37,20 +41,21 @@ type Access struct {
 	Hits                int64
 }
 
-const rowColumns = "repo, upstream, key, kind, name, size, sha256, fetched_at, last_access, hits"
+const rowColumns = "repo, upstream, key, kind, name, size, sha256, fetched_at, last_access, hits, platform"
 
 // A refreshed object keeps its hits and the later of the two access times.
 const upsertSQL = `
-INSERT INTO objects (repo, upstream, key, kind, name, size, sha256, fetched_at, last_access, hits)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+INSERT INTO objects (repo, upstream, key, kind, name, size, sha256, fetched_at, last_access, hits, platform)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
 ON CONFLICT (repo, upstream, key) DO UPDATE SET
   kind = excluded.kind, name = excluded.name, size = excluded.size, sha256 = excluded.sha256,
-  fetched_at = excluded.fetched_at, last_access = MAX(last_access, excluded.last_access)`
+  fetched_at = excluded.fetched_at, last_access = MAX(last_access, excluded.last_access),
+  platform = excluded.platform`
 
 func scanRow(s interface{ Scan(...any) error }) (Row, error) {
 	var r Row
 	var fetched, accessed int64
-	err := s.Scan(&r.Repo, &r.Upstream, &r.Key, &r.Kind, &r.Name, &r.Size, &r.SHA256, &fetched, &accessed, &r.Hits)
+	err := s.Scan(&r.Repo, &r.Upstream, &r.Key, &r.Kind, &r.Name, &r.Size, &r.SHA256, &fetched, &accessed, &r.Hits, &r.Platform)
 	r.FetchedAt, r.LastAccess = time.Unix(fetched, 0).UTC(), time.Unix(accessed, 0).UTC()
 	return r, err
 }
@@ -90,7 +95,7 @@ func (ix *Index) upsertAll(rows []Row) error {
 	defer stmt.Close()
 	for _, r := range rows {
 		_, err := stmt.Exec(r.Repo, r.Upstream, r.Key, r.Kind, r.Name, r.Size, r.SHA256,
-			r.FetchedAt.Unix(), r.LastAccess.Unix())
+			r.FetchedAt.Unix(), r.LastAccess.Unix(), r.Platform)
 		if err != nil {
 			return fmt.Errorf("index: upsert %s/%s/%s: %w", r.Repo, r.Upstream, r.Key, err)
 		}

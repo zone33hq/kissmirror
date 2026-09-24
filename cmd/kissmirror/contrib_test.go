@@ -106,6 +106,32 @@ func TestGrafanaDashboardCoversEveryFamily(t *testing.T) {
 	}
 }
 
+// The step-2 figures are published and have their panels (OCI spec §7.3,
+// §9): what dedup saves, and Docker Hub's pull budget, which is what an
+// operator behind one NAT address watches. The coverage test above demands a
+// panel for every published family; this one names the three, so that a
+// family that stopped being registered is caught here as well, and not only
+// as a panel the first test finds asking for nothing.
+func TestGrafanaDashboardGraphsTheImageFigures(t *testing.T) {
+	b, err := os.ReadFile("../../contrib/grafana/kissmirror.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	published := publishedFamilies(t)
+	for _, family := range []string{
+		"kissmirror_blob_dedup_saved_bytes",
+		"kissmirror_upstream_ratelimit_limit",
+		"kissmirror_upstream_ratelimit_remaining",
+	} {
+		if !published[family] {
+			t.Errorf("this binary does not publish %s", family)
+		}
+		if !strings.Contains(string(b), family) {
+			t.Errorf("the Grafana dashboard graphs nothing from %s", family)
+		}
+	}
+}
+
 // The dashboard is 1 200 lines of JSON that nothing else reads: a panel whose
 // query was lost in an edit (or in a transcription of this file into a plan)
 // imports cleanly and draws an empty graph. This is the structural check the

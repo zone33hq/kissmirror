@@ -3,6 +3,8 @@ package workers
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -379,5 +381,125 @@ func TestCleanupSeesTheAccessesStillInTheEnginesBatch(t *testing.T) {
 	}
 	if row, ok := g.row(id); !ok || !row.LastAccess.Equal(g.clock.Now().Truncate(time.Second)) {
 		t.Errorf("row = %+v: the pass must flush the stamps before it reads them", row)
+	}
+}
+
+// sharedLayer commits one layer under the given upstreams of the rig's repo,
+// read in that order before anything else, and returns the references and
+// the blob's path. It is the case where deleting a reference frees nothing
+// until the last one goes (OCI spec §6.4).
+func (g *rig) sharedLayer(size int, upstreams ...string) ([]store.ID, string) {
+	g.t.Helper()
+	layer := strings.Repeat("l", size)
+	var refs []store.ID
+	var digest string
+	for _, up := range upstreams {
+		var id store.ID
+		id, digest = g.putBlob("tools", up, layer)
+		refs = append(refs, id)
+	}
+	return refs, g.fs.BlobPath(digest)
+}
+
+// touchInOrder makes the ids read in the order given, a minute apart, so that
+// the least recently used is the first.
+func (g *rig) touchInOrder(ids ...store.ID) {
+	g.t.Helper()
+	for i, id := range ids {
+		g.touch(id, base.Add(time.Duration(i)*time.Minute))
+	}
+}
+
+// Rule 2 against a layer two upstreams share: deleting the first reference
+// frees nothing, so the rule must not count its size and stop there with the
+// store still over max_size. It goes on to the second, which takes the blob
+// with it, and it measures the store again rather than trusting its own sum.
+func TestCleanupRule2CountsABlobWhenItsLastReferenceGoes(t *testing.T) {
+	g := newRig(t)
+	g.cfg.Cleanup.MaxSize = 1800 // the target is 1620
+	g.cfg.Repos[0].UnusedDays = 0
+	refs, blob := g.sharedLayer(1000, "up", "mirror")
+	r1 := g.put("tools", "up", "r1.txt", 500)
+	r2 := g.put("tools", "up", "r2.txt", 500)
+	g.index(base)
+	g.touchInOrder(refs[0], refs[1], r1, r2)
+	if total := g.totalSize(); total != 2000 {
+		t.Fatalf("the store holds %d bytes, want 2000: the layer counts once", total)
+	}
+	w := g.start()
+
+	rep, err := w.RunCleanup(ctx, ReasonSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total := g.totalSize(); total != 1000 {
+		t.Fatalf("the store holds %d bytes, want 1000: both references, and so the layer, must go", total)
+	}
+	if _, err := os.Stat(blob); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the blob survived its last reference: %v", err)
+	}
+	if !g.has(r1) || !g.has(r2) {
+		t.Error("the pass deleted more than it had to")
+	}
+	if got := rep.ByRule[RuleSize]; got.Deleted != 2 || got.Bytes != 1000 {
+		t.Errorf("report = %+v: two references deleted, one layer freed", rep)
+	}
+	if v := g.metric(`kissmirror_cleanup_deleted_bytes_total{repo="tools",reason="size"}`); v != "1000" {
+		t.Errorf("deleted bytes counter = %q, want the 1000 bytes actually freed", v)
+	}
+	if v := g.metric(`kissmirror_cleanup_deleted_objects_total{repo="tools",reason="size"}`); v != "2" {
+		t.Errorf("deleted objects counter = %q", v)
+	}
+}
+
+// Rule 1 deletes every reference of an unused layer; the bytes freed are the
+// layer's once, and that is what the counter and the report say.
+func TestCleanupRule1CountsASharedLayerOnce(t *testing.T) {
+	g := newRig(t)
+	g.sharedLayer(1000, "up", "mirror")
+	g.index(base.Add(-100 * 24 * time.Hour))
+	w := g.start()
+
+	rep, err := w.RunCleanup(ctx, ReasonNightly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rep.ByRule[RuleUnused]; got.Deleted != 2 || got.Bytes != 1000 || rep.Bytes != 1000 {
+		t.Fatalf("report = %+v: two references, one layer of 1000 bytes", rep)
+	}
+	if v := g.metric(`kissmirror_cleanup_deleted_bytes_total{repo="tools",reason="unused"}`); v != "1000" {
+		t.Errorf("deleted bytes counter = %q, want 1000", v)
+	}
+}
+
+// Rule 3's inode estimate: a reference that is not its blob's last gives back
+// one inode, its sidecar; the last gives back two, the sidecar and the blob.
+// Three inodes are missing here: the first two references give back one each,
+// so the third, which takes the blob, must go too.
+func TestCleanupRule3CountsTheInodesAReferenceGivesBack(t *testing.T) {
+	g := newRig(t)
+	g.cfg.Repos[0].UnusedDays = 0
+	refs, blob := g.sharedLayer(100, "up", "mirror", "other")
+	kept := g.put("tools", "up", "kept.txt", 100)
+	g.index(base)
+	g.touchInOrder(refs[0], refs[1], refs[2], kept)
+	// 50 of the 1000 inodes are wanted (min_free is 5 %) plus a margin of 10,
+	// and 57 are free: 3 are missing. The figures do not move with the
+	// deletions, so the pass stops on its own estimate.
+	g.st.setUsage(store.Usage{FreeBytes: 900, TotalBytes: 1000, FreeInodes: 57, TotalInodes: 1000})
+	w := g.start()
+
+	rep, err := w.RunCleanup(ctx, ReasonDisk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.ByRule[RuleDisk].Deleted != 3 {
+		t.Fatalf("report = %+v: 1 + 1 + 2 inodes cover the 3 missing, 2 + 2 would have stopped a reference early", rep)
+	}
+	if _, err := os.Stat(blob); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the blob survived its last reference: %v", err)
+	}
+	if !g.has(kept) {
+		t.Error("the pass deleted more than the inode target asked for")
 	}
 }

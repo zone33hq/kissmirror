@@ -1,6 +1,8 @@
 // Package store holds the cached objects: natural paths, one JSON sidecar
 // per object, and a commit protocol in which an object that exists is
-// complete and described (spec §4).
+// complete and described (spec §4). Image layers add one content-addressed
+// tree, blobs/, in which a blob is stored once and each repo holds a
+// reference sidecar to it (OCI spec §6.1).
 package store
 
 import (

@@ -19,8 +19,27 @@ func absent(err error) bool {
 
 // described reports whether the file is the one the sidecar describes: a
 // regular file of the right size that carries the sidecar's stamp.
+//
+// A blob is checked by its size alone (OCI spec §6.1): one set of bytes has
+// many references, each with its own fetched_at, and the file can carry only
+// one of them.
 func described(fi os.FileInfo, m *Meta) bool {
-	return fi.Mode().IsRegular() && fi.Size() == m.Size && fi.ModTime().Equal(m.FetchedAt)
+	if !fi.Mode().IsRegular() || fi.Size() != m.Size {
+		return false
+	}
+	return m.Kind == KindBlob || fi.ModTime().Equal(m.FetchedAt)
+}
+
+// undescribed is the error for a file that is there and is not the one its
+// sidecar describes. For an object it is ErrNotDescribed, which reconcile
+// leaves alone because `index restamp` repairs it. A blob has no stamp to
+// repair, so a blob of the wrong size is simply not cached: reconcile then
+// removes its references, and the blob with the last of them.
+func undescribed(m *Meta) error {
+	if m.Kind == KindBlob {
+		return ErrNotFound
+	}
+	return ErrNotDescribed
 }
 
 // failed wraps an error of an operation on id. A conflict keeps the bare
@@ -47,6 +66,10 @@ func (s *FS) TempFile() (*os.File, error) {
 
 // Commit implements the protocol of spec §4.5: fsync the bytes, write the
 // sidecar, rename the object into place. The rename is the commit point.
+//
+// A blob reference (kind blob) follows OCI spec §6.1 instead: its key must be
+// blobs/sha256/<m.SHA256>, the bytes go to the shared tree first and the
+// reference second (commitBlob).
 func (s *FS) Commit(ctx context.Context, id ID, tmp *os.File, m *Meta) (err error) {
 	name := tmp.Name()
 	defer func() {
@@ -60,6 +83,14 @@ func (s *FS) Commit(ctx context.Context, id ID, tmp *os.File, m *Meta) (err erro
 	}
 	if m.FetchedAt.IsZero() {
 		return fmt.Errorf("store: commit %s: fetched_at is not set", id)
+	}
+	if m.Kind == KindBlob {
+		// Refused before anything is written, as a conflict: the engine then
+		// serves the bytes without keeping them, which is right for bytes
+		// that cannot be filed under the digest they were verified against.
+		if hex, ok := IsBlobKey(id.Key); !ok || hex != m.SHA256 {
+			return fmt.Errorf("%w: %s: a blob is stored under blobs/sha256/<its sha256>", ErrConflict, id)
+		}
 	}
 	// The stamp: the object carries fetched_at as its modification time.
 	// It is set before the fsync, which then makes it durable, and it is
@@ -84,6 +115,9 @@ func (s *FS) Commit(ctx context.Context, id ID, tmp *os.File, m *Meta) (err erro
 	sidecar, err := m.Encode()
 	if err != nil {
 		return err
+	}
+	if m.Kind == KindBlob {
+		return s.commitBlob(id, name, m, sidecar)
 	}
 
 	object, meta := s.objectPath(id), s.metaPath(id)
@@ -198,7 +232,7 @@ func (s *FS) Open(ctx context.Context, id ID) (Object, *Meta, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	f, err := os.Open(s.objectPath(id))
+	f, err := os.Open(s.DataPath(m))
 	if err != nil {
 		if absent(err) {
 			return nil, nil, ErrNotFound
@@ -212,7 +246,7 @@ func (s *FS) Open(ctx context.Context, id ID) (Object, *Meta, error) {
 	}
 	if !described(fi, m) {
 		f.Close()
-		return nil, nil, ErrNotDescribed
+		return nil, nil, undescribed(m)
 	}
 	return f, m, nil
 }
@@ -226,28 +260,29 @@ func (s *FS) Stat(ctx context.Context, id ID) (*Meta, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkObject(id, m); err != nil {
+	if err := s.checkObject(m); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
 
-// checkObject returns nil when the object of id is described by m. It tells
-// the two halves of "not cached" apart: ErrNotFound when the file is not
-// there at all, ErrNotDescribed when it is there but does not carry the
+// checkObject returns nil when the object m names is described by m. It
+// tells the two halves of "not cached" apart: ErrNotFound when the file is
+// not there at all, ErrNotDescribed when it is there but does not carry the
 // sidecar's size and modification time. ErrNotDescribed wraps ErrNotFound, so
 // every caller that only asks "is this cached?" is unaffected; the one that
-// must not delete such a pair is reconcile.
-func (s *FS) checkObject(id ID, m *Meta) error {
-	fi, err := os.Stat(s.objectPath(id))
+// must not delete such a pair is reconcile. A blob is never "undescribed":
+// see undescribed.
+func (s *FS) checkObject(m *Meta) error {
+	fi, err := os.Stat(s.DataPath(m))
 	if err != nil {
 		if absent(err) {
 			return ErrNotFound
 		}
-		return failed("stat", id, err)
+		return failed("stat", m.ID(), err)
 	}
 	if !described(fi, m) {
-		return ErrNotDescribed
+		return undescribed(m)
 	}
 	return nil
 }
@@ -262,7 +297,7 @@ func (s *FS) PutMeta(ctx context.Context, id ID, m *Meta) error {
 	if err != nil {
 		return err
 	}
-	if err := s.checkObject(id, m); err != nil {
+	if err := s.checkObject(m); err != nil {
 		return err
 	}
 	return s.writeSidecar(id, sidecar)
@@ -270,9 +305,19 @@ func (s *FS) PutMeta(ctx context.Context, id ID, m *Meta) error {
 
 // Delete removes the object, then its sidecar, then the directories that
 // became empty.
+//
+// For a blob key it then removes the blob when that sidecar was its last
+// reference (OCI spec §6.4), under the digest's stripe, so that no commit in
+// another repo can find the blob present and reference it in between. The
+// object path is tried for such a key too: a raw repo may hold a file whose
+// path looks like a blob key, and it lives in objects/.
 func (s *FS) Delete(ctx context.Context, id ID) error {
 	if err := id.Validate(); err != nil {
 		return err
+	}
+	hex, blob := IsBlobKey(id.Key)
+	if blob {
+		defer s.lockBlob(hex)()
 	}
 	for _, p := range []struct{ path, root string }{
 		{s.objectPath(id), s.objects},
@@ -288,6 +333,11 @@ func (s *FS) Delete(ctx context.Context, id ID) error {
 			return failed("delete", id, err)
 		}
 		s.prune(filepath.Dir(p.path), p.root)
+	}
+	if blob {
+		if err := s.dropUnreferenced(ctx, hex); err != nil {
+			return failed("delete", id, err)
+		}
 	}
 	return nil
 }

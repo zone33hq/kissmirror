@@ -316,12 +316,12 @@ func TestNewerSidecarsAreLeftAlone(t *testing.T) {
 // it is walked, it opens, and reconcile must not report it as an orphan.
 func TestUnknownKindIsAFullObject(t *testing.T) {
 	s := newFS(t)
-	id := rawID("blob")
+	id := rawID("chart")
 	put(t, s, id, "abc")
 	sidecar := s.metaPath(id)
 	b, err := os.ReadFile(sidecar)
 	must(t, err)
-	unknown := strings.Replace(string(b), `"kind": "file"`, `"kind": "blob"`, 1)
+	unknown := strings.Replace(string(b), `"kind": "file"`, `"kind": "chart"`, 1)
 	if unknown == string(b) {
 		t.Fatal("the sidecar does not hold \"kind\": \"file\"")
 	}
@@ -338,7 +338,7 @@ func TestUnknownKindIsAFullObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer obj.Close()
-	if m.Kind != "blob" {
+	if m.Kind != "chart" {
 		t.Errorf("kind: %q", m.Kind)
 	}
 }
