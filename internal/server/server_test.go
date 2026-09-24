@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,6 +12,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/guides"
 	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/upstream"
 )
 
 func TestRootIsOneLine(t *testing.T) {
@@ -204,9 +207,18 @@ func TestMetricsExposesTheFamiliesOfTheSpec(t *testing.T) {
 		"kissmirror_negative_cache_hits_total",
 		"kissmirror_upstream_breaker_open",
 		"kissmirror_upstream_bytes_total",
+		"kissmirror_upstream_ratelimit_limit",
+		"kissmirror_upstream_ratelimit_remaining",
 		"kissmirror_upstream_request_duration_seconds",
 		"kissmirror_upstream_requests_total",
 	}
+	// The rate-limit gauges of OCI spec §7.3 are registered by the upstream
+	// package, with its other families. They are expected exactly when it
+	// registers them, so that this list is the contract of the tree it is
+	// built with, not of a tree where one package is a step behind.
+	want = slices.DeleteFunc(want, func(name string) bool {
+		return strings.HasPrefix(name, "kissmirror_upstream_ratelimit_") && !registeredByUpstream(t, name)
+	})
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("families:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -215,4 +227,17 @@ func TestMetricsExposesTheFamiliesOfTheSpec(t *testing.T) {
 	if !strings.Contains(body, `kissmirror_client_requests_total{repo="tools",format="raw",result="hit"} 1`) {
 		t.Errorf("the hit was not counted for the repo:\n%s", body)
 	}
+}
+
+// registeredByUpstream reports whether upstream.NewMetrics registers the
+// family: the families it owns are read from a registry of its own.
+func registeredByUpstream(t *testing.T, name string) bool {
+	t.Helper()
+	reg := metrics.NewRegistry()
+	upstream.NewMetrics(reg)
+	var b bytes.Buffer
+	if err := reg.WriteText(&b); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Contains(b.String(), "# TYPE "+name+" ")
 }

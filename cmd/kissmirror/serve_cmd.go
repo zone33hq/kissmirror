@@ -208,6 +208,13 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	log.Info("listening", "addr", srv.Addr(), "url", srv.URL(), "admin", srv.AdminAddr(),
 		"version", buildinfo.Version, "repos", len(cfg.Repos), "data", st.Root(),
 		"tls", cfg.TLS.Enabled(), "dashboard", cfg.Dashboard)
+	// One more line per repo with a listener of its own (OCI spec §4.4), so
+	// that the port each one took is in the log beside the public one's.
+	for _, repo := range cfg.Repos {
+		if addr := srv.RepoAddr(repo.Name); addr != "" {
+			log.Info("listening", "repo", repo.Name, "addr", addr, "tls", cfg.TLS.Enabled())
+		}
+	}
 	if !server.IsLoopback(cfg.AdminListen) {
 		// The log line above says where it is; this one is what the dashboard
 		// shows, because an admin API reachable from the network is the one

@@ -1,6 +1,8 @@
 // Package server is the public listener of spec §11.1: the routing of
 // /<repo>/… to the repo's format, the fixed endpoints (/, /_health,
-// /_metrics, /_guides/), the request log, and the shutdown with a drain.
+// /_metrics, /_guides/), the request log, and the shutdown with a drain. It
+// also routes /v2/ to the oci repos, resolves path aliases, and runs the
+// listeners oci repos may have of their own (OCI spec §4).
 //
 // It owns nothing of what it serves: the formats answer for the repos, the
 // engine counts and logs what it serves, and this package only decides who
@@ -125,6 +127,11 @@ type Server struct {
 	adminSrv  *http.Server
 	adminOnce sync.Once
 
+	// repoListeners are the listeners of oci repos that have one (OCI spec
+	// §4.4). They share the TLS, the logging, the metrics and the drain of
+	// the public listener.
+	repoListeners []*repoListener
+
 	mu      sync.Mutex
 	ln      net.Listener
 	adminLn net.Listener
@@ -158,22 +165,44 @@ func New(o Options) (*Server, error) {
 		logRequests: o.Config.Log.Requests,
 	}
 
-	repos := map[string]http.Handler{}
+	rt := routes{
+		repos: map[string]http.Handler{}, oci: map[string]http.Handler{},
+		registry: o.Registry, dashboard: o.Dashboard, status: o.Status,
+	}
 	for _, repo := range o.Config.Repos {
 		f := o.Formats[repo.Format]
 		if f == nil {
 			return nil, fmt.Errorf("server: repo %q has format %q, which this build does not serve", repo.Name, repo.Format)
 		}
-		repos[repo.Name] = repoHandler(repo.Name, f.Handler(repo))
+		h := f.Handler(repo)
+		if repo.Format != config.FormatOCI {
+			rt.repos[repo.Name] = repoHandler(repo.Name, h)
+			// An alias stands for /<repo>, which only the path formats
+			// have: an oci repo lives under /v2/, and Nexus's Docker
+			// clients are served by its listener instead (OCI spec §4.4).
+			// The configuration refuses aliases on an oci repo; one given
+			// to it by hand routes nothing.
+			for _, alias := range repo.Aliases {
+				rt.aliases = append(rt.aliases, pathAlias{prefix: alias, repo: repo.Name})
+			}
+			continue
+		}
+		rt.oci[repo.Name] = h
+		if repo.Listen != "" {
+			s.repoListeners = append(s.repoListeners, &repoListener{repo: repo.Name, addr: repo.Listen, handler: h})
+		}
 	}
-	var guideHandler http.Handler
+	// The default repo owns bare /v2/<name> (OCI spec §4.1, rule 2). The
+	// configuration has checked that it names an enabled oci repo; a Config
+	// built by hand that names another simply has no default.
+	rt.defaultOCI = rt.oci[o.Config.OCI.DefaultRepo]
+	if rt.defaultOCI != nil {
+		rt.defaultName = o.Config.OCI.DefaultRepo
+	}
 	if o.Guides != nil {
-		guideHandler = guides.Handler(o.Guides, o.Config)
+		rt.guides = guides.Handler(o.Guides, o.Config)
 	}
-	s.handler = s.instrument(s.recoverer(s.router(routes{
-		repos: repos, guides: guideHandler, registry: o.Registry,
-		dashboard: o.Dashboard, status: o.Status,
-	})))
+	s.handler = s.instrument(s.recoverer(s.router(rt)))
 
 	if err := s.setUpAdmin(o); err != nil {
 		return nil, err
@@ -193,6 +222,17 @@ func New(o Options) (*Server, error) {
 		IdleTimeout:       idleTimeout,
 		ErrorLog:          errorLog(o.Logger),
 	}
+	for _, rl := range s.repoListeners {
+		// The same wrappers as the public listener: one front door, one
+		// request log, one set of metrics (OCI spec §4.4).
+		rl.srv = &http.Server{
+			Handler:           s.instrument(s.recoverer(listenerRouter(rl.handler))),
+			ReadHeaderTimeout: readHeaderTimeout,
+			ReadTimeout:       readTimeout,
+			IdleTimeout:       idleTimeout,
+			ErrorLog:          errorLog(o.Logger),
+		}
+	}
 	return s, nil
 }
 
@@ -203,7 +243,14 @@ func (s *Server) Handler() http.Handler { return s.handler }
 
 // routes is what the router dispatches to.
 type routes struct {
-	repos             map[string]http.Handler
+	repos map[string]http.Handler // the repos under /<repo>/, prefix stripped
+	// oci holds the oci repos, whose handlers take /v2/<name>/... (OCI spec
+	// §4.1), and defaultOCI the one that owns bare /v2/<name>, named
+	// defaultName; nil and "" for none.
+	oci               map[string]http.Handler
+	defaultOCI        http.Handler
+	defaultName       string
+	aliases           []pathAlias
 	guides            http.Handler
 	registry          *metrics.Registry
 	dashboard, status http.Handler
@@ -222,6 +269,8 @@ func (s *Server) router(rt routes) http.Handler {
 				return
 			}
 			s.serveRoot(w, r)
+		case p == "/v2" || strings.HasPrefix(p, "/v2/"):
+			s.routeOCI(w, r, rt)
 		case strings.HasPrefix(p, "/_"):
 			switch {
 			case p == "/_health":
@@ -236,6 +285,12 @@ func (s *Server) router(rt routes) http.Handler {
 				http.NotFound(w, r)
 			}
 		default:
+			if a, ok := rt.alias(p); ok {
+				// The alias stands for /<repo>, exactly (OCI spec §4.4). The
+				// path the client used stays in the context for the log.
+				r = a.rewrite(r)
+				p = r.URL.Path
+			}
 			name, _, _ := strings.Cut(strings.TrimPrefix(p, "/"), "/")
 			if h := rt.repos[name]; h != nil {
 				// The engine logs this one, with its repo and its cache
@@ -331,6 +386,20 @@ func (s *Server) Listen() error {
 		}
 		s.adminLn = ln
 	}
+	for _, rl := range s.repoListeners {
+		if rl.ln != nil {
+			continue
+		}
+		ln, err := net.Listen("tcp", rl.addr)
+		if err != nil {
+			return fmt.Errorf("server: listen for repo %q on %q: %w", rl.repo, rl.addr, err)
+		}
+		if s.tlsCfg != nil {
+			// The public listener's TLS, HTTP/1.1 only for the same reason.
+			ln = tls.NewListener(ln, s.tlsCfg)
+		}
+		rl.ln = ln
+	}
 	return nil
 }
 
@@ -387,7 +456,21 @@ func (s *Server) Serve(ctx context.Context) error {
 		case <-ctx.Done():
 			s.srv.Close()
 			s.closeAdmin()
+			s.closeRepoListeners()
 		case <-done:
+		}
+	}()
+	// The repo listeners run beside the public one and stop with it: Shutdown
+	// shuts them down together, and a public listener that fails closes them.
+	repoDone := make(chan error, len(s.repoListeners))
+	for _, rl := range s.repoListeners {
+		go func() { repoDone <- rl.srv.Serve(rl.ln) }()
+	}
+	defer func() {
+		for range s.repoListeners {
+			if err := <-repoDone; err != nil && !errors.Is(err, http.ErrServerClosed) {
+				s.log.Error("a repo listener stopped", "err", err)
+			}
 		}
 	}()
 	if adminLn != nil {
@@ -403,6 +486,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		}()
 	}
 	if err := s.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		s.closeRepoListeners()
 		return fmt.Errorf("server: %w", err)
 	}
 	return nil
@@ -430,10 +514,28 @@ func (s *Server) Shutdown(ctx context.Context, drain, grace time.Duration) error
 	}
 	stop, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
-	if err := s.srv.Shutdown(stop); err != nil {
-		// The grace period ran out: what is left is dropped, so that the
-		// process can exit and the data directory's lock is released.
-		s.srv.Close()
+	// The repo listeners stop with the public one and under the same grace,
+	// all at once, so that the grace is not spent on one listener after
+	// another (OCI spec §4.4: they share the drain).
+	servers := []*http.Server{s.srv}
+	for _, rl := range s.repoListeners {
+		servers = append(servers, rl.srv)
+	}
+	errs := make([]error, len(servers))
+	var wg sync.WaitGroup
+	for i, srv := range servers {
+		wg.Go(func() {
+			if err := srv.Shutdown(stop); err != nil {
+				// The grace period ran out: what is left is dropped, so that
+				// the process can exit and the data directory's lock is
+				// released.
+				srv.Close()
+				errs[i] = err
+			}
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("server: shutdown: %w", err)
 	}
 	return nil

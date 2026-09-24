@@ -15,6 +15,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/cache"
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/format"
+	"github.com/jonhicks/kissmirror/internal/format/oci"
 	"github.com/jonhicks/kissmirror/internal/format/raw"
 	"github.com/jonhicks/kissmirror/internal/guides"
 	"github.com/jonhicks/kissmirror/internal/index"
@@ -43,6 +44,31 @@ func (f stubFormat) PackageName(string) string { return "" }
 func (f stubFormat) Guides() []guides.Template { return nil }
 func (f stubFormat) Handler(*config.Repo) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { (*f.h.Load())(w, r) })
+}
+
+// echoFormat stands for the oci format in the routing tests: it answers
+// with the repo it was given and the path it received, which is what the
+// router decides, and counts the request against its repo as a format does.
+// A test that needs an oci answer to block sets the rig's ociStub.
+type echoFormat struct {
+	eng  *cache.Engine
+	stub *atomic.Pointer[http.HandlerFunc]
+}
+
+func (echoFormat) Name() string              { return config.FormatOCI }
+func (echoFormat) PackageName(string) string { return "" }
+func (echoFormat) Guides() []guides.Template { return nil }
+func (f echoFormat) Handler(repo *config.Repo) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h := f.stub.Load(); h != nil {
+			(*h)(w, r)
+			return
+		}
+		start := time.Now()
+		w.Header().Set("X-Test-Prefix", format.Prefix(r, "none"))
+		n, _ := io.WriteString(w, "repo="+repo.Name+" path="+r.URL.Path+"\n")
+		f.eng.Record(r, repo.Name, cache.Outcome{Result: cache.Hit, Status: http.StatusOK, Bytes: int64(n)}, time.Since(start))
+	})
 }
 
 // logRecorder keeps the records a test asserts on.
@@ -119,6 +145,12 @@ type rigOptions struct {
 	// business, so the rig passes stubs.
 	Dashboard, Status, Admin http.Handler
 	AdminListen              string
+	// Configure changes the configuration before the server is built: the
+	// oci tests add repos, aliases, listeners and the default repo there.
+	Configure func(*config.Config)
+	// RealOCI serves oci repos with the oci format itself rather than with
+	// echoFormat, for the tests that go through the whole stack.
+	RealOCI bool
 }
 
 // rig is a whole instance: a real engine over a real store, the raw format,
@@ -131,6 +163,8 @@ type rig struct {
 	srv  *Server
 	logs *logRecorder
 	stub atomic.Pointer[http.HandlerFunc]
+	// ociStub, when set, answers every request of echoFormat instead.
+	ociStub atomic.Pointer[http.HandlerFunc]
 
 	mu       sync.Mutex
 	files    map[string]string
@@ -188,6 +222,9 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 		t.Fatal(err)
 	}
 	g.cfg.Log.Requests = o.LogRequests
+	if o.Configure != nil {
+		o.Configure(g.cfg)
+	}
 	var caPEM []byte
 	if o.TLS {
 		var cert, key string
@@ -212,9 +249,15 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 	if o.Admin != nil && o.AdminListen == "" {
 		o.AdminListen = "127.0.0.1:0"
 	}
+	var ociFormat format.Format = echoFormat{eng: g.eng, stub: &g.ociStub}
+	if o.RealOCI {
+		ociFormat = oci.New(format.Deps{Engine: g.eng, Logger: logger})
+	}
 	g.srv, err = New(Options{
 		Config: g.cfg, Engine: g.eng, Registry: reg, Logger: logger, Guides: guideReg,
-		Formats:     map[string]format.Format{config.FormatRaw: rawFormat, "stub": stubFormat{h: &g.stub}},
+		Formats: map[string]format.Format{
+			config.FormatRaw: rawFormat, config.FormatOCI: ociFormat, "stub": stubFormat{h: &g.stub},
+		},
 		Health:      o.Health,
 		Dashboard:   o.Dashboard,
 		Status:      o.Status,
@@ -248,6 +291,8 @@ func (g *rig) serveFile(path, body string) {
 }
 
 func (g *rig) setStub(h http.HandlerFunc) { g.stub.Store(&h) }
+
+func (g *rig) setOCIStub(h http.HandlerFunc) { g.ociStub.Store(&h) }
 
 func (g *rig) url(path string) string { return g.srv.URL() + path }
 
