@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-09-18-kissmirror-core-raw-pypi-design.md` — §4.5 (the stamp check), §9.2–9.3, §10, §11.1–11.6, §13.1 (crash tests, live end-to-end, benchmark, figures test), §13.2 items 6–11; HA design §8 (the reference node, the 10 GbE acceptance). The footer of Plan C ("What later plans build on", "Plan D will have to work around") names what this plan changes in the server and the index.
 
-**How this plan was made:** as Plans B and C — three drafting agents (workers; admin, dashboard, server, packaging; the load generator, the Scaleway benchmark, the suites), one whole-draft review by the strongest model (it rendered the dashboard in a browser, probed the admin API, read the Terraform against the provider's schema and found the reconcile defect with a probe), one fix round in two halves, one scoped re-review; each task checked on a clean checkout (its tests fail before its code, the package builds, vets and passes after it); the tree run under the race detector on macOS and Linux; `make bench` run locally; `terraform validate` on the benchmark. **The plan is assembled from those files: every code block is the file that was tested.** The Scaleway benchmark itself is applied for the first time by the controller after execution, with the user's go-ahead (about EUR 2 per run).
+**How this plan was made:** as Plans B and C — three drafting agents (workers; admin, dashboard, server, packaging; the load generator, the Scaleway benchmark, the suites), one whole-draft review by the strongest model (it rendered the dashboard in a browser, probed the admin API, read the Terraform against the provider's schema and found the reconcile defect with a probe), one fix round in two halves, one scoped re-review; each task checked on a clean checkout (its tests fail before its code, the package builds, vets and passes after it); the tree run under the race detector on macOS and Linux; `make bench` run locally; `terraform validate` on the benchmark. **The plan is assembled from those files: every code block is the file that was tested.** The plan was then executed task by task (Haiku transcription, byte-compared against the draft after every task, a review after each — Opus for the engine, server, security and data-loss tasks — a whole-branch review by the strongest model with a live probe of the binary, and ONE fix wave); the code blocks below are the repository after that wave (see "Amendments after the reviews" at the end). The Scaleway benchmark itself is applied for the first time by the controller after the merge, with the user's go-ahead (about EUR 1–1.50 per run).
 
 ## Global Constraints
 
@@ -19,8 +19,8 @@
 - Tests pass on macOS and on Linux, as root and as a plain user. A task that touches `internal/workers`, `internal/server` or `internal/cache` is run several times under `-race` (`-count=5` at least) before it is committed. **No sleep as synchronisation in tests** (fake clocks, `eventually`).
 - **The store is the truth, the index is disposable.** A worker that needs the index waits for `Ready()`; cleanup never runs against an index that does not describe the store; reconcile removes only orphans older than one hour and never a pair whose object merely lost its stamp (`ErrNotDescribed`).
 - Every delete goes through `cache.Engine.Delete` (the object's lock), so housekeeping never races a commit. Nothing started by a worker outlives `Workers.Close`; `serve` closes workers → engine → index → store.
-- The dashboard is read-only: no script, no external resource, a CSP; every state change goes through the loopback admin listener and the CLI. The admin API requires `Content-Type: application/json` on every POST and refuses cross-site requests (`Origin`/`Sec-Fetch-Site`).
-- Secrets, `Authorization` headers and upstream query strings never appear in a log, an event, `/_status`, the dashboard or a report. `X-Forwarded-*` is honoured only from `trusted_proxies`.
+- The dashboard is read-only: no script, no external resource, a CSP; every state change goes through the loopback admin listener and the CLI. The admin API requires `Content-Type: application/json` on every POST and refuses, on every request, a cross-site `Origin`/`Sec-Fetch-Site` and a `Host` that is not its own (loopback, `localhost` or the configured `admin_listen`), because loopback is a credential against the network, not against the operator's browser.
+- Secrets, `Authorization` headers and upstream query strings never appear in a log, an event, `/_status`, the dashboard or a report. `X-Forwarded-*` is honoured only from `trusted_proxies`; `X-Forwarded-For` is read rightmost-untrusted (the first address, from the right, that is not a trusted proxy) and must parse as an IP.
 - Metric names and labels are those of §11.4 exactly; labels never carry a package name or a path.
 - Errors are prefixed with the package name (`workers: …`, `admin: …`, `dashboard: …`).
 - `bench/scaleway` reads credentials only from the repository's `.env` (`SCW_*` lines) and never prints them; Terraform state, plugins and `out/` are git-ignored, the lock file is committed. `run.sh` prompts before `apply` and `destroy` unless `YES=1`.
@@ -70,6 +70,7 @@ internal/dashboard/page.tmpl                         Task 6
 internal/server/server.go                            (replaced) Task 7
 internal/server/log.go                               (replaced) Task 7
 internal/server/middleware.go                        (replaced) Task 7
+internal/server/writer.go                            (replaced) Task 7
 internal/server/admin.go                             Task 7
 cmd/kissmirror/serve_cmd.go                          (replaced) Task 7
 cmd/kissmirror/admin_cmd.go                          Task 8
@@ -122,10 +123,11 @@ Housekeeping needs distinctions the read path never did. The store learns to tel
 - Test: `internal/index/late_test.go`
 - Test: `internal/store/fs_walk_test.go`
 - Test: `internal/cache/deleterow_test.go`
+- Test: `internal/cache/access_test.go`
 
 **Interfaces:**
 - Consumes: Plans A–C.
-- Produces: `store.ErrNotDescribed`, `store.ErrOrphanChanged`, `store.Notices{Undescribed, Unreadable, Newer int}` (returned by `(*FS).Orphans(ctx, olderThan, fn) (Notices, error)`), `Orphan.ModTime`, `(*FS).MetaRoot/ObjectRoot/ObjectPath`; `index.ErrNoIndex`, `(*Index).Page(after Row, limit int) ([]Row, error)`, `ReconciledAt() (time.Time, error)`, `SetReconciledAt(time.Time) error`, `(*Counters).Sub(Counters)`, `ClampZero()`, `(Counters).IsZero() bool`; `(*Late)`: `ApplyAccess`, `AddStats`, `PruneStats`, `HourlyStats`, `WindowStats`, `Totals`, `Aggregates`, `TopPackages`, `Unused`, `LRU`, `TotalSize`, `Get`, `Page`, `Each`, `List`, `Search`, `ReconciledAt`, `SetReconciledAt` (each answering `ErrNoIndex` — or empty and nil for reads — while there is no index), `Fill(ctx) bool` (false when one was already under way); `cache.(*Stamps).Restore(batch []index.Access)`, `cache.(*Engine).DeleteRowIfGone(ctx, id) (bool, error)`.
+- Produces: `store.ErrNotDescribed`, `store.ErrOrphanChanged`, `store.Notices{Undescribed int}` (returned by `(*FS).Orphans(ctx, olderThan, fn) (Notices, error)`), `Orphan.ModTime`, `(*FS).MetaRoot/ObjectRoot/ObjectPath`; `index.ErrNoIndex`, `(*Index).Page(after Row, limit int) ([]Row, error)`, `ReconciledAt() (time.Time, error)`, `SetReconciledAt(time.Time) error`, `(*Counters).Sub(Counters)`, `ClampZero()`, `(Counters).IsZero() bool`; `(*Late)`: `ApplyAccess`, `AddStats`, `PruneStats`, `HourlyStats`, `WindowStats`, `Totals`, `Aggregates`, `TopPackages`, `Unused`, `LRU`, `TotalSize`, `Get`, `Page`, `Each`, `List`, `Search`, `ReconciledAt`, `SetReconciledAt` (each answering `ErrNoIndex` — or empty and nil for reads — while there is no index), `Fill(ctx) bool` (false when one was already under way); `cache.(*Stamps).Restore(batch []index.Access)`, `cache.(*Engine).DeleteRowIfGone(ctx, id) (bool, error)`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -736,6 +738,59 @@ func TestLateOpenRebuildsEvenWhenTheIndexSaysItIsReady(t *testing.T) {
 	}
 }
 
+// The other half of the same ruling: a rebuild after a late open that is cut
+// short by a shutdown must be retried at the next start. The file on disk said
+// "complete" before the walk began, so the flag has to go down first, or the
+// next process opens an index that calls itself ready and has no row for
+// anything committed during the outage.
+func TestARebuildInterruptedAfterALateOpenIsRetried(t *testing.T) {
+	st := newStore(t)
+	path := filepath.Join(t.TempDir(), "index.sqlite")
+	putObject(t, st, store.ID{Repo: "pypi", Upstream: "up", Key: "files/requests/r-1.whl"}, store.KindFile, "requests", "wheel")
+
+	// An index that was built once and calls itself complete.
+	first, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Rebuild(context.Background(), st, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	first.Close()
+
+	l, _ := newLate(t, path, st)
+	// What a late open leaves behind: a ready index, and every write made
+	// while it was absent gone.
+	if err := l.open(true); err != nil {
+		t.Fatal(err)
+	}
+	putObject(t, st, store.ID{Repo: "pypi", Upstream: "up", Key: "files/flask/f-1.whl"}, store.KindFile, "flask", "wheel")
+
+	// The rebuild is cut short, the way a SIGTERM cuts it.
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	l.Fill(stopped)
+	l.Close()
+
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if again.Ready() {
+		t.Fatal("the index opened ready after a rebuild that never finished")
+	}
+	// The rows of the interrupted rebuild are kept: upserts are idempotent and
+	// the hits of what is there are worth more than a clean slate.
+	names, err := again.Names("pypi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 1 || names[0] != "requests" {
+		t.Errorf("names %v: the rows of the interrupted rebuild were dropped", names)
+	}
+}
+
 // moveIndex moves a SQLite database and whatever journal files it left.
 func moveIndex(t *testing.T, from, to string) {
 	t.Helper()
@@ -1244,6 +1299,47 @@ func commitObject(t *testing.T, g *rig, id store.ID, body string) {
 }
 ```
 
+Create `internal/cache/access_test.go`:
+
+```go
+package cache
+
+import (
+	"testing"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// Record and Restore share one merge rule: hits add up and the later access
+// time wins, whichever of the two put the entry there.
+func TestStampsMergeHitsAndKeepTheLatestAccess(t *testing.T) {
+	at := time.Date(2026, 9, 18, 11, 30, 0, 0, time.UTC)
+	id := store.ID{Repo: "tools", Upstream: "up", Key: "a.txt"}
+	s := newStamps()
+
+	s.Record(id, at)
+	s.Record(id, at.Add(-time.Hour)) // an older stamp never moves the time back
+	s.Record(id, at.Add(time.Minute))
+	// What a failed flush puts back: the batch of an earlier drain, merged
+	// with everything recorded since.
+	s.Restore([]index.Access{{Repo: id.Repo, Upstream: id.Upstream, Key: id.Key,
+		At: at.Add(2 * time.Minute), Hits: 4}})
+
+	batch := s.Drain()
+	if len(batch) != 1 {
+		t.Fatalf("the batch holds one entry per object: %+v", batch)
+	}
+	if got := batch[0]; got.Hits != 7 || !got.At.Equal(at.Add(2*time.Minute)) {
+		t.Fatalf("%+v: three hits plus the four put back, at the latest access", got)
+	}
+	if rest := s.Drain(); len(rest) != 0 {
+		t.Fatalf("a drain empties the batch: %+v", rest)
+	}
+}
+```
+
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `go test -count=1 ./internal/index/ ./internal/store/ ./internal/cache/`
@@ -1474,6 +1570,11 @@ func setComplete(e interface {
 // ReconciledAt returns when the last reconcile pass finished, or the zero
 // time when none ever did here. It is read once per process and then kept in
 // memory by the worker.
+//
+// The answer is in UTC, like every other time this package hands back, which
+// is also what makes the zero time round-trip: a stored time.Time{}.Unix()
+// reads back as a time whose IsZero is true, so the "never reconciled"
+// sentinel survives a write of it.
 func (ix *Index) ReconciledAt() (time.Time, error) {
 	var at int64
 	err := ix.r.QueryRow(`SELECT version FROM schema WHERE name = ?`, reconciledName).Scan(&at)
@@ -1483,7 +1584,19 @@ func (ix *Index) ReconciledAt() (time.Time, error) {
 	if err != nil {
 		return time.Time{}, fmt.Errorf("index: %w", err)
 	}
-	return time.Unix(at, 0), nil
+	return time.Unix(at, 0).UTC(), nil
+}
+
+// markIncomplete records that the objects table no longer describes the whole
+// store, keeping every row: the rows are still right, there are only too few
+// of them. It is what a rebuild that must be retried after an interruption
+// leaves behind (Late.fill).
+func (ix *Index) markIncomplete() error {
+	if err := setComplete(ix.w, 0); err != nil {
+		return fmt.Errorf("index: %w", err)
+	}
+	ix.ready.Store(false)
+	return nil
 }
 
 // SetReconciledAt records when a reconcile pass finished.
@@ -2469,6 +2582,17 @@ func (l *Late) fill(ctx context.Context) {
 	l.mu.Unlock()
 	if ix == nil || (ix.Ready() && !dirty) {
 		return
+	}
+	if dirty {
+		// The index on disk calls itself complete and is not: every object
+		// committed while there was no index has no row, and only this walk
+		// will find them. The flag goes down before the walk starts, so that a
+		// stop in the middle is retried at the next open instead of opening
+		// clean and missing all of them until the weekly reconcile. The rows
+		// stay: they are right, there are only too few of them.
+		if err := ix.markIncomplete(); err != nil {
+			l.log.Warn("the index could not be marked for a rebuild; an interrupted one will not be retried", "err", err)
+		}
 	}
 	n, err := ix.Rebuild(ctx, l.store, l.now())
 	if ctx.Err() != nil {
@@ -3540,8 +3664,11 @@ func (s *Stamps) shardOf(id store.ID) uint32 {
 	return h % stampShards
 }
 
-// Record notes that an object was served at the given time.
-func (s *Stamps) Record(id store.ID, at time.Time) {
+// merge adds hits to an object's entry and keeps the later of the two times.
+// It is the one copy of that rule: Record and Restore differ only in how many
+// hits they carry, and a change to the merge — a per-object cap, keeping the
+// earliest time — must be made once.
+func (s *Stamps) merge(id store.ID, at time.Time, hits int64) {
 	shard := &s.shards[s.shardOf(id)]
 	shard.mu.Lock()
 	st := shard.m[id]
@@ -3549,11 +3676,16 @@ func (s *Stamps) Record(id store.ID, at time.Time) {
 		st = &stamp{}
 		shard.m[id] = st
 	}
-	st.hits++
+	st.hits += hits
 	if at.After(st.at) {
 		st.at = at
 	}
 	shard.mu.Unlock()
+}
+
+// Record notes that an object was served at the given time.
+func (s *Stamps) Record(id store.ID, at time.Time) {
+	s.merge(id, at, 1)
 }
 
 // Restore puts a drained batch back, merging it with what was recorded since
@@ -3564,19 +3696,7 @@ func (s *Stamps) Record(id store.ID, at time.Time) {
 // entry per object, however many flushes failed in a row.
 func (s *Stamps) Restore(batch []index.Access) {
 	for _, a := range batch {
-		id := store.ID{Repo: a.Repo, Upstream: a.Upstream, Key: a.Key}
-		shard := &s.shards[s.shardOf(id)]
-		shard.mu.Lock()
-		st := shard.m[id]
-		if st == nil {
-			st = &stamp{}
-			shard.m[id] = st
-		}
-		st.hits += a.Hits
-		if a.At.After(st.at) {
-			st.at = a.At
-		}
-		shard.mu.Unlock()
+		s.merge(store.ID{Repo: a.Repo, Upstream: a.Upstream, Key: a.Key}, a.At, a.Hits)
 	}
 }
 
@@ -3974,7 +4094,7 @@ git commit -m "feat(store,index,cache): what housekeeping needs: undescribed obj
 
 ### Task 2: Workers: one pass function per job, a ticker loop over an injectable clock
 
-Spec §9.2, §9.3 and §10 as a package. Every job is a plain function that runs one pass — `FlushStamps`, `FlushStats`, `PruneStats`, `RefreshAggregates`, `CheckDisk`, `RunCleanup`, `RunReconcile`, `RunRebuild` — plus a loop that calls it on its schedule from a `Clock` a test can drive; the calendar jobs (nightly cleanup at `cleanup.at`, weekly reconcile) tick often and decide whether they are due, so a clock that jumps still runs them once. Cleanup applies the three rules of §10 in order through `engine.Delete` (the object's lock), flushes the stamps first so a just-served object is not evicted, counts what it deleted per rule, waits for a ready index (`ErrIndexNotReady`), makes progress when a delete fails, and re-reads the filesystem after every batch so a store whose figures do not move cannot empty itself. The disk watch judges bytes and inodes against `min_free` with a 1 % hysteresis, sets and clears the engine's low-disk flag, and triggers cleanup. Reconcile pages the index, adds missing rows, deletes rows whose object is really gone (`DeleteRowIfGone`), removes orphans older than an hour, leaves undescribed pairs alone and says so in one event, and persists its last run. Aggregates publish a `Snapshot` every 30 s (and once at start) with the store figures, the top packages, 24 hourly points, the totals, and `Flushed` — the tallies as of the last statistics flush — so that a reader can add the in-memory delta and agree with `/_metrics` at every instant. Stats attribute the deltas to the hour of the flush and prune rows older than 90 days nightly. `Close` stops every loop, waits, and flushes once more; `serve` closes the workers before the index and the store.
+Spec §9.2, §9.3 and §10 as a package. Every job is a plain function that runs one pass — `FlushStamps`, `FlushStats`, `PruneStats`, `RefreshAggregates`, `CheckDisk`, `RunCleanup`, `RunReconcile`, `RunRebuild` — plus a loop that calls it on its schedule from a `Clock` a test can drive; the calendar jobs (nightly cleanup at `cleanup.at`, weekly reconcile) tick often and decide whether they are due, so a clock that jumps still runs them once. Cleanup applies the three rules of §10 in order through `engine.Delete` (the object's lock), flushes the stamps first so a just-served object is not evicted, counts what it deleted per rule, waits for a ready index (`ErrIndexNotReady`), makes progress when a delete fails (one warning per object per pass; a failed row does not re-enter the round), and re-reads the filesystem after every batch so a store whose figures do not move cannot empty itself. The disk watch judges bytes and inodes against `min_free` with a 1 % hysteresis, sets and clears the engine's low-disk flag, and triggers cleanup; rule 3 frees bytes and inodes alike (every object deleted returns two inodes) and stops on whichever target is reached last. Reconcile pages the index, adds missing rows, deletes rows whose object is really gone (`DeleteRowIfGone`), removes orphans older than an hour, leaves undescribed pairs alone and says so in one event, and persists its last run. Aggregates publish a `Snapshot` every 30 s (and once at start) with the store figures, the top packages, 24 hourly points, the totals, and `Flushed` — the tallies as of the last statistics flush — so that a reader can add the in-memory delta and agree with `/_metrics` at every instant. Stats attribute the deltas to the hour of the flush and prune rows older than 90 days nightly. `Close` stops every loop, waits, and flushes once more; `serve` closes the workers before the index and the store.
 
 **Files:**
 - Create: `internal/workers/workers.go`
@@ -3996,7 +4116,7 @@ Spec §9.2, §9.3 and §10 as a package. Every job is a plain function that runs
 
 **Interfaces:**
 - Consumes: Task 1; `metrics`, `config` (Plans A–B).
-- Produces: `workers.Deps{Config, Store, Index, Engine, Registry, Tallies, Events, Logger, Clock}`, the `Index` and `Engine` interfaces (`*index.Late` and `*cache.Engine` satisfy them), `Clock`/`Ticker`/`SystemClock`; `Start(ctx, Deps) (*Workers, error)`, `(*Workers).Close() error`; `FlushStamps() error`, `FlushStats() error`, `PruneStats() error`, `RefreshAggregates(ctx) error`, `Snapshot() *Snapshot`, `CheckDisk(ctx) (Disk, error)`, `RunCleanup(ctx, reason string) (Report, error)`, `RunReconcile(ctx) (ReconcileReport, error)`, `RunRebuild(ctx) bool`; `Snapshot{At, IndexReady, Repos []RepoFigures, Bytes, MaxBytes, Disk store.Usage, Flushed map[string]metrics.Counts}`, `RepoFigures{Repo, Configured, Bytes, Objects, Packages, Top []index.NameHits, Hourly []HourPoint, Window, Totals index.Counters}`, `HourPoint{Hour, Counters}`, `Snapshotter interface{ Snapshot() *Snapshot }`; `Disk{Usage, Low, Over, CleanupReason}`; `Report{Reason, Deleted, Bytes, ByRule map[string]RuleReport, Failed}` with JSON tags, `RuleReport{Deleted, Bytes}`, `ReconcileReport{Walked, Added, Scanned, Removed, Orphans, Skipped, Unreadable, Undescribed, Errors}`; `ErrIndexNotReady`; the constants `ReasonNightly/Size/Disk/Admin`, `RuleUnused/Size/Disk`. Metric families registered by `Start`: `kissmirror_store_bytes/objects/packages{repo}`, `kissmirror_store_max_bytes`, `kissmirror_disk_free_bytes`, `kissmirror_cleanup_deleted_objects_total{repo,reason}`, `kissmirror_cleanup_deleted_bytes_total{repo,reason}`.
+- Produces: `workers.Deps{Config, Store, Index, Engine, Registry, Tallies, Events, Logger, Clock}`, the `Index` and `Engine` interfaces (`*index.Late` and `*cache.Engine` satisfy them), `Clock`/`Ticker`/`SystemClock`; `Start(ctx, Deps) (*Workers, error)`, `(*Workers).Close() error`; `FlushStamps() error`, `FlushStats() error`, `PruneStats() error`, `RefreshAggregates(ctx) error`, `Snapshot() *Snapshot`, `CheckDisk(ctx) (Disk, error)`, `RunCleanup(ctx, reason string) (Report, error)`, `RunReconcile(ctx) (ReconcileReport, error)`, `RunRebuild(ctx) bool`; `Snapshot{At, IndexReady, Repos []RepoFigures, Bytes, MaxBytes, Disk store.Usage, Flushed map[string]metrics.Counts}`, `RepoFigures{Repo, Configured, Bytes, Objects, Packages, Top []index.NameHits, Hourly []HourPoint, Window, Totals index.Counters}`, `HourPoint{Hour, Counters}`, `Snapshotter interface{ Snapshot() *Snapshot }`, `FiguresOf(*Snapshot, repo string) RepoFigures`; `Disk{Usage, Low, Over, CleanupReason}`; `Report{Reason, Deleted, Bytes, ByRule map[string]RuleReport, Failed, DiskTarget}` with JSON tags (`DiskTarget` says which shortage rule 3 worked against: `bytes`, `inodes` or `bytes and inodes`), `RuleReport{Deleted, Bytes}`, `ReconcileReport{Walked, Added, Scanned, Removed, Orphans, Skipped, Unreadable, Undescribed, Errors}`; `ErrIndexNotReady`; the constants `ReasonNightly/Size/Disk/Admin`, `RuleUnused/Size/Disk`. Metric families registered by `Start`: `kissmirror_store_bytes/objects/packages{repo}`, `kissmirror_store_max_bytes`, `kissmirror_disk_free_bytes`, `kissmirror_cleanup_deleted_objects_total{repo,reason}`, `kissmirror_cleanup_deleted_bytes_total{repo,reason}`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -5069,6 +5189,7 @@ Create `internal/workers/aggregates_test.go`:
 package workers
 
 import (
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -5252,15 +5373,117 @@ func TestTheSnapshotCarriesEveryConfiguredRepoFromTheStart(t *testing.T) {
 	}
 }
 
-// countingTop counts the GROUP BY the ten most downloaded packages costs.
+// countingTop counts the GROUP BY the ten most downloaded packages costs, and
+// can fail it on demand.
 type countingTop struct {
 	Index
 	calls atomic.Int64
+	fail  atomic.Bool
 }
 
 func (c *countingTop) TopPackages(repo string, n int) ([]index.NameHits, error) {
 	c.calls.Add(1)
+	if c.fail.Load() {
+		return nil, errors.New("test: the index is busy")
+	}
 	return c.Index.TopPackages(repo, n)
+}
+
+// failingAggregates is an index that is ready and whose full scan fails: a
+// busy SQLite, or one closing under a shutdown.
+type failingAggregates struct {
+	Index
+	fail atomic.Bool
+}
+
+func (f *failingAggregates) Aggregates() ([]index.Aggregate, error) {
+	if f.fail.Load() {
+		return nil, errors.New("test: the index is busy")
+	}
+	return f.Index.Aggregates()
+}
+
+// A scan that failed must not be read as an empty store: the last figures
+// known stay in the snapshot and on the gauges, or every graph gets a cliff
+// and the dashboard says "index ready, store empty" for thirty seconds.
+func TestATransientAggregatesFailureKeepsTheFigures(t *testing.T) {
+	g := newRig(t)
+	g.put("tools", "up", "a.txt", 100)
+	g.index(base)
+	failing := &failingAggregates{Index: g.ix}
+	g.deps.Index = failing
+	w := g.start()
+	if err := w.RefreshAggregates(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	failing.fail.Store(true)
+	if err := w.RefreshAggregates(ctx); err == nil {
+		t.Fatal("a pass that could not read the index must say so")
+	}
+	snap := w.Snapshot()
+	if !snap.IndexReady {
+		t.Error("the index is ready; only the query failed")
+	}
+	if len(snap.Repos) != 1 || snap.Repos[0].Bytes != 100 || snap.Bytes != 100 {
+		t.Errorf("repos = %+v, total %d: the last figures known are kept", snap.Repos, snap.Bytes)
+	}
+	if v := g.metric(`kissmirror_store_bytes{repo="tools"}`); v != "100" {
+		t.Errorf("kissmirror_store_bytes = %q, want the last figures known (100)", v)
+	}
+}
+
+// A TopPackages that failed must not empty the list for the next five
+// minutes: the clock only advances when every repo answered.
+func TestTheTopPackagesClockWaitsForASuccessfulQuery(t *testing.T) {
+	g := newRig(t)
+	g.index(base)
+	g.named("pkg-1.whl", "pkg", 300, 3)
+	counting := &countingTop{Index: g.ix}
+	g.deps.Index = counting
+	w := g.start()
+	top := w.Snapshot().Repos[0].Top
+	if len(top) == 0 {
+		t.Fatal("the first pass published no top packages")
+	}
+
+	counting.fail.Store(true)
+	g.clock.advance(topPeriod)
+	if err := w.RefreshAggregates(ctx); err == nil {
+		t.Fatal("a pass whose query failed must say so")
+	}
+	if got := w.Snapshot().Repos[0].Top; len(got) != len(top) || got[0] != top[0] {
+		t.Errorf("top = %+v, want the list carried over rather than emptied", got)
+	}
+
+	// The next pass asks again at once, instead of waiting out the period.
+	counting.fail.Store(false)
+	before := counting.calls.Load()
+	if err := w.RefreshAggregates(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if counting.calls.Load() != before+1 {
+		t.Error("the refresh clock advanced on a query that failed")
+	}
+}
+
+// Spec §11.3 lists orphan repos among the ring's events: a repo that left the
+// configuration still takes room, and the operator hears about it once.
+func TestAnOrphanRepoIsAnnouncedOnce(t *testing.T) {
+	g := newRig(t)
+	g.put("tools", "up", "a.txt", 100)
+	g.put("gone", "up", "b.txt", 200)
+	g.index(base)
+	w := g.start()
+	if err := w.RefreshAggregates(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := g.eventsAbout(`repo "gone" is no longer configured`); n != 1 {
+		t.Fatalf("%d events about the orphan repo, want one for the whole process", n)
+	}
+	if n := g.eventsAbout(`repo "tools"`); n != 0 {
+		t.Errorf("%d events about a configured repo", n)
+	}
 }
 
 // TestTheTopPackagesAreNotQueriedEveryPass: TopPackages is a GROUP BY over a
@@ -5644,6 +5867,43 @@ func TestCleanupRule3StopsOnAStoreWhoseFiguresDoNotMove(t *testing.T) {
 	}
 }
 
+// Rule 3 has an inode target beside the byte one: a cache of many small files
+// runs out of inodes while the free space still looks healthy, and a rule that
+// only freed bytes would leave that filesystem in pass-through for ever, with
+// a cleanup every minute that deletes nothing.
+func TestCleanupRule3FreesInodesOnAFilesystemThatHasTheBytes(t *testing.T) {
+	g := newRig(t)
+	g.cfg.Repos[0].UnusedDays = 0
+	var ids []store.ID
+	for _, key := range []string{"a", "b", "c", "d"} {
+		ids = append(ids, g.put("tools", "up", key+".txt", 100))
+	}
+	g.index(base)
+	for i, id := range ids {
+		g.touch(id, base.Add(time.Duration(i)*time.Minute))
+	}
+	// Plenty of bytes, no inodes: 50 of the 1000 are wanted (min_free is 5 %)
+	// plus a margin of 10, and 55 are free, so 5 are missing. Each object
+	// deleted gives back two — its own and its sidecar's — so three objects
+	// must go, and the pass must stop there.
+	g.st.setUsage(store.Usage{FreeBytes: 900, TotalBytes: 1000, FreeInodes: 55, TotalInodes: 1000})
+	w := g.start()
+
+	rep, err := w.RunCleanup(ctx, ReasonDisk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.ByRule[RuleDisk].Deleted != 3 {
+		t.Fatalf("report = %+v: three objects give back the six inodes that cover the five missing", rep)
+	}
+	if rep.DiskTarget != "inodes" {
+		t.Errorf("disk_target = %q, want inodes: a pass that frees no measurable space must say why it ran", rep.DiskTarget)
+	}
+	if !g.has(ids[3]) {
+		t.Error("the pass deleted more than the inode target asked for")
+	}
+}
+
 func TestCleanupMakesProgressWhenADeleteFails(t *testing.T) {
 	g := newRig(t)
 	stuck := g.put("tools", "up", "stuck.txt", 100)
@@ -5667,6 +5927,36 @@ func TestCleanupMakesProgressWhenADeleteFails(t *testing.T) {
 	}
 	if _, ok := g.row(stuck); !ok {
 		t.Error("the row of an object that could not be deleted must stay for the next pass")
+	}
+}
+
+// An object that cannot be deleted comes back at the head of the next page a
+// rule reads, because the delete that would have removed it is the one that
+// failed. It must be counted and warned about once per pass, not once per
+// round, or a pass over a large store logs it every batch it frees.
+func TestCleanupWarnsAboutAnUndeletableObjectOncePerPass(t *testing.T) {
+	defer func(n int) { cleanupBatch = n }(cleanupBatch)
+	cleanupBatch = 2
+
+	g := newRig(t)
+	stuck := g.put("tools", "up", "stuck.txt", 100)
+	other := g.put("tools", "up", "other.txt", 100)
+	g.index(base.Add(-100 * 24 * time.Hour))
+	// The stuck one is read longest ago, so it heads every page.
+	g.touch(stuck, base.Add(-100*24*time.Hour))
+	g.touch(other, base.Add(-99*24*time.Hour))
+	g.eng.refuse(stuck)
+	w := g.start()
+
+	rep, err := w.RunCleanup(ctx, ReasonNightly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deleted != 1 || rep.Failed != 1 {
+		t.Fatalf("report = %+v: the object that could not go is counted once for the whole pass", rep)
+	}
+	if !g.has(stuck) || g.has(other) {
+		t.Error("the wrong objects went")
 	}
 }
 
@@ -5781,9 +6071,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
 
@@ -6036,6 +6328,73 @@ func TestReconcilePagesTheIndexInsteadOfHoldingACursor(t *testing.T) {
 		t.Errorf("the index holds %d rows, want 2", g.rows())
 	}
 }
+
+// failingPage is an index whose paging fails, which is how a pass breaks in
+// the middle: a busy SQLite, a store half-unreadable.
+type failingPage struct {
+	Index
+	fail atomic.Bool
+}
+
+func (f *failingPage) Page(after index.Row, limit int) ([]index.Row, error) {
+	if f.fail.Load() {
+		return nil, errors.New("test: the index is busy")
+	}
+	return f.Index.Page(after, limit)
+}
+
+// The date is recorded by the pass, not by the loop: a reconcile an operator
+// asked for through the admin API is the same walk, so it defers the weekly
+// one instead of leaving the store walked twice in an hour.
+func TestAReconcileTriggeredByHandRecordsTheDate(t *testing.T) {
+	g := newRig(t)
+	g.index(base)
+	w := g.start()
+
+	if _, err := w.RunReconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	at, err := g.ix.ReconciledAt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := g.clock.Now(); !at.Equal(want) {
+		t.Fatalf("ReconciledAt = %s, want %s", at, want)
+	}
+
+	// The loop now finds the week not up, however long the process has been
+	// running.
+	g.clock.advance(firstReconcileDelay)
+	w.reconcilePass(ctx)
+	if again, _ := g.ix.ReconciledAt(); !again.Equal(at) {
+		t.Errorf("ReconciledAt = %s, want the pass by hand to have deferred the weekly one (%s)", again, at)
+	}
+}
+
+// A pass that failed half way must not mark the week done: the store would go
+// unreconciled for another seven days over one busy minute.
+func TestAFailedReconcileDoesNotMarkTheWeekDone(t *testing.T) {
+	g := newRig(t)
+	g.put("tools", "up", "a.txt", 100)
+	g.index(base)
+	failing := &failingPage{Index: g.ix}
+	g.deps.Index = failing
+	w := g.start()
+
+	failing.fail.Store(true)
+	g.clock.advance(firstReconcileDelay)
+	w.reconcilePass(ctx)
+	if at, err := g.ix.ReconciledAt(); err != nil || !at.IsZero() {
+		t.Fatalf("ReconciledAt = %s, %v: a pass that failed recorded nothing", at, err)
+	}
+
+	// The next tick tries again, and this one finishes.
+	failing.fail.Store(false)
+	w.reconcilePass(ctx)
+	if at, _ := g.ix.ReconciledAt(); !at.Equal(g.clock.Now()) {
+		t.Errorf("ReconciledAt = %s, want %s: the retry must record the pass", at, g.clock.Now())
+	}
+}
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -6260,6 +6619,14 @@ type Workers struct {
 	// the hour, so it is refreshed every few minutes and carried over in
 	// between.
 	topAt atomic.Int64
+
+	// announced is the unconfigured repos the aggregates pass has already put
+	// in the event ring, so that each one is announced once and not every
+	// thirty seconds for the life of the process.
+	announced struct {
+		mu    sync.Mutex
+		repos map[string]bool
+	}
 
 	// due holds the last run of the two calendar workers. reconcile is read
 	// from the index at the first look — it outlives the process — and held
@@ -6490,11 +6857,11 @@ func (w *Workers) reconcilePass(ctx context.Context) {
 	if errors.Is(err, ErrIndexNotReady) || ctx.Err() != nil {
 		return
 	}
+	// Only a pass that finished marks the week done, and RunReconcile is what
+	// records it. A pass that failed half way — a store that went unreadable,
+	// a SQLite hiccup — is retried at the next tick instead of leaving the
+	// store unreconciled for another seven days.
 	w.report("reconcile", err)
-	w.due.mu.Lock()
-	w.due.reconcile = now
-	w.due.mu.Unlock()
-	w.report("reconcile", w.deps.Index.SetReconciledAt(now))
 }
 
 // lastReconcile is when a reconcile pass last finished on this data
@@ -6738,11 +7105,19 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 		snap.Disk = usage
 	}
 
-	figures := map[string]index.Aggregate{}
+	// known says that the figures below really are what the index holds. A
+	// query that failed while the index still calls itself ready — a busy
+	// SQLite, an index closing under a shutdown — leaves an empty map, which
+	// is indistinguishable from an empty store: the pass then carries the last
+	// figures over instead of publishing "index ready, store empty" and
+	// dropping every gauge to zero for thirty seconds.
+	figures, known := map[string]index.Aggregate{}, false
 	if ready {
 		aggregates, err := w.deps.Index.Aggregates()
 		if err != nil {
 			errs = append(errs, err)
+		} else {
+			known = true
 		}
 		for _, a := range aggregates {
 			figures[a.Repo] = a
@@ -6780,15 +7155,29 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 
 	prev := w.snap.Load()
 	refreshTop := now.Sub(time.Unix(0, w.topAt.Load())) >= topPeriod
+	topFailed := false
 	for _, name := range order {
 		f := RepoFigures{Repo: name, Configured: w.deps.Config.Repo(name) != nil}
-		if a, ok := figures[name]; ok {
+		was := FiguresOf(prev, name)
+		switch a, ok := figures[name]; {
+		case ok:
 			f.Bytes, f.Objects, f.Packages = a.Bytes, a.Objects, a.Packages
 			snap.Bytes += a.Bytes
 			w.m.storeBytes.Set(float64(a.Bytes), name)
 			w.m.storeObjects.Set(float64(a.Objects), name)
 			w.m.storePackages.Set(float64(a.Packages), name)
-		} else if ready && f.Configured {
+			if !f.Configured {
+				w.announceOrphan(name)
+			}
+		case ready && !known:
+			// The index calls itself ready and the query failed all the same:
+			// an empty answer would be indistinguishable from an empty store.
+			// The last figures known are carried over and the gauges are left
+			// where they are — better a figure thirty seconds old than a cliff
+			// in every graph and a dashboard saying the store is empty.
+			f.Bytes, f.Objects, f.Packages = was.Bytes, was.Objects, was.Packages
+			snap.Bytes += was.Bytes
+		case ready && f.Configured:
 			// The repo is configured and the index is complete: it really
 			// holds nothing, and the gauges must say so rather than keep the
 			// figures of what cleanup has just deleted.
@@ -6800,11 +7189,13 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 		case ready && refreshTop:
 			top, err := w.deps.Index.TopPackages(name, topPackages)
 			if err != nil {
-				errs = append(errs, err)
+				// The list is carried over rather than emptied, and the clock
+				// is not advanced: the next pass asks again.
+				errs, topFailed, top = append(errs, err), true, was.Top
 			}
 			f.Top = top
 		case ready:
-			f.Top = figuresOf(prev, name).Top
+			f.Top = was.Top
 		}
 		f.Hourly = make([]HourPoint, 0, windowHours)
 		for h := fromHour; h <= toHour; h++ {
@@ -6815,7 +7206,7 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 		f.Totals = totals[name]
 		snap.Repos = append(snap.Repos, f)
 	}
-	if refreshTop {
+	if refreshTop && !topFailed {
 		w.topAt.Store(now.UnixNano())
 	}
 
@@ -6826,9 +7217,31 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 	return nil
 }
 
-// figuresOf returns one repo's figures out of a snapshot, or the zero value.
-// It is how a pass carries over what it did not query again.
-func figuresOf(s *Snapshot, repo string) RepoFigures {
+// announceOrphan puts one line in the ring the first time a pass finds a repo
+// in the index that the configuration no longer names (spec §11.3): its
+// objects still take room, and an operator who removed a repo has to hear
+// that the files are still there. Once per repo and per process — the pass
+// runs every thirty seconds, and the ring holds fifty lines.
+func (w *Workers) announceOrphan(repo string) {
+	w.announced.mu.Lock()
+	if w.announced.repos == nil {
+		w.announced.repos = map[string]bool{}
+	}
+	first := !w.announced.repos[repo]
+	w.announced.repos[repo] = true
+	w.announced.mu.Unlock()
+	if !first {
+		return
+	}
+	w.log.Warn("the store holds a repo that is no longer configured", "repo", repo)
+	w.event("warn", "repo %q is no longer configured and its objects still take room: purge it to free them", repo)
+}
+
+// FiguresOf returns one repo's figures out of a snapshot, or the zero value:
+// a repo that has never held an object has no row anywhere. It is how a pass
+// carries over what it did not query again, and how the dashboard reads one
+// repo out of the snapshot it was handed.
+func FiguresOf(s *Snapshot, repo string) RepoFigures {
 	if s == nil {
 		return RepoFigures{}
 	}
@@ -7023,12 +7436,27 @@ type Report struct {
 	// Failed counts the objects that could not be deleted. The pass goes on
 	// without them and the next one tries again.
 	Failed int `json:"failed"`
+	// DiskTarget says which shortage rule 3 was working against: "bytes",
+	// "inodes" or "bytes and inodes". It is empty when rule 3 had nothing to
+	// do. An inode-starved filesystem frees no measurable space, so a report
+	// that said only "0 bytes" would read as a pass that did nothing.
+	DiskTarget string `json:"disk_target,omitempty"`
 }
 
 // RuleReport is what one rule of spec §10 deleted.
 type RuleReport struct {
 	Deleted int   `json:"deleted"`
 	Bytes   int64 `json:"bytes"`
+}
+
+// pass is what one cleanup pass carries through its three rules: the report,
+// and the objects whose delete failed. A failed row comes back at the head of
+// the next page the rule reads — the delete that would have removed it is the
+// delete that failed — so without this set a rule warns about it again every
+// round, and a round that could delete nothing else would not end.
+type pass struct {
+	rep    Report
+	failed map[string]bool
 }
 
 func (r *Report) add(rule string, deleted int, bytes int64) {
@@ -7072,26 +7500,27 @@ func (w *Workers) RunCleanup(ctx context.Context, reason string) (Report, error)
 	// use. One transaction, and a failure only means the pass runs on the
 	// figures it already had.
 	w.report("stamps", w.FlushStamps())
-	rep := Report{Reason: reason}
-	for _, rule := range []func(context.Context, *Report) error{
+	p := &pass{rep: Report{Reason: reason}, failed: map[string]bool{}}
+	for _, rule := range []func(context.Context, *pass) error{
 		w.cleanUnused, w.cleanOverSize, w.cleanLowDisk,
 	} {
-		if err := rule(ctx, &rep); err != nil {
-			return rep, err
+		if err := rule(ctx, p); err != nil {
+			return p.rep, err
 		}
 	}
-	if rep.Deleted > 0 {
+	if p.rep.Deleted > 0 {
 		w.log.Info("cleanup deleted objects", "reason", reason,
-			"objects", rep.Deleted, "bytes", rep.Bytes, "failed", rep.Failed)
-		w.event("info", "cleanup (%s) deleted %d objects, %d bytes", reason, rep.Deleted, rep.Bytes)
+			"objects", p.rep.Deleted, "bytes", p.rep.Bytes, "failed", p.rep.Failed,
+			"disk_target", p.rep.DiskTarget)
+		w.event("info", "cleanup (%s) deleted %d objects, %d bytes", reason, p.rep.Deleted, p.rep.Bytes)
 	}
-	return rep, nil
+	return p.rep, nil
 }
 
 // cleanUnused is rule 1: for every repo whose unused_days is not zero,
 // delete the objects nobody has read since. The value is already resolved
 // per repo (its own, else cleanup.unused_days); zero keeps for ever.
-func (w *Workers) cleanUnused(ctx context.Context, rep *Report) error {
+func (w *Workers) cleanUnused(ctx context.Context, p *pass) error {
 	for _, repo := range w.deps.Config.Repos {
 		if repo.UnusedDays <= 0 {
 			continue
@@ -7108,14 +7537,14 @@ func (w *Workers) cleanUnused(ctx context.Context, rep *Report) error {
 			deleted, bytes := 0, int64(0)
 			for _, row := range rows {
 				if err := ctx.Err(); err != nil {
-					rep.add(RuleUnused, deleted, bytes)
+					p.rep.add(RuleUnused, deleted, bytes)
 					return err
 				}
-				if n, ok := w.delete(ctx, RuleUnused, row, rep); ok {
+				if n, ok := w.delete(ctx, RuleUnused, row, p); ok {
 					deleted, bytes = deleted+1, bytes+n
 				}
 			}
-			rep.add(RuleUnused, deleted, bytes)
+			p.rep.add(RuleUnused, deleted, bytes)
 			// Nothing could go: the same page would come back for ever.
 			if deleted == 0 || len(rows) < cleanupBatch {
 				break
@@ -7129,7 +7558,7 @@ func (w *Workers) cleanUnused(ctx context.Context, rep *Report) error {
 // least recently used objects until it is at ninety per cent of it. The
 // margin is what keeps the pass from running again on the next byte
 // committed.
-func (w *Workers) cleanOverSize(ctx context.Context, rep *Report) error {
+func (w *Workers) cleanOverSize(ctx context.Context, p *pass) error {
 	max := int64(w.deps.Config.Cleanup.MaxSize)
 	if max <= 0 {
 		return nil
@@ -7153,14 +7582,14 @@ func (w *Workers) cleanOverSize(ctx context.Context, rep *Report) error {
 				break
 			}
 			if err := ctx.Err(); err != nil {
-				rep.add(RuleSize, deleted, bytes)
+				p.rep.add(RuleSize, deleted, bytes)
 				return err
 			}
-			if n, ok := w.delete(ctx, RuleSize, row, rep); ok {
+			if n, ok := w.delete(ctx, RuleSize, row, p); ok {
 				deleted, bytes = deleted+1, bytes+n
 			}
 		}
-		rep.add(RuleSize, deleted, bytes)
+		p.rep.add(RuleSize, deleted, bytes)
 		if deleted == 0 {
 			return nil
 		}
@@ -7169,28 +7598,47 @@ func (w *Workers) cleanOverSize(ctx context.Context, rep *Report) error {
 	return nil
 }
 
-// cleanLowDisk is rule 3: while free space is under min_free, delete the
+// cleanLowDisk is rule 3: while the filesystem is under min_free, delete the
 // least recently used objects until it is back above min_free plus one per
 // cent of the filesystem — the same margin the disk watch clears its flag
 // on, so that one pass ends the low-disk state instead of leaving it on the
 // edge.
 //
+// Inodes are a target of their own, beside the bytes, because the disk watch
+// raises the flag on either (spec §10, CheckDisk): a cache of many small
+// files runs out of inodes while the free space still looks healthy, and a
+// rule that only ever freed bytes would leave such a filesystem latched into
+// pass-through with a cleanup every minute that frees nothing. Every object
+// deleted gives back two inodes, its own and its sidecar's. The pass stops
+// when both targets are met — whichever is reached last.
+//
 // The filesystem is asked again after every batch, because it is the truth
 // and because something else may be filling or freeing it at the same time.
 // A store whose figures do not move with the deletions — another node's
 // share of a network filesystem, a test double — stops the loop as soon as
-// it has deleted what was missing, rather than emptying itself.
-func (w *Workers) cleanLowDisk(ctx context.Context, rep *Report) error {
+// it has deleted what was missing, rather than emptying itself: the progress
+// compared against the targets is what this pass deleted, not what the
+// filesystem now reports.
+func (w *Workers) cleanLowDisk(ctx context.Context, p *pass) error {
+	// Two inodes per object: the object and its sidecar.
+	const inodesPerObject = 2
 	for {
 		usage, err := w.deps.Store.DiskUsage(ctx)
 		if err != nil {
 			return fmt.Errorf("workers: cleanup: %w", err)
 		}
-		want := w.freeBytesWanted(usage) + usage.TotalBytes/100
-		if usage.FreeBytes >= want {
+		missingBytes := missing(usage.FreeBytes, w.freeBytesWanted(usage)+usage.TotalBytes/100)
+		missingInodes := int64(0)
+		if usage.TotalInodes > 0 && usage.TotalBytes > 0 {
+			// The same fraction of the inode table that min_free asks of the
+			// bytes, and the same one per cent margin: what CheckDisk judges on.
+			wanted := scale(w.freeBytesWanted(usage), usage.TotalBytes, usage.TotalInodes)
+			missingInodes = missing(usage.FreeInodes, wanted+usage.TotalInodes/100)
+		}
+		p.rep.noteDiskTarget(missingBytes, missingInodes)
+		if missingBytes == 0 && missingInodes == 0 {
 			return nil
 		}
-		missing := int64(want - usage.FreeBytes)
 		rows, err := w.deps.Index.LRU(cleanupBatch)
 		if err != nil {
 			return fmt.Errorf("workers: cleanup: %w", err)
@@ -7199,38 +7647,73 @@ func (w *Workers) cleanLowDisk(ctx context.Context, rep *Report) error {
 			return nil
 		}
 		deleted, bytes := 0, int64(0)
+		enough := func() bool {
+			return bytes >= missingBytes && int64(deleted)*inodesPerObject >= missingInodes
+		}
 		for _, row := range rows {
-			if bytes >= missing {
+			if enough() {
 				break
 			}
 			if err := ctx.Err(); err != nil {
-				rep.add(RuleDisk, deleted, bytes)
+				p.rep.add(RuleDisk, deleted, bytes)
 				return err
 			}
-			if n, ok := w.delete(ctx, RuleDisk, row, rep); ok {
+			if n, ok := w.delete(ctx, RuleDisk, row, p); ok {
 				deleted, bytes = deleted+1, bytes+n
 			}
 		}
-		rep.add(RuleDisk, deleted, bytes)
-		if deleted == 0 || bytes >= missing {
+		p.rep.add(RuleDisk, deleted, bytes)
+		if deleted == 0 || enough() {
 			return nil
 		}
 	}
 }
 
+// missing is how far free is under want, and zero when it is not.
+func missing(free, want uint64) int64 {
+	if free >= want {
+		return 0
+	}
+	return int64(want - free)
+}
+
+// noteDiskTarget records which of rule 3's two shortages a round found, so
+// that a report of a pass that freed no measurable space still says what it
+// was doing.
+func (r *Report) noteDiskTarget(missingBytes, missingInodes int64) {
+	switch {
+	case missingBytes > 0 && missingInodes > 0:
+		r.DiskTarget = "bytes and inodes"
+	case missingBytes > 0:
+		r.DiskTarget = "bytes"
+	case missingInodes > 0:
+		r.DiskTarget = "inodes"
+	}
+}
+
 // delete removes one object and its row through the engine, and counts it.
-// A delete that fails is counted and skipped: a pass must make progress even
-// when one object cannot go — a directory that vanished, a permission — and
-// the row stays for the next pass to try again.
+// A delete that fails is counted, warned about once and skipped: a pass must
+// make progress even when one object cannot go — a directory that vanished, a
+// permission — and the row stays for the next pass to try again.
+//
+// Once per pass, not once per round: the row comes back at the head of the
+// next page the rule reads, because the delete that would have removed it is
+// the delete that failed. A pass over a large store with one undeletable
+// object would otherwise warn about it every five hundred rows it frees, and
+// a round of nothing but failures would never end its rule.
 //
 // The bytes counted are the row's, not the file's. A row whose object is
 // already gone therefore counts bytes that were freed earlier; asking the
 // store first would cost a stat and a sidecar read per deleted object to
 // make a housekeeping counter a little more exact.
-func (w *Workers) delete(ctx context.Context, rule string, row index.Row, rep *Report) (int64, bool) {
+func (w *Workers) delete(ctx context.Context, rule string, row index.Row, p *pass) (int64, bool) {
 	id := store.ID{Repo: row.Repo, Upstream: row.Upstream, Key: row.Key}
+	if p.failed[id.String()] {
+		return 0, false
+	}
 	if err := w.deps.Engine.Delete(ctx, id); err != nil {
-		rep.Failed++
+		p.rep.Failed++
+		p.failed[id.String()] = true
 		w.log.Warn("cleanup could not delete an object", "id", id.String(), "err", err)
 		return 0, false
 	}
@@ -7300,6 +7783,11 @@ type ReconcileReport struct {
 // fills an index that describes nothing, and this pass refuses to run before
 // one has finished, because every row it would then find missing is a row
 // the rebuild is about to write.
+//
+// A pass that finishes records the date, here rather than in the loop, so
+// that a pass an operator triggered also defers the weekly one: the schedule
+// belongs to the data directory, and the work is the same work. A pass that
+// failed records nothing — the next tick tries again.
 func (w *Workers) RunReconcile(ctx context.Context) (ReconcileReport, error) {
 	var rep ReconcileReport
 	if !w.deps.Index.Ready() {
@@ -7315,12 +7803,27 @@ func (w *Workers) RunReconcile(ctx context.Context) (ReconcileReport, error) {
 		return rep, err
 	}
 	w.reportReconcile(rep)
+	w.markReconciled(w.clock.Now())
 	return rep, nil
+}
+
+// markReconciled records when a pass finished, in this process and in the
+// index, which is what carries the schedule across restarts.
+func (w *Workers) markReconciled(at time.Time) {
+	w.due.mu.Lock()
+	w.due.reconcile = at
+	w.due.mu.Unlock()
+	w.report("reconcile", w.deps.Index.SetReconciledAt(at))
 }
 
 // reconcileStore walks meta/ and adds a row for every object the index does
 // not hold. The access time of a new row is now, like a rebuild's, so that
 // an object the index had forgotten is not evicted the same night.
+//
+// The upsert runs outside the object's key lock, so a cleanup or a purge that
+// deletes the object between the sidecar read and the write leaves a row for
+// an object that is gone. It lives for one pass: phase 2 of this same pass
+// looks the object up again under the lock and removes the row.
 func (w *Workers) reconcileStore(ctx context.Context, rep *ReconcileReport) error {
 	now := w.clock.Now()
 	err := w.deps.Store.Walk(ctx, func(m *store.Meta) error {
@@ -9660,7 +10163,7 @@ git commit -m "feat(config,guides): trusted_proxies"
 
 ### Task 5: The admin API and its client
 
-Spec §11.2 on the loopback listener: `GET /status` (the `/_status` document), `GET /objects?repo=&upstream=&glob=&limit=`, `GET /search?q=&limit=`, `POST /purge` (`{repo, glob|all, upstream}` — through the engine for a configured repo, straight through the store and the index for one that is no longer configured), `POST /invalidate` (`{repo, glob}`), `POST /cleanup` (a pass now; its report). JSON in and out; unknown fields refused; 503 with one text while the index is not ready unless `?walk=1` walks the store; every `POST` requires `Content-Type: application/json` and a request carrying an `Origin` or a cross-site `Sec-Fetch-Site` is refused with 403, because loopback is a credential against the network, not against the operator's browser. `admin.Deps` names what the handler needs as small interfaces and closures (the dashboard's status handler, the cleanup pass), so the package depends on neither the workers nor the dashboard. The `Client` is what the CLI uses: one method per call, `Error.NotReady()` for the 503.
+Spec §11.2 on the loopback listener: `GET /status` (the `/_status` document), `GET /objects?repo=&upstream=&glob=&limit=`, `GET /search?q=&limit=`, `POST /purge` (`{repo, glob|all, upstream}` — through the engine for a configured repo, straight through the store and the index for one that is no longer configured), `POST /invalidate` (`{repo, glob}`), `POST /cleanup` (a pass now; its report). JSON in and out; unknown fields refused; 503 with one text while the index is not ready unless `?walk=1` walks the store; every request carrying an `Origin`, a cross-site `Sec-Fetch-Site` or a `Host` that is not the listener's own (loopback, `localhost` or the configured `admin_listen`) is refused with 403, and every `POST` requires `Content-Type: application/json`, because loopback is a credential against the network, not against the operator's browser — neither a cross-site page nor a DNS-rebinding page that is same-origin to it. `/search?walk=1` filters inside the walk and stops at `limit`; a purge stops when the request's context is cancelled and reports what it deleted. `admin.Deps` names what the handler needs as small interfaces and closures (the dashboard's status handler, the cleanup pass), so the package depends on neither the workers nor the dashboard. The `Client` is what the CLI uses: one method per call, `Error.NotReady()` for the 503.
 
 **Files:**
 - Create: `internal/admin/api.go`
@@ -9671,7 +10174,7 @@ Spec §11.2 on the loopback listener: `GET /status` (the `/_status` document), `
 
 **Interfaces:**
 - Consumes: Task 1 (`Late.List/Search`, `DeleteRowIfGone`), `cache.Engine.Delete/Invalidate`, `store.Store.Walk`.
-- Produces: `admin.Deps{Config, Index, Engine, Store, Status http.Handler, Cleanup func(ctx, reason) (any, error), Logger, Now}`, `Handler(d Deps) http.Handler`, `ErrIndexNotReady`, `Object`, `ObjectsResult`, `PurgeRequest`, `PurgeResult`, `InvalidateRequest`, `InvalidateResult`, `CleanupResult`; `New(base string) *Client`, `URLFor(base) string`, `DefaultTimeout`, `(*Client).Status(ctx) (json.RawMessage, error)`, `Objects(ctx, ObjectsQuery)`, `Search(ctx, text, limit, walk)`, `Purge(ctx, PurgeRequest, walk)`, `Invalidate(ctx, InvalidateRequest, walk)`, `Cleanup(ctx)`, `*Error{Status, Message}` with `NotReady()`.
+- Produces: `admin.Deps{Config, Store, Index, Engine, Status http.Handler, Cleanup CleanupFunc, Logger}`, `Handler(d Deps) http.Handler`, `ErrIndexNotReady`, `Object`, `ObjectsResult`, `PurgeRequest`, `PurgeResult`, `InvalidateRequest`, `InvalidateResult`, `CleanupResult`; `New(base string) *Client`, `URLFor(base) string`, `DefaultTimeout`, `(*Client).Status(ctx) (json.RawMessage, error)`, `Objects(ctx, ObjectsQuery)`, `Search(ctx, text, limit, walk)`, `Purge(ctx, PurgeRequest, walk)`, `Invalidate(ctx, InvalidateRequest, walk)`, `Cleanup(ctx)`, `*Error{Status, Message, Deleted, Bytes}` with `NotReady()` (a purge that failed part-way reports what it deleted).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -9803,6 +10306,19 @@ func (g *rig) indexed(id store.ID) bool {
 	return ok
 }
 
+// adminHost is the Host `curl` and admin.Client send: the listener's own
+// loopback address. httptest.NewRequest says "example.com", which the API
+// refuses — a page whose name was re-resolved to 127.0.0.1 would otherwise
+// pass every other check.
+const adminHost = "127.0.0.1:8081"
+
+// request builds a request the way a program makes one.
+func request(method, path string, body io.Reader) *http.Request {
+	r := httptest.NewRequest(method, path, body)
+	r.Host = adminHost
+	return r
+}
+
 // call performs one request against the API and returns the recorder.
 func (g *rig) call(method, path string, body any) *httptest.ResponseRecorder {
 	g.t.Helper()
@@ -9814,7 +10330,7 @@ func (g *rig) call(method, path string, body any) *httptest.ResponseRecorder {
 		}
 		reader = bytes.NewReader(b)
 	}
-	r := httptest.NewRequest(method, path, reader)
+	r := request(method, path, reader)
 	if method == http.MethodPost {
 		// What the client sends on every POST, body or no body: the API
 		// refuses anything else, because a type a browser may send without a
@@ -10228,7 +10744,7 @@ func TestAPostFromAPageIsRefused(t *testing.T) {
 		body := bytes.NewReader([]byte(`{"repo":"tools","all":true}`))
 
 		// text/plain is what a fetch() with no headers sends.
-		r := httptest.NewRequest(http.MethodPost, path, body)
+		r := request(http.MethodPost, path, body)
 		r.Header.Set("Content-Type", "text/plain;charset=UTF-8")
 		w := httptest.NewRecorder()
 		g.h.ServeHTTP(w, r)
@@ -10237,7 +10753,7 @@ func TestAPostFromAPageIsRefused(t *testing.T) {
 		}
 
 		// A browser also says where the page came from.
-		r = httptest.NewRequest(http.MethodPost, path, body)
+		r = request(http.MethodPost, path, body)
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Sec-Fetch-Site", "cross-site")
 		w = httptest.NewRecorder()
@@ -10246,7 +10762,7 @@ func TestAPostFromAPageIsRefused(t *testing.T) {
 			t.Errorf("%s from a cross-site page: status %d, want 403: %s", path, w.Code, w.Body.String())
 		}
 
-		r = httptest.NewRequest(http.MethodPost, path, body)
+		r = request(http.MethodPost, path, body)
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Origin", "https://example.invalid")
 		w = httptest.NewRecorder()
@@ -10267,12 +10783,211 @@ func TestAPostWithACharsetIsAccepted(t *testing.T) {
 	g := newRig(t, func(d *Deps) {
 		d.Cleanup = func(context.Context, string) (any, error) { return struct{}{}, nil }
 	})
-	r := httptest.NewRequest(http.MethodPost, PathCleanup, nil)
+	r := request(http.MethodPost, PathCleanup, nil)
 	r.Header.Set("Content-Type", "application/json; charset=utf-8")
 	w := httptest.NewRecorder()
 	g.h.ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// TestAGetFromAPageIsRefused: /objects?walk=1 and /search?walk=1 change
+// nothing and read every sidecar in the store, so the guard covers the GETs
+// too. A page cannot read the answer; it does not have to in order to cost
+// the instance the walk.
+func TestAGetFromAPageIsRefused(t *testing.T) {
+	g := newRig(t)
+	seed(g)
+	for _, path := range []string{PathObjects + "?repo=tools&walk=1", PathSearch + "?q=a&walk=1", PathStatus} {
+		r := request(http.MethodGet, path, nil)
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+		w := httptest.NewRecorder()
+		g.h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s from a cross-site page: status %d, want 403: %s", path, w.Code, w.Body.String())
+		}
+
+		r = request(http.MethodGet, path, nil)
+		r.Header.Set("Origin", "https://example.invalid")
+		w = httptest.NewRecorder()
+		g.h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s with an Origin: status %d, want 403: %s", path, w.Code, w.Body.String())
+		}
+	}
+}
+
+// TestARebindingHostIsRefused: a page at http://evil.example:8081/ whose name
+// has been re-resolved to 127.0.0.1 is same-origin to the browser — it sends
+// "same-origin", no Origin, and application/json needs no preflight there. Its
+// Host header is the one thing that still names the attacker.
+func TestARebindingHostIsRefused(t *testing.T) {
+	g := newRig(t, func(d *Deps) {
+		d.Cleanup = func(context.Context, string) (any, error) { return struct{}{}, nil }
+	})
+	seed(g)
+
+	refused := func(host string) {
+		t.Helper()
+		r := request(http.MethodGet, PathObjects+"?repo=tools&walk=1", nil)
+		r.Host = host
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		w := httptest.NewRecorder()
+		g.h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("GET with Host %q: status %d, want 403: %s", host, w.Code, w.Body.String())
+		}
+		r = request(http.MethodPost, PathInvalidate, bytes.NewReader([]byte(`{"repo":"tools"}`)))
+		r.Host = host
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		w = httptest.NewRecorder()
+		g.h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("POST with Host %q: status %d, want 403: %s", host, w.Code, w.Body.String())
+		}
+	}
+	refused("evil.example:8081")
+	refused("evil.example")
+	refused("")
+
+	// What the client and curl send, and the name the listener was configured
+	// with, all pass.
+	g.dep.Config.AdminListen = "admin.internal:8081"
+	g.h = Handler(g.dep)
+	for _, host := range []string{"127.0.0.1:8081", "localhost:8081", "[::1]:8081", "127.0.0.1", "admin.internal:8081"} {
+		r := request(http.MethodGet, PathObjects+"?repo=tools", nil)
+		r.Host = host
+		w := httptest.NewRecorder()
+		g.h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Errorf("Host %q: status %d, want 200: %s", host, w.Code, w.Body.String())
+		}
+	}
+}
+
+// countingWalk counts the objects a walk looked at, which is what "the limit
+// bounds the walk" means: a filter applied after the walk would still read
+// every sidecar in the store.
+type countingWalk struct {
+	store.Store
+	seen int
+}
+
+func (c *countingWalk) Walk(ctx context.Context, fn func(*store.Meta) error) error {
+	return c.Store.Walk(ctx, func(m *store.Meta) error {
+		c.seen++
+		return fn(m)
+	})
+}
+
+// A search walk stops at the limit, as /objects already did: without it
+// `limit` bounded the answer and nothing else, and every ?walk=1 search read
+// the whole store.
+func TestASearchWalkStopsAtTheLimit(t *testing.T) {
+	var counting *countingWalk
+	g := newRig(t, func(d *Deps) {
+		counting = &countingWalk{Store: d.Store}
+		d.Store = counting
+	})
+	for _, key := range []string{"a-1", "a-2", "a-3", "a-4", "a-5", "a-6"} {
+		g.put(store.ID{Repo: "tools", Upstream: "up", Key: "dist/" + key + ".tgz"}, store.KindRaw, "", key)
+	}
+
+	var res ObjectsResult
+	g.decode(g.call(http.MethodGet, PathSearch+"?q=a-&limit=2&walk=1", nil), &res)
+	if res.Source != "store" || res.Count != 2 {
+		t.Fatalf("%+v: the limit must be the number of rows", res)
+	}
+	if counting.seen != 2 {
+		t.Errorf("the walk looked at %d objects of 6: the limit must stop the walk, not filter its answer", counting.seen)
+	}
+}
+
+// A purge that stops half way says how much is already gone: the operator is
+// told an object could not be deleted, and purging is idempotent, so what
+// they need next is the count.
+func TestAPurgeThatFailsReportsWhatItAlreadyDeleted(t *testing.T) {
+	g := newRig(t)
+	seed(g)
+	// The second object of the repo cannot be deleted.
+	stuck := store.ID{Repo: "tools", Upstream: "up", Key: "dist/a-2.0.tgz"}
+	g.dep.Engine = &refusingEngine{Engine: g.dep.Engine, stuck: stuck.String()}
+	g.h = Handler(g.dep)
+
+	w := g.call(http.MethodPost, PathPurge, PurgeRequest{Repo: "tools", All: true})
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	var doc errorDoc
+	if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	// Two of the repo's four objects come before the stuck one: 4 and 2 bytes.
+	if doc.Error == "" || doc.Deleted != 2 || doc.Bytes != 6 {
+		t.Fatalf("%+v: the failure must carry what was already deleted", doc)
+	}
+	if g.exists(store.ID{Repo: "tools", Upstream: "up", Key: "dist/a-1.0.tgz"}) {
+		t.Error("the objects the purge did delete are still there")
+	}
+}
+
+// refusingEngine is the real engine with one object that cannot be deleted.
+type refusingEngine struct {
+	Engine
+	stuck string
+}
+
+func (e *refusingEngine) Delete(ctx context.Context, id store.ID) error {
+	if id.String() == e.stuck {
+		return errors.New("test: this object cannot be deleted")
+	}
+	return e.Engine.Delete(ctx, id)
+}
+
+// cancellingEngine cancels the request after its first delete: what SIGTERM
+// does to a purge in flight, since the admin socket closes first.
+type cancellingEngine struct {
+	Engine
+	cancel context.CancelFunc
+}
+
+func (e *cancellingEngine) Delete(ctx context.Context, id store.ID) error {
+	err := e.Engine.Delete(ctx, id)
+	e.cancel()
+	return err
+}
+
+// A purge whose request is gone must stop deleting: the index and the store
+// close behind the admin socket at a shutdown, and every further delete would
+// remove a file after the data directory's lock was released.
+func TestAPurgeStopsWhenTheRequestIsCancelled(t *testing.T) {
+	g := newRig(t)
+	seed(g)
+	stop, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	g.dep.Engine = &cancellingEngine{Engine: g.dep.Engine, cancel: cancel}
+	g.h = Handler(g.dep)
+
+	body, err := json.Marshal(PurgeRequest{Repo: "tools", All: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := request(http.MethodPost, PathPurge, bytes.NewReader(body)).WithContext(stop)
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	g.h.ServeHTTP(w, r)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	var doc errorDoc
+	if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Deleted != 1 {
+		t.Errorf("%+v: the purge went on after the request was cancelled", doc)
 	}
 }
 ```
@@ -10444,6 +11159,7 @@ import (
 	"fmt"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -10566,8 +11282,15 @@ type CleanupResult struct {
 // errorDoc is every failure of this API. The message is for a person reading
 // `kissmirror admin`, so it says what to do next, and it never carries a
 // secret or an upstream query string (spec §11.5).
+//
+// Deleted and Bytes are what a purge had already removed when it stopped.
+// Purging is idempotent — the store forgives a delete of what is not there —
+// so the operator can simply run it again; they still have to be told how
+// much is already gone rather than only that one object could not go.
 type errorDoc struct {
-	Error string `json:"error"`
+	Error   string `json:"error"`
+	Deleted int    `json:"deleted,omitempty"`
+	Bytes   int64  `json:"bytes,omitempty"`
 }
 
 // Paths of the six endpoints (spec §11.2). They are constants because the
@@ -10599,7 +11322,10 @@ func Handler(d Deps) http.Handler {
 				fail(w, http.StatusMethodNotAllowed, fmt.Sprintf("%s takes %s", path, method))
 				return
 			}
-			if method == http.MethodPost && !fromATool(w, r) {
+			if !d.fromATool(w, r) {
+				return
+			}
+			if method == http.MethodPost && !jsonBody(w, r) {
 				return
 			}
 			h(w, r)
@@ -10623,23 +11349,30 @@ func Handler(d Deps) http.Handler {
 	return mux
 }
 
-// fromATool reports whether a POST came from a program rather than from a
+// fromATool reports whether a request came from a program rather than from a
 // page in the operator's browser, and answers the caller itself when it did
 // not.
 //
 // Loopback is the credential against the network (spec §11.1); it is no
 // credential at all against a web page the operator has open, which can send
-// a cross-origin POST to 127.0.0.1 without ever reading the answer. Two
-// cheap checks close that:
+// a request to 127.0.0.1 without ever reading the answer. It guards every
+// request, the GETs included: /objects?walk=1 and /search?walk=1 change
+// nothing, but they read every sidecar in the store, and a page that cannot
+// read the answer does not have to in order to cost an instance that. Two
+// cheap checks close the door:
 //
-//   - a body must be application/json. A form, a plain text body and a
-//     multipart body are the three types a page can send without a preflight;
-//     anything else forces an OPTIONS this multiplexer never answers with the
-//     headers a browser needs, so the POST is never sent.
 //   - Origin and Sec-Fetch-Site say a page sent it. `curl` and the admin
 //     client send neither; a browser sends both, and "same-origin"/"none" is
-//     the dashboard's own listener, not somebody else's tab.
-func fromATool(w http.ResponseWriter, r *http.Request) bool {
+//     this listener itself, not somebody else's tab.
+//   - Host must name this listener. A page at http://evil.example:8081/ whose
+//     name has been re-resolved to 127.0.0.1 (DNS rebinding) is same-origin to
+//     the browser: it sends "same-origin", no Origin, and application/json
+//     needs no preflight there — so the two checks above all pass. Its Host
+//     header still says evil.example, and `curl` and the client send
+//     127.0.0.1 or localhost.
+//
+// The body's content type is checked separately, for POSTs only (jsonBody).
+func (d Deps) fromATool(w http.ResponseWriter, r *http.Request) bool {
 	switch site := r.Header.Get("Sec-Fetch-Site"); site {
 	case "", "none", "same-origin":
 	default:
@@ -10650,6 +11383,50 @@ func fromATool(w http.ResponseWriter, r *http.Request) bool {
 		fail(w, http.StatusForbidden, "a request that carries an Origin may not use the admin API")
 		return false
 	}
+	if !d.thisListener(r.Host) {
+		fail(w, http.StatusForbidden,
+			fmt.Sprintf("the admin API answers on loopback; %q is not one of its names", r.Host))
+		return false
+	}
+	return true
+}
+
+// thisListener reports whether a Host header names this listener: a loopback
+// address, "localhost", or the host `admin_listen` was configured with — an
+// operator who binds the listener to a name reaches it by that name.
+func (d Deps) thisListener(host string) bool {
+	name := hostOf(host)
+	if name == "" {
+		return false
+	}
+	if strings.EqualFold(name, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(name); ip != nil {
+		return ip.IsLoopback()
+	}
+	if d.Config == nil {
+		return false
+	}
+	configured := hostOf(d.Config.AdminListen)
+	return configured != "" && strings.EqualFold(name, configured)
+}
+
+// hostOf is the host part of an authority, without its port and without the
+// brackets of an IPv6 literal.
+func hostOf(authority string) string {
+	if h, _, err := net.SplitHostPort(authority); err == nil {
+		authority = h
+	}
+	return strings.Trim(authority, "[]")
+}
+
+// jsonBody reports whether a POST carries the one content type this API
+// accepts. A form, a plain text body and a multipart body are the three types
+// a page can send without a preflight; anything else forces an OPTIONS this
+// multiplexer never answers with the headers a browser needs, so the POST is
+// never sent at all.
+func jsonBody(w http.ResponseWriter, r *http.Request) bool {
 	ct := r.Header.Get("Content-Type")
 	if mediaType, _, err := mime.ParseMediaType(ct); err != nil || mediaType != "application/json" {
 		fail(w, http.StatusUnsupportedMediaType,
@@ -10698,12 +11475,16 @@ func (d Deps) search(w http.ResponseWriter, r *http.Request) {
 			failErr(w, ErrIndexNotReady)
 			return
 		}
-		rows, err := d.walk(r.Context(), "", "", "", 0)
+		// The substring test runs inside the walk, so that limit stops it: a
+		// filter applied afterwards would read the whole store however few
+		// rows the caller asked for.
+		needle := strings.ToLower(text)
+		rows, err := d.walk(r.Context(), func(m *store.Meta) bool { return matches(m, needle) }, limit)
 		if err != nil {
 			failErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, objectsResult("store", matching(rows, text, limit)))
+		writeJSON(w, http.StatusOK, objectsResult("store", rows))
 		return
 	}
 	rows, err := d.Index.Search(text, limit)
@@ -10746,10 +11527,18 @@ func (d Deps) purge(w http.ResponseWriter, r *http.Request) {
 	configured := d.Engine != nil && d.Engine.Repo(req.Repo) != nil
 	result := PurgeResult{Source: source, Configured: configured}
 	for _, row := range rows {
+		// The admin listener closes first at a shutdown, and the store and the
+		// index close behind it: a purge that kept deleting would remove files
+		// after the data directory's lock was released and fail every row
+		// delete. What is already gone is reported with the error.
+		if err := r.Context().Err(); err != nil {
+			failPurge(w, result, fmt.Errorf("admin: purge: %w", err))
+			return
+		}
 		id := store.ID{Repo: row.Repo, Upstream: row.Upstream, Key: row.Key}
 		if err := d.delete(r.Context(), id, configured); err != nil {
 			d.Logger.Error("a purge could not delete an object", "object", id.String(), "err", err)
-			failErr(w, fmt.Errorf("admin: purge %s: %w", id, err))
+			failPurge(w, result, fmt.Errorf("admin: purge %s: %w", id, err))
 			return
 		}
 		result.Deleted++
@@ -10809,6 +11598,13 @@ func (d Deps) invalidate(w http.ResponseWriter, r *http.Request) {
 	}
 	result := InvalidateResult{Source: source}
 	for _, row := range rows {
+		// As in purge: the socket closes before the index and the store do.
+		// Nothing is lost by stopping — an object that was not invalidated is
+		// simply not revalidated yet — so there is no partial count to send.
+		if err := r.Context().Err(); err != nil {
+			failErr(w, fmt.Errorf("admin: invalidate: %w", err))
+			return
+		}
 		id := store.ID{Repo: row.Repo, Upstream: row.Upstream, Key: row.Key}
 		if err := d.Engine.Invalidate(r.Context(), id); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -10860,6 +11656,11 @@ func (d Deps) cleanup(w http.ResponseWriter, r *http.Request) {
 // this package calls out to have their own "not ready" error — the workers'
 // cleanup does — and the wiring maps theirs onto this one, so that every
 // endpoint answers the same status and the same sentence.
+//
+// Its text carries no "admin: " prefix, alone among this package's errors, on
+// purpose: it is not a message about a failure inside this package but the
+// body an operator reads out of `kissmirror admin`, and the client prefixes
+// it once when it turns the answer back into an error.
 var ErrIndexNotReady = errors.New("the index is being rebuilt, so it does not describe the store yet; retry, or pass walk=1 to walk the store instead")
 
 func (d Deps) indexReady() bool { return d.Index != nil && d.Index.Ready() }
@@ -10869,7 +11670,7 @@ func (d Deps) indexReady() bool { return d.Index != nil && d.Index.Ready() }
 // of the store.
 func (d Deps) rows(ctx context.Context, walk bool, repo, upstream, pattern string, limit int) ([]index.Row, string, error) {
 	if walk {
-		rows, err := d.walk(ctx, repo, upstream, pattern, limit)
+		rows, err := d.walk(ctx, fields(repo, upstream, pattern), limit)
 		return rows, "store", err
 	}
 	if !d.indexReady() {
@@ -10879,18 +11680,17 @@ func (d Deps) rows(ctx context.Context, walk bool, repo, upstream, pattern strin
 	return rows, "index", err
 }
 
-// walk enumerates the store itself: every complete, described object, which
-// is the truth the index is a cache of (spec §2).
-func (d Deps) walk(ctx context.Context, repo, upstream, pattern string, limit int) ([]index.Row, error) {
+// walk enumerates the store itself: every complete, described object that
+// keep accepts, which is the truth the index is a cache of (spec §2). The
+// test is applied inside the callback and the walk stops at limit, so that a
+// caller's limit bounds the work and the memory and not only the answer.
+func (d Deps) walk(ctx context.Context, keep func(*store.Meta) bool, limit int) ([]index.Row, error) {
 	if d.Store == nil {
 		return nil, errors.New("admin: this instance has no store")
 	}
 	var out []index.Row
 	err := d.Store.Walk(ctx, func(m *store.Meta) error {
-		switch {
-		case repo != "" && m.Repo != repo,
-			upstream != "" && m.Upstream != upstream,
-			pattern != "" && !glob.Match(pattern, m.Key):
+		if !keep(m) {
 			return nil
 		}
 		out = append(out, index.RowFromMeta(m, time.Time{}))
@@ -10908,20 +11708,25 @@ func (d Deps) walk(ctx context.Context, repo, upstream, pattern string, limit in
 // errEnough stops a walk that has found what it was asked for.
 var errEnough = errors.New("admin: enough")
 
-// matching is the walk's substring search: what Index.Search does in SQL.
-func matching(rows []index.Row, text string, limit int) []index.Row {
-	needle := strings.ToLower(text)
-	var out []index.Row
-	for _, r := range rows {
-		if !strings.Contains(strings.ToLower(r.Key), needle) && !strings.Contains(strings.ToLower(r.Name), needle) {
-			continue
+// fields is the walk's form of what Index.List selects in SQL: a repo, an
+// upstream and a glob, any of which may be empty for "every one".
+func fields(repo, upstream, pattern string) func(*store.Meta) bool {
+	return func(m *store.Meta) bool {
+		switch {
+		case repo != "" && m.Repo != repo,
+			upstream != "" && m.Upstream != upstream,
+			pattern != "" && !glob.Match(pattern, m.Key):
+			return false
 		}
-		out = append(out, r)
-		if limit > 0 && len(out) >= limit {
-			break
-		}
+		return true
 	}
-	return out
+}
+
+// matches is the walk's substring search: what Index.Search does in SQL. The
+// needle is already lower case.
+func matches(m *store.Meta, needle string) bool {
+	return strings.Contains(strings.ToLower(m.Key), needle) ||
+		strings.Contains(strings.ToLower(m.Name), needle)
 }
 
 func objectsResult(source string, rows []index.Row) ObjectsResult {
@@ -10996,11 +11801,20 @@ func fail(w http.ResponseWriter, status int, msg string) {
 // failErr maps an error onto a status: "the index is not ready" is the one
 // condition a caller can do something about, so it keeps its own code.
 func failErr(w http.ResponseWriter, err error) {
+	writeJSON(w, statusOf(err), errorDoc{Error: err.Error()})
+}
+
+// failPurge is failErr with what the purge had already deleted, so that an
+// operator whose purge stopped half way knows how much is gone.
+func failPurge(w http.ResponseWriter, res PurgeResult, err error) {
+	writeJSON(w, statusOf(err), errorDoc{Error: err.Error(), Deleted: res.Deleted, Bytes: res.Bytes})
+}
+
+func statusOf(err error) int {
 	if errors.Is(err, ErrIndexNotReady) {
-		fail(w, http.StatusServiceUnavailable, err.Error())
-		return
+		return http.StatusServiceUnavailable
 	}
-	fail(w, http.StatusInternalServerError, err.Error())
+	return http.StatusInternalServerError
 }
 ```
 
@@ -11164,12 +11978,19 @@ func walkValues(walk bool) url.Values {
 type Error struct {
 	Status  int
 	Message string
+	// Deleted and Bytes are what a purge had already removed when it stopped;
+	// they are zero for every other call. Purging is idempotent, so the
+	// operator can run it again — but they are told what is already gone.
+	Deleted int
+	Bytes   int64
 }
 
 func (e *Error) Error() string { return e.Message }
 
-// NotReady reports whether the instance refused because its index does not
-// describe the store yet, which is the one failure a retry or walk=1 fixes.
+// NotReady reports whether the instance is not ready to answer: its index
+// does not describe the store yet, or the piece the endpoint needs is not
+// there (no cleanup worker, no status document). It is the one class of
+// failure a retry — and, for the index, walk=1 — can do something about.
 func (e *Error) NotReady() bool { return e.Status == http.StatusServiceUnavailable }
 
 // do performs one call and decodes the answer.
@@ -11219,7 +12040,8 @@ func (c *Client) do(ctx context.Context, method, path string, values url.Values,
 		if msg == "" {
 			msg = resp.Status
 		}
-		return &Error{Status: resp.StatusCode, Message: "admin: " + msg}
+		return &Error{Status: resp.StatusCode, Message: "admin: " + msg,
+			Deleted: doc.Deleted, Bytes: doc.Bytes}
 	}
 	if out == nil {
 		return nil
@@ -11247,7 +12069,7 @@ git commit -m "feat(admin): the loopback admin API and its client"
 
 ### Task 6: The dashboard and /_status
 
-Spec §11.3. `Build(deps) StatusDoc` is the one document (`v: 1`): version, uptime, store size against `max_size`, free disk, downloads in flight, `index_ready`, per repo the format, state, each upstream's state, the store figures, the 24-hour and all-time counters, hit ratio and bytes saved, 24 hourly points, the ten most downloaded packages, the guides' links; recent events. Everything comes from the workers' snapshot, the engine's status, the events ring and the tallies — never from the index per request — and the in-memory delta since the last statistics flush is added to the flushed figures, so `/_status`, `/_metrics` and the stats table agree at every instant. The page is `html/template` with embedded CSS, inline SVG sparklines drawn on the server, `<meta http-equiv="refresh" content="30">`, `prefers-color-scheme`, no script, no external resource, a CSP of `default-src 'none'`; on a phone the tables scroll inside their boxes.
+Spec §11.3. `Build(deps) StatusDoc` is the one document (`v: 1`): version, uptime, store size against `max_size`, free disk, downloads in flight, `index_ready`, per repo the format, state, each upstream's state, the store figures, the 24-hour and all-time counters, hit ratio and bytes saved, 24 hourly points, the ten most downloaded packages, the guides' links; recent events. Everything comes from the workers' snapshot, the engine's status, the events ring and the tallies — never from the index per request — and the in-memory delta since the last statistics flush is added to the flushed figures, so `/_status`, `/_metrics` and the stats table agree at every instant. The page is `html/template` with embedded CSS, inline SVG sparklines drawn on the server, `<meta http-equiv="refresh" content="30">`, `prefers-color-scheme`, no script, no external resource, a CSP of `default-src 'none'` with `frame-ancestors 'none'`; on a phone the tables scroll inside their boxes.
 
 **Files:**
 - Create: `internal/dashboard/status.go`
@@ -11258,7 +12080,7 @@ Spec §11.3. `Build(deps) StatusDoc` is the one document (`v: 1`): version, upti
 - Test: `internal/dashboard/page_test.go`
 
 **Interfaces:**
-- Consumes: Task 2 (`workers.Snapshotter`, `Snapshot.Flushed`), `cache.Engine.Status`, `metrics.Events.Recent`, `metrics.Tallies.Snapshot`, `guides.Registry.List`, `buildinfo.Version`.
+- Consumes: Task 2 (`workers.Snapshotter`, `Snapshot.Flushed`, `FiguresOf`), `cache.Engine.Status`, `metrics.Events.Recent`, `metrics.Tallies.Snapshot`, `guides.Registry.List`, `buildinfo.Version`.
 - Produces: `dashboard.Deps{Config, Source (workers.Snapshotter), Engine Statuser, Events, Tallies, Guides, …}` (read the struct for the two remaining fields), `Build(d Deps) StatusDoc`, `StatusHandler(d Deps) http.Handler` (`/_status`), `Handler(d Deps) http.Handler` (the page), `StatusVersion = 1`, `HourlyWindow = 24`, the document types `StatusDoc`, `StoreDoc`, `RepoDoc`, `UpstreamDoc`, `CountersDoc`, `PackageDoc`, `HourDoc`, `EventDoc`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -11451,10 +12273,10 @@ func TestBuildListsEveryConfiguredRepo(t *testing.T) {
 	}
 }
 
-// The two periods are the workers' figures as published, and figures_at says
-// how old they are: the in-memory tallies hold what has happened since the
-// last flush but not what the flush already wrote, so adding them would count
-// the same requests twice.
+// The two periods are the stored rows plus the traffic since the last flush,
+// and this fixture has no tallies at all — so what it pins is the stored half
+// on its own: the figures the workers published, unchanged. The rule for the
+// other half is at TestTheDocumentAddsTheTrafficSinceTheLastFlush.
 func TestBuildReportsTheFiguresAsPublished(t *testing.T) {
 	deps, _ := testDeps(t)
 	doc := Build(deps)
@@ -11770,8 +12592,11 @@ func TestPageLoadsNothingExternalAndRunsNoScript(t *testing.T) {
 			t.Errorf("the page links to %q", m[1])
 		}
 	}
-	if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
-		t.Errorf("content security policy %q", csp)
+	csp := w.Header().Get("Content-Security-Policy")
+	for _, want := range []string{"default-src 'none'", "frame-ancestors 'none'"} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("content security policy %q: want %q", csp, want)
+		}
 	}
 	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Errorf("content type %q", ct)
@@ -12067,26 +12892,16 @@ type Source = workers.Snapshotter
 
 // Snapshot and RepoFigures are the workers' types, named here so that the
 // rest of this package — and its tests — do not have to spell the producer's
-// package on every line.
+// package on every line. Reading one repo out of a snapshot is the workers'
+// FiguresOf, for the same reason the types are theirs: they build the
+// snapshot and carry figures over between passes with that function, and two
+// copies of "find the repo, or the zero value" would be two answers to one
+// question.
 type (
 	Snapshot    = workers.Snapshot
 	RepoFigures = workers.RepoFigures
 	HourPoint   = workers.HourPoint
 )
-
-// figuresOf returns one repo's figures, or the zero value: a repo that has
-// never held an object has no row anywhere.
-func figuresOf(s *Snapshot, repo string) RepoFigures {
-	if s == nil {
-		return RepoFigures{}
-	}
-	for _, r := range s.Repos {
-		if r.Repo == repo {
-			return r
-		}
-	}
-	return RepoFigures{}
-}
 
 // Statuser is the engine as this package reads it: what is downloading and
 // how the upstreams are doing (cache.Engine.Status).
@@ -12288,7 +13103,7 @@ func Build(d Deps) StatusDoc {
 	seen := map[string]bool{}
 	for _, repo := range reposOf(d, status, snap) {
 		seen[repo.Name] = true
-		doc.Repos = append(doc.Repos, repoDoc(repo, figuresOf(snap, repo.Name), byRepo[repo.Name], sinceFlush(live, snap, repo.Name)))
+		doc.Repos = append(doc.Repos, repoDoc(repo, workers.FiguresOf(snap, repo.Name), byRepo[repo.Name], sinceFlush(live, snap, repo.Name)))
 	}
 	if snap != nil {
 		for _, rf := range snap.Repos {
@@ -12393,6 +13208,13 @@ func repoDoc(repo repoSummary, rf RepoFigures, st cache.RepoStatus, since index.
 			// The last point is the hour in progress, which is where the
 			// traffic since the flush belongs. The snapshot's own slice is
 			// never touched: it is shared by every reader.
+			//
+			// "The last point" is the last hour the aggregates pass saw, so
+			// for up to one pass period after an hour rolls over the new
+			// hour's traffic is drawn on the previous hour's point. Bounded by
+			// thirty seconds and invisible on a 24-point sparkline; the
+			// periods above (the day and the all-time row) are exact either
+			// way, because the delta is added to their totals.
 			c.Add(since)
 		}
 		rd.Hourly = append(rd.Hourly, HourDoc{
@@ -12504,7 +13326,8 @@ var page = template.Must(template.New("page").Parse(pageTmpl))
 // gap": the page's own inline style, and nothing else. It is what would catch
 // an external font, image or script slipping into the template. Inline SVG is
 // part of the document, not a fetch, so nothing has to allow it.
-const contentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+const contentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; " +
+	"form-action 'none'; frame-ancestors 'none'"
 
 // refreshSeconds is the meta refresh of spec §11.3. It matches the aggregates
 // worker's period: refreshing faster would only redraw the same figures.
@@ -12539,7 +13362,6 @@ func Handler(d Deps) http.Handler {
 // here rather than in the template: a figure that is hard to read is a bug in
 // Go code, where it can be tested, not in an expression buried in HTML.
 type pageData struct {
-	Host            string
 	Version         string
 	Uptime          string
 	IndexRebuilding bool
@@ -12560,7 +13382,6 @@ type storeLine struct {
 	DiskFree  string
 	DiskTotal string
 	DiskKnown bool // false before the first snapshot: "free of 0 B" is worse than nothing
-	DiskUsed  int  // percent of the filesystem in use, -1 when unknown
 }
 
 type pageRepo struct {
@@ -12589,10 +13410,10 @@ type pageCounters struct {
 	Served, Fetched, Saved                                  string
 }
 
+// pageGuide is the snippet the page shows for a repo. Only what the template
+// renders is here: the links beside it carry the titles and the URLs.
 type pageGuide struct {
-	Env, Title, Purpose  string
-	SnippetTitle, Body   string
-	URL                  string
+	Purpose, Body        string
 	MissingSnippetReason string
 }
 
@@ -12611,13 +13432,12 @@ func build(d Deps, r *http.Request) pageData {
 		host = guides.HostFrom(r, d.Trusted)
 	}
 	p := pageData{
-		Host: host, Version: doc.Version, Uptime: humanDuration(time.Duration(doc.UptimeSeconds) * time.Second),
+		Version: doc.Version, Uptime: humanDuration(time.Duration(doc.UptimeSeconds) * time.Second),
 		IndexRebuilding: !doc.IndexReady, LowDisk: doc.LowDisk,
 		Downloads: doc.DownloadsInFlight, RefreshSeconds: refreshSeconds, GuidesURL: guides.Path,
 		Store: storeLine{
 			Size: humanBytes(doc.Store.Bytes), Percent: -1,
 			DiskFree: humanBytes(int64(doc.Store.DiskFreeBytes)), DiskTotal: humanBytes(int64(doc.Store.DiskTotalBytes)),
-			DiskUsed: -1,
 		},
 		FiguresAt: "not collected yet",
 	}
@@ -12626,9 +13446,7 @@ func build(d Deps, r *http.Request) pageData {
 		p.Store.Percent = percentOf(doc.Store.Bytes, doc.Store.MaxBytes)
 	}
 	if doc.Store.DiskTotalBytes > 0 {
-		used := doc.Store.DiskTotalBytes - doc.Store.DiskFreeBytes
 		p.Store.DiskKnown = true
-		p.Store.DiskUsed = percentOf(int64(used), int64(doc.Store.DiskTotalBytes))
 	}
 	if doc.FiguresAt != nil {
 		p.FiguresAt = doc.FiguresAt.Format(time.RFC3339)
@@ -12716,12 +13534,11 @@ func guideFor(d Deps, repo, host string) (*pageGuide, []pageLink) {
 	if err != nil {
 		// A broken template must not take the page with it; the guides
 		// endpoint reports it in its own way.
-		return &pageGuide{Env: env, Title: env, URL: guides.Path + repo + "/" + env,
-			MissingSnippetReason: "this guide could not be rendered"}, links
+		return &pageGuide{MissingSnippetReason: "this guide could not be rendered"}, links
 	}
-	pg := &pageGuide{Env: env, Title: g.Title, Purpose: g.Purpose, URL: guides.Path + repo + "/" + env}
+	pg := &pageGuide{Purpose: g.Purpose}
 	if len(g.Snippets) > 0 {
-		pg.SnippetTitle, pg.Body = g.Snippets[0].Title, g.Snippets[0].Body
+		pg.Body = g.Snippets[0].Body
 	} else {
 		pg.MissingSnippetReason = "this guide has no snippet yet"
 	}
@@ -13043,12 +13860,13 @@ git commit -m "feat(dashboard): the read-only dashboard and /_status"
 
 ### Task 7: Server: the admin listener, the dashboard routes, the non-repo log line; serve wired
 
-`server.Options` gains `Dashboard` and `Status` (mounted at `/` and `/_status` when set; a nil `Dashboard` keeps the one-line page for `dashboard: false`), `Admin` and `AdminListen` (a second `http.Server` on a second socket, bound by `Listen`, closed at once by `Shutdown`, no TLS, no drain; a warning when the address is not loopback; nothing on the public listener reaches it). Requests that name no repo get one log line (`/_health` and `/_metrics` at debug); `RequestLog` and `ClientAddr` take the trusted-proxies predicate. `serve` wires it all: the workers (closed before the index and the store), the admin handler with the cleanup closure, the dashboard and `/_status`, the loopback warning event, the `ready` hook with both addresses.
+`server.Options` gains `Dashboard` and `Status` (mounted at `/` and `/_status` when set; a nil `Dashboard` keeps the one-line page for `dashboard: false`), `Admin` and `AdminListen` (a second `http.Server` on a second socket, bound by `Listen`, closed at once by `Shutdown`, no TLS, no drain; a warning when the address is not loopback; behind the recoverer, with one log line per request; nothing on the public listener reaches it). Requests that name no repo get one log line (`/_health` and `/_metrics` at debug); `RequestLog` and `ClientAddr` take the trusted-proxies predicate; `ClientAddr` reads `X-Forwarded-For` rightmost-untrusted (the first element from the right that is not a trusted proxy; it must parse as an IP, else the peer is the client). `serve` wires it all: the workers (closed before the index and the store), the admin handler with the cleanup closure, the dashboard and `/_status`, the loopback warning event, the `ready` hook with both addresses.
 
 **Files:**
 - Replace: `internal/server/server.go`
 - Replace: `internal/server/log.go`
 - Replace: `internal/server/middleware.go`
+- Replace: `internal/server/writer.go`
 - Create: `internal/server/admin.go`
 - Replace: `cmd/kissmirror/serve_cmd.go`
 - Test: `internal/server/harness_test.go`
@@ -13061,7 +13879,7 @@ git commit -m "feat(dashboard): the read-only dashboard and /_status"
 
 **Interfaces:**
 - Consumes: Tasks 2, 4, 5, 6; Plan C's server.
-- Produces: `server.Options.Dashboard, Status, Admin http.Handler`, `AdminListen string`; `RequestLog(log, trusted func(remote string) bool)`, `ClientAddr(r, trusted)`, `IsLoopback(addr) bool`; `(*Server).AdminAddr() string`; `serveHooks.ready func(addr, adminAddr string)`.
+- Produces: `server.Options.Dashboard, Status, Admin http.Handler`, `AdminListen string`; `RequestLog(log, trusted func(remote string) bool)`, `ClientAddr(r, trusted)`, `IsLoopback(addr) bool`, `AdminNotLoopback` (the §11.1 warning sentence, shared with `serve`'s event); `(*Server).AdminAddr() string`; `serveHooks.ready func(addr, adminAddr string)`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -13148,6 +13966,27 @@ func (h *logRecorder) find(msg string) (map[string]any, bool) {
 		return attrs, true
 	}
 	return nil, false
+}
+
+// all returns the attributes of every record with that message, oldest
+// first: what a test asks for when several requests are logged and it wants
+// one of them by an attribute rather than by its place in the list.
+func (h *logRecorder) all(msg string) []map[string]any {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []map[string]any
+	for i := range h.records {
+		if h.records[i].Message != msg {
+			continue
+		}
+		attrs := map[string]any{}
+		h.records[i].Attrs(func(a slog.Attr) bool {
+			attrs[a.Key] = a.Value.Any()
+			return true
+		})
+		out = append(out, attrs)
+	}
+	return out
 }
 
 // rigOptions are what a test changes about the instance under it.
@@ -13398,6 +14237,7 @@ Replace `internal/server/log_test.go`:
 package server
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13410,7 +14250,7 @@ import (
 func TestRequestLogLine(t *testing.T) {
 	g := newRig(t)
 	g.serveFile("/dist/tool.tar.gz", "the bytes")
-	g.get("/tools/dist/tool.tar.gz?token=secret&v=2", "X-Forwarded-For", "203.0.113.7, 10.0.0.1")
+	g.get("/tools/dist/tool.tar.gz?token=secret&v=2", "X-Forwarded-For", "203.0.113.7")
 
 	var attrs map[string]any
 	eventually(t, "the request to be logged", func() bool {
@@ -13431,7 +14271,7 @@ func TestRequestLogLine(t *testing.T) {
 		t.Errorf("upstream %v, method %v", attrs["upstream"], attrs["method"])
 	}
 	if attrs["client"] != "203.0.113.7" {
-		t.Errorf("client %v, want the first X-Forwarded-For value", attrs["client"])
+		t.Errorf("client %v, want the address the trusted proxy named", attrs["client"])
 	}
 	// The header is trusted from anyone, so the line must still say who
 	// really connected: a spoofed X-Forwarded-For cannot erase that.
@@ -13484,26 +14324,59 @@ func TestRequestLogOfARefusedMethod(t *testing.T) {
 	}
 }
 
+// ClientAddr walks X-Forwarded-For from the right and takes the first element
+// no trusted proxy accounts for. A proxy appends the peer it saw, so the
+// leftmost element is whatever the client itself sent: taking that would let
+// the thing being logged dictate what the log says about it.
 func TestClientAddr(t *testing.T) {
-	// The proxy in front of these cases is 10.1.2.3, the only address the
-	// operator named.
-	trusted := func(remote string) bool { return strings.HasPrefix(remote, "10.1.2.3:") }
-	for _, tc := range []struct{ remote, xff, want string }{
-		{"10.1.2.3:4567", "", "10.1.2.3"},
-		{"10.1.2.3:4567", "203.0.113.7", "203.0.113.7"},
-		{"10.1.2.3:4567", " 203.0.113.7 , 10.0.0.1", "203.0.113.7"},
-		{"10.1.2.3:4567", ",10.0.0.1", "10.1.2.3"},
-		{"a-unix-socket", "", "a-unix-socket"},
+	// Two sets: the estate's proxies (10.0.0.0/8, which the peer belongs to),
+	// and one that names the peer alone.
+	estate := func(remote string) bool { return prefixed(remote, "10.") }
+	peerOnly := func(remote string) bool { return prefixed(remote, "10.1.2.3") }
+	for _, tc := range []struct {
+		name    string
+		trusted func(string) bool
+		remote  string
+		xff     string
+		want    string
+	}{
+		{"no header", estate, "10.1.2.3:4567", "", "10.1.2.3"},
+		{"one hop", estate, "10.1.2.3:4567", "203.0.113.7", "203.0.113.7"},
+		{"the proxy appended itself", estate, "10.1.2.3:4567", " 203.0.113.7 , 10.0.0.1", "203.0.113.7"},
+		{"the inner hop is not trusted here", peerOnly, "10.1.2.3:4567", " 203.0.113.7 , 10.0.0.1", "10.0.0.1"},
+		{"the client prepended a name", estate, "10.1.2.3:4567", "evil, 203.0.113.7", "203.0.113.7"},
+		{"no address at all", estate, "10.1.2.3:4567", "not-an-ip", "10.1.2.3"},
+		{"every element is a trusted proxy", estate, "10.1.2.3:4567", "10.0.0.2, 10.0.0.1", "10.1.2.3"},
+		{"an empty element", estate, "10.1.2.3:4567", ",10.0.0.1", "10.1.2.3"},
+		{"an interface zone is not the client", peerOnly, "10.1.2.3:4567", "fe80::1%eth0", "fe80::1"},
+		{"an untrusted peer decides nothing", estate, "203.0.113.9:1234", "198.51.100.1", "203.0.113.9"},
+		{"a peer that is no address", estate, "a-unix-socket", "", "a-unix-socket"},
 	} {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.RemoteAddr = tc.remote
 		if tc.xff != "" {
 			r.Header.Set("X-Forwarded-For", tc.xff)
 		}
-		if got := ClientAddr(r, trusted); got != tc.want {
-			t.Errorf("remote %q xff %q: %q, want %q", tc.remote, tc.xff, got, tc.want)
+		if got := ClientAddr(r, tc.trusted); got != tc.want {
+			t.Errorf("%s (remote %q, xff %q): %q, want %q", tc.name, tc.remote, tc.xff, got, tc.want)
 		}
 	}
+	// Nobody named, nobody believed.
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "10.1.2.3:4567"
+	r.Header.Set("X-Forwarded-For", "203.0.113.7")
+	if got := ClientAddr(r, nil); got != "10.1.2.3" {
+		t.Errorf("without trusted_proxies: %q, want the peer", got)
+	}
+}
+
+// prefixed is the tests' stand-in for a prefix list: the address with or
+// without its port begins with this.
+func prefixed(remote, with string) bool {
+	if host, _, err := net.SplitHostPort(remote); err == nil {
+		remote = host
+	}
+	return strings.HasPrefix(remote, with)
 }
 
 // A client decides how long its own request line is — net/http accepts one up
@@ -13582,7 +14455,10 @@ func TestAdminListenerIsSeparate(t *testing.T) {
 	if addr == "" || addr == g.srv.Addr() {
 		t.Fatalf("admin addr %q, public addr %q", addr, g.srv.Addr())
 	}
-	resp, err := http.Get("http://" + addr + "/status")
+	// The rig's client, like every other request here: http.DefaultClient has
+	// no timeout, so a listener that stopped answering would hang the test
+	// instead of failing it.
+	resp, err := g.client.Get("http://" + addr + "/status")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -13597,6 +14473,60 @@ func TestAdminListenerIsSeparate(t *testing.T) {
 	// And it is nowhere on the public listener.
 	if resp, _ := g.get("/status"); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("the admin API answers on the public listener: %d", resp.StatusCode)
+	}
+}
+
+// The operator's own socket gets the same two wrappers as the public one: a
+// line per request (spec §11.5 — only purge and invalidate log themselves),
+// and a recovered panic instead of a dead process.
+func TestAdminRequestsAreLoggedAndRecovered(t *testing.T) {
+	g := newRig(t, func(o *rigOptions) {
+		o.Admin = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/boom" {
+				panic("an admin handler broke")
+			}
+			io.WriteString(w, `{"ok":true}`)
+		})
+	})
+	base := "http://" + g.srv.AdminAddr()
+
+	resp, err := g.client.Get(base + "/objects?repo=tools")
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+
+	var attrs map[string]any
+	eventually(t, "the admin request to be logged", func() bool {
+		for _, candidate := range g.logs.all("request") {
+			if candidate["listener"] == "admin" {
+				attrs = candidate
+				return true
+			}
+		}
+		return false
+	})
+	if attrs["path"] != "/objects" || attrs["status"] != int64(200) || attrs["bytes"] != int64(11) {
+		t.Errorf("%v: the line must name the path, the status and the bytes", attrs)
+	}
+	if attrs["method"] != http.MethodGet || attrs["client"] == "" {
+		t.Errorf("%v", attrs)
+	}
+
+	// A panic is answered, not fatal, and the process is still serving.
+	resp, err = g.client.Get(base + "/boom")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("a panicking admin handler answered %d", resp.StatusCode)
+	}
+	if resp, err := g.client.Get(base + "/objects"); err != nil {
+		t.Errorf("the admin listener died with the panic: %v", err)
+	} else {
+		resp.Body.Close()
 	}
 }
 
@@ -13637,7 +14567,7 @@ func TestAdminListenerWarnsWhenItIsNotLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = srv
-	attrs, ok := logs.find(adminNotLoopback)
+	attrs, ok := logs.find(AdminNotLoopback)
 	if !ok {
 		t.Fatal("no warning about a non-loopback admin listener")
 	}
@@ -13653,7 +14583,7 @@ func TestAdminListenerWarnsWhenItIsNotLoopback(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := quiet.find(adminNotLoopback); ok {
+	if _, ok := quiet.find(AdminNotLoopback); ok {
 		t.Error("a loopback admin listener was warned about")
 	}
 }
@@ -15017,25 +15947,52 @@ func boundPath(p string) string {
 	return cut + "…"
 }
 
-// ClientAddr is the client as the logs name it: the first value of
-// X-Forwarded-For when a trusted reverse proxy set one, the connection's
-// address otherwise. The port is dropped; it says nothing and changes every
-// request.
+// ClientAddr is the client as the logs name it: the rightmost element of
+// X-Forwarded-For that no trusted proxy accounts for, when the connection
+// itself comes from a trusted proxy; the connection's own address otherwise.
+// The port is dropped; it says nothing and changes every request.
 //
-// trusted is asked about the connection's own address (`trusted_proxies`).
-// A nil trusted trusts nobody, which is the default of spec §11.5 and the
-// only safe one for an anonymous listener: without it any client could
-// decide what the log says about it, and a log that can be dictated by the
-// thing it records is not evidence.
+// Rightmost-untrusted, not leftmost: a proxy *appends* the peer it saw, so a
+// client that sends a header of its own puts its string at the front of the
+// list. Taking the first element would let the thing being recorded dictate
+// what the log says about it — exactly what `trusted_proxies` exists to
+// prevent. Walking from the right and stopping at the first element no
+// trusted proxy vouches for yields the address the innermost trusted hop
+// really saw, however much the client prepended.
+//
+// The value must parse as an IP address; anything else — and any element left
+// of something that does not parse — is a claim rather than an address, and
+// the peer is used instead. An IPv6 zone is dropped: it names an interface of
+// the machine that wrote it, not the client.
+//
+// trusted is asked about the connection's own address and about each element
+// (`trusted_proxies`). A nil trusted trusts nobody, which is the default of
+// spec §11.5 and the only safe one for an anonymous listener.
 func ClientAddr(r *http.Request, trusted func(remote string) bool) string {
-	if trusted != nil && trusted(r.RemoteAddr) {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			if first := strings.TrimSpace(strings.Split(xff, ",")[0]); first != "" {
-				return first
-			}
-		}
+	peer := RemoteAddr(r)
+	if trusted == nil || !trusted(r.RemoteAddr) {
+		return peer
 	}
-	return RemoteAddr(r)
+	hops := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	for i := len(hops) - 1; i >= 0; i-- {
+		hop := strings.TrimSpace(hops[i])
+		if zone := strings.IndexByte(hop, '%'); zone >= 0 {
+			hop = hop[:zone]
+		}
+		if hop == "" {
+			continue
+		}
+		if trusted(hop) {
+			continue
+		}
+		if net.ParseIP(hop) == nil {
+			// Whatever a client wrote. Nothing to its left can be believed
+			// either: the list is only as good as its rightmost real hop.
+			break
+		}
+		return hop
+	}
+	return peer
 }
 
 // RemoteAddr is the address the connection really came from, without its
@@ -15172,7 +16129,7 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 			s.log.Error("panic while answering a request",
 				"method", r.Method, "path", boundedPath(r), "client", ClientAddr(r, s.trusted),
 				"panic", v, "stack", string(debug.Stack()))
-			if cw, ok := w.(*writer); ok && cw.status != 0 {
+			if cw, ok := w.(interface{ wrote() bool }); ok && cw.wrote() {
 				// The header is already gone. Finishing the response
 				// would hand the client a truncated body that looks
 				// complete, which is exactly what §6.7 refuses; the
@@ -15199,6 +16156,217 @@ func allowGetHead(w http.ResponseWriter, r *http.Request) bool {
 }
 ```
 
+Replace `internal/server/writer.go`:
+
+```go
+package server
+
+import (
+	"io"
+	"net/http"
+	"time"
+)
+
+// The rolling write deadline of Plan C ruling 3. Before every write the
+// connection is given `grace` plus the time the bytes need at `rate`: a
+// client that keeps up is never dropped, and one that stopped reading is
+// dropped about a minute after its last progress, instead of holding a
+// goroutine, a file descriptor and a download slot for ever.
+const (
+	defaultWriteGrace = 60 * time.Second
+	defaultWriteRate  = 64 << 10 // bytes per second
+	maxWriteDeadline  = 24 * time.Hour
+
+	// defaultWriteChunk is how much of a file is covered by one deadline. A hit is
+	// served with a single ReadFrom over the whole file, so a deadline armed
+	// once would be grace + size/rate for the entire transfer: 4.6 hours for a
+	// 1 GiB file, during which a client that stopped reading after the first
+	// megabyte still holds a goroutine, a descriptor and the connection. The
+	// copy is therefore made in chunks, each with its own deadline, which
+	// brings the promise of ruling 3 — "dropped about a minute after its last
+	// progress" — back to the hit path: a chunk is 8 MiB, so the budget is a
+	// minute plus about two more, and a client keeping up at the rate never
+	// sees it. net.TCPConn.ReadFrom unwraps an *io.LimitedReader around an
+	// *os.File, so each chunk is still one sendfile.
+	defaultWriteChunk = 8 << 20
+)
+
+// writer is the front door's ResponseWriter: it records the status and the
+// body bytes that the request log and the tallies report, and it moves the
+// connection's write deadline forward before every write.
+//
+// It hands every byte to the underlying writer as it was given: ReadFrom
+// passes the source through, so a cached file still goes out through
+// sendfile (spec §6.7, HA design §8). Bytes are counted from what the writer
+// reports, never by wrapping the file in a counting reader.
+type writer struct {
+	http.ResponseWriter
+	rc     *http.ResponseController
+	grace  time.Duration
+	rate   int64
+	chunk  int64
+	status int
+	n      int64
+}
+
+func newWriter(w http.ResponseWriter, grace time.Duration, rate, chunk int64) *writer {
+	if chunk <= 0 {
+		// A chunk of zero would make the copy loop below spin without ever
+		// moving a byte. New resolves it too; the clamp belongs here as well,
+		// so that no caller of this constructor can build that writer.
+		chunk = defaultWriteChunk
+	}
+	return &writer{ResponseWriter: w, rc: http.NewResponseController(w), grace: grace, rate: rate, chunk: chunk}
+}
+
+// deadline gives the connection enough time to send size bytes at rate. A
+// size that is not known yet (a header, a chunk of an unknown body) gets the
+// grace alone, which is renewed by the next write.
+func (w *writer) deadline(size int64) {
+	d := w.grace
+	if size > 0 && w.rate > 0 {
+		d += time.Duration(float64(size) / float64(w.rate) * float64(time.Second))
+	}
+	if d <= 0 || d > maxWriteDeadline {
+		d = maxWriteDeadline // an overflow must never shorten a deadline
+	}
+	// A ResponseWriter that has no deadline to set says so; nothing here
+	// depends on it, and a test recorder is one of them.
+	_ = w.rc.SetWriteDeadline(time.Now().Add(d))
+}
+
+func (w *writer) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+	w.deadline(0)
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *writer) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	w.deadline(int64(len(p)))
+	n, err := w.ResponseWriter.Write(p)
+	w.n += int64(n)
+	return n, err
+}
+
+// ReadFrom keeps the fast path. net/http serves a file with io.CopyN, which
+// hands this an *io.LimitedReader around the *os.File: its N is what is about
+// to be written, and the reader itself is passed on untouched.
+//
+// A file larger than writeChunk is copied in chunks, each wrapped in a
+// LimitedReader of its own so that the deadline is armed again before every
+// one of them; the source is the same reader throughout, so the copy is
+// continuous and no byte is read twice. A source whose length is not known
+// is chunked the same way, for the same reason: see readFromUnknown.
+func (w *writer) ReadFrom(src io.Reader) (int64, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	lr, ok := src.(*io.LimitedReader)
+	if !ok {
+		return w.readFromUnknown(src)
+	}
+	if lr.N <= w.chunk {
+		want := lr.N
+		w.deadline(want)
+		n, err := w.readFrom(src)
+		w.n += n
+		if err == nil && n < want {
+			return n, io.ErrUnexpectedEOF
+		}
+		return n, err
+	}
+	var total int64
+	for lr.N > 0 {
+		part := &io.LimitedReader{R: lr.R, N: min(lr.N, w.chunk)}
+		want := part.N
+		w.deadline(want)
+		n, err := w.readFrom(part)
+		total += n
+		w.n += n
+		lr.N -= n
+		if err != nil {
+			return total, err
+		}
+		if n < want {
+			// The source ended before the length it promised: the client is
+			// getting a cut body. io.CopyN, which net/http serves a file with,
+			// turns this into io.EOF and http.ServeContent then discards it,
+			// so a silent (total, nil) is recorded as a clean 200 for a
+			// transfer that was cut. Naming it is what makes the request log
+			// say what the client actually got; net/http's own Content-Length
+			// accounting drops the connection either way.
+			return total, io.ErrUnexpectedEOF
+		}
+	}
+	return total, nil
+}
+
+// readFromUnknown copies a source whose length is not known — the pass-through
+// path, where cache.countingWriter hands this the upstream's body — one chunk
+// at a time.
+//
+// Arming the grace once and handing the whole stream to the writer underneath
+// would drop a client that is keeping up perfectly, a grace period into any
+// transfer longer than that: nothing below re-arms the deadline, because
+// net/http's own ReadFrom copies straight to the connection and never comes
+// back through Write. Chunking costs nothing here — sendfile applies to a
+// file, not to an upstream's body — and it brings this path back to the
+// promise of ruling 3: dropped about a chunk's budget after the last
+// progress, never while making any.
+func (w *writer) readFromUnknown(src io.Reader) (int64, error) {
+	var total int64
+	for {
+		w.deadline(w.chunk)
+		n, err := w.readFrom(&io.LimitedReader{R: src, N: w.chunk})
+		total += n
+		w.n += n
+		if err != nil {
+			return total, err
+		}
+		if n < w.chunk {
+			// The source is exhausted: an unknown length promised nothing, so
+			// this is the end of the body and not a short one.
+			return total, nil
+		}
+	}
+}
+
+// readFrom hands the source to the writer underneath, unchanged.
+func (w *writer) readFrom(src io.Reader) (int64, error) {
+	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		return rf.ReadFrom(src)
+	}
+	// struct{io.Writer} hides this ReadFrom from io.Copy, which would
+	// otherwise call it back.
+	return io.Copy(struct{ io.Writer }{w.ResponseWriter}, src)
+}
+
+func (w *writer) Flush() {
+	if w.status == 0 {
+		// A flush commits the header, body or no body: from here on the
+		// answer is on its way, and a panic after it must break the transfer
+		// rather than write a 500 behind a header the client already has
+		// (middleware.go, recoverer).
+		w.status = http.StatusOK
+	}
+	_ = w.rc.Flush()
+}
+
+// Unwrap lets http.ResponseController, in this package and in the engine,
+// reach the connection underneath.
+func (w *writer) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// wrote says that the header is already gone, which is what the recoverer
+// asks before deciding whether it can still send a 500. The admin listener's
+// own writer answers the same question.
+func (w *writer) wrote() bool { return w.status != 0 }
+```
+
 Create `internal/server/admin.go`:
 
 ```go
@@ -15208,6 +16376,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"time"
 )
 
 // The admin listener of spec §11.1. It is a second http.Server on a second
@@ -15219,9 +16388,10 @@ import (
 // It carries no TLS (loopback, and a certificate for 127.0.0.1 is a fiction)
 // and it is not drained (nothing load-balances it).
 
-// adminNotLoopback is the warning of spec §11.1. It is a constant because
-// `serve` records the same finding as an event, word for word.
-const adminNotLoopback = "the admin listener is not on loopback and the admin API has no authentication: " +
+// AdminNotLoopback is the warning of spec §11.1. It is exported because
+// `serve` records the same finding as an event, word for word: two sentences
+// for one condition would eventually disagree.
+const AdminNotLoopback = "the admin listener is not on loopback and the admin API has no authentication: " +
 	"anyone who reaches this address can purge the cache"
 
 // setUpAdmin builds the second server when there is a handler and an address
@@ -15240,11 +16410,16 @@ func (s *Server) setUpAdmin(o Options) error {
 		return errNoAdminAddr
 	}
 	if !IsLoopback(addr) {
-		s.log.Warn(adminNotLoopback, "admin_listen", addr)
+		s.log.Warn(AdminNotLoopback, "admin_listen", addr)
 	}
 	s.adminAddr = addr
 	s.adminSrv = &http.Server{
-		Handler:           o.Admin,
+		// The same two wrappers the public listener has: a panic in an admin
+		// handler must not take the process with it, and the operator's own
+		// socket is at least as worth a log line as the anonymous one — only
+		// purge and invalidate log themselves, so `ls`, `search` and `status`
+		// would otherwise leave no trace at all.
+		Handler:           s.recoverer(s.logAdmin(o.Admin)),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		IdleTimeout:       idleTimeout,
@@ -15252,6 +16427,60 @@ func (s *Server) setUpAdmin(o Options) error {
 	}
 	return nil
 }
+
+// logAdmin writes the one line per request of spec §11.5 for the admin
+// listener. It carries listener=admin, so that an operator's own call is
+// never read as a client's; only purge and invalidate log themselves, so
+// without this `ls`, `search` and `status` leave no trace at all.
+//
+// The client is the connection's address and nothing else: this socket is on
+// loopback and has no reverse proxy in front of it to believe.
+func (s *Server) logAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		aw := &adminWriter{ResponseWriter: w}
+		started := time.Now()
+		next.ServeHTTP(aw, r)
+		status := aw.status
+		if status == 0 {
+			// A handler that wrote nothing: net/http sends 200 with an empty
+			// body, and that is what the caller saw.
+			status = http.StatusOK
+		}
+		s.log.Info("request", "listener", "admin", "method", r.Method, "path", boundedPath(r),
+			"status", status, "bytes", aw.n,
+			"duration_ms", float64(time.Since(started).Microseconds())/1000,
+			"client", RemoteAddr(r))
+	})
+}
+
+// adminWriter records the status and the bytes of one admin answer. The
+// public listener's own writer is not used here: it carries the rolling write
+// deadline of a large transfer, and this API answers small JSON documents.
+type adminWriter struct {
+	http.ResponseWriter
+	status int
+	n      int64
+}
+
+func (w *adminWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *adminWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	n, err := w.ResponseWriter.Write(b)
+	w.n += int64(n)
+	return n, err
+}
+
+// wrote says that the header is already gone, which is what the recoverer
+// asks before deciding whether it can still send a 500.
+func (w *adminWriter) wrote() bool { return w.status != 0 }
 
 // AdminAddr is the bound address of the admin listener, empty when there is
 // none or before Listen.
@@ -15458,9 +16687,18 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	if err != nil {
 		return err
 	}
+	// "stopped" comes after this, so it is registered first: the last line of
+	// a run must be the one that says the process is down, not an error from
+	// the close that happened before it.
+	defer log.Info("stopped")
 	defer func() {
 		if err := work.Close(); err != nil {
-			log.Error("the workers did not stop cleanly", "err", err)
+			// What is lost is the last period's counters — the stamps and the
+			// tallies the final flush could not write, most often because the
+			// index was never opened. The process cannot help it and nothing
+			// is wrong with the data it served, so it is a warning that names
+			// what went, not an error that makes systemd mark the unit failed.
+			log.Warn("the last figures could not be written; this period's counters are lost", "err", err)
 		}
 	}()
 
@@ -15517,7 +16755,9 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		// The log line above says where it is; this one is what the dashboard
 		// shows, because an admin API reachable from the network is the one
 		// configuration mistake that hands the cache to anyone (spec §11.1).
-		events.Add(metrics.Event{Level: "warn", Message: "the admin listener is not on loopback and has no authentication"})
+		// The sentence is the server's own, word for word: two of them for one
+		// condition would eventually disagree.
+		events.Add(metrics.Event{Level: "warn", Message: server.AdminNotLoopback})
 	}
 	if hooks.ready != nil {
 		hooks.ready(srv.Addr(), srv.AdminAddr())
@@ -15563,7 +16803,6 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		log.Warn("requests still in flight were cut after the grace", "grace", shutdownGrace.String())
 		err = nil
 	}
-	log.Info("stopped")
 	return err
 }
 
@@ -15588,7 +16827,7 @@ Expected: `gofmt` prints nothing, `vet` is silent, PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add cmd/kissmirror/serve_cmd.go cmd/kissmirror/serve_cmd_test.go internal/server internal/server/harness_test.go internal/server/log.go internal/server/log_test.go internal/server/middleware.go internal/server/server.go
+git add cmd/kissmirror/serve_cmd.go cmd/kissmirror/serve_cmd_test.go internal/server internal/server/harness_test.go internal/server/log.go internal/server/log_test.go internal/server/middleware.go internal/server/server.go internal/server/writer.go
 git commit -m "feat(server,cmd): the admin listener, the dashboard and /_status routes, the non-repo log line; serve wires the workers"
 ```
 
@@ -15620,8 +16859,10 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15772,6 +17013,37 @@ func TestAdminUsage(t *testing.T) {
 			t.Errorf("%v: code %d, want 2", args, code)
 		}
 	}
+	// The two things about the flags that are not obvious from their names:
+	// --walk does nothing for cleanup, and `ls` is bounded by default.
+	_, _, usage := runCLI("admin")
+	for _, want := range []string{"cleanup ignores it", "default 1000", "0 lists every row"} {
+		if !strings.Contains(usage, want) {
+			t.Errorf("the usage text does not say %q:\n%s", want, usage)
+		}
+	}
+}
+
+// `admin ls` is bounded by default: a repo of a million objects must not be
+// printed whole because the operator typed two words.
+func TestAdminLsIsBoundedByDefault(t *testing.T) {
+	var asked []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Query().Get("limit"))
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"source":"index","count":0,"objects":[]}`))
+	}))
+	defer api.Close()
+
+	if code, _, errs := runCLI("admin", "--admin", api.URL, "ls", "tools"); code != 0 {
+		t.Fatalf("code %d: %s", code, errs)
+	}
+	if code, _, errs := runCLI("admin", "--admin", api.URL, "ls", "tools", "--limit", "0"); code != 0 {
+		t.Fatalf("code %d: %s", code, errs)
+	}
+	// The second call asks for no limit at all: 0 is "every row".
+	if len(asked) != 2 || asked[0] != strconv.Itoa(defaultRows) || asked[1] != "" {
+		t.Errorf("the limits asked for were %q, want %d then none", asked, defaultRows)
+	}
 }
 
 func TestHumanBytesOfTheCLI(t *testing.T) {
@@ -15840,28 +17112,45 @@ import (
 	"testing"
 )
 
-// The packaged Grafana dashboard is only useful if it asks for metrics this
-// binary actually publishes. A renamed family would otherwise be found by an
-// operator staring at an empty graph, months later (spec §11.4, §11.6).
-func TestGrafanaDashboardNamesOnlyRealMetrics(t *testing.T) {
+// publishedFamilies is the registry itself, not a copy of it: `serve` builds
+// one through the constructors of internal/{cache,upstream,workers,index} and
+// registerBuildInfo, and /_metrics is that registry's WriteText, so the
+// `# TYPE kissmirror_…` lines are every family this binary publishes. Both
+// dashboard tests below read their list from here rather than from a
+// hand-written one, so a family added to the code is a failing test instead of
+// a panel nobody noticed was missing (spec §11.4).
+func publishedFamilies(t *testing.T) map[string]bool {
+	t.Helper()
 	up := upstreamServing(t, nil)
 	in := startServe(t, t.TempDir(), up.URL)
 	resp, body := in.get("/_metrics")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("metrics: status %d", resp.StatusCode)
 	}
-	published := map[string]bool{}
+	families := map[string]bool{}
 	for _, line := range strings.Split(body, "\n") {
-		if !strings.HasPrefix(line, "# TYPE ") {
+		if !strings.HasPrefix(line, "# TYPE kissmirror_") {
 			continue
 		}
 		if f := strings.Fields(line); len(f) >= 3 {
-			published[f[2]] = true
+			families[f[2]] = true
 		}
 	}
-	if len(published) == 0 {
-		t.Fatalf("no metric families in:\n%s", body)
+	// A floor, not a list: the names are the registry's, but a coverage test
+	// whose list came back nearly empty would pass without checking anything.
+	// Spec §11.4 has 22 families; more is fine, fewer is a family that went
+	// away and a dashboard panel that now draws nothing.
+	if len(families) < 22 {
+		t.Fatalf("the registry published %d families, spec §11.4 lists 22:\n%s", len(families), body)
 	}
+	return families
+}
+
+// The packaged Grafana dashboard is only useful if it asks for metrics this
+// binary actually publishes. A renamed family would otherwise be found by an
+// operator staring at an empty graph, months later (spec §11.4, §11.6).
+func TestGrafanaDashboardNamesOnlyRealMetrics(t *testing.T) {
+	published := publishedFamilies(t)
 
 	b, err := os.ReadFile("../../contrib/grafana/kissmirror.json")
 	if err != nil {
@@ -15898,36 +17187,21 @@ func TestGrafanaDashboardNamesOnlyRealMetrics(t *testing.T) {
 }
 
 // Every family of spec §11.4 should be on the dashboard: one that is
-// published and graphed nowhere is a figure nobody will look at.
+// published and graphed nowhere is a figure nobody will look at. The list is
+// the registry's, so adding a family to the code and no panel for it fails
+// here rather than being discovered by whoever goes looking for the graph.
 func TestGrafanaDashboardCoversEveryFamily(t *testing.T) {
 	b, err := os.ReadFile("../../contrib/grafana/kissmirror.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	json := string(b)
-	for _, family := range []string{
-		"kissmirror_client_requests_total",
-		"kissmirror_client_response_bytes_total",
-		"kissmirror_client_request_duration_seconds",
-		"kissmirror_upstream_requests_total",
-		"kissmirror_upstream_bytes_total",
-		"kissmirror_upstream_breaker_open",
-		"kissmirror_downloads_in_flight",
-		"kissmirror_download_readers_coalesced_total",
-		"kissmirror_hash_mismatch_total",
-		"kissmirror_store_bytes",
-		"kissmirror_store_objects",
-		"kissmirror_store_packages",
-		"kissmirror_store_max_bytes",
-		"kissmirror_disk_free_bytes",
-		"kissmirror_cleanup_deleted_objects_total",
-		"kissmirror_cleanup_deleted_bytes_total",
-		"kissmirror_negative_cache_entries",
-		"kissmirror_negative_cache_hits_total",
-		"kissmirror_index_rebuilds_total",
-		"kissmirror_index_write_errors_total",
-		"kissmirror_build_info",
-	} {
+	families := make([]string, 0, 32)
+	for family := range publishedFamilies(t) {
+		families = append(families, family)
+	}
+	sort.Strings(families)
+	for _, family := range families {
 		if !strings.Contains(json, family) {
 			t.Errorf("the Grafana dashboard graphs nothing from %s", family)
 		}
@@ -16148,9 +17422,14 @@ Flags:
   --admin URL     the instance's admin listener (default: admin_listen from the configuration)
   --config file   the configuration file to read admin_listen from
   --walk          walk the store instead of the index, for use while the index is rebuilding
-  --limit n       at most n rows (ls, search)
+                  (ls, search, purge, invalidate; cleanup ignores it)
+  --limit n       at most n rows (ls, search); 0 lists every row (default 1000)
   --upstream name only this upstream (ls, purge, invalidate)
   --all           the whole repo (purge)`
+
+// defaultRows is what `ls` and `search` list without --limit: enough to read,
+// bounded enough not to print a repo of a million objects by accident.
+const defaultRows = 1000
 
 func runAdmin(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -16164,7 +17443,10 @@ func runAdmin(args []string, stdout, stderr io.Writer) int {
 	upstream := fs.String("upstream", "", "only this upstream")
 	all := fs.Bool("all", false, "the whole repo (purge)")
 	walk := fs.Bool("walk", false, "walk the store instead of the index (while the index is rebuilding)")
-	limit := fs.Int("limit", 0, "at most this many rows; 0 means all")
+	// A default of "every row" turns `admin ls pypi` on a million-object repo
+	// into a table nobody asked for; 0 is still there for a script that wants
+	// all of them.
+	limit := fs.Int("limit", defaultRows, "at most this many rows; 0 means every row")
 	// flag stops at the first argument that is not a flag, so the set is
 	// parsed again after each one: a command a person types puts its flags
 	// where it likes — `admin --admin URL ls tools`, `admin ls tools --limit
@@ -16314,6 +17596,14 @@ func adminSearch(ctx context.Context, c *admin.Client, out io.Writer, text strin
 func adminPurge(ctx context.Context, c *admin.Client, out io.Writer, req admin.PurgeRequest, walk bool) error {
 	res, err := c.Purge(ctx, req, walk)
 	if err != nil {
+		// A purge that stopped half way still deleted what it deleted, and
+		// running it again is safe: the operator is told how much is gone
+		// rather than only that one object could not go.
+		var apiErr *admin.Error
+		if errors.As(err, &apiErr) && apiErr.Deleted > 0 {
+			fmt.Fprintf(out, "%d objects were deleted before the failure, %s freed\n",
+				apiErr.Deleted, humanBytes(apiErr.Bytes))
+		}
 		return err
 	}
 	what := "deleted"
@@ -16899,7 +18189,7 @@ Create `contrib/grafana/kissmirror.json`:
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
+        "w": 6,
         "x": 0,
         "y": 18
       },
@@ -16962,8 +18252,8 @@ Create `contrib/grafana/kissmirror.json`:
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 8,
+        "w": 6,
+        "x": 6,
         "y": 18
       },
       "fieldConfig": {
@@ -17021,8 +18311,8 @@ Create `contrib/grafana/kissmirror.json`:
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
+        "w": 6,
+        "x": 12,
         "y": 18
       },
       "fieldConfig": {
@@ -17068,6 +18358,76 @@ Create `contrib/grafana/kissmirror.json`:
           "legendFormat": "{{repo}}/{{upstream}}",
           "range": true,
           "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Upstream latency",
+      "description": "Time to an upstream's response headers. This is the miss path's floor: a client's p99 that follows this line is the upstream being slow, not KissMirror.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 18
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": true,
+            "axisLabel": "",
+            "gradientMode": "none"
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(kissmirror_upstream_request_duration_seconds_bucket{repo=~\"$repo\"}[$__rate_interval])))",
+          "legendFormat": "p50",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(kissmirror_upstream_request_duration_seconds_bucket{repo=~\"$repo\"}[$__rate_interval])))",
+          "legendFormat": "p99",
+          "range": true,
+          "refId": "B"
         }
       ]
     },
@@ -18576,6 +19936,26 @@ func TestTheDeadlineCutsTheTransfersAndKeepsTheirBytes(t *testing.T) {
 	}
 }
 
+// TestTheProbeSaysWhenTheManifestIsEmpty: load's first request is a probe
+// against one file of the manifest, and a manifest with neither a small nor a
+// large file has none to probe. `run` refuses that combination before it gets
+// here, so this is the last line of defence — and the difference between a
+// sentence and an index-out-of-range panic in the middle of a paid run.
+func TestTheProbeSaysWhenTheManifestIsEmpty(t *testing.T) {
+	m := &manifest{V: manifestVersion, Seed: 1}
+	_, err := load(context.Background(), loadOptions{
+		Mirror: "http://127.0.0.1:1/", Manifest: m, Pools: m.byClass(), Clients: 1,
+		Duration: time.Second, Mix: mix{Small: 90, Large: 10}, Seed: 1,
+		Timeout: time.Second, Label: "empty", Scrape: false,
+	}, testLog{t})
+	if err == nil {
+		t.Fatal("load returned no error for a manifest that holds no file at all")
+	}
+	if want := "loadgen: the manifest holds no small or large file"; !strings.Contains(err.Error(), want) {
+		t.Errorf("load said %q, want it to name the empty manifest: %q", err, want)
+	}
+}
+
 type testLog struct{ t *testing.T }
 
 func (l testLog) Write(p []byte) (int, error) {
@@ -18661,7 +20041,12 @@ func TestSeedAndRunAgainstTheBinary(t *testing.T) {
 		t.Errorf("fill: %d bytes, want %d", rep.Bytes, m.bytes())
 	}
 
-	// Run: three seconds, four clients, the default mix.
+	// Run: three seconds, four clients, the default mix. The mirror's counters
+	// are read here as well as by the run itself: see the assertion below.
+	before, err := scrape(metricsURL(mirror), false)
+	if err != nil {
+		t.Fatalf("scrape: %v", err)
+	}
 	res, err := load(context.Background(), loadOptions{
 		Mirror: mirror, Manifest: m, Pools: m.byClass(), Clients: 4, Duration: 3 * time.Second,
 		Mix: mix{Small: 90, Large: 10}, Seed: 1, Timeout: time.Minute, Label: "loopback",
@@ -18691,18 +20076,35 @@ func TestSeedAndRunAgainstTheBinary(t *testing.T) {
 		t.Errorf("percentiles are not ordered: p50 %v, p99 %v", res.Total.P50Seconds, res.Total.P99Seconds)
 	}
 
-	// The mirror's own counters over the same window. They are read at the
-	// start and at the end of the run, so they hold the run's requests and
-	// the seed's re-checks are outside the window: the mirror can only have
-	// counted at least what the clients did, and no more than the run plus
-	// the two scrapes' own bookkeeping.
-	got := res.MetricsTotals["kissmirror_client_requests_total"]
-	if got < float64(res.Total.Requests) {
-		t.Errorf("the mirror counted %.0f requests, the clients made %d", got, res.Total.Requests)
+	// The mirror's own counters over the same window: the seed's re-checks
+	// are outside it, so the mirror counts at least what the clients did and
+	// no more than the run plus the scrapes' own bookkeeping. It records a
+	// request when its handler finishes, which can be a moment after the
+	// client saw the last byte (and, for a request the deadline cut, after
+	// the client gave up), so the run's own scrape at the deadline may be a
+	// few requests short of the clients' figure; the assertion polls until
+	// the mirror has caught up instead of reading it at one instant.
+	if len(res.MetricsTotals) == 0 {
+		t.Fatal("the run scraped no metrics")
 	}
-	bytesGot := res.MetricsTotals["kissmirror_client_response_bytes_total"]
-	if bytesGot < float64(res.Total.Bytes) {
-		t.Errorf("the mirror counted %s of body, the clients read %s", human(bytesGot), human(float64(res.Total.Bytes)))
+	families := []string{"kissmirror_client_requests_total", "kissmirror_client_response_bytes_total"}
+	wantReq, wantBytes := float64(res.Total.Requests), float64(res.Total.Bytes)
+	var got, bytesGot float64
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		after, err := scrape(metricsURL(mirror), false)
+		if err != nil {
+			t.Fatalf("scrape: %v", err)
+		}
+		d := delta(before, after, families)
+		got, bytesGot = total(d, families[0]), total(d, families[1])
+		if got >= wantReq && bytesGot >= wantBytes {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("the mirror counted %.0f requests and %s of body, the clients made %d and read %s",
+				got, human(bytesGot), res.Total.Requests, human(wantBytes))
+			break
+		}
 	}
 	t.Log(res.Markdown())
 }
@@ -19707,6 +21109,9 @@ func load(ctx context.Context, o loadOptions, stdout io.Writer) (*results, error
 	if len(pool) == 0 {
 		pool = o.Pools[classLarge]
 	}
+	if len(pool) == 0 {
+		return nil, errors.New("loadgen: the manifest holds no small or large file")
+	}
 	err := waitCached(ctx, probe, o.Mirror, pool[0], buf, o.Timeout)
 	probe.CloseIdleConnections()
 	if err != nil {
@@ -19780,6 +21185,10 @@ func load(ctx context.Context, o loadOptions, stdout io.Writer) (*results, error
 	wg.Wait()
 	elapsed := time.Since(start)
 
+	// The scrape is taken at the deadline: the mirror records a request when
+	// its handler finishes, so the last responses of the run (and the ones
+	// the deadline cut) may not be in it yet. A few requests out of a run's
+	// total; the integration test polls for them rather than tolerating.
 	after := snapshot{}
 	if o.Scrape && len(before) > 0 {
 		s, err := scrape(o.MetricsURL, o.Insecure)
@@ -20787,6 +22196,7 @@ func (in *instance) kill() {
 	}
 	<-in.done
 	_ = in.cmd.Wait()
+	in.cancel()
 	in.dead = true
 }
 
@@ -21177,12 +22587,6 @@ func (u *upstream) setMutable(b []byte) {
 	u.mutable = b
 }
 
-func (u *upstream) mutableBytes() []byte {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return u.mutable
-}
-
 // holdMutable arms one held answer and returns the channel that closes once
 // its first chunk is out: at that point a fill is certainly in flight, with
 // bytes in tmp/ and the old pair still whole on disk. No sleep is involved —
@@ -21296,17 +22700,18 @@ import (
 // /_status is plan D's ruling 3: one versioned JSON document ("v": 1) carrying
 // what the dashboard draws — the store, the repos, their counters, and whether
 // the index is ready. This file is the suite's view of it: only the fields two
-// tests read, so that a field added to the document does not touch this file.
+// tests read, so that a field added to the document does not touch this file,
+// and a field nothing here asserts is not parsed at all.
 //
 // Two things about that document shape the tests below.
 //
 // Its **counters are live**. The store figures come from a snapshot the
-// aggregates worker refreshes every 30 seconds (§10) and `figures_at` says
-// when, but the per-repo counters are the index's stats rows plus the tallies
-// this process has not flushed yet, so /_status reports the same hits, misses
-// and bytes as /_metrics at every instant of this process's life. There is
-// therefore nothing to wait for except the first aggregates pass, which is
-// what brings a repo into the document at all.
+// aggregates worker refreshes every 30 seconds (§10), which is why this file
+// does not read them, but the per-repo counters are the index's stats rows plus
+// the tallies this process has not flushed yet, so /_status reports the same
+// hits, misses and bytes as /_metrics at every instant of this process's life.
+// There is therefore nothing to wait for except the first aggregates pass,
+// which is what brings a repo into the document at all.
 //
 // "Index rebuilding" is the false state of `index_ready`.
 //
@@ -21314,16 +22719,10 @@ import (
 // suite, not a binary it makes allowances for.
 
 type statusDoc struct {
-	V          int       `json:"v"`
-	Version    string    `json:"version"`
-	IndexReady bool      `json:"index_ready"`
-	FiguresAt  time.Time `json:"figures_at"`
-	Store      struct {
-		Bytes         int64 `json:"bytes"`
-		MaxBytes      int64 `json:"max_bytes"`
-		DiskFreeBytes int64 `json:"disk_free_bytes"`
-	} `json:"store"`
-	Repos []statusRepo `json:"repos"`
+	V          int          `json:"v"`
+	Version    string       `json:"version"`
+	IndexReady bool         `json:"index_ready"`
+	Repos      []statusRepo `json:"repos"`
 }
 
 // statusRepo is one repo of that document: its identity, and its counters over
@@ -21525,9 +22924,15 @@ func TestKillDuringFillsServesNoPartialObject(t *testing.T) {
 	for i := range holders {
 		<-u.begun(slowPath(i))
 	}
-	if n := countFiles(t, filepath.Join(in.data, "tmp")); n == 0 {
-		t.Error("no temporary file while four fills are in flight: the fills are not where this test thinks they are")
-	}
+	// The upstream closes `begun` as soon as its first chunk is in the socket,
+	// and the fill publishes the answer to the client before it asks the store
+	// for a temporary file — so the file need not be there the instant the last
+	// channel closes. replace_test.go waits for the same effect; waiting here
+	// too is what keeps this sanity check from failing a run it would then have
+	// killed mid-fill anyway.
+	eventually(t, "a temporary file while four fills are in flight", func() bool {
+		return countFiles(t, filepath.Join(in.data, "tmp")) > 0
+	})
 
 	in.kill()
 	wg.Wait()
@@ -23540,7 +24945,8 @@ Create `bench/scaleway/run.sh`:
 #   bench/scaleway/run.sh seed       generate the tree on the client and fill the mirror's cache through it
 #   bench/scaleway/run.sh bench      the measurement: plain HTTP, then HTTPS (HTTPS=0 skips the second leg)
 #   bench/scaleway/run.sh report     out/run-<ts>/results.md from the captured data (RECORD=1 also
-#                                    writes bench/results/<version>-<date>.md)
+#                                    writes bench/results/<version>-<date>.md, from the run's own
+#                                    run.env, suffixed -2, -3, … rather than overwriting)
 #   bench/scaleway/run.sh all        build up provision seed bench report
 #   bench/scaleway/run.sh down       terraform destroy (asks; YES=1 skips the prompt)
 #
@@ -23549,17 +24955,24 @@ Create `bench/scaleway/run.sh`:
 # SMALL (10000), SMALL_SIZE (4KiB), LARGE (8), LARGE_SIZE (512MiB), MIX (90:10),
 # SEED (1), CONCURRENCY (32, the fill's parallelism).
 #
+# The three ports are not tunables: they are constants here and in variables.tf,
+# which the security groups come from, and have to agree.
+#
 # MIX is a share of the CLIENTS, not of the requests: 90:10 with 200 clients is
 # 180 clients looping on 4 KiB files and 20 on 512 MiB files, for the whole run.
 # The small figure is then metadata service under load (requests/s and latency)
 # and the large one is the link.
 #
 # Nothing is destroyed unless `down` is run: `all` leaves both machines up, which is
-# what the README's "keep the VMs" section is about.
+# what the README's "keep the VMs" section is about — and every failure path after
+# `up` says so, because at EUR 2.60/hour the silence is the expensive part.
 #
 # Credentials: SCW_ACCESS_KEY / SCW_SECRET_KEY / SCW_DEFAULT_PROJECT_ID are read from
 # the repository's .env (only the SCW_ lines are sourced) and never printed.
-set -euo pipefail
+#
+# -E so that the ERR trap `all` installs is inherited by the functions it calls;
+# nothing else sets one.
+set -Eeuo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -23579,15 +24992,35 @@ CONCURRENCY="${CONCURRENCY:-32}"
 HTTPS="${HTTPS:-1}"
 RECORD="${RECORD:-0}"
 
-# Ports: the same defaults as variables.tf. Change them there and here together.
-HTTP_PORT="${HTTP_PORT:-8080}"
-HTTPS_PORT="${HTTPS_PORT:-8443}"
-SEED_PORT="${SEED_PORT:-9080}"
+# Ports: the same values as variables.tf, which is where the security groups and
+# the Terraform side of the listeners come from. Constants on purpose, not
+# tunables — an override here would open one port and listen on another. Change
+# them in variables.tf and here together.
+HTTP_PORT=8080
+HTTPS_PORT=8443
+SEED_PORT=9080
 
 SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$OUT/known_hosts" -o ConnectTimeout=10 -o ServerAliveInterval=30)
 
 log() { printf '\033[1;34m[%s]\033[0m %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
-die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# warn_running names the machines `up` created and how to destroy them. `all`
+# creates them in step 2 of 5 and nothing after that destroys anything — a
+# failing provision, seed or bench under `make bench-cloud` stops make before
+# its `down` line, deliberately, so that the evidence survives. The one thing
+# that must not happen is ending there in silence. Printed once. hosts.env is
+# written only after a successful apply, so an apply that failed part-way (a
+# quota refusal after the first instance) is recognised by the state file
+# Terraform wrote for what it did create.
+WARNED=0
+warn_running() {
+  [ "$WARNED" = 0 ] || return 0
+  if ! [ -f "$OUT/hosts.env" ] && ! grep -qs '"scaleway_instance_server"' "$HERE/terraform.tfstate"; then return 0; fi
+  WARNED=1
+  printf 'machines may still be running: %s down destroys them\n' "$0" >&2
+}
+
+die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; warn_running; exit 1; }
 
 load_env() {
   [ -f "$ROOT/.env" ] || die "no $ROOT/.env with SCW_ACCESS_KEY / SCW_SECRET_KEY / SCW_DEFAULT_PROJECT_ID"
@@ -23603,6 +25036,18 @@ load_env() {
 }
 
 tf() { terraform -chdir="$HERE" "$@"; }
+
+# tf_init is quiet, but its output is kept rather than dropped: a failure here
+# is usually a provider that could not be downloaded or a lock file that does
+# not match, and "terraform init failed" with no reason is a bad half-hour.
+# Both `up` and `down` run it — `terraform destroy` refuses to run without it
+# after a .terraform/ wipe, on the path whose whole purpose is to stop the bill.
+tf_init() {
+  if ! tf init -input=false > "$OUT/init.log" 2>&1; then
+    cat "$OUT/init.log" >&2
+    die "terraform init failed (the output above is also in $OUT/init.log)"
+  fi
+}
 
 hosts() {
   [ -f "$OUT/hosts.env" ] || die "no $OUT/hosts.env: run '$0 up' first"
@@ -23677,13 +25122,7 @@ cmd_up() {
   load_env
   local key="${TF_VAR_ssh_public_key_path:-$HOME/.ssh/id_ed25519.pub}"
   [ -f "$key" ] || die "no SSH public key at $key (set TF_VAR_ssh_public_key_path)"
-  # init's output is kept rather than dropped: a failure here is usually a
-  # provider that could not be downloaded or a lock file that does not match,
-  # and "terraform init failed" with no reason is a bad half-hour.
-  if ! tf init -input=false > "$OUT/init.log" 2>&1; then
-    cat "$OUT/init.log" >&2
-    die "terraform init failed (the output above is also in $OUT/init.log)"
-  fi
+  tf_init
   if [ "${YES:-0}" = 1 ]; then tf apply -input=false -auto-approve; else tf apply -input=false; fi
   {
     echo "SERVER_IP=$(tf output -raw server_ip)"
@@ -23845,6 +25284,15 @@ snapshot_metrics() { # snapshot_metrics <dir> <leg> <before|after>
   rssh "$SERVER_IP" "curl -sSk '$url'" > "$dir/metrics-$leg-$when.prom" || true
 }
 
+# capture_status <dir>: /status from the admin listener. It is a live snapshot —
+# downloads in flight, breaker state, the last upstream error — so it is read
+# while the process that served the last leg is still running. Taken after the
+# restart back to HTTP it would describe a process that has served nothing,
+# losing exactly the upstream evidence it is there for.
+capture_status() {
+  rssh "$SERVER_IP" 'curl -sS http://127.0.0.1:8081/status 2>/dev/null || true' > "$1/status-after.json" || true
+}
+
 # leg <dir> <leg>: one measurement. The load generator scrapes /_metrics itself
 # around the run and puts the deltas in its JSON; the .prom files captured here
 # are the whole documents, which is what the store and upstream figures of the
@@ -23879,7 +25327,10 @@ cmd_bench() {
   log "run directory $dir"
   rscp "root@$CLIENT_IP:/root/bench/seed.json" "$dir/seed.json" 2>/dev/null || die "no seed on the client: run '$0 seed' first"
   {
+    # version and date are what `report` files a record under, so they are the
+    # run's own and not the tree's on the day somebody re-renders it.
     echo "version=$(version)"
+    echo "date=$(date +%Y-%m-%d)"
     echo "server_type=${SERVER_TYPE:-unknown}"
     echo "client_type=${CLIENT_TYPE:-unknown}"
     echo "server_cores=$(rssh "$SERVER_IP" nproc)"
@@ -23902,14 +25353,35 @@ cmd_bench() {
   if [ "$HTTPS" != 0 ]; then
     switch_leg https
     leg "$dir" https
+    capture_status "$dir" # before the restart below, while the TLS leg's process is up
     switch_leg http
   else
     log "HTTPS=0: the TLS leg is skipped (spec §13.2 item 10 wants it measured and published)"
+    capture_status "$dir"
   fi
 
-  rssh "$SERVER_IP" 'curl -sS http://127.0.0.1:8081/status 2>/dev/null || true' > "$dir/status-after.json" || true
   log "captured into $dir"
   cmd_report "$dir"
+}
+
+# run_meta <dir> <version|date>: one line of the run's own run.env. A standalone
+# re-render (`run.sh report out/run-<ts>`) must file an old run under the release
+# it was measured on, not under whatever the tree is on the day it is re-rendered
+# (bench/results/README.md: a re-render reproduces the same file). A run.env
+# written before this existed is filled in here, so the next re-render agrees.
+run_meta() {
+  local dir="$1" key="$2" value=""
+  if [ -f "$dir/run.env" ]; then
+    value=$(awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$dir/run.env")
+  fi
+  if [ -z "$value" ]; then
+    case "$key" in
+      version) value=$(version) ;;
+      date) value=$(date +%Y-%m-%d) ;;
+    esac
+    if [ -f "$dir/run.env" ]; then echo "$key=$value" >> "$dir/run.env"; fi
+  fi
+  printf '%s' "$value"
 }
 
 cmd_report() {
@@ -23920,16 +25392,31 @@ cmd_report() {
   log "report: $dir/results.md"
   cat "$dir/results.md"
   if [ "$RECORD" = 1 ]; then
-    local record
-    record="$ROOT/bench/results/$(version)-$(date +%Y-%m-%d).md"
+    local base record n=2
+    base="$ROOT/bench/results/$(run_meta "$dir" version)-$(run_meta "$dir" date)"
     mkdir -p "$ROOT/bench/results"
+    # Two runs on the same commit on the same day — an HTTPS=0 smoke run and
+    # then the real one, which is the first day — must not replace each other
+    # silently, so the second is -2, the third -3, and the name is printed.
+    record="$base.md"
+    while [ -e "$record" ]; do record="$base-$n.md"; n=$((n + 1)); done
     cp "$dir/results.md" "$record"
     log "recorded as $record (spec §13.1: the figure is recorded per release)"
   fi
 }
 
+cmd_all() {
+  # `all` destroys nothing, so every non-zero exit from `up` onwards has to say
+  # the machines are there. die() warns itself; this covers what `set -e`
+  # aborts (a failing ssh, scp, terraform or loadgen).
+  trap warn_running ERR
+  cmd_build; cmd_up; cmd_provision; cmd_seed; cmd_bench
+  trap - ERR
+}
+
 cmd_down() {
   load_env
+  tf_init
   if [ "${YES:-0}" = 1 ]; then tf destroy -input=false -auto-approve; else tf destroy -input=false; fi
   rm -f "$OUT/hosts.env" "$OUT/known_hosts"
 }
@@ -23942,8 +25429,8 @@ case "${1:-}" in
   bench) cmd_bench ;;
   report) cmd_report "${2:-}" ;;
   down) cmd_down ;;
-  all) cmd_build; cmd_up; cmd_provision; cmd_seed; cmd_bench ;;
-  *) sed -n '2,29p' "$0"; exit 2 ;;
+  all) cmd_all ;;
+  *) sed -n '2,34p' "$0"; exit 2 ;;
 esac
 ```
 
@@ -23957,7 +25444,7 @@ Reads what run.sh's bench phase captured into out/run-<ts>/:
 
     run.env                     the run's parameters and the instance types
     seed.json                   what the seed phase generated and filled
-    results-<leg>.json          the load generator's own measurement (v 1)
+    results-<leg>.json          the load generator's own measurement (v 2)
     metrics-<leg>-before.prom   the whole /_metrics document around each leg
     metrics-<leg>-after.prom
     sar-<leg>.log               the server's network counters during the leg
@@ -24356,6 +25843,16 @@ leg), `RECORD=1` (also write `bench/results/<version>-<date>.md`), `CLIENTS`
 `LARGE_SIZE` (512MiB), `MIX` (90:10), `CONCURRENCY` (32, the fill's
 parallelism).
 
+The three ports — 8080 (HTTP), 8443 (HTTPS) and 9080 (the seed tree) — are
+**not** tunables. They are constants in `variables.tf`, which the security
+groups and the Terraform side come from, and in `run.sh`, which writes the
+listener and points the client at it; the two have to agree, so change them in
+both places or not at all.
+
+`run.sh all` destroys nothing, and neither does a failure inside it: when a
+step fails, the script says `machines may still be running: … down destroys
+them` on stderr, because that is the message worth EUR 2.60 an hour.
+
 ## What the figures mean
 
 `MIX` is a share of the **clients**, not of the requests: `90:10` with 200
@@ -24483,12 +25980,18 @@ when it is missing.
 `out/run-<timestamp>/` holds `run.env` (the parameters and the instance types),
 `seed.json`, `results-<leg>.json` (the load generator's own measurement),
 `metrics-<leg>-{before,after}.prom`, `sar-<leg>.log`, `iostat-<leg>.log`,
-`status-after.json` and `results.md`. `report.py` renders the Markdown; it reads
+`status-after.json` (read after the last leg and before the restart back to
+HTTP, so that it still describes the process that served it) and `results.md`.
+`report.py` renders the Markdown; it reads
 only those files, so a run directory can be re-rendered later
 (`run.sh report out/run-<ts>`).
 
 `RECORD=1` copies `results.md` to `bench/results/<version>-<date>.md`, which is
-the per-release record of spec §13.1. `out/` and the Terraform state are
+the per-release record of spec §13.1. The version and the date are the run's
+own, read from its `run.env`, so an old run re-rendered later is filed under
+the release it was measured on; an existing file is never overwritten — the
+second record of the same release on the same day is `-2`, the third `-3` —
+and the name is printed. `out/`, the Terraform state and any `*.tfvars` are
 git-ignored.
 ```
 
@@ -24738,6 +26241,9 @@ bench/scaleway/__pycache__/
 *.tfstate
 *.tfstate.*
 *.tfplan
+# terraform.tfvars is the natural place for an allowed_cidrs override (the
+# README suggests one) and is nobody else's business.
+*.tfvars
 # Editors / OS
 .DS_Store
 .idea/
@@ -24771,3 +26277,11 @@ git commit -m "feat(bench): the Scaleway two-VM benchmark; make bench, bench-clo
 ## What comes after
 
 Step 1 is complete with this plan. The later steps of spec §14 (HA proxy, Docker/OCI, npm, apt, RPM, apk, Maven, reader authentication, the S3 tier, PostgreSQL and hosted repositories) each get their own spec, plan and execution. Items recorded for them: a `Store.Notices` call so that reconcile can report sidecars from a later version; a byte budget for the rendered-page LRU (256 entries and 256 MiB); the non-route 404 result question (§6.8); HTTP/2 over TLS; `Content-Encoding` in the sidecar; a parsed-page cache in the PyPI format.
+
+## What later plans build on
+
+| Plan | Uses from Plan D |
+|---|---|
+| E and after (HA proxy, more formats) | `workers.Deps`/`Start`/`Close` and the pass functions (a new format registers nothing: cleanup, reconcile and the figures are per repo through the index); `workers.Snapshotter` and `Snapshot.Flushed` (the only way to read figures that agree with `/_metrics`); `admin.Deps`/`Handler`/`Client` (an HA node's admin API is the same handler on its own loopback); `dashboard.StatusDoc` `v: 1` (add fields, never rename; bump `v` on a breaking change); `server.Options.{Dashboard,Status,Admin,AdminListen}` and the second listener; `server.ClientAddr`/`RequestLog` with `config.TrustsProxy`; `store.ErrNotDescribed`/`Notices`, `index.Page`/`Late.Fill(ctx) bool`, `cache.Engine.DeleteRowIfGone`; `test/crash`'s `instance` harness for any suite that must kill the process; `test/bench/loadgen` and `bench/scaleway/run.sh` (`RECORD=1`) for the per-release figure in `bench/results/`. |
+| Amendments after the reviews (already in the code above) | The plan was executed task by task with a review after each, a whole-branch review at the end and one fix wave; the code blocks above are the repository after every fix. What the reviews changed: the admin API refuses a cross-site `Origin`/`Sec-Fetch-Site` on EVERY request, not only POSTs, and refuses any `Host` that is not loopback, `localhost` or the configured `admin_listen` (a DNS-rebinding page is same-origin to the browser and passed every guard; the final review's probe showed `GET /objects?walk=1` and `POST /invalidate` answering 200 with `Host: evil.example`); `/search?walk=1` filters inside the walk and stops at `limit` (it walked the whole store and filtered afterwards); a purge that fails part-way returns what it deleted and stops when the request's context is cancelled (the admin socket closes first at SIGTERM); the admin listener runs behind the recoverer and logs one line per request; `ClientAddr` reads `X-Forwarded-For` rightmost-untrusted and requires an IP (it took the leftmost element once the peer was trusted, so a client's own header still named the client); the not-loopback warning and its event are one exported sentence; `Stamps.Record`/`Restore` share one `merge`; cleanup rule 3 has an inode target (an inode-starved filesystem latched into pass-through with a cleanup every minute that freed nothing), warns once per pass per undeletable object and does not let a failed row re-enter the round; a transient `Aggregates()` error keeps the last snapshot; a failed reconcile does not mark the week done; an admin-triggered reconcile persists `ReconciledAt` (returned in UTC); `topAt` advances only on success; one "orphan repo" event the first time the aggregates pass sees an unconfigured repo (§11.3); a dirty late fill clears `objects_complete` before the walk so a rebuild interrupted by a stop is retried at the next start; `figuresOf` lives once, in `workers`; "stopped" is logged after the workers' close error, which is a warning naming what was lost; `admin ls` defaults to 1000 rows; the CSP carries `frame-ancestors 'none'`; dead fields (`pageData.Host`, `storeLine.DiskUsed`, unused `pageGuide` fields) removed; the Grafana dashboard covers `kissmirror_upstream_request_duration_seconds` and its coverage test derives the family list from the registry; `loadgen`'s probe refuses a manifest with no usable file; the crash suite's pre-kill `tmp/` check polls, its dead helpers are gone and `kill()` cancels its context; `run.sh` says the machines may still be running on any failure after `up`, never overwrites a `bench/results` record, names a re-rendered record after the run's own version and date, captures `status-after.json` before the last restart, runs `tf init` before `destroy`; `*.tfvars` is ignored; the ports are constants shared by the script and `variables.tf`. Two widenings the wave brought, both deliberate: a late-open rebuild now marks the index NOT ready for its duration (`admin ls` and cleanup answer 503 in a window where they previously trusted an index that wrongly called itself complete), and "stopped" is logged on any `serve` return after the workers started, a failed `Listen` included. Operational note from the `Host` guard: `admin_listen` must name the address callers use — with a wildcard bind (`0.0.0.0:8081`, warned about) a remote caller's `Host` is the interface address and is refused; the local CLI is unaffected (`URLFor` rewrites a wildcard to `127.0.0.1`). |
+| Deferred minors (the reviews' polish list, none blocking) | `ErrNotDescribed` also covers a size mismatch (`index verify` reports it; only a fresh download repairs it); `RemoveOrphan`'s mtime guard is best-effort; `Late.Close` does not wait for a worker's `Fill` (the close order guarantees it); `Start` panics on a second registration; `ReconcileReport.Scanned` counts both scans; the reconcile upsert runs outside the key lock (a ghost row lives one pass); `Workers.Close` does not fence a caller-driven pass (the admin socket closes first); the recoverer's panic line uses `ClientAddr` on the admin socket too (the request line there uses `RemoteAddr`); `writeJSON` sets no `X-Content-Type-Options: nosniff` (the catch-all 404 echoes the path, JSON-escaped); the rebinding test does not exercise the configured host's case-insensitivity; `run.sh`'s `capture_status` names the admin port beside the three constants without saying so; `*.tfvars` sits in the `bench/scaleway` block of `.gitignore` though it is global; the rebuild after a restore that rounded timestamps skips undescribed pairs silently until reconcile (the engine refetches and re-stamps them; a `Walk` notice is the recorded follow-up); the `dispatched` log flag is raised before the format handler (every shipping format records); `IsLoopback` resolves a hostname `admin_listen` twice at start; the admin socket closes before the drain (deliberate); there is no way to run without an admin socket (§11.1: always on loopback); `humanBytes`, `allowGetHead` and the test harnesses' `binary`/`repoRoot` exist in more than one package; `promdelta` matches series by their exact text; the index-deleted crash leg does not force the rebuild to be in flight; the crash harness's cleanup backstop is SIGTERM only; the first Scaleway apply is where quota, the SBS volume id and the IOPS setting are confirmed; "the benchmark runs in CI on every release" (§13.1) has no CI configuration in the repository. |
