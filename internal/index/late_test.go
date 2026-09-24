@@ -191,6 +191,59 @@ func TestLateOpenRebuildsEvenWhenTheIndexSaysItIsReady(t *testing.T) {
 	}
 }
 
+// The other half of the same ruling: a rebuild after a late open that is cut
+// short by a shutdown must be retried at the next start. The file on disk said
+// "complete" before the walk began, so the flag has to go down first, or the
+// next process opens an index that calls itself ready and has no row for
+// anything committed during the outage.
+func TestARebuildInterruptedAfterALateOpenIsRetried(t *testing.T) {
+	st := newStore(t)
+	path := filepath.Join(t.TempDir(), "index.sqlite")
+	putObject(t, st, store.ID{Repo: "pypi", Upstream: "up", Key: "files/requests/r-1.whl"}, store.KindFile, "requests", "wheel")
+
+	// An index that was built once and calls itself complete.
+	first, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Rebuild(context.Background(), st, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	first.Close()
+
+	l, _ := newLate(t, path, st)
+	// What a late open leaves behind: a ready index, and every write made
+	// while it was absent gone.
+	if err := l.open(true); err != nil {
+		t.Fatal(err)
+	}
+	putObject(t, st, store.ID{Repo: "pypi", Upstream: "up", Key: "files/flask/f-1.whl"}, store.KindFile, "flask", "wheel")
+
+	// The rebuild is cut short, the way a SIGTERM cuts it.
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	l.Fill(stopped)
+	l.Close()
+
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if again.Ready() {
+		t.Fatal("the index opened ready after a rebuild that never finished")
+	}
+	// The rows of the interrupted rebuild are kept: upserts are idempotent and
+	// the hits of what is there are worth more than a clean slate.
+	names, err := again.Names("pypi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 1 || names[0] != "requests" {
+		t.Errorf("names %v: the rows of the interrupted rebuild were dropped", names)
+	}
+}
+
 // moveIndex moves a SQLite database and whatever journal files it left.
 func moveIndex(t *testing.T, from, to string) {
 	t.Helper()

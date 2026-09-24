@@ -123,6 +123,19 @@ func (g *rig) indexed(id store.ID) bool {
 	return ok
 }
 
+// adminHost is the Host `curl` and admin.Client send: the listener's own
+// loopback address. httptest.NewRequest says "example.com", which the API
+// refuses — a page whose name was re-resolved to 127.0.0.1 would otherwise
+// pass every other check.
+const adminHost = "127.0.0.1:8081"
+
+// request builds a request the way a program makes one.
+func request(method, path string, body io.Reader) *http.Request {
+	r := httptest.NewRequest(method, path, body)
+	r.Host = adminHost
+	return r
+}
+
 // call performs one request against the API and returns the recorder.
 func (g *rig) call(method, path string, body any) *httptest.ResponseRecorder {
 	g.t.Helper()
@@ -134,7 +147,7 @@ func (g *rig) call(method, path string, body any) *httptest.ResponseRecorder {
 		}
 		reader = bytes.NewReader(b)
 	}
-	r := httptest.NewRequest(method, path, reader)
+	r := request(method, path, reader)
 	if method == http.MethodPost {
 		// What the client sends on every POST, body or no body: the API
 		// refuses anything else, because a type a browser may send without a

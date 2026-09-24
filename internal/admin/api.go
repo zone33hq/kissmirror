@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -147,8 +148,15 @@ type CleanupResult struct {
 // errorDoc is every failure of this API. The message is for a person reading
 // `kissmirror admin`, so it says what to do next, and it never carries a
 // secret or an upstream query string (spec §11.5).
+//
+// Deleted and Bytes are what a purge had already removed when it stopped.
+// Purging is idempotent — the store forgives a delete of what is not there —
+// so the operator can simply run it again; they still have to be told how
+// much is already gone rather than only that one object could not go.
 type errorDoc struct {
-	Error string `json:"error"`
+	Error   string `json:"error"`
+	Deleted int    `json:"deleted,omitempty"`
+	Bytes   int64  `json:"bytes,omitempty"`
 }
 
 // Paths of the six endpoints (spec §11.2). They are constants because the
@@ -180,7 +188,10 @@ func Handler(d Deps) http.Handler {
 				fail(w, http.StatusMethodNotAllowed, fmt.Sprintf("%s takes %s", path, method))
 				return
 			}
-			if method == http.MethodPost && !fromATool(w, r) {
+			if !d.fromATool(w, r) {
+				return
+			}
+			if method == http.MethodPost && !jsonBody(w, r) {
 				return
 			}
 			h(w, r)
@@ -204,23 +215,30 @@ func Handler(d Deps) http.Handler {
 	return mux
 }
 
-// fromATool reports whether a POST came from a program rather than from a
+// fromATool reports whether a request came from a program rather than from a
 // page in the operator's browser, and answers the caller itself when it did
 // not.
 //
 // Loopback is the credential against the network (spec §11.1); it is no
 // credential at all against a web page the operator has open, which can send
-// a cross-origin POST to 127.0.0.1 without ever reading the answer. Two
-// cheap checks close that:
+// a request to 127.0.0.1 without ever reading the answer. It guards every
+// request, the GETs included: /objects?walk=1 and /search?walk=1 change
+// nothing, but they read every sidecar in the store, and a page that cannot
+// read the answer does not have to in order to cost an instance that. Two
+// cheap checks close the door:
 //
-//   - a body must be application/json. A form, a plain text body and a
-//     multipart body are the three types a page can send without a preflight;
-//     anything else forces an OPTIONS this multiplexer never answers with the
-//     headers a browser needs, so the POST is never sent.
 //   - Origin and Sec-Fetch-Site say a page sent it. `curl` and the admin
 //     client send neither; a browser sends both, and "same-origin"/"none" is
-//     the dashboard's own listener, not somebody else's tab.
-func fromATool(w http.ResponseWriter, r *http.Request) bool {
+//     this listener itself, not somebody else's tab.
+//   - Host must name this listener. A page at http://evil.example:8081/ whose
+//     name has been re-resolved to 127.0.0.1 (DNS rebinding) is same-origin to
+//     the browser: it sends "same-origin", no Origin, and application/json
+//     needs no preflight there — so the two checks above all pass. Its Host
+//     header still says evil.example, and `curl` and the client send
+//     127.0.0.1 or localhost.
+//
+// The body's content type is checked separately, for POSTs only (jsonBody).
+func (d Deps) fromATool(w http.ResponseWriter, r *http.Request) bool {
 	switch site := r.Header.Get("Sec-Fetch-Site"); site {
 	case "", "none", "same-origin":
 	default:
@@ -231,6 +249,50 @@ func fromATool(w http.ResponseWriter, r *http.Request) bool {
 		fail(w, http.StatusForbidden, "a request that carries an Origin may not use the admin API")
 		return false
 	}
+	if !d.thisListener(r.Host) {
+		fail(w, http.StatusForbidden,
+			fmt.Sprintf("the admin API answers on loopback; %q is not one of its names", r.Host))
+		return false
+	}
+	return true
+}
+
+// thisListener reports whether a Host header names this listener: a loopback
+// address, "localhost", or the host `admin_listen` was configured with — an
+// operator who binds the listener to a name reaches it by that name.
+func (d Deps) thisListener(host string) bool {
+	name := hostOf(host)
+	if name == "" {
+		return false
+	}
+	if strings.EqualFold(name, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(name); ip != nil {
+		return ip.IsLoopback()
+	}
+	if d.Config == nil {
+		return false
+	}
+	configured := hostOf(d.Config.AdminListen)
+	return configured != "" && strings.EqualFold(name, configured)
+}
+
+// hostOf is the host part of an authority, without its port and without the
+// brackets of an IPv6 literal.
+func hostOf(authority string) string {
+	if h, _, err := net.SplitHostPort(authority); err == nil {
+		authority = h
+	}
+	return strings.Trim(authority, "[]")
+}
+
+// jsonBody reports whether a POST carries the one content type this API
+// accepts. A form, a plain text body and a multipart body are the three types
+// a page can send without a preflight; anything else forces an OPTIONS this
+// multiplexer never answers with the headers a browser needs, so the POST is
+// never sent at all.
+func jsonBody(w http.ResponseWriter, r *http.Request) bool {
 	ct := r.Header.Get("Content-Type")
 	if mediaType, _, err := mime.ParseMediaType(ct); err != nil || mediaType != "application/json" {
 		fail(w, http.StatusUnsupportedMediaType,
@@ -279,12 +341,16 @@ func (d Deps) search(w http.ResponseWriter, r *http.Request) {
 			failErr(w, ErrIndexNotReady)
 			return
 		}
-		rows, err := d.walk(r.Context(), "", "", "", 0)
+		// The substring test runs inside the walk, so that limit stops it: a
+		// filter applied afterwards would read the whole store however few
+		// rows the caller asked for.
+		needle := strings.ToLower(text)
+		rows, err := d.walk(r.Context(), func(m *store.Meta) bool { return matches(m, needle) }, limit)
 		if err != nil {
 			failErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, objectsResult("store", matching(rows, text, limit)))
+		writeJSON(w, http.StatusOK, objectsResult("store", rows))
 		return
 	}
 	rows, err := d.Index.Search(text, limit)
@@ -327,10 +393,18 @@ func (d Deps) purge(w http.ResponseWriter, r *http.Request) {
 	configured := d.Engine != nil && d.Engine.Repo(req.Repo) != nil
 	result := PurgeResult{Source: source, Configured: configured}
 	for _, row := range rows {
+		// The admin listener closes first at a shutdown, and the store and the
+		// index close behind it: a purge that kept deleting would remove files
+		// after the data directory's lock was released and fail every row
+		// delete. What is already gone is reported with the error.
+		if err := r.Context().Err(); err != nil {
+			failPurge(w, result, fmt.Errorf("admin: purge: %w", err))
+			return
+		}
 		id := store.ID{Repo: row.Repo, Upstream: row.Upstream, Key: row.Key}
 		if err := d.delete(r.Context(), id, configured); err != nil {
 			d.Logger.Error("a purge could not delete an object", "object", id.String(), "err", err)
-			failErr(w, fmt.Errorf("admin: purge %s: %w", id, err))
+			failPurge(w, result, fmt.Errorf("admin: purge %s: %w", id, err))
 			return
 		}
 		result.Deleted++
@@ -390,6 +464,13 @@ func (d Deps) invalidate(w http.ResponseWriter, r *http.Request) {
 	}
 	result := InvalidateResult{Source: source}
 	for _, row := range rows {
+		// As in purge: the socket closes before the index and the store do.
+		// Nothing is lost by stopping — an object that was not invalidated is
+		// simply not revalidated yet — so there is no partial count to send.
+		if err := r.Context().Err(); err != nil {
+			failErr(w, fmt.Errorf("admin: invalidate: %w", err))
+			return
+		}
 		id := store.ID{Repo: row.Repo, Upstream: row.Upstream, Key: row.Key}
 		if err := d.Engine.Invalidate(r.Context(), id); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -441,6 +522,11 @@ func (d Deps) cleanup(w http.ResponseWriter, r *http.Request) {
 // this package calls out to have their own "not ready" error — the workers'
 // cleanup does — and the wiring maps theirs onto this one, so that every
 // endpoint answers the same status and the same sentence.
+//
+// Its text carries no "admin: " prefix, alone among this package's errors, on
+// purpose: it is not a message about a failure inside this package but the
+// body an operator reads out of `kissmirror admin`, and the client prefixes
+// it once when it turns the answer back into an error.
 var ErrIndexNotReady = errors.New("the index is being rebuilt, so it does not describe the store yet; retry, or pass walk=1 to walk the store instead")
 
 func (d Deps) indexReady() bool { return d.Index != nil && d.Index.Ready() }
@@ -450,7 +536,7 @@ func (d Deps) indexReady() bool { return d.Index != nil && d.Index.Ready() }
 // of the store.
 func (d Deps) rows(ctx context.Context, walk bool, repo, upstream, pattern string, limit int) ([]index.Row, string, error) {
 	if walk {
-		rows, err := d.walk(ctx, repo, upstream, pattern, limit)
+		rows, err := d.walk(ctx, fields(repo, upstream, pattern), limit)
 		return rows, "store", err
 	}
 	if !d.indexReady() {
@@ -460,18 +546,17 @@ func (d Deps) rows(ctx context.Context, walk bool, repo, upstream, pattern strin
 	return rows, "index", err
 }
 
-// walk enumerates the store itself: every complete, described object, which
-// is the truth the index is a cache of (spec §2).
-func (d Deps) walk(ctx context.Context, repo, upstream, pattern string, limit int) ([]index.Row, error) {
+// walk enumerates the store itself: every complete, described object that
+// keep accepts, which is the truth the index is a cache of (spec §2). The
+// test is applied inside the callback and the walk stops at limit, so that a
+// caller's limit bounds the work and the memory and not only the answer.
+func (d Deps) walk(ctx context.Context, keep func(*store.Meta) bool, limit int) ([]index.Row, error) {
 	if d.Store == nil {
 		return nil, errors.New("admin: this instance has no store")
 	}
 	var out []index.Row
 	err := d.Store.Walk(ctx, func(m *store.Meta) error {
-		switch {
-		case repo != "" && m.Repo != repo,
-			upstream != "" && m.Upstream != upstream,
-			pattern != "" && !glob.Match(pattern, m.Key):
+		if !keep(m) {
 			return nil
 		}
 		out = append(out, index.RowFromMeta(m, time.Time{}))
@@ -489,20 +574,25 @@ func (d Deps) walk(ctx context.Context, repo, upstream, pattern string, limit in
 // errEnough stops a walk that has found what it was asked for.
 var errEnough = errors.New("admin: enough")
 
-// matching is the walk's substring search: what Index.Search does in SQL.
-func matching(rows []index.Row, text string, limit int) []index.Row {
-	needle := strings.ToLower(text)
-	var out []index.Row
-	for _, r := range rows {
-		if !strings.Contains(strings.ToLower(r.Key), needle) && !strings.Contains(strings.ToLower(r.Name), needle) {
-			continue
+// fields is the walk's form of what Index.List selects in SQL: a repo, an
+// upstream and a glob, any of which may be empty for "every one".
+func fields(repo, upstream, pattern string) func(*store.Meta) bool {
+	return func(m *store.Meta) bool {
+		switch {
+		case repo != "" && m.Repo != repo,
+			upstream != "" && m.Upstream != upstream,
+			pattern != "" && !glob.Match(pattern, m.Key):
+			return false
 		}
-		out = append(out, r)
-		if limit > 0 && len(out) >= limit {
-			break
-		}
+		return true
 	}
-	return out
+}
+
+// matches is the walk's substring search: what Index.Search does in SQL. The
+// needle is already lower case.
+func matches(m *store.Meta, needle string) bool {
+	return strings.Contains(strings.ToLower(m.Key), needle) ||
+		strings.Contains(strings.ToLower(m.Name), needle)
 }
 
 func objectsResult(source string, rows []index.Row) ObjectsResult {
@@ -577,9 +667,18 @@ func fail(w http.ResponseWriter, status int, msg string) {
 // failErr maps an error onto a status: "the index is not ready" is the one
 // condition a caller can do something about, so it keeps its own code.
 func failErr(w http.ResponseWriter, err error) {
+	writeJSON(w, statusOf(err), errorDoc{Error: err.Error()})
+}
+
+// failPurge is failErr with what the purge had already deleted, so that an
+// operator whose purge stopped half way knows how much is gone.
+func failPurge(w http.ResponseWriter, res PurgeResult, err error) {
+	writeJSON(w, statusOf(err), errorDoc{Error: err.Error(), Deleted: res.Deleted, Bytes: res.Bytes})
+}
+
+func statusOf(err error) int {
 	if errors.Is(err, ErrIndexNotReady) {
-		fail(w, http.StatusServiceUnavailable, err.Error())
-		return
+		return http.StatusServiceUnavailable
 	}
-	fail(w, http.StatusInternalServerError, err.Error())
+	return http.StatusInternalServerError
 }

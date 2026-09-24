@@ -144,9 +144,18 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	if err != nil {
 		return err
 	}
+	// "stopped" comes after this, so it is registered first: the last line of
+	// a run must be the one that says the process is down, not an error from
+	// the close that happened before it.
+	defer log.Info("stopped")
 	defer func() {
 		if err := work.Close(); err != nil {
-			log.Error("the workers did not stop cleanly", "err", err)
+			// What is lost is the last period's counters — the stamps and the
+			// tallies the final flush could not write, most often because the
+			// index was never opened. The process cannot help it and nothing
+			// is wrong with the data it served, so it is a warning that names
+			// what went, not an error that makes systemd mark the unit failed.
+			log.Warn("the last figures could not be written; this period's counters are lost", "err", err)
 		}
 	}()
 
@@ -203,7 +212,9 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		// The log line above says where it is; this one is what the dashboard
 		// shows, because an admin API reachable from the network is the one
 		// configuration mistake that hands the cache to anyone (spec §11.1).
-		events.Add(metrics.Event{Level: "warn", Message: "the admin listener is not on loopback and has no authentication"})
+		// The sentence is the server's own, word for word: two of them for one
+		// condition would eventually disagree.
+		events.Add(metrics.Event{Level: "warn", Message: server.AdminNotLoopback})
 	}
 	if hooks.ready != nil {
 		hooks.ready(srv.Addr(), srv.AdminAddr())
@@ -249,7 +260,6 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		log.Warn("requests still in flight were cut after the grace", "grace", shutdownGrace.String())
 		err = nil
 	}
-	log.Info("stopped")
 	return err
 }
 

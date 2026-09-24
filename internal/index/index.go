@@ -218,6 +218,11 @@ func setComplete(e interface {
 // ReconciledAt returns when the last reconcile pass finished, or the zero
 // time when none ever did here. It is read once per process and then kept in
 // memory by the worker.
+//
+// The answer is in UTC, like every other time this package hands back, which
+// is also what makes the zero time round-trip: a stored time.Time{}.Unix()
+// reads back as a time whose IsZero is true, so the "never reconciled"
+// sentinel survives a write of it.
 func (ix *Index) ReconciledAt() (time.Time, error) {
 	var at int64
 	err := ix.r.QueryRow(`SELECT version FROM schema WHERE name = ?`, reconciledName).Scan(&at)
@@ -227,7 +232,19 @@ func (ix *Index) ReconciledAt() (time.Time, error) {
 	if err != nil {
 		return time.Time{}, fmt.Errorf("index: %w", err)
 	}
-	return time.Unix(at, 0), nil
+	return time.Unix(at, 0).UTC(), nil
+}
+
+// markIncomplete records that the objects table no longer describes the whole
+// store, keeping every row: the rows are still right, there are only too few
+// of them. It is what a rebuild that must be retried after an interruption
+// leaves behind (Late.fill).
+func (ix *Index) markIncomplete() error {
+	if err := setComplete(ix.w, 0); err != nil {
+		return fmt.Errorf("index: %w", err)
+	}
+	ix.ready.Store(false)
+	return nil
 }
 
 // SetReconciledAt records when a reconcile pass finished.

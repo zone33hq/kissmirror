@@ -44,9 +44,14 @@ Flags:
   --admin URL     the instance's admin listener (default: admin_listen from the configuration)
   --config file   the configuration file to read admin_listen from
   --walk          walk the store instead of the index, for use while the index is rebuilding
-  --limit n       at most n rows (ls, search)
+                  (ls, search, purge, invalidate; cleanup ignores it)
+  --limit n       at most n rows (ls, search); 0 lists every row (default 1000)
   --upstream name only this upstream (ls, purge, invalidate)
   --all           the whole repo (purge)`
+
+// defaultRows is what `ls` and `search` list without --limit: enough to read,
+// bounded enough not to print a repo of a million objects by accident.
+const defaultRows = 1000
 
 func runAdmin(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -60,7 +65,10 @@ func runAdmin(args []string, stdout, stderr io.Writer) int {
 	upstream := fs.String("upstream", "", "only this upstream")
 	all := fs.Bool("all", false, "the whole repo (purge)")
 	walk := fs.Bool("walk", false, "walk the store instead of the index (while the index is rebuilding)")
-	limit := fs.Int("limit", 0, "at most this many rows; 0 means all")
+	// A default of "every row" turns `admin ls pypi` on a million-object repo
+	// into a table nobody asked for; 0 is still there for a script that wants
+	// all of them.
+	limit := fs.Int("limit", defaultRows, "at most this many rows; 0 means every row")
 	// flag stops at the first argument that is not a flag, so the set is
 	// parsed again after each one: a command a person types puts its flags
 	// where it likes — `admin --admin URL ls tools`, `admin ls tools --limit
@@ -210,6 +218,14 @@ func adminSearch(ctx context.Context, c *admin.Client, out io.Writer, text strin
 func adminPurge(ctx context.Context, c *admin.Client, out io.Writer, req admin.PurgeRequest, walk bool) error {
 	res, err := c.Purge(ctx, req, walk)
 	if err != nil {
+		// A purge that stopped half way still deleted what it deleted, and
+		// running it again is safe: the operator is told how much is gone
+		// rather than only that one object could not go.
+		var apiErr *admin.Error
+		if errors.As(err, &apiErr) && apiErr.Deleted > 0 {
+			fmt.Fprintf(out, "%d objects were deleted before the failure, %s freed\n",
+				apiErr.Deleted, humanBytes(apiErr.Bytes))
+		}
 		return err
 	}
 	what := "deleted"

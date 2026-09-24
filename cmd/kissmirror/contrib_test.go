@@ -10,28 +10,45 @@ import (
 	"testing"
 )
 
-// The packaged Grafana dashboard is only useful if it asks for metrics this
-// binary actually publishes. A renamed family would otherwise be found by an
-// operator staring at an empty graph, months later (spec §11.4, §11.6).
-func TestGrafanaDashboardNamesOnlyRealMetrics(t *testing.T) {
+// publishedFamilies is the registry itself, not a copy of it: `serve` builds
+// one through the constructors of internal/{cache,upstream,workers,index} and
+// registerBuildInfo, and /_metrics is that registry's WriteText, so the
+// `# TYPE kissmirror_…` lines are every family this binary publishes. Both
+// dashboard tests below read their list from here rather than from a
+// hand-written one, so a family added to the code is a failing test instead of
+// a panel nobody noticed was missing (spec §11.4).
+func publishedFamilies(t *testing.T) map[string]bool {
+	t.Helper()
 	up := upstreamServing(t, nil)
 	in := startServe(t, t.TempDir(), up.URL)
 	resp, body := in.get("/_metrics")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("metrics: status %d", resp.StatusCode)
 	}
-	published := map[string]bool{}
+	families := map[string]bool{}
 	for _, line := range strings.Split(body, "\n") {
-		if !strings.HasPrefix(line, "# TYPE ") {
+		if !strings.HasPrefix(line, "# TYPE kissmirror_") {
 			continue
 		}
 		if f := strings.Fields(line); len(f) >= 3 {
-			published[f[2]] = true
+			families[f[2]] = true
 		}
 	}
-	if len(published) == 0 {
-		t.Fatalf("no metric families in:\n%s", body)
+	// A floor, not a list: the names are the registry's, but a coverage test
+	// whose list came back nearly empty would pass without checking anything.
+	// Spec §11.4 has 22 families; more is fine, fewer is a family that went
+	// away and a dashboard panel that now draws nothing.
+	if len(families) < 22 {
+		t.Fatalf("the registry published %d families, spec §11.4 lists 22:\n%s", len(families), body)
 	}
+	return families
+}
+
+// The packaged Grafana dashboard is only useful if it asks for metrics this
+// binary actually publishes. A renamed family would otherwise be found by an
+// operator staring at an empty graph, months later (spec §11.4, §11.6).
+func TestGrafanaDashboardNamesOnlyRealMetrics(t *testing.T) {
+	published := publishedFamilies(t)
 
 	b, err := os.ReadFile("../../contrib/grafana/kissmirror.json")
 	if err != nil {
@@ -68,36 +85,21 @@ func TestGrafanaDashboardNamesOnlyRealMetrics(t *testing.T) {
 }
 
 // Every family of spec §11.4 should be on the dashboard: one that is
-// published and graphed nowhere is a figure nobody will look at.
+// published and graphed nowhere is a figure nobody will look at. The list is
+// the registry's, so adding a family to the code and no panel for it fails
+// here rather than being discovered by whoever goes looking for the graph.
 func TestGrafanaDashboardCoversEveryFamily(t *testing.T) {
 	b, err := os.ReadFile("../../contrib/grafana/kissmirror.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	json := string(b)
-	for _, family := range []string{
-		"kissmirror_client_requests_total",
-		"kissmirror_client_response_bytes_total",
-		"kissmirror_client_request_duration_seconds",
-		"kissmirror_upstream_requests_total",
-		"kissmirror_upstream_bytes_total",
-		"kissmirror_upstream_breaker_open",
-		"kissmirror_downloads_in_flight",
-		"kissmirror_download_readers_coalesced_total",
-		"kissmirror_hash_mismatch_total",
-		"kissmirror_store_bytes",
-		"kissmirror_store_objects",
-		"kissmirror_store_packages",
-		"kissmirror_store_max_bytes",
-		"kissmirror_disk_free_bytes",
-		"kissmirror_cleanup_deleted_objects_total",
-		"kissmirror_cleanup_deleted_bytes_total",
-		"kissmirror_negative_cache_entries",
-		"kissmirror_negative_cache_hits_total",
-		"kissmirror_index_rebuilds_total",
-		"kissmirror_index_write_errors_total",
-		"kissmirror_build_info",
-	} {
+	families := make([]string, 0, 32)
+	for family := range publishedFamilies(t) {
+		families = append(families, family)
+	}
+	sort.Strings(families)
+	for _, family := range families {
 		if !strings.Contains(json, family) {
 			t.Errorf("the Grafana dashboard graphs nothing from %s", family)
 		}

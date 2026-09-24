@@ -199,3 +199,8 @@ func (w *writer) Flush() {
 // Unwrap lets http.ResponseController, in this package and in the engine,
 // reach the connection underneath.
 func (w *writer) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// wrote says that the header is already gone, which is what the recoverer
+// asks before deciding whether it can still send a 500. The admin listener's
+// own writer answers the same question.
+func (w *writer) wrote() bool { return w.status != 0 }

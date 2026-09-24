@@ -183,6 +183,7 @@ func (in *instance) kill() {
 	}
 	<-in.done
 	_ = in.cmd.Wait()
+	in.cancel()
 	in.dead = true
 }
 

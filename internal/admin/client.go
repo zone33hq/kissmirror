@@ -155,12 +155,19 @@ func walkValues(walk bool) url.Values {
 type Error struct {
 	Status  int
 	Message string
+	// Deleted and Bytes are what a purge had already removed when it stopped;
+	// they are zero for every other call. Purging is idempotent, so the
+	// operator can run it again — but they are told what is already gone.
+	Deleted int
+	Bytes   int64
 }
 
 func (e *Error) Error() string { return e.Message }
 
-// NotReady reports whether the instance refused because its index does not
-// describe the store yet, which is the one failure a retry or walk=1 fixes.
+// NotReady reports whether the instance is not ready to answer: its index
+// does not describe the store yet, or the piece the endpoint needs is not
+// there (no cleanup worker, no status document). It is the one class of
+// failure a retry — and, for the index, walk=1 — can do something about.
 func (e *Error) NotReady() bool { return e.Status == http.StatusServiceUnavailable }
 
 // do performs one call and decodes the answer.
@@ -210,7 +217,8 @@ func (c *Client) do(ctx context.Context, method, path string, values url.Values,
 		if msg == "" {
 			msg = resp.Status
 		}
-		return &Error{Status: resp.StatusCode, Message: "admin: " + msg}
+		return &Error{Status: resp.StatusCode, Message: "admin: " + msg,
+			Deleted: doc.Deleted, Bytes: doc.Bytes}
 	}
 	if out == nil {
 		return nil

@@ -80,6 +80,27 @@ func (h *logRecorder) find(msg string) (map[string]any, bool) {
 	return nil, false
 }
 
+// all returns the attributes of every record with that message, oldest
+// first: what a test asks for when several requests are logged and it wants
+// one of them by an attribute rather than by its place in the list.
+func (h *logRecorder) all(msg string) []map[string]any {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []map[string]any
+	for i := range h.records {
+		if h.records[i].Message != msg {
+			continue
+		}
+		attrs := map[string]any{}
+		h.records[i].Attrs(func(a slog.Attr) bool {
+			attrs[a.Key] = a.Value.Any()
+			return true
+		})
+		out = append(out, attrs)
+	}
+	return out
+}
+
 // rigOptions are what a test changes about the instance under it.
 type rigOptions struct {
 	WriteGrace time.Duration

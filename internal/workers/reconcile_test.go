@@ -5,9 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
 
@@ -258,5 +260,72 @@ func TestReconcilePagesTheIndexInsteadOfHoldingACursor(t *testing.T) {
 	}
 	if g.rows() != 2 {
 		t.Errorf("the index holds %d rows, want 2", g.rows())
+	}
+}
+
+// failingPage is an index whose paging fails, which is how a pass breaks in
+// the middle: a busy SQLite, a store half-unreadable.
+type failingPage struct {
+	Index
+	fail atomic.Bool
+}
+
+func (f *failingPage) Page(after index.Row, limit int) ([]index.Row, error) {
+	if f.fail.Load() {
+		return nil, errors.New("test: the index is busy")
+	}
+	return f.Index.Page(after, limit)
+}
+
+// The date is recorded by the pass, not by the loop: a reconcile an operator
+// asked for through the admin API is the same walk, so it defers the weekly
+// one instead of leaving the store walked twice in an hour.
+func TestAReconcileTriggeredByHandRecordsTheDate(t *testing.T) {
+	g := newRig(t)
+	g.index(base)
+	w := g.start()
+
+	if _, err := w.RunReconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	at, err := g.ix.ReconciledAt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := g.clock.Now(); !at.Equal(want) {
+		t.Fatalf("ReconciledAt = %s, want %s", at, want)
+	}
+
+	// The loop now finds the week not up, however long the process has been
+	// running.
+	g.clock.advance(firstReconcileDelay)
+	w.reconcilePass(ctx)
+	if again, _ := g.ix.ReconciledAt(); !again.Equal(at) {
+		t.Errorf("ReconciledAt = %s, want the pass by hand to have deferred the weekly one (%s)", again, at)
+	}
+}
+
+// A pass that failed half way must not mark the week done: the store would go
+// unreconciled for another seven days over one busy minute.
+func TestAFailedReconcileDoesNotMarkTheWeekDone(t *testing.T) {
+	g := newRig(t)
+	g.put("tools", "up", "a.txt", 100)
+	g.index(base)
+	failing := &failingPage{Index: g.ix}
+	g.deps.Index = failing
+	w := g.start()
+
+	failing.fail.Store(true)
+	g.clock.advance(firstReconcileDelay)
+	w.reconcilePass(ctx)
+	if at, err := g.ix.ReconciledAt(); err != nil || !at.IsZero() {
+		t.Fatalf("ReconciledAt = %s, %v: a pass that failed recorded nothing", at, err)
+	}
+
+	// The next tick tries again, and this one finishes.
+	failing.fail.Store(false)
+	w.reconcilePass(ctx)
+	if at, _ := g.ix.ReconciledAt(); !at.Equal(g.clock.Now()) {
+		t.Errorf("ReconciledAt = %s, want %s: the retry must record the pass", at, g.clock.Now())
 	}
 }

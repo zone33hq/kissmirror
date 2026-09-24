@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -154,6 +156,37 @@ func TestAdminUsage(t *testing.T) {
 		if code, _, _ := runCLI(args...); code != 2 {
 			t.Errorf("%v: code %d, want 2", args, code)
 		}
+	}
+	// The two things about the flags that are not obvious from their names:
+	// --walk does nothing for cleanup, and `ls` is bounded by default.
+	_, _, usage := runCLI("admin")
+	for _, want := range []string{"cleanup ignores it", "default 1000", "0 lists every row"} {
+		if !strings.Contains(usage, want) {
+			t.Errorf("the usage text does not say %q:\n%s", want, usage)
+		}
+	}
+}
+
+// `admin ls` is bounded by default: a repo of a million objects must not be
+// printed whole because the operator typed two words.
+func TestAdminLsIsBoundedByDefault(t *testing.T) {
+	var asked []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Query().Get("limit"))
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"source":"index","count":0,"objects":[]}`))
+	}))
+	defer api.Close()
+
+	if code, _, errs := runCLI("admin", "--admin", api.URL, "ls", "tools"); code != 0 {
+		t.Fatalf("code %d: %s", code, errs)
+	}
+	if code, _, errs := runCLI("admin", "--admin", api.URL, "ls", "tools", "--limit", "0"); code != 0 {
+		t.Fatalf("code %d: %s", code, errs)
+	}
+	// The second call asks for no limit at all: 0 is "every row".
+	if len(asked) != 2 || asked[0] != strconv.Itoa(defaultRows) || asked[1] != "" {
+		t.Errorf("the limits asked for were %q, want %d then none", asked, defaultRows)
 	}
 }
 

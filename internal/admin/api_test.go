@@ -365,7 +365,7 @@ func TestAPostFromAPageIsRefused(t *testing.T) {
 		body := bytes.NewReader([]byte(`{"repo":"tools","all":true}`))
 
 		// text/plain is what a fetch() with no headers sends.
-		r := httptest.NewRequest(http.MethodPost, path, body)
+		r := request(http.MethodPost, path, body)
 		r.Header.Set("Content-Type", "text/plain;charset=UTF-8")
 		w := httptest.NewRecorder()
 		g.h.ServeHTTP(w, r)
@@ -374,7 +374,7 @@ func TestAPostFromAPageIsRefused(t *testing.T) {
 		}
 
 		// A browser also says where the page came from.
-		r = httptest.NewRequest(http.MethodPost, path, body)
+		r = request(http.MethodPost, path, body)
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Sec-Fetch-Site", "cross-site")
 		w = httptest.NewRecorder()
@@ -383,7 +383,7 @@ func TestAPostFromAPageIsRefused(t *testing.T) {
 			t.Errorf("%s from a cross-site page: status %d, want 403: %s", path, w.Code, w.Body.String())
 		}
 
-		r = httptest.NewRequest(http.MethodPost, path, body)
+		r = request(http.MethodPost, path, body)
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Origin", "https://example.invalid")
 		w = httptest.NewRecorder()
@@ -404,11 +404,210 @@ func TestAPostWithACharsetIsAccepted(t *testing.T) {
 	g := newRig(t, func(d *Deps) {
 		d.Cleanup = func(context.Context, string) (any, error) { return struct{}{}, nil }
 	})
-	r := httptest.NewRequest(http.MethodPost, PathCleanup, nil)
+	r := request(http.MethodPost, PathCleanup, nil)
 	r.Header.Set("Content-Type", "application/json; charset=utf-8")
 	w := httptest.NewRecorder()
 	g.h.ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// TestAGetFromAPageIsRefused: /objects?walk=1 and /search?walk=1 change
+// nothing and read every sidecar in the store, so the guard covers the GETs
+// too. A page cannot read the answer; it does not have to in order to cost
+// the instance the walk.
+func TestAGetFromAPageIsRefused(t *testing.T) {
+	g := newRig(t)
+	seed(g)
+	for _, path := range []string{PathObjects + "?repo=tools&walk=1", PathSearch + "?q=a&walk=1", PathStatus} {
+		r := request(http.MethodGet, path, nil)
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+		w := httptest.NewRecorder()
+		g.h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s from a cross-site page: status %d, want 403: %s", path, w.Code, w.Body.String())
+		}
+
+		r = request(http.MethodGet, path, nil)
+		r.Header.Set("Origin", "https://example.invalid")
+		w = httptest.NewRecorder()
+		g.h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s with an Origin: status %d, want 403: %s", path, w.Code, w.Body.String())
+		}
+	}
+}
+
+// TestARebindingHostIsRefused: a page at http://evil.example:8081/ whose name
+// has been re-resolved to 127.0.0.1 is same-origin to the browser — it sends
+// "same-origin", no Origin, and application/json needs no preflight there. Its
+// Host header is the one thing that still names the attacker.
+func TestARebindingHostIsRefused(t *testing.T) {
+	g := newRig(t, func(d *Deps) {
+		d.Cleanup = func(context.Context, string) (any, error) { return struct{}{}, nil }
+	})
+	seed(g)
+
+	refused := func(host string) {
+		t.Helper()
+		r := request(http.MethodGet, PathObjects+"?repo=tools&walk=1", nil)
+		r.Host = host
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		w := httptest.NewRecorder()
+		g.h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("GET with Host %q: status %d, want 403: %s", host, w.Code, w.Body.String())
+		}
+		r = request(http.MethodPost, PathInvalidate, bytes.NewReader([]byte(`{"repo":"tools"}`)))
+		r.Host = host
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		w = httptest.NewRecorder()
+		g.h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("POST with Host %q: status %d, want 403: %s", host, w.Code, w.Body.String())
+		}
+	}
+	refused("evil.example:8081")
+	refused("evil.example")
+	refused("")
+
+	// What the client and curl send, and the name the listener was configured
+	// with, all pass.
+	g.dep.Config.AdminListen = "admin.internal:8081"
+	g.h = Handler(g.dep)
+	for _, host := range []string{"127.0.0.1:8081", "localhost:8081", "[::1]:8081", "127.0.0.1", "admin.internal:8081"} {
+		r := request(http.MethodGet, PathObjects+"?repo=tools", nil)
+		r.Host = host
+		w := httptest.NewRecorder()
+		g.h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Errorf("Host %q: status %d, want 200: %s", host, w.Code, w.Body.String())
+		}
+	}
+}
+
+// countingWalk counts the objects a walk looked at, which is what "the limit
+// bounds the walk" means: a filter applied after the walk would still read
+// every sidecar in the store.
+type countingWalk struct {
+	store.Store
+	seen int
+}
+
+func (c *countingWalk) Walk(ctx context.Context, fn func(*store.Meta) error) error {
+	return c.Store.Walk(ctx, func(m *store.Meta) error {
+		c.seen++
+		return fn(m)
+	})
+}
+
+// A search walk stops at the limit, as /objects already did: without it
+// `limit` bounded the answer and nothing else, and every ?walk=1 search read
+// the whole store.
+func TestASearchWalkStopsAtTheLimit(t *testing.T) {
+	var counting *countingWalk
+	g := newRig(t, func(d *Deps) {
+		counting = &countingWalk{Store: d.Store}
+		d.Store = counting
+	})
+	for _, key := range []string{"a-1", "a-2", "a-3", "a-4", "a-5", "a-6"} {
+		g.put(store.ID{Repo: "tools", Upstream: "up", Key: "dist/" + key + ".tgz"}, store.KindRaw, "", key)
+	}
+
+	var res ObjectsResult
+	g.decode(g.call(http.MethodGet, PathSearch+"?q=a-&limit=2&walk=1", nil), &res)
+	if res.Source != "store" || res.Count != 2 {
+		t.Fatalf("%+v: the limit must be the number of rows", res)
+	}
+	if counting.seen != 2 {
+		t.Errorf("the walk looked at %d objects of 6: the limit must stop the walk, not filter its answer", counting.seen)
+	}
+}
+
+// A purge that stops half way says how much is already gone: the operator is
+// told an object could not be deleted, and purging is idempotent, so what
+// they need next is the count.
+func TestAPurgeThatFailsReportsWhatItAlreadyDeleted(t *testing.T) {
+	g := newRig(t)
+	seed(g)
+	// The second object of the repo cannot be deleted.
+	stuck := store.ID{Repo: "tools", Upstream: "up", Key: "dist/a-2.0.tgz"}
+	g.dep.Engine = &refusingEngine{Engine: g.dep.Engine, stuck: stuck.String()}
+	g.h = Handler(g.dep)
+
+	w := g.call(http.MethodPost, PathPurge, PurgeRequest{Repo: "tools", All: true})
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	var doc errorDoc
+	if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	// Two of the repo's four objects come before the stuck one: 4 and 2 bytes.
+	if doc.Error == "" || doc.Deleted != 2 || doc.Bytes != 6 {
+		t.Fatalf("%+v: the failure must carry what was already deleted", doc)
+	}
+	if g.exists(store.ID{Repo: "tools", Upstream: "up", Key: "dist/a-1.0.tgz"}) {
+		t.Error("the objects the purge did delete are still there")
+	}
+}
+
+// refusingEngine is the real engine with one object that cannot be deleted.
+type refusingEngine struct {
+	Engine
+	stuck string
+}
+
+func (e *refusingEngine) Delete(ctx context.Context, id store.ID) error {
+	if id.String() == e.stuck {
+		return errors.New("test: this object cannot be deleted")
+	}
+	return e.Engine.Delete(ctx, id)
+}
+
+// cancellingEngine cancels the request after its first delete: what SIGTERM
+// does to a purge in flight, since the admin socket closes first.
+type cancellingEngine struct {
+	Engine
+	cancel context.CancelFunc
+}
+
+func (e *cancellingEngine) Delete(ctx context.Context, id store.ID) error {
+	err := e.Engine.Delete(ctx, id)
+	e.cancel()
+	return err
+}
+
+// A purge whose request is gone must stop deleting: the index and the store
+// close behind the admin socket at a shutdown, and every further delete would
+// remove a file after the data directory's lock was released.
+func TestAPurgeStopsWhenTheRequestIsCancelled(t *testing.T) {
+	g := newRig(t)
+	seed(g)
+	stop, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	g.dep.Engine = &cancellingEngine{Engine: g.dep.Engine, cancel: cancel}
+	g.h = Handler(g.dep)
+
+	body, err := json.Marshal(PurgeRequest{Repo: "tools", All: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := request(http.MethodPost, PathPurge, bytes.NewReader(body)).WithContext(stop)
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	g.h.ServeHTTP(w, r)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	var doc errorDoc
+	if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Deleted != 1 {
+		t.Errorf("%+v: the purge went on after the request was cancelled", doc)
 	}
 }

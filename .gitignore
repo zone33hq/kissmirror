@@ -22,6 +22,9 @@ bench/scaleway/__pycache__/
 *.tfstate
 *.tfstate.*
 *.tfplan
+# terraform.tfvars is the natural place for an allowed_cidrs override (the
+# README suggests one) and is nobody else's business.
+*.tfvars
 # Editors / OS
 .DS_Store
 .idea/

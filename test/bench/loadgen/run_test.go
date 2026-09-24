@@ -90,6 +90,26 @@ func TestTheDeadlineCutsTheTransfersAndKeepsTheirBytes(t *testing.T) {
 	}
 }
 
+// TestTheProbeSaysWhenTheManifestIsEmpty: load's first request is a probe
+// against one file of the manifest, and a manifest with neither a small nor a
+// large file has none to probe. `run` refuses that combination before it gets
+// here, so this is the last line of defence — and the difference between a
+// sentence and an index-out-of-range panic in the middle of a paid run.
+func TestTheProbeSaysWhenTheManifestIsEmpty(t *testing.T) {
+	m := &manifest{V: manifestVersion, Seed: 1}
+	_, err := load(context.Background(), loadOptions{
+		Mirror: "http://127.0.0.1:1/", Manifest: m, Pools: m.byClass(), Clients: 1,
+		Duration: time.Second, Mix: mix{Small: 90, Large: 10}, Seed: 1,
+		Timeout: time.Second, Label: "empty", Scrape: false,
+	}, testLog{t})
+	if err == nil {
+		t.Fatal("load returned no error for a manifest that holds no file at all")
+	}
+	if want := "loadgen: the manifest holds no small or large file"; !strings.Contains(err.Error(), want) {
+		t.Errorf("load said %q, want it to name the empty manifest: %q", err, want)
+	}
+}
+
 type testLog struct{ t *testing.T }
 
 func (l testLog) Write(p []byte) (int, error) {

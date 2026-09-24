@@ -189,6 +189,43 @@ func TestCleanupRule3StopsOnAStoreWhoseFiguresDoNotMove(t *testing.T) {
 	}
 }
 
+// Rule 3 has an inode target beside the byte one: a cache of many small files
+// runs out of inodes while the free space still looks healthy, and a rule that
+// only freed bytes would leave that filesystem in pass-through for ever, with
+// a cleanup every minute that deletes nothing.
+func TestCleanupRule3FreesInodesOnAFilesystemThatHasTheBytes(t *testing.T) {
+	g := newRig(t)
+	g.cfg.Repos[0].UnusedDays = 0
+	var ids []store.ID
+	for _, key := range []string{"a", "b", "c", "d"} {
+		ids = append(ids, g.put("tools", "up", key+".txt", 100))
+	}
+	g.index(base)
+	for i, id := range ids {
+		g.touch(id, base.Add(time.Duration(i)*time.Minute))
+	}
+	// Plenty of bytes, no inodes: 50 of the 1000 are wanted (min_free is 5 %)
+	// plus a margin of 10, and 55 are free, so 5 are missing. Each object
+	// deleted gives back two — its own and its sidecar's — so three objects
+	// must go, and the pass must stop there.
+	g.st.setUsage(store.Usage{FreeBytes: 900, TotalBytes: 1000, FreeInodes: 55, TotalInodes: 1000})
+	w := g.start()
+
+	rep, err := w.RunCleanup(ctx, ReasonDisk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.ByRule[RuleDisk].Deleted != 3 {
+		t.Fatalf("report = %+v: three objects give back the six inodes that cover the five missing", rep)
+	}
+	if rep.DiskTarget != "inodes" {
+		t.Errorf("disk_target = %q, want inodes: a pass that frees no measurable space must say why it ran", rep.DiskTarget)
+	}
+	if !g.has(ids[3]) {
+		t.Error("the pass deleted more than the inode target asked for")
+	}
+}
+
 func TestCleanupMakesProgressWhenADeleteFails(t *testing.T) {
 	g := newRig(t)
 	stuck := g.put("tools", "up", "stuck.txt", 100)
@@ -212,6 +249,36 @@ func TestCleanupMakesProgressWhenADeleteFails(t *testing.T) {
 	}
 	if _, ok := g.row(stuck); !ok {
 		t.Error("the row of an object that could not be deleted must stay for the next pass")
+	}
+}
+
+// An object that cannot be deleted comes back at the head of the next page a
+// rule reads, because the delete that would have removed it is the one that
+// failed. It must be counted and warned about once per pass, not once per
+// round, or a pass over a large store logs it every batch it frees.
+func TestCleanupWarnsAboutAnUndeletableObjectOncePerPass(t *testing.T) {
+	defer func(n int) { cleanupBatch = n }(cleanupBatch)
+	cleanupBatch = 2
+
+	g := newRig(t)
+	stuck := g.put("tools", "up", "stuck.txt", 100)
+	other := g.put("tools", "up", "other.txt", 100)
+	g.index(base.Add(-100 * 24 * time.Hour))
+	// The stuck one is read longest ago, so it heads every page.
+	g.touch(stuck, base.Add(-100*24*time.Hour))
+	g.touch(other, base.Add(-99*24*time.Hour))
+	g.eng.refuse(stuck)
+	w := g.start()
+
+	rep, err := w.RunCleanup(ctx, ReasonNightly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deleted != 1 || rep.Failed != 1 {
+		t.Fatalf("report = %+v: the object that could not go is counted once for the whole pass", rep)
+	}
+	if !g.has(stuck) || g.has(other) {
+		t.Error("the wrong objects went")
 	}
 }
 

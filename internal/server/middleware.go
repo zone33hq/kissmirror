@@ -119,7 +119,7 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 			s.log.Error("panic while answering a request",
 				"method", r.Method, "path", boundedPath(r), "client", ClientAddr(r, s.trusted),
 				"panic", v, "stack", string(debug.Stack()))
-			if cw, ok := w.(*writer); ok && cw.status != 0 {
+			if cw, ok := w.(interface{ wrote() bool }); ok && cw.wrote() {
 				// The header is already gone. Finishing the response
 				// would hand the client a truncated body that looks
 				// complete, which is exactly what §6.7 refuses; the

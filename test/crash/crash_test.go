@@ -81,9 +81,15 @@ func TestKillDuringFillsServesNoPartialObject(t *testing.T) {
 	for i := range holders {
 		<-u.begun(slowPath(i))
 	}
-	if n := countFiles(t, filepath.Join(in.data, "tmp")); n == 0 {
-		t.Error("no temporary file while four fills are in flight: the fills are not where this test thinks they are")
-	}
+	// The upstream closes `begun` as soon as its first chunk is in the socket,
+	// and the fill publishes the answer to the client before it asks the store
+	// for a temporary file — so the file need not be there the instant the last
+	// channel closes. replace_test.go waits for the same effect; waiting here
+	// too is what keeps this sanity check from failing a run it would then have
+	// killed mid-fill anyway.
+	eventually(t, "a temporary file while four fills are in flight", func() bool {
+		return countFiles(t, filepath.Join(in.data, "tmp")) > 0
+	})
 
 	in.kill()
 	wg.Wait()

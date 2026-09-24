@@ -5,7 +5,7 @@ Reads what run.sh's bench phase captured into out/run-<ts>/:
 
     run.env                     the run's parameters and the instance types
     seed.json                   what the seed phase generated and filled
-    results-<leg>.json          the load generator's own measurement (v 1)
+    results-<leg>.json          the load generator's own measurement (v 2)
     metrics-<leg>-before.prom   the whole /_metrics document around each leg
     metrics-<leg>-after.prom
     sar-<leg>.log               the server's network counters during the leg

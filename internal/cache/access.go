@@ -53,8 +53,11 @@ func (s *Stamps) shardOf(id store.ID) uint32 {
 	return h % stampShards
 }
 
-// Record notes that an object was served at the given time.
-func (s *Stamps) Record(id store.ID, at time.Time) {
+// merge adds hits to an object's entry and keeps the later of the two times.
+// It is the one copy of that rule: Record and Restore differ only in how many
+// hits they carry, and a change to the merge — a per-object cap, keeping the
+// earliest time — must be made once.
+func (s *Stamps) merge(id store.ID, at time.Time, hits int64) {
 	shard := &s.shards[s.shardOf(id)]
 	shard.mu.Lock()
 	st := shard.m[id]
@@ -62,11 +65,16 @@ func (s *Stamps) Record(id store.ID, at time.Time) {
 		st = &stamp{}
 		shard.m[id] = st
 	}
-	st.hits++
+	st.hits += hits
 	if at.After(st.at) {
 		st.at = at
 	}
 	shard.mu.Unlock()
+}
+
+// Record notes that an object was served at the given time.
+func (s *Stamps) Record(id store.ID, at time.Time) {
+	s.merge(id, at, 1)
 }
 
 // Restore puts a drained batch back, merging it with what was recorded since
@@ -77,19 +85,7 @@ func (s *Stamps) Record(id store.ID, at time.Time) {
 // entry per object, however many flushes failed in a row.
 func (s *Stamps) Restore(batch []index.Access) {
 	for _, a := range batch {
-		id := store.ID{Repo: a.Repo, Upstream: a.Upstream, Key: a.Key}
-		shard := &s.shards[s.shardOf(id)]
-		shard.mu.Lock()
-		st := shard.m[id]
-		if st == nil {
-			st = &stamp{}
-			shard.m[id] = st
-		}
-		st.hits += a.Hits
-		if a.At.After(st.at) {
-			st.at = a.At
-		}
-		shard.mu.Unlock()
+		s.merge(store.ID{Repo: a.Repo, Upstream: a.Upstream, Key: a.Key}, a.At, a.Hits)
 	}
 }
 

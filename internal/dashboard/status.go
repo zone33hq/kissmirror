@@ -56,26 +56,16 @@ type Source = workers.Snapshotter
 
 // Snapshot and RepoFigures are the workers' types, named here so that the
 // rest of this package — and its tests — do not have to spell the producer's
-// package on every line.
+// package on every line. Reading one repo out of a snapshot is the workers'
+// FiguresOf, for the same reason the types are theirs: they build the
+// snapshot and carry figures over between passes with that function, and two
+// copies of "find the repo, or the zero value" would be two answers to one
+// question.
 type (
 	Snapshot    = workers.Snapshot
 	RepoFigures = workers.RepoFigures
 	HourPoint   = workers.HourPoint
 )
-
-// figuresOf returns one repo's figures, or the zero value: a repo that has
-// never held an object has no row anywhere.
-func figuresOf(s *Snapshot, repo string) RepoFigures {
-	if s == nil {
-		return RepoFigures{}
-	}
-	for _, r := range s.Repos {
-		if r.Repo == repo {
-			return r
-		}
-	}
-	return RepoFigures{}
-}
 
 // Statuser is the engine as this package reads it: what is downloading and
 // how the upstreams are doing (cache.Engine.Status).
@@ -277,7 +267,7 @@ func Build(d Deps) StatusDoc {
 	seen := map[string]bool{}
 	for _, repo := range reposOf(d, status, snap) {
 		seen[repo.Name] = true
-		doc.Repos = append(doc.Repos, repoDoc(repo, figuresOf(snap, repo.Name), byRepo[repo.Name], sinceFlush(live, snap, repo.Name)))
+		doc.Repos = append(doc.Repos, repoDoc(repo, workers.FiguresOf(snap, repo.Name), byRepo[repo.Name], sinceFlush(live, snap, repo.Name)))
 	}
 	if snap != nil {
 		for _, rf := range snap.Repos {
@@ -382,6 +372,13 @@ func repoDoc(repo repoSummary, rf RepoFigures, st cache.RepoStatus, since index.
 			// The last point is the hour in progress, which is where the
 			// traffic since the flush belongs. The snapshot's own slice is
 			// never touched: it is shared by every reader.
+			//
+			// "The last point" is the last hour the aggregates pass saw, so
+			// for up to one pass period after an hour rolls over the new
+			// hour's traffic is drawn on the previous hour's point. Bounded by
+			// thirty seconds and invisible on a 24-point sparkline; the
+			// periods above (the day and the all-time row) are exact either
+			// way, because the delta is added to their totals.
 			c.Add(since)
 		}
 		rd.Hourly = append(rd.Hourly, HourDoc{

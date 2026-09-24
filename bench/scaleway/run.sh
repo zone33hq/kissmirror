@@ -8,7 +8,8 @@
 #   bench/scaleway/run.sh seed       generate the tree on the client and fill the mirror's cache through it
 #   bench/scaleway/run.sh bench      the measurement: plain HTTP, then HTTPS (HTTPS=0 skips the second leg)
 #   bench/scaleway/run.sh report     out/run-<ts>/results.md from the captured data (RECORD=1 also
-#                                    writes bench/results/<version>-<date>.md)
+#                                    writes bench/results/<version>-<date>.md, from the run's own
+#                                    run.env, suffixed -2, -3, … rather than overwriting)
 #   bench/scaleway/run.sh all        build up provision seed bench report
 #   bench/scaleway/run.sh down       terraform destroy (asks; YES=1 skips the prompt)
 #
@@ -17,17 +18,24 @@
 # SMALL (10000), SMALL_SIZE (4KiB), LARGE (8), LARGE_SIZE (512MiB), MIX (90:10),
 # SEED (1), CONCURRENCY (32, the fill's parallelism).
 #
+# The three ports are not tunables: they are constants here and in variables.tf,
+# which the security groups come from, and have to agree.
+#
 # MIX is a share of the CLIENTS, not of the requests: 90:10 with 200 clients is
 # 180 clients looping on 4 KiB files and 20 on 512 MiB files, for the whole run.
 # The small figure is then metadata service under load (requests/s and latency)
 # and the large one is the link.
 #
 # Nothing is destroyed unless `down` is run: `all` leaves both machines up, which is
-# what the README's "keep the VMs" section is about.
+# what the README's "keep the VMs" section is about — and every failure path after
+# `up` says so, because at EUR 2.60/hour the silence is the expensive part.
 #
 # Credentials: SCW_ACCESS_KEY / SCW_SECRET_KEY / SCW_DEFAULT_PROJECT_ID are read from
 # the repository's .env (only the SCW_ lines are sourced) and never printed.
-set -euo pipefail
+#
+# -E so that the ERR trap `all` installs is inherited by the functions it calls;
+# nothing else sets one.
+set -Eeuo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -47,15 +55,35 @@ CONCURRENCY="${CONCURRENCY:-32}"
 HTTPS="${HTTPS:-1}"
 RECORD="${RECORD:-0}"
 
-# Ports: the same defaults as variables.tf. Change them there and here together.
-HTTP_PORT="${HTTP_PORT:-8080}"
-HTTPS_PORT="${HTTPS_PORT:-8443}"
-SEED_PORT="${SEED_PORT:-9080}"
+# Ports: the same values as variables.tf, which is where the security groups and
+# the Terraform side of the listeners come from. Constants on purpose, not
+# tunables — an override here would open one port and listen on another. Change
+# them in variables.tf and here together.
+HTTP_PORT=8080
+HTTPS_PORT=8443
+SEED_PORT=9080
 
 SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$OUT/known_hosts" -o ConnectTimeout=10 -o ServerAliveInterval=30)
 
 log() { printf '\033[1;34m[%s]\033[0m %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
-die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# warn_running names the machines `up` created and how to destroy them. `all`
+# creates them in step 2 of 5 and nothing after that destroys anything — a
+# failing provision, seed or bench under `make bench-cloud` stops make before
+# its `down` line, deliberately, so that the evidence survives. The one thing
+# that must not happen is ending there in silence. Printed once. hosts.env is
+# written only after a successful apply, so an apply that failed part-way (a
+# quota refusal after the first instance) is recognised by the state file
+# Terraform wrote for what it did create.
+WARNED=0
+warn_running() {
+  [ "$WARNED" = 0 ] || return 0
+  if ! [ -f "$OUT/hosts.env" ] && ! grep -qs '"scaleway_instance_server"' "$HERE/terraform.tfstate"; then return 0; fi
+  WARNED=1
+  printf 'machines may still be running: %s down destroys them\n' "$0" >&2
+}
+
+die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; warn_running; exit 1; }
 
 load_env() {
   [ -f "$ROOT/.env" ] || die "no $ROOT/.env with SCW_ACCESS_KEY / SCW_SECRET_KEY / SCW_DEFAULT_PROJECT_ID"
@@ -71,6 +99,18 @@ load_env() {
 }
 
 tf() { terraform -chdir="$HERE" "$@"; }
+
+# tf_init is quiet, but its output is kept rather than dropped: a failure here
+# is usually a provider that could not be downloaded or a lock file that does
+# not match, and "terraform init failed" with no reason is a bad half-hour.
+# Both `up` and `down` run it — `terraform destroy` refuses to run without it
+# after a .terraform/ wipe, on the path whose whole purpose is to stop the bill.
+tf_init() {
+  if ! tf init -input=false > "$OUT/init.log" 2>&1; then
+    cat "$OUT/init.log" >&2
+    die "terraform init failed (the output above is also in $OUT/init.log)"
+  fi
+}
 
 hosts() {
   [ -f "$OUT/hosts.env" ] || die "no $OUT/hosts.env: run '$0 up' first"
@@ -145,13 +185,7 @@ cmd_up() {
   load_env
   local key="${TF_VAR_ssh_public_key_path:-$HOME/.ssh/id_ed25519.pub}"
   [ -f "$key" ] || die "no SSH public key at $key (set TF_VAR_ssh_public_key_path)"
-  # init's output is kept rather than dropped: a failure here is usually a
-  # provider that could not be downloaded or a lock file that does not match,
-  # and "terraform init failed" with no reason is a bad half-hour.
-  if ! tf init -input=false > "$OUT/init.log" 2>&1; then
-    cat "$OUT/init.log" >&2
-    die "terraform init failed (the output above is also in $OUT/init.log)"
-  fi
+  tf_init
   if [ "${YES:-0}" = 1 ]; then tf apply -input=false -auto-approve; else tf apply -input=false; fi
   {
     echo "SERVER_IP=$(tf output -raw server_ip)"
@@ -313,6 +347,15 @@ snapshot_metrics() { # snapshot_metrics <dir> <leg> <before|after>
   rssh "$SERVER_IP" "curl -sSk '$url'" > "$dir/metrics-$leg-$when.prom" || true
 }
 
+# capture_status <dir>: /status from the admin listener. It is a live snapshot —
+# downloads in flight, breaker state, the last upstream error — so it is read
+# while the process that served the last leg is still running. Taken after the
+# restart back to HTTP it would describe a process that has served nothing,
+# losing exactly the upstream evidence it is there for.
+capture_status() {
+  rssh "$SERVER_IP" 'curl -sS http://127.0.0.1:8081/status 2>/dev/null || true' > "$1/status-after.json" || true
+}
+
 # leg <dir> <leg>: one measurement. The load generator scrapes /_metrics itself
 # around the run and puts the deltas in its JSON; the .prom files captured here
 # are the whole documents, which is what the store and upstream figures of the
@@ -347,7 +390,10 @@ cmd_bench() {
   log "run directory $dir"
   rscp "root@$CLIENT_IP:/root/bench/seed.json" "$dir/seed.json" 2>/dev/null || die "no seed on the client: run '$0 seed' first"
   {
+    # version and date are what `report` files a record under, so they are the
+    # run's own and not the tree's on the day somebody re-renders it.
     echo "version=$(version)"
+    echo "date=$(date +%Y-%m-%d)"
     echo "server_type=${SERVER_TYPE:-unknown}"
     echo "client_type=${CLIENT_TYPE:-unknown}"
     echo "server_cores=$(rssh "$SERVER_IP" nproc)"
@@ -370,14 +416,35 @@ cmd_bench() {
   if [ "$HTTPS" != 0 ]; then
     switch_leg https
     leg "$dir" https
+    capture_status "$dir" # before the restart below, while the TLS leg's process is up
     switch_leg http
   else
     log "HTTPS=0: the TLS leg is skipped (spec §13.2 item 10 wants it measured and published)"
+    capture_status "$dir"
   fi
 
-  rssh "$SERVER_IP" 'curl -sS http://127.0.0.1:8081/status 2>/dev/null || true' > "$dir/status-after.json" || true
   log "captured into $dir"
   cmd_report "$dir"
+}
+
+# run_meta <dir> <version|date>: one line of the run's own run.env. A standalone
+# re-render (`run.sh report out/run-<ts>`) must file an old run under the release
+# it was measured on, not under whatever the tree is on the day it is re-rendered
+# (bench/results/README.md: a re-render reproduces the same file). A run.env
+# written before this existed is filled in here, so the next re-render agrees.
+run_meta() {
+  local dir="$1" key="$2" value=""
+  if [ -f "$dir/run.env" ]; then
+    value=$(awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$dir/run.env")
+  fi
+  if [ -z "$value" ]; then
+    case "$key" in
+      version) value=$(version) ;;
+      date) value=$(date +%Y-%m-%d) ;;
+    esac
+    if [ -f "$dir/run.env" ]; then echo "$key=$value" >> "$dir/run.env"; fi
+  fi
+  printf '%s' "$value"
 }
 
 cmd_report() {
@@ -388,16 +455,31 @@ cmd_report() {
   log "report: $dir/results.md"
   cat "$dir/results.md"
   if [ "$RECORD" = 1 ]; then
-    local record
-    record="$ROOT/bench/results/$(version)-$(date +%Y-%m-%d).md"
+    local base record n=2
+    base="$ROOT/bench/results/$(run_meta "$dir" version)-$(run_meta "$dir" date)"
     mkdir -p "$ROOT/bench/results"
+    # Two runs on the same commit on the same day — an HTTPS=0 smoke run and
+    # then the real one, which is the first day — must not replace each other
+    # silently, so the second is -2, the third -3, and the name is printed.
+    record="$base.md"
+    while [ -e "$record" ]; do record="$base-$n.md"; n=$((n + 1)); done
     cp "$dir/results.md" "$record"
     log "recorded as $record (spec §13.1: the figure is recorded per release)"
   fi
 }
 
+cmd_all() {
+  # `all` destroys nothing, so every non-zero exit from `up` onwards has to say
+  # the machines are there. die() warns itself; this covers what `set -e`
+  # aborts (a failing ssh, scp, terraform or loadgen).
+  trap warn_running ERR
+  cmd_build; cmd_up; cmd_provision; cmd_seed; cmd_bench
+  trap - ERR
+}
+
 cmd_down() {
   load_env
+  tf_init
   if [ "${YES:-0}" = 1 ]; then tf destroy -input=false -auto-approve; else tf destroy -input=false; fi
   rm -f "$OUT/hosts.env" "$OUT/known_hosts"
 }
@@ -410,6 +492,6 @@ case "${1:-}" in
   bench) cmd_bench ;;
   report) cmd_report "${2:-}" ;;
   down) cmd_down ;;
-  all) cmd_build; cmd_up; cmd_provision; cmd_seed; cmd_bench ;;
-  *) sed -n '2,29p' "$0"; exit 2 ;;
+  all) cmd_all ;;
+  *) sed -n '2,34p' "$0"; exit 2 ;;
 esac

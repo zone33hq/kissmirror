@@ -66,10 +66,10 @@ func TestBuildListsEveryConfiguredRepo(t *testing.T) {
 	}
 }
 
-// The two periods are the workers' figures as published, and figures_at says
-// how old they are: the in-memory tallies hold what has happened since the
-// last flush but not what the flush already wrote, so adding them would count
-// the same requests twice.
+// The two periods are the stored rows plus the traffic since the last flush,
+// and this fixture has no tallies at all — so what it pins is the stored half
+// on its own: the figures the workers published, unchanged. The rule for the
+// other half is at TestTheDocumentAddsTheTrafficSinceTheLastFlush.
 func TestBuildReportsTheFiguresAsPublished(t *testing.T) {
 	deps, _ := testDeps(t)
 	doc := Build(deps)

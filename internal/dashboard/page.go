@@ -27,7 +27,8 @@ var page = template.Must(template.New("page").Parse(pageTmpl))
 // gap": the page's own inline style, and nothing else. It is what would catch
 // an external font, image or script slipping into the template. Inline SVG is
 // part of the document, not a fetch, so nothing has to allow it.
-const contentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+const contentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; " +
+	"form-action 'none'; frame-ancestors 'none'"
 
 // refreshSeconds is the meta refresh of spec §11.3. It matches the aggregates
 // worker's period: refreshing faster would only redraw the same figures.
@@ -62,7 +63,6 @@ func Handler(d Deps) http.Handler {
 // here rather than in the template: a figure that is hard to read is a bug in
 // Go code, where it can be tested, not in an expression buried in HTML.
 type pageData struct {
-	Host            string
 	Version         string
 	Uptime          string
 	IndexRebuilding bool
@@ -83,7 +83,6 @@ type storeLine struct {
 	DiskFree  string
 	DiskTotal string
 	DiskKnown bool // false before the first snapshot: "free of 0 B" is worse than nothing
-	DiskUsed  int  // percent of the filesystem in use, -1 when unknown
 }
 
 type pageRepo struct {
@@ -112,10 +111,10 @@ type pageCounters struct {
 	Served, Fetched, Saved                                  string
 }
 
+// pageGuide is the snippet the page shows for a repo. Only what the template
+// renders is here: the links beside it carry the titles and the URLs.
 type pageGuide struct {
-	Env, Title, Purpose  string
-	SnippetTitle, Body   string
-	URL                  string
+	Purpose, Body        string
 	MissingSnippetReason string
 }
 
@@ -134,13 +133,12 @@ func build(d Deps, r *http.Request) pageData {
 		host = guides.HostFrom(r, d.Trusted)
 	}
 	p := pageData{
-		Host: host, Version: doc.Version, Uptime: humanDuration(time.Duration(doc.UptimeSeconds) * time.Second),
+		Version: doc.Version, Uptime: humanDuration(time.Duration(doc.UptimeSeconds) * time.Second),
 		IndexRebuilding: !doc.IndexReady, LowDisk: doc.LowDisk,
 		Downloads: doc.DownloadsInFlight, RefreshSeconds: refreshSeconds, GuidesURL: guides.Path,
 		Store: storeLine{
 			Size: humanBytes(doc.Store.Bytes), Percent: -1,
 			DiskFree: humanBytes(int64(doc.Store.DiskFreeBytes)), DiskTotal: humanBytes(int64(doc.Store.DiskTotalBytes)),
-			DiskUsed: -1,
 		},
 		FiguresAt: "not collected yet",
 	}
@@ -149,9 +147,7 @@ func build(d Deps, r *http.Request) pageData {
 		p.Store.Percent = percentOf(doc.Store.Bytes, doc.Store.MaxBytes)
 	}
 	if doc.Store.DiskTotalBytes > 0 {
-		used := doc.Store.DiskTotalBytes - doc.Store.DiskFreeBytes
 		p.Store.DiskKnown = true
-		p.Store.DiskUsed = percentOf(int64(used), int64(doc.Store.DiskTotalBytes))
 	}
 	if doc.FiguresAt != nil {
 		p.FiguresAt = doc.FiguresAt.Format(time.RFC3339)
@@ -239,12 +235,11 @@ func guideFor(d Deps, repo, host string) (*pageGuide, []pageLink) {
 	if err != nil {
 		// A broken template must not take the page with it; the guides
 		// endpoint reports it in its own way.
-		return &pageGuide{Env: env, Title: env, URL: guides.Path + repo + "/" + env,
-			MissingSnippetReason: "this guide could not be rendered"}, links
+		return &pageGuide{MissingSnippetReason: "this guide could not be rendered"}, links
 	}
-	pg := &pageGuide{Env: env, Title: g.Title, Purpose: g.Purpose, URL: guides.Path + repo + "/" + env}
+	pg := &pageGuide{Purpose: g.Purpose}
 	if len(g.Snippets) > 0 {
-		pg.SnippetTitle, pg.Body = g.Snippets[0].Title, g.Snippets[0].Body
+		pg.Body = g.Snippets[0].Body
 	} else {
 		pg.MissingSnippetReason = "this guide has no snippet yet"
 	}

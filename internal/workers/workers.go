@@ -211,6 +211,14 @@ type Workers struct {
 	// between.
 	topAt atomic.Int64
 
+	// announced is the unconfigured repos the aggregates pass has already put
+	// in the event ring, so that each one is announced once and not every
+	// thirty seconds for the life of the process.
+	announced struct {
+		mu    sync.Mutex
+		repos map[string]bool
+	}
+
 	// due holds the last run of the two calendar workers. reconcile is read
 	// from the index at the first look — it outlives the process — and held
 	// here after that; a zero value means "not known yet".
@@ -440,11 +448,11 @@ func (w *Workers) reconcilePass(ctx context.Context) {
 	if errors.Is(err, ErrIndexNotReady) || ctx.Err() != nil {
 		return
 	}
+	// Only a pass that finished marks the week done, and RunReconcile is what
+	// records it. A pass that failed half way — a store that went unreadable,
+	// a SQLite hiccup — is retried at the next tick instead of leaving the
+	// store unreconciled for another seven days.
 	w.report("reconcile", err)
-	w.due.mu.Lock()
-	w.due.reconcile = now
-	w.due.mu.Unlock()
-	w.report("reconcile", w.deps.Index.SetReconciledAt(now))
 }
 
 // lastReconcile is when a reconcile pass last finished on this data

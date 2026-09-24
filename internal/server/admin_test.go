@@ -31,7 +31,10 @@ func TestAdminListenerIsSeparate(t *testing.T) {
 	if addr == "" || addr == g.srv.Addr() {
 		t.Fatalf("admin addr %q, public addr %q", addr, g.srv.Addr())
 	}
-	resp, err := http.Get("http://" + addr + "/status")
+	// The rig's client, like every other request here: http.DefaultClient has
+	// no timeout, so a listener that stopped answering would hang the test
+	// instead of failing it.
+	resp, err := g.client.Get("http://" + addr + "/status")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +49,60 @@ func TestAdminListenerIsSeparate(t *testing.T) {
 	// And it is nowhere on the public listener.
 	if resp, _ := g.get("/status"); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("the admin API answers on the public listener: %d", resp.StatusCode)
+	}
+}
+
+// The operator's own socket gets the same two wrappers as the public one: a
+// line per request (spec §11.5 — only purge and invalidate log themselves),
+// and a recovered panic instead of a dead process.
+func TestAdminRequestsAreLoggedAndRecovered(t *testing.T) {
+	g := newRig(t, func(o *rigOptions) {
+		o.Admin = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/boom" {
+				panic("an admin handler broke")
+			}
+			io.WriteString(w, `{"ok":true}`)
+		})
+	})
+	base := "http://" + g.srv.AdminAddr()
+
+	resp, err := g.client.Get(base + "/objects?repo=tools")
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+
+	var attrs map[string]any
+	eventually(t, "the admin request to be logged", func() bool {
+		for _, candidate := range g.logs.all("request") {
+			if candidate["listener"] == "admin" {
+				attrs = candidate
+				return true
+			}
+		}
+		return false
+	})
+	if attrs["path"] != "/objects" || attrs["status"] != int64(200) || attrs["bytes"] != int64(11) {
+		t.Errorf("%v: the line must name the path, the status and the bytes", attrs)
+	}
+	if attrs["method"] != http.MethodGet || attrs["client"] == "" {
+		t.Errorf("%v", attrs)
+	}
+
+	// A panic is answered, not fatal, and the process is still serving.
+	resp, err = g.client.Get(base + "/boom")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("a panicking admin handler answered %d", resp.StatusCode)
+	}
+	if resp, err := g.client.Get(base + "/objects"); err != nil {
+		t.Errorf("the admin listener died with the panic: %v", err)
+	} else {
+		resp.Body.Close()
 	}
 }
 
@@ -86,7 +143,7 @@ func TestAdminListenerWarnsWhenItIsNotLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = srv
-	attrs, ok := logs.find(adminNotLoopback)
+	attrs, ok := logs.find(AdminNotLoopback)
 	if !ok {
 		t.Fatal("no warning about a non-loopback admin listener")
 	}
@@ -102,7 +159,7 @@ func TestAdminListenerWarnsWhenItIsNotLoopback(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := quiet.find(adminNotLoopback); ok {
+	if _, ok := quiet.find(AdminNotLoopback); ok {
 		t.Error("a loopback admin listener was warned about")
 	}
 }

@@ -72,7 +72,12 @@ func TestSeedAndRunAgainstTheBinary(t *testing.T) {
 		t.Errorf("fill: %d bytes, want %d", rep.Bytes, m.bytes())
 	}
 
-	// Run: three seconds, four clients, the default mix.
+	// Run: three seconds, four clients, the default mix. The mirror's counters
+	// are read here as well as by the run itself: see the assertion below.
+	before, err := scrape(metricsURL(mirror), false)
+	if err != nil {
+		t.Fatalf("scrape: %v", err)
+	}
 	res, err := load(context.Background(), loadOptions{
 		Mirror: mirror, Manifest: m, Pools: m.byClass(), Clients: 4, Duration: 3 * time.Second,
 		Mix: mix{Small: 90, Large: 10}, Seed: 1, Timeout: time.Minute, Label: "loopback",
@@ -102,18 +107,35 @@ func TestSeedAndRunAgainstTheBinary(t *testing.T) {
 		t.Errorf("percentiles are not ordered: p50 %v, p99 %v", res.Total.P50Seconds, res.Total.P99Seconds)
 	}
 
-	// The mirror's own counters over the same window. They are read at the
-	// start and at the end of the run, so they hold the run's requests and
-	// the seed's re-checks are outside the window: the mirror can only have
-	// counted at least what the clients did, and no more than the run plus
-	// the two scrapes' own bookkeeping.
-	got := res.MetricsTotals["kissmirror_client_requests_total"]
-	if got < float64(res.Total.Requests) {
-		t.Errorf("the mirror counted %.0f requests, the clients made %d", got, res.Total.Requests)
+	// The mirror's own counters over the same window: the seed's re-checks
+	// are outside it, so the mirror counts at least what the clients did and
+	// no more than the run plus the scrapes' own bookkeeping. It records a
+	// request when its handler finishes, which can be a moment after the
+	// client saw the last byte (and, for a request the deadline cut, after
+	// the client gave up), so the run's own scrape at the deadline may be a
+	// few requests short of the clients' figure; the assertion polls until
+	// the mirror has caught up instead of reading it at one instant.
+	if len(res.MetricsTotals) == 0 {
+		t.Fatal("the run scraped no metrics")
 	}
-	bytesGot := res.MetricsTotals["kissmirror_client_response_bytes_total"]
-	if bytesGot < float64(res.Total.Bytes) {
-		t.Errorf("the mirror counted %s of body, the clients read %s", human(bytesGot), human(float64(res.Total.Bytes)))
+	families := []string{"kissmirror_client_requests_total", "kissmirror_client_response_bytes_total"}
+	wantReq, wantBytes := float64(res.Total.Requests), float64(res.Total.Bytes)
+	var got, bytesGot float64
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		after, err := scrape(metricsURL(mirror), false)
+		if err != nil {
+			t.Fatalf("scrape: %v", err)
+		}
+		d := delta(before, after, families)
+		got, bytesGot = total(d, families[0]), total(d, families[1])
+		if got >= wantReq && bytesGot >= wantBytes {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("the mirror counted %.0f requests and %s of body, the clients made %d and read %s",
+				got, human(bytesGot), res.Total.Requests, human(wantBytes))
+			break
+		}
 	}
 	t.Log(res.Markdown())
 }

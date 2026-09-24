@@ -358,6 +358,17 @@ func (l *Late) fill(ctx context.Context) {
 	if ix == nil || (ix.Ready() && !dirty) {
 		return
 	}
+	if dirty {
+		// The index on disk calls itself complete and is not: every object
+		// committed while there was no index has no row, and only this walk
+		// will find them. The flag goes down before the walk starts, so that a
+		// stop in the middle is retried at the next open instead of opening
+		// clean and missing all of them until the weekly reconcile. The rows
+		// stay: they are right, there are only too few of them.
+		if err := ix.markIncomplete(); err != nil {
+			l.log.Warn("the index could not be marked for a rebuild; an interrupted one will not be retried", "err", err)
+		}
+	}
 	n, err := ix.Rebuild(ctx, l.store, l.now())
 	if ctx.Err() != nil {
 		return // a shutdown, not a failure

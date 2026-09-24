@@ -1,6 +1,7 @@
 package workers
 
 import (
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -184,15 +185,117 @@ func TestTheSnapshotCarriesEveryConfiguredRepoFromTheStart(t *testing.T) {
 	}
 }
 
-// countingTop counts the GROUP BY the ten most downloaded packages costs.
+// countingTop counts the GROUP BY the ten most downloaded packages costs, and
+// can fail it on demand.
 type countingTop struct {
 	Index
 	calls atomic.Int64
+	fail  atomic.Bool
 }
 
 func (c *countingTop) TopPackages(repo string, n int) ([]index.NameHits, error) {
 	c.calls.Add(1)
+	if c.fail.Load() {
+		return nil, errors.New("test: the index is busy")
+	}
 	return c.Index.TopPackages(repo, n)
+}
+
+// failingAggregates is an index that is ready and whose full scan fails: a
+// busy SQLite, or one closing under a shutdown.
+type failingAggregates struct {
+	Index
+	fail atomic.Bool
+}
+
+func (f *failingAggregates) Aggregates() ([]index.Aggregate, error) {
+	if f.fail.Load() {
+		return nil, errors.New("test: the index is busy")
+	}
+	return f.Index.Aggregates()
+}
+
+// A scan that failed must not be read as an empty store: the last figures
+// known stay in the snapshot and on the gauges, or every graph gets a cliff
+// and the dashboard says "index ready, store empty" for thirty seconds.
+func TestATransientAggregatesFailureKeepsTheFigures(t *testing.T) {
+	g := newRig(t)
+	g.put("tools", "up", "a.txt", 100)
+	g.index(base)
+	failing := &failingAggregates{Index: g.ix}
+	g.deps.Index = failing
+	w := g.start()
+	if err := w.RefreshAggregates(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	failing.fail.Store(true)
+	if err := w.RefreshAggregates(ctx); err == nil {
+		t.Fatal("a pass that could not read the index must say so")
+	}
+	snap := w.Snapshot()
+	if !snap.IndexReady {
+		t.Error("the index is ready; only the query failed")
+	}
+	if len(snap.Repos) != 1 || snap.Repos[0].Bytes != 100 || snap.Bytes != 100 {
+		t.Errorf("repos = %+v, total %d: the last figures known are kept", snap.Repos, snap.Bytes)
+	}
+	if v := g.metric(`kissmirror_store_bytes{repo="tools"}`); v != "100" {
+		t.Errorf("kissmirror_store_bytes = %q, want the last figures known (100)", v)
+	}
+}
+
+// A TopPackages that failed must not empty the list for the next five
+// minutes: the clock only advances when every repo answered.
+func TestTheTopPackagesClockWaitsForASuccessfulQuery(t *testing.T) {
+	g := newRig(t)
+	g.index(base)
+	g.named("pkg-1.whl", "pkg", 300, 3)
+	counting := &countingTop{Index: g.ix}
+	g.deps.Index = counting
+	w := g.start()
+	top := w.Snapshot().Repos[0].Top
+	if len(top) == 0 {
+		t.Fatal("the first pass published no top packages")
+	}
+
+	counting.fail.Store(true)
+	g.clock.advance(topPeriod)
+	if err := w.RefreshAggregates(ctx); err == nil {
+		t.Fatal("a pass whose query failed must say so")
+	}
+	if got := w.Snapshot().Repos[0].Top; len(got) != len(top) || got[0] != top[0] {
+		t.Errorf("top = %+v, want the list carried over rather than emptied", got)
+	}
+
+	// The next pass asks again at once, instead of waiting out the period.
+	counting.fail.Store(false)
+	before := counting.calls.Load()
+	if err := w.RefreshAggregates(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if counting.calls.Load() != before+1 {
+		t.Error("the refresh clock advanced on a query that failed")
+	}
+}
+
+// Spec §11.3 lists orphan repos among the ring's events: a repo that left the
+// configuration still takes room, and the operator hears about it once.
+func TestAnOrphanRepoIsAnnouncedOnce(t *testing.T) {
+	g := newRig(t)
+	g.put("tools", "up", "a.txt", 100)
+	g.put("gone", "up", "b.txt", 200)
+	g.index(base)
+	w := g.start()
+	if err := w.RefreshAggregates(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := g.eventsAbout(`repo "gone" is no longer configured`); n != 1 {
+		t.Fatalf("%d events about the orphan repo, want one for the whole process", n)
+	}
+	if n := g.eventsAbout(`repo "tools"`); n != 0 {
+		t.Errorf("%d events about a configured repo", n)
+	}
 }
 
 // TestTheTopPackagesAreNotQueriedEveryPass: TopPackages is a GROUP BY over a

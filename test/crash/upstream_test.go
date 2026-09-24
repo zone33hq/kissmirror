@@ -109,12 +109,6 @@ func (u *upstream) setMutable(b []byte) {
 	u.mutable = b
 }
 
-func (u *upstream) mutableBytes() []byte {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return u.mutable
-}
-
 // holdMutable arms one held answer and returns the channel that closes once
 // its first chunk is out: at that point a fill is certainly in flight, with
 // bytes in tmp/ and the old pair still whole on disk. No sleep is involved —

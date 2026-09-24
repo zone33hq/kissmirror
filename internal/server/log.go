@@ -88,25 +88,52 @@ func boundPath(p string) string {
 	return cut + "…"
 }
 
-// ClientAddr is the client as the logs name it: the first value of
-// X-Forwarded-For when a trusted reverse proxy set one, the connection's
-// address otherwise. The port is dropped; it says nothing and changes every
-// request.
+// ClientAddr is the client as the logs name it: the rightmost element of
+// X-Forwarded-For that no trusted proxy accounts for, when the connection
+// itself comes from a trusted proxy; the connection's own address otherwise.
+// The port is dropped; it says nothing and changes every request.
 //
-// trusted is asked about the connection's own address (`trusted_proxies`).
-// A nil trusted trusts nobody, which is the default of spec §11.5 and the
-// only safe one for an anonymous listener: without it any client could
-// decide what the log says about it, and a log that can be dictated by the
-// thing it records is not evidence.
+// Rightmost-untrusted, not leftmost: a proxy *appends* the peer it saw, so a
+// client that sends a header of its own puts its string at the front of the
+// list. Taking the first element would let the thing being recorded dictate
+// what the log says about it — exactly what `trusted_proxies` exists to
+// prevent. Walking from the right and stopping at the first element no
+// trusted proxy vouches for yields the address the innermost trusted hop
+// really saw, however much the client prepended.
+//
+// The value must parse as an IP address; anything else — and any element left
+// of something that does not parse — is a claim rather than an address, and
+// the peer is used instead. An IPv6 zone is dropped: it names an interface of
+// the machine that wrote it, not the client.
+//
+// trusted is asked about the connection's own address and about each element
+// (`trusted_proxies`). A nil trusted trusts nobody, which is the default of
+// spec §11.5 and the only safe one for an anonymous listener.
 func ClientAddr(r *http.Request, trusted func(remote string) bool) string {
-	if trusted != nil && trusted(r.RemoteAddr) {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			if first := strings.TrimSpace(strings.Split(xff, ",")[0]); first != "" {
-				return first
-			}
-		}
+	peer := RemoteAddr(r)
+	if trusted == nil || !trusted(r.RemoteAddr) {
+		return peer
 	}
-	return RemoteAddr(r)
+	hops := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	for i := len(hops) - 1; i >= 0; i-- {
+		hop := strings.TrimSpace(hops[i])
+		if zone := strings.IndexByte(hop, '%'); zone >= 0 {
+			hop = hop[:zone]
+		}
+		if hop == "" {
+			continue
+		}
+		if trusted(hop) {
+			continue
+		}
+		if net.ParseIP(hop) == nil {
+			// Whatever a client wrote. Nothing to its left can be believed
+			// either: the list is only as good as its rightmost real hop.
+			break
+		}
+		return hop
+	}
+	return peer
 }
 
 // RemoteAddr is the address the connection really came from, without its

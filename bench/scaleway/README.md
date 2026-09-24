@@ -41,6 +41,16 @@ leg), `RECORD=1` (also write `bench/results/<version>-<date>.md`), `CLIENTS`
 `LARGE_SIZE` (512MiB), `MIX` (90:10), `CONCURRENCY` (32, the fill's
 parallelism).
 
+The three ports — 8080 (HTTP), 8443 (HTTPS) and 9080 (the seed tree) — are
+**not** tunables. They are constants in `variables.tf`, which the security
+groups and the Terraform side come from, and in `run.sh`, which writes the
+listener and points the client at it; the two have to agree, so change them in
+both places or not at all.
+
+`run.sh all` destroys nothing, and neither does a failure inside it: when a
+step fails, the script says `machines may still be running: … down destroys
+them` on stderr, because that is the message worth EUR 2.60 an hour.
+
 ## What the figures mean
 
 `MIX` is a share of the **clients**, not of the requests: `90:10` with 200
@@ -168,10 +178,16 @@ when it is missing.
 `out/run-<timestamp>/` holds `run.env` (the parameters and the instance types),
 `seed.json`, `results-<leg>.json` (the load generator's own measurement),
 `metrics-<leg>-{before,after}.prom`, `sar-<leg>.log`, `iostat-<leg>.log`,
-`status-after.json` and `results.md`. `report.py` renders the Markdown; it reads
+`status-after.json` (read after the last leg and before the restart back to
+HTTP, so that it still describes the process that served it) and `results.md`.
+`report.py` renders the Markdown; it reads
 only those files, so a run directory can be re-rendered later
 (`run.sh report out/run-<ts>`).
 
 `RECORD=1` copies `results.md` to `bench/results/<version>-<date>.md`, which is
-the per-release record of spec §13.1. `out/` and the Terraform state are
+the per-release record of spec §13.1. The version and the date are the run's
+own, read from its `run.env`, so an old run re-rendered later is filed under
+the release it was measured on; an existing file is never overwritten — the
+second record of the same release on the same day is `-2`, the third `-3` —
+and the name is printed. `out/`, the Terraform state and any `*.tfvars` are
 git-ignored.

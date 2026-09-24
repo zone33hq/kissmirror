@@ -69,8 +69,11 @@ func TestPageLoadsNothingExternalAndRunsNoScript(t *testing.T) {
 			t.Errorf("the page links to %q", m[1])
 		}
 	}
-	if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
-		t.Errorf("content security policy %q", csp)
+	csp := w.Header().Get("Content-Security-Policy")
+	for _, want := range []string{"default-src 'none'", "frame-ancestors 'none'"} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("content security policy %q: want %q", csp, want)
+		}
 	}
 	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Errorf("content type %q", ct)

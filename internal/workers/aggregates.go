@@ -117,11 +117,19 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 		snap.Disk = usage
 	}
 
-	figures := map[string]index.Aggregate{}
+	// known says that the figures below really are what the index holds. A
+	// query that failed while the index still calls itself ready — a busy
+	// SQLite, an index closing under a shutdown — leaves an empty map, which
+	// is indistinguishable from an empty store: the pass then carries the last
+	// figures over instead of publishing "index ready, store empty" and
+	// dropping every gauge to zero for thirty seconds.
+	figures, known := map[string]index.Aggregate{}, false
 	if ready {
 		aggregates, err := w.deps.Index.Aggregates()
 		if err != nil {
 			errs = append(errs, err)
+		} else {
+			known = true
 		}
 		for _, a := range aggregates {
 			figures[a.Repo] = a
@@ -159,15 +167,29 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 
 	prev := w.snap.Load()
 	refreshTop := now.Sub(time.Unix(0, w.topAt.Load())) >= topPeriod
+	topFailed := false
 	for _, name := range order {
 		f := RepoFigures{Repo: name, Configured: w.deps.Config.Repo(name) != nil}
-		if a, ok := figures[name]; ok {
+		was := FiguresOf(prev, name)
+		switch a, ok := figures[name]; {
+		case ok:
 			f.Bytes, f.Objects, f.Packages = a.Bytes, a.Objects, a.Packages
 			snap.Bytes += a.Bytes
 			w.m.storeBytes.Set(float64(a.Bytes), name)
 			w.m.storeObjects.Set(float64(a.Objects), name)
 			w.m.storePackages.Set(float64(a.Packages), name)
-		} else if ready && f.Configured {
+			if !f.Configured {
+				w.announceOrphan(name)
+			}
+		case ready && !known:
+			// The index calls itself ready and the query failed all the same:
+			// an empty answer would be indistinguishable from an empty store.
+			// The last figures known are carried over and the gauges are left
+			// where they are — better a figure thirty seconds old than a cliff
+			// in every graph and a dashboard saying the store is empty.
+			f.Bytes, f.Objects, f.Packages = was.Bytes, was.Objects, was.Packages
+			snap.Bytes += was.Bytes
+		case ready && f.Configured:
 			// The repo is configured and the index is complete: it really
 			// holds nothing, and the gauges must say so rather than keep the
 			// figures of what cleanup has just deleted.
@@ -179,11 +201,13 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 		case ready && refreshTop:
 			top, err := w.deps.Index.TopPackages(name, topPackages)
 			if err != nil {
-				errs = append(errs, err)
+				// The list is carried over rather than emptied, and the clock
+				// is not advanced: the next pass asks again.
+				errs, topFailed, top = append(errs, err), true, was.Top
 			}
 			f.Top = top
 		case ready:
-			f.Top = figuresOf(prev, name).Top
+			f.Top = was.Top
 		}
 		f.Hourly = make([]HourPoint, 0, windowHours)
 		for h := fromHour; h <= toHour; h++ {
@@ -194,7 +218,7 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 		f.Totals = totals[name]
 		snap.Repos = append(snap.Repos, f)
 	}
-	if refreshTop {
+	if refreshTop && !topFailed {
 		w.topAt.Store(now.UnixNano())
 	}
 
@@ -205,9 +229,31 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 	return nil
 }
 
-// figuresOf returns one repo's figures out of a snapshot, or the zero value.
-// It is how a pass carries over what it did not query again.
-func figuresOf(s *Snapshot, repo string) RepoFigures {
+// announceOrphan puts one line in the ring the first time a pass finds a repo
+// in the index that the configuration no longer names (spec §11.3): its
+// objects still take room, and an operator who removed a repo has to hear
+// that the files are still there. Once per repo and per process — the pass
+// runs every thirty seconds, and the ring holds fifty lines.
+func (w *Workers) announceOrphan(repo string) {
+	w.announced.mu.Lock()
+	if w.announced.repos == nil {
+		w.announced.repos = map[string]bool{}
+	}
+	first := !w.announced.repos[repo]
+	w.announced.repos[repo] = true
+	w.announced.mu.Unlock()
+	if !first {
+		return
+	}
+	w.log.Warn("the store holds a repo that is no longer configured", "repo", repo)
+	w.event("warn", "repo %q is no longer configured and its objects still take room: purge it to free them", repo)
+}
+
+// FiguresOf returns one repo's figures out of a snapshot, or the zero value:
+// a repo that has never held an object has no row anywhere. It is how a pass
+// carries over what it did not query again, and how the dashboard reads one
+// repo out of the snapshot it was handed.
+func FiguresOf(s *Snapshot, repo string) RepoFigures {
 	if s == nil {
 		return RepoFigures{}
 	}

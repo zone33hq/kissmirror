@@ -155,6 +155,9 @@ func load(ctx context.Context, o loadOptions, stdout io.Writer) (*results, error
 	if len(pool) == 0 {
 		pool = o.Pools[classLarge]
 	}
+	if len(pool) == 0 {
+		return nil, errors.New("loadgen: the manifest holds no small or large file")
+	}
 	err := waitCached(ctx, probe, o.Mirror, pool[0], buf, o.Timeout)
 	probe.CloseIdleConnections()
 	if err != nil {
@@ -228,6 +231,10 @@ func load(ctx context.Context, o loadOptions, stdout io.Writer) (*results, error
 	wg.Wait()
 	elapsed := time.Since(start)
 
+	// The scrape is taken at the deadline: the mirror records a request when
+	// its handler finishes, so the last responses of the run (and the ones
+	// the deadline cut) may not be in it yet. A few requests out of a run's
+	// total; the integration test polls for them rather than tolerating.
 	after := snapshot{}
 	if o.Scrape && len(before) > 0 {
 		s, err := scrape(o.MetricsURL, o.Insecure)

@@ -51,12 +51,27 @@ type Report struct {
 	// Failed counts the objects that could not be deleted. The pass goes on
 	// without them and the next one tries again.
 	Failed int `json:"failed"`
+	// DiskTarget says which shortage rule 3 was working against: "bytes",
+	// "inodes" or "bytes and inodes". It is empty when rule 3 had nothing to
+	// do. An inode-starved filesystem frees no measurable space, so a report
+	// that said only "0 bytes" would read as a pass that did nothing.
+	DiskTarget string `json:"disk_target,omitempty"`
 }
 
 // RuleReport is what one rule of spec §10 deleted.
 type RuleReport struct {
 	Deleted int   `json:"deleted"`
 	Bytes   int64 `json:"bytes"`
+}
+
+// pass is what one cleanup pass carries through its three rules: the report,
+// and the objects whose delete failed. A failed row comes back at the head of
+// the next page the rule reads — the delete that would have removed it is the
+// delete that failed — so without this set a rule warns about it again every
+// round, and a round that could delete nothing else would not end.
+type pass struct {
+	rep    Report
+	failed map[string]bool
 }
 
 func (r *Report) add(rule string, deleted int, bytes int64) {
@@ -100,26 +115,27 @@ func (w *Workers) RunCleanup(ctx context.Context, reason string) (Report, error)
 	// use. One transaction, and a failure only means the pass runs on the
 	// figures it already had.
 	w.report("stamps", w.FlushStamps())
-	rep := Report{Reason: reason}
-	for _, rule := range []func(context.Context, *Report) error{
+	p := &pass{rep: Report{Reason: reason}, failed: map[string]bool{}}
+	for _, rule := range []func(context.Context, *pass) error{
 		w.cleanUnused, w.cleanOverSize, w.cleanLowDisk,
 	} {
-		if err := rule(ctx, &rep); err != nil {
-			return rep, err
+		if err := rule(ctx, p); err != nil {
+			return p.rep, err
 		}
 	}
-	if rep.Deleted > 0 {
+	if p.rep.Deleted > 0 {
 		w.log.Info("cleanup deleted objects", "reason", reason,
-			"objects", rep.Deleted, "bytes", rep.Bytes, "failed", rep.Failed)
-		w.event("info", "cleanup (%s) deleted %d objects, %d bytes", reason, rep.Deleted, rep.Bytes)
+			"objects", p.rep.Deleted, "bytes", p.rep.Bytes, "failed", p.rep.Failed,
+			"disk_target", p.rep.DiskTarget)
+		w.event("info", "cleanup (%s) deleted %d objects, %d bytes", reason, p.rep.Deleted, p.rep.Bytes)
 	}
-	return rep, nil
+	return p.rep, nil
 }
 
 // cleanUnused is rule 1: for every repo whose unused_days is not zero,
 // delete the objects nobody has read since. The value is already resolved
 // per repo (its own, else cleanup.unused_days); zero keeps for ever.
-func (w *Workers) cleanUnused(ctx context.Context, rep *Report) error {
+func (w *Workers) cleanUnused(ctx context.Context, p *pass) error {
 	for _, repo := range w.deps.Config.Repos {
 		if repo.UnusedDays <= 0 {
 			continue
@@ -136,14 +152,14 @@ func (w *Workers) cleanUnused(ctx context.Context, rep *Report) error {
 			deleted, bytes := 0, int64(0)
 			for _, row := range rows {
 				if err := ctx.Err(); err != nil {
-					rep.add(RuleUnused, deleted, bytes)
+					p.rep.add(RuleUnused, deleted, bytes)
 					return err
 				}
-				if n, ok := w.delete(ctx, RuleUnused, row, rep); ok {
+				if n, ok := w.delete(ctx, RuleUnused, row, p); ok {
 					deleted, bytes = deleted+1, bytes+n
 				}
 			}
-			rep.add(RuleUnused, deleted, bytes)
+			p.rep.add(RuleUnused, deleted, bytes)
 			// Nothing could go: the same page would come back for ever.
 			if deleted == 0 || len(rows) < cleanupBatch {
 				break
@@ -157,7 +173,7 @@ func (w *Workers) cleanUnused(ctx context.Context, rep *Report) error {
 // least recently used objects until it is at ninety per cent of it. The
 // margin is what keeps the pass from running again on the next byte
 // committed.
-func (w *Workers) cleanOverSize(ctx context.Context, rep *Report) error {
+func (w *Workers) cleanOverSize(ctx context.Context, p *pass) error {
 	max := int64(w.deps.Config.Cleanup.MaxSize)
 	if max <= 0 {
 		return nil
@@ -181,14 +197,14 @@ func (w *Workers) cleanOverSize(ctx context.Context, rep *Report) error {
 				break
 			}
 			if err := ctx.Err(); err != nil {
-				rep.add(RuleSize, deleted, bytes)
+				p.rep.add(RuleSize, deleted, bytes)
 				return err
 			}
-			if n, ok := w.delete(ctx, RuleSize, row, rep); ok {
+			if n, ok := w.delete(ctx, RuleSize, row, p); ok {
 				deleted, bytes = deleted+1, bytes+n
 			}
 		}
-		rep.add(RuleSize, deleted, bytes)
+		p.rep.add(RuleSize, deleted, bytes)
 		if deleted == 0 {
 			return nil
 		}
@@ -197,28 +213,47 @@ func (w *Workers) cleanOverSize(ctx context.Context, rep *Report) error {
 	return nil
 }
 
-// cleanLowDisk is rule 3: while free space is under min_free, delete the
+// cleanLowDisk is rule 3: while the filesystem is under min_free, delete the
 // least recently used objects until it is back above min_free plus one per
 // cent of the filesystem — the same margin the disk watch clears its flag
 // on, so that one pass ends the low-disk state instead of leaving it on the
 // edge.
 //
+// Inodes are a target of their own, beside the bytes, because the disk watch
+// raises the flag on either (spec §10, CheckDisk): a cache of many small
+// files runs out of inodes while the free space still looks healthy, and a
+// rule that only ever freed bytes would leave such a filesystem latched into
+// pass-through with a cleanup every minute that frees nothing. Every object
+// deleted gives back two inodes, its own and its sidecar's. The pass stops
+// when both targets are met — whichever is reached last.
+//
 // The filesystem is asked again after every batch, because it is the truth
 // and because something else may be filling or freeing it at the same time.
 // A store whose figures do not move with the deletions — another node's
 // share of a network filesystem, a test double — stops the loop as soon as
-// it has deleted what was missing, rather than emptying itself.
-func (w *Workers) cleanLowDisk(ctx context.Context, rep *Report) error {
+// it has deleted what was missing, rather than emptying itself: the progress
+// compared against the targets is what this pass deleted, not what the
+// filesystem now reports.
+func (w *Workers) cleanLowDisk(ctx context.Context, p *pass) error {
+	// Two inodes per object: the object and its sidecar.
+	const inodesPerObject = 2
 	for {
 		usage, err := w.deps.Store.DiskUsage(ctx)
 		if err != nil {
 			return fmt.Errorf("workers: cleanup: %w", err)
 		}
-		want := w.freeBytesWanted(usage) + usage.TotalBytes/100
-		if usage.FreeBytes >= want {
+		missingBytes := missing(usage.FreeBytes, w.freeBytesWanted(usage)+usage.TotalBytes/100)
+		missingInodes := int64(0)
+		if usage.TotalInodes > 0 && usage.TotalBytes > 0 {
+			// The same fraction of the inode table that min_free asks of the
+			// bytes, and the same one per cent margin: what CheckDisk judges on.
+			wanted := scale(w.freeBytesWanted(usage), usage.TotalBytes, usage.TotalInodes)
+			missingInodes = missing(usage.FreeInodes, wanted+usage.TotalInodes/100)
+		}
+		p.rep.noteDiskTarget(missingBytes, missingInodes)
+		if missingBytes == 0 && missingInodes == 0 {
 			return nil
 		}
-		missing := int64(want - usage.FreeBytes)
 		rows, err := w.deps.Index.LRU(cleanupBatch)
 		if err != nil {
 			return fmt.Errorf("workers: cleanup: %w", err)
@@ -227,38 +262,73 @@ func (w *Workers) cleanLowDisk(ctx context.Context, rep *Report) error {
 			return nil
 		}
 		deleted, bytes := 0, int64(0)
+		enough := func() bool {
+			return bytes >= missingBytes && int64(deleted)*inodesPerObject >= missingInodes
+		}
 		for _, row := range rows {
-			if bytes >= missing {
+			if enough() {
 				break
 			}
 			if err := ctx.Err(); err != nil {
-				rep.add(RuleDisk, deleted, bytes)
+				p.rep.add(RuleDisk, deleted, bytes)
 				return err
 			}
-			if n, ok := w.delete(ctx, RuleDisk, row, rep); ok {
+			if n, ok := w.delete(ctx, RuleDisk, row, p); ok {
 				deleted, bytes = deleted+1, bytes+n
 			}
 		}
-		rep.add(RuleDisk, deleted, bytes)
-		if deleted == 0 || bytes >= missing {
+		p.rep.add(RuleDisk, deleted, bytes)
+		if deleted == 0 || enough() {
 			return nil
 		}
 	}
 }
 
+// missing is how far free is under want, and zero when it is not.
+func missing(free, want uint64) int64 {
+	if free >= want {
+		return 0
+	}
+	return int64(want - free)
+}
+
+// noteDiskTarget records which of rule 3's two shortages a round found, so
+// that a report of a pass that freed no measurable space still says what it
+// was doing.
+func (r *Report) noteDiskTarget(missingBytes, missingInodes int64) {
+	switch {
+	case missingBytes > 0 && missingInodes > 0:
+		r.DiskTarget = "bytes and inodes"
+	case missingBytes > 0:
+		r.DiskTarget = "bytes"
+	case missingInodes > 0:
+		r.DiskTarget = "inodes"
+	}
+}
+
 // delete removes one object and its row through the engine, and counts it.
-// A delete that fails is counted and skipped: a pass must make progress even
-// when one object cannot go — a directory that vanished, a permission — and
-// the row stays for the next pass to try again.
+// A delete that fails is counted, warned about once and skipped: a pass must
+// make progress even when one object cannot go — a directory that vanished, a
+// permission — and the row stays for the next pass to try again.
+//
+// Once per pass, not once per round: the row comes back at the head of the
+// next page the rule reads, because the delete that would have removed it is
+// the delete that failed. A pass over a large store with one undeletable
+// object would otherwise warn about it every five hundred rows it frees, and
+// a round of nothing but failures would never end its rule.
 //
 // The bytes counted are the row's, not the file's. A row whose object is
 // already gone therefore counts bytes that were freed earlier; asking the
 // store first would cost a stat and a sidecar read per deleted object to
 // make a housekeeping counter a little more exact.
-func (w *Workers) delete(ctx context.Context, rule string, row index.Row, rep *Report) (int64, bool) {
+func (w *Workers) delete(ctx context.Context, rule string, row index.Row, p *pass) (int64, bool) {
 	id := store.ID{Repo: row.Repo, Upstream: row.Upstream, Key: row.Key}
+	if p.failed[id.String()] {
+		return 0, false
+	}
 	if err := w.deps.Engine.Delete(ctx, id); err != nil {
-		rep.Failed++
+		p.rep.Failed++
+		p.failed[id.String()] = true
 		w.log.Warn("cleanup could not delete an object", "id", id.String(), "err", err)
 		return 0, false
 	}

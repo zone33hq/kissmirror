@@ -1,6 +1,7 @@
 package server
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,7 +14,7 @@ import (
 func TestRequestLogLine(t *testing.T) {
 	g := newRig(t)
 	g.serveFile("/dist/tool.tar.gz", "the bytes")
-	g.get("/tools/dist/tool.tar.gz?token=secret&v=2", "X-Forwarded-For", "203.0.113.7, 10.0.0.1")
+	g.get("/tools/dist/tool.tar.gz?token=secret&v=2", "X-Forwarded-For", "203.0.113.7")
 
 	var attrs map[string]any
 	eventually(t, "the request to be logged", func() bool {
@@ -34,7 +35,7 @@ func TestRequestLogLine(t *testing.T) {
 		t.Errorf("upstream %v, method %v", attrs["upstream"], attrs["method"])
 	}
 	if attrs["client"] != "203.0.113.7" {
-		t.Errorf("client %v, want the first X-Forwarded-For value", attrs["client"])
+		t.Errorf("client %v, want the address the trusted proxy named", attrs["client"])
 	}
 	// The header is trusted from anyone, so the line must still say who
 	// really connected: a spoofed X-Forwarded-For cannot erase that.
@@ -87,26 +88,59 @@ func TestRequestLogOfARefusedMethod(t *testing.T) {
 	}
 }
 
+// ClientAddr walks X-Forwarded-For from the right and takes the first element
+// no trusted proxy accounts for. A proxy appends the peer it saw, so the
+// leftmost element is whatever the client itself sent: taking that would let
+// the thing being logged dictate what the log says about it.
 func TestClientAddr(t *testing.T) {
-	// The proxy in front of these cases is 10.1.2.3, the only address the
-	// operator named.
-	trusted := func(remote string) bool { return strings.HasPrefix(remote, "10.1.2.3:") }
-	for _, tc := range []struct{ remote, xff, want string }{
-		{"10.1.2.3:4567", "", "10.1.2.3"},
-		{"10.1.2.3:4567", "203.0.113.7", "203.0.113.7"},
-		{"10.1.2.3:4567", " 203.0.113.7 , 10.0.0.1", "203.0.113.7"},
-		{"10.1.2.3:4567", ",10.0.0.1", "10.1.2.3"},
-		{"a-unix-socket", "", "a-unix-socket"},
+	// Two sets: the estate's proxies (10.0.0.0/8, which the peer belongs to),
+	// and one that names the peer alone.
+	estate := func(remote string) bool { return prefixed(remote, "10.") }
+	peerOnly := func(remote string) bool { return prefixed(remote, "10.1.2.3") }
+	for _, tc := range []struct {
+		name    string
+		trusted func(string) bool
+		remote  string
+		xff     string
+		want    string
+	}{
+		{"no header", estate, "10.1.2.3:4567", "", "10.1.2.3"},
+		{"one hop", estate, "10.1.2.3:4567", "203.0.113.7", "203.0.113.7"},
+		{"the proxy appended itself", estate, "10.1.2.3:4567", " 203.0.113.7 , 10.0.0.1", "203.0.113.7"},
+		{"the inner hop is not trusted here", peerOnly, "10.1.2.3:4567", " 203.0.113.7 , 10.0.0.1", "10.0.0.1"},
+		{"the client prepended a name", estate, "10.1.2.3:4567", "evil, 203.0.113.7", "203.0.113.7"},
+		{"no address at all", estate, "10.1.2.3:4567", "not-an-ip", "10.1.2.3"},
+		{"every element is a trusted proxy", estate, "10.1.2.3:4567", "10.0.0.2, 10.0.0.1", "10.1.2.3"},
+		{"an empty element", estate, "10.1.2.3:4567", ",10.0.0.1", "10.1.2.3"},
+		{"an interface zone is not the client", peerOnly, "10.1.2.3:4567", "fe80::1%eth0", "fe80::1"},
+		{"an untrusted peer decides nothing", estate, "203.0.113.9:1234", "198.51.100.1", "203.0.113.9"},
+		{"a peer that is no address", estate, "a-unix-socket", "", "a-unix-socket"},
 	} {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.RemoteAddr = tc.remote
 		if tc.xff != "" {
 			r.Header.Set("X-Forwarded-For", tc.xff)
 		}
-		if got := ClientAddr(r, trusted); got != tc.want {
-			t.Errorf("remote %q xff %q: %q, want %q", tc.remote, tc.xff, got, tc.want)
+		if got := ClientAddr(r, tc.trusted); got != tc.want {
+			t.Errorf("%s (remote %q, xff %q): %q, want %q", tc.name, tc.remote, tc.xff, got, tc.want)
 		}
 	}
+	// Nobody named, nobody believed.
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "10.1.2.3:4567"
+	r.Header.Set("X-Forwarded-For", "203.0.113.7")
+	if got := ClientAddr(r, nil); got != "10.1.2.3" {
+		t.Errorf("without trusted_proxies: %q, want the peer", got)
+	}
+}
+
+// prefixed is the tests' stand-in for a prefix list: the address with or
+// without its port begins with this.
+func prefixed(remote, with string) bool {
+	if host, _, err := net.SplitHostPort(remote); err == nil {
+		remote = host
+	}
+	return strings.HasPrefix(remote, with)
 }
 
 // A client decides how long its own request line is — net/http accepts one up

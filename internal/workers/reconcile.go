@@ -53,6 +53,11 @@ type ReconcileReport struct {
 // fills an index that describes nothing, and this pass refuses to run before
 // one has finished, because every row it would then find missing is a row
 // the rebuild is about to write.
+//
+// A pass that finishes records the date, here rather than in the loop, so
+// that a pass an operator triggered also defers the weekly one: the schedule
+// belongs to the data directory, and the work is the same work. A pass that
+// failed records nothing — the next tick tries again.
 func (w *Workers) RunReconcile(ctx context.Context) (ReconcileReport, error) {
 	var rep ReconcileReport
 	if !w.deps.Index.Ready() {
@@ -68,12 +73,27 @@ func (w *Workers) RunReconcile(ctx context.Context) (ReconcileReport, error) {
 		return rep, err
 	}
 	w.reportReconcile(rep)
+	w.markReconciled(w.clock.Now())
 	return rep, nil
+}
+
+// markReconciled records when a pass finished, in this process and in the
+// index, which is what carries the schedule across restarts.
+func (w *Workers) markReconciled(at time.Time) {
+	w.due.mu.Lock()
+	w.due.reconcile = at
+	w.due.mu.Unlock()
+	w.report("reconcile", w.deps.Index.SetReconciledAt(at))
 }
 
 // reconcileStore walks meta/ and adds a row for every object the index does
 // not hold. The access time of a new row is now, like a rebuild's, so that
 // an object the index had forgotten is not evicted the same night.
+//
+// The upsert runs outside the object's key lock, so a cleanup or a purge that
+// deletes the object between the sidecar read and the write leaves a row for
+// an object that is gone. It lives for one pass: phase 2 of this same pass
+// looks the object up again under the lock and removes the row.
 func (w *Workers) reconcileStore(ctx context.Context, rep *ReconcileReport) error {
 	now := w.clock.Now()
 	err := w.deps.Store.Walk(ctx, func(m *store.Meta) error {

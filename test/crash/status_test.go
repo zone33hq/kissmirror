@@ -13,17 +13,18 @@ import (
 // /_status is plan D's ruling 3: one versioned JSON document ("v": 1) carrying
 // what the dashboard draws — the store, the repos, their counters, and whether
 // the index is ready. This file is the suite's view of it: only the fields two
-// tests read, so that a field added to the document does not touch this file.
+// tests read, so that a field added to the document does not touch this file,
+// and a field nothing here asserts is not parsed at all.
 //
 // Two things about that document shape the tests below.
 //
 // Its **counters are live**. The store figures come from a snapshot the
-// aggregates worker refreshes every 30 seconds (§10) and `figures_at` says
-// when, but the per-repo counters are the index's stats rows plus the tallies
-// this process has not flushed yet, so /_status reports the same hits, misses
-// and bytes as /_metrics at every instant of this process's life. There is
-// therefore nothing to wait for except the first aggregates pass, which is
-// what brings a repo into the document at all.
+// aggregates worker refreshes every 30 seconds (§10), which is why this file
+// does not read them, but the per-repo counters are the index's stats rows plus
+// the tallies this process has not flushed yet, so /_status reports the same
+// hits, misses and bytes as /_metrics at every instant of this process's life.
+// There is therefore nothing to wait for except the first aggregates pass,
+// which is what brings a repo into the document at all.
 //
 // "Index rebuilding" is the false state of `index_ready`.
 //
@@ -31,16 +32,10 @@ import (
 // suite, not a binary it makes allowances for.
 
 type statusDoc struct {
-	V          int       `json:"v"`
-	Version    string    `json:"version"`
-	IndexReady bool      `json:"index_ready"`
-	FiguresAt  time.Time `json:"figures_at"`
-	Store      struct {
-		Bytes         int64 `json:"bytes"`
-		MaxBytes      int64 `json:"max_bytes"`
-		DiskFreeBytes int64 `json:"disk_free_bytes"`
-	} `json:"store"`
-	Repos []statusRepo `json:"repos"`
+	V          int          `json:"v"`
+	Version    string       `json:"version"`
+	IndexReady bool         `json:"index_ready"`
+	Repos      []statusRepo `json:"repos"`
 }
 
 // statusRepo is one repo of that document: its identity, and its counters over
