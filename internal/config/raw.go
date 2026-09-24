@@ -19,6 +19,18 @@ type rawConfig struct {
 	Cleanup        Cleanup              `yaml:"cleanup"`
 	Presets        map[string]rawPreset `yaml:"presets"`
 	Repos          map[string]*rawRepo  `yaml:"repos"`
+	OCI            rawOCI               `yaml:"oci"`
+
+	// userDefaultRepo says whether the user's own file sets
+	// oci.default_repo. The built-in value names the built-in docker repo,
+	// and an instance whose oci repos are all off must not fail on a default
+	// it never wrote (OCI spec §5.2); a value the user wrote is always
+	// checked. load sets it, from the user's text before the merge.
+	userDefaultRepo bool
+}
+
+type rawOCI struct {
+	DefaultRepo string `yaml:"default_repo"`
 }
 
 type rawEgress struct {
@@ -29,12 +41,14 @@ type rawEgress struct {
 }
 
 type rawPreset struct {
-	Format       string    `yaml:"format"`
-	URL          string    `yaml:"url"`
-	FileHosts    []string  `yaml:"file_hosts"`
-	TTL          *TTL      `yaml:"ttl"`
-	NotFoundTTL  *Duration `yaml:"not_found_ttl"`
-	MaxDownloads *int      `yaml:"max_downloads"`
+	Format        string    `yaml:"format"`
+	URL           string    `yaml:"url"`
+	FileHosts     []string  `yaml:"file_hosts"`
+	TTL           *TTL      `yaml:"ttl"`
+	NotFoundTTL   *Duration `yaml:"not_found_ttl"`
+	MaxDownloads  *int      `yaml:"max_downloads"`
+	LibraryPrefix *bool     `yaml:"library_prefix"`
+	BlobHosts     []string  `yaml:"blob_hosts"`
 }
 
 type rawRepo struct {
@@ -42,6 +56,8 @@ type rawRepo struct {
 	Enabled    *bool         `yaml:"enabled"`
 	UnusedDays *int          `yaml:"unused_days"`
 	Deny       []string      `yaml:"deny"`
+	Aliases    []string      `yaml:"aliases"`
+	Listen     string        `yaml:"listen"`
 	Upstreams  []rawUpstream `yaml:"upstreams"`
 }
 
@@ -55,6 +71,11 @@ type rawUpstream struct {
 	NotFoundTTL  *Duration `yaml:"not_found_ttl"`
 	FileHosts    []string  `yaml:"file_hosts"`
 	MaxDownloads *int      `yaml:"max_downloads"`
+	// LibraryPrefix is a pointer so that an explicit false overrides a
+	// preset's true, and BlobHosts a list whose explicit [] narrows a
+	// preset's, as file_hosts does.
+	LibraryPrefix *bool    `yaml:"library_prefix"`
+	BlobHosts     []string `yaml:"blob_hosts"`
 }
 
 type rawAuth struct {

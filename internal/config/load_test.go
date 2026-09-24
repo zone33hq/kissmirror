@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,7 +48,9 @@ func TestDefaultsOnly(t *testing.T) {
 	if cfg.Cleanup != wantCleanup {
 		t.Errorf("cleanup: %+v", cfg.Cleanup)
 	}
-	if len(cfg.Repos) != 1 {
+	// pypi and the seven oci repos of the OCI spec §5.1; the oci ones are
+	// checked in oci_test.go.
+	if len(cfg.Repos) != 8 || cfg.Repo("pypi") == nil {
 		t.Fatalf("repos: %+v", cfg.Repos)
 	}
 	want := &Repo{Name: "pypi", Format: FormatPyPI, UnusedDays: 90, Upstreams: []*Upstream{{
@@ -55,10 +58,10 @@ func TestDefaultsOnly(t *testing.T) {
 		TTL: TTL{D: 10 * time.Minute}, NotFoundTTL: Duration(10 * time.Minute),
 		FileHosts: []string{"files.pythonhosted.org"}, MaxDownloads: 32,
 	}}}
-	if !reflect.DeepEqual(cfg.Repos[0], want) {
-		t.Errorf("pypi repo:\n got %+v\nwant %+v", cfg.Repos[0].Upstreams[0], want.Upstreams[0])
+	if got := cfg.Repo("pypi"); !reflect.DeepEqual(got, want) {
+		t.Errorf("pypi repo:\n got %+v\nwant %+v", got.Upstreams[0], want.Upstreams[0])
 	}
-	if cfg.Repo("pypi") != cfg.Repos[0] || cfg.Repo("nope") != nil {
+	if cfg.Repo("nope") != nil {
 		t.Error("Repo lookup is wrong")
 	}
 }
@@ -154,7 +157,7 @@ func TestDisableBuiltinRepo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Repos) != 0 {
+	if cfg.Repo("pypi") != nil || len(cfg.Repos) != 7 {
 		t.Fatalf("repos: %+v", cfg.Repos)
 	}
 }
@@ -178,10 +181,14 @@ repos:
 	if cfg.Dashboard || cfg.ShutdownDrain != 0 {
 		t.Errorf("dashboard %v, drain %v", cfg.Dashboard, cfg.ShutdownDrain)
 	}
-	if len(cfg.Repos) != 2 || cfg.Repos[0].Name != "pypi" || cfg.Repos[1].Name != "tools" {
-		t.Fatalf("repos must be sorted by name: %+v", cfg.Repos)
+	names := make([]string, 0, len(cfg.Repos))
+	for _, r := range cfg.Repos {
+		names = append(names, r.Name)
 	}
-	tools := cfg.Repos[1]
+	if !slices.IsSorted(names) || !slices.Contains(names, "tools") {
+		t.Fatalf("repos must be sorted by name: %v", names)
+	}
+	tools := cfg.Repo("tools")
 	if tools.Format != FormatRaw || !reflect.DeepEqual(tools.Deny, []string{"*.exe"}) {
 		t.Errorf("tools: %+v", tools)
 	}
@@ -268,7 +275,7 @@ func TestDataOptional(t *testing.T) {
 	if cfg.Data != "" {
 		t.Errorf("data = %q, want it left empty", cfg.Data)
 	}
-	if len(cfg.Repos) != 1 || cfg.Repos[0].Name != "pypi" {
+	if cfg.Repo("pypi") == nil || cfg.Repo("docker") == nil {
 		t.Errorf("the built-in repos are still resolved: %+v", cfg.Repos)
 	}
 	// `data` is still honoured when something does set it.

@@ -23,11 +23,14 @@ const (
 	defaultMaxDownloads = 32
 )
 
-// defaultTTL is the freshness of pages (pypi) or files (raw) when neither
-// the upstream entry nor its preset sets one (spec §5.3).
+// defaultTTL is the freshness of pages (pypi), files (raw) or tags (oci)
+// when neither the upstream entry nor its preset sets one (spec §5.3, OCI
+// spec §5.2). An oci tag gets the same 30 seconds as a pypi page, for the
+// same reason: a CI job pulls what the previous job has just pushed.
 var defaultTTL = map[string]TTL{
 	FormatPyPI: {D: 30 * time.Second},
 	FormatRaw:  {D: 24 * time.Hour},
+	FormatOCI:  {D: 30 * time.Second},
 }
 
 // resolve validates the decoded file and builds the Config.
@@ -106,6 +109,15 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 		}
 		cfg.Repos = append(cfg.Repos, repo)
 	}
+	if err := checkAliases(cfg.Repos, names); err != nil {
+		return nil, err
+	}
+	if err := checkRepoListeners(cfg); err != nil {
+		return nil, err
+	}
+	if cfg.OCI.DefaultRepo, err = resolveDefaultRepo(cfg.Repos, raw.OCI.DefaultRepo, raw.userDefaultRepo); err != nil {
+		return nil, err
+	}
 	return cfg, nil
 }
 
@@ -176,8 +188,8 @@ func resolveProxyAuth(proxy string, ra *rawAuth, getenv func(string) (string, bo
 
 func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Repo, error) {
 	where := "repos." + name
-	if rr.Format != FormatPyPI && rr.Format != FormatRaw {
-		return nil, fmt.Errorf("%s: format must be %q or %q, not %q", where, FormatPyPI, FormatRaw, rr.Format)
+	if rr.Format != FormatPyPI && rr.Format != FormatRaw && rr.Format != FormatOCI {
+		return nil, fmt.Errorf("%s: format must be %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, rr.Format)
 	}
 	if len(rr.Upstreams) == 0 {
 		return nil, fmt.Errorf("%s: at least one upstream is required", where)
@@ -193,7 +205,20 @@ func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]ra
 		}
 		unusedDays = *rr.UnusedDays
 	}
-	repo := &Repo{Name: name, Format: rr.Format, UnusedDays: unusedDays, Deny: rr.Deny}
+	// A repo's own listener exists for Docker clients, which need /v2/ at the
+	// root of a host (OCI spec §4.4); no other format has a use for one.
+	if rr.Listen != "" {
+		if rr.Format != FormatOCI {
+			return nil, fmt.Errorf("%s.listen: only an oci repo can have a listener of its own", where)
+		}
+		if err := checkListen(where+".listen", rr.Listen); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkRepoAliases(where+".aliases", rr.Format, rr.Aliases); err != nil {
+		return nil, err
+	}
+	repo := &Repo{Name: name, Format: rr.Format, UnusedDays: unusedDays, Deny: rr.Deny, Aliases: rr.Aliases, Listen: rr.Listen}
 	seen := map[string]bool{}
 	for i := range rr.Upstreams {
 		u, err := resolveUpstream(fmt.Sprintf("%s.upstreams[%d]", where, i), &rr.Upstreams[i], rr.Format, presets, getenv)
@@ -210,8 +235,8 @@ func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]ra
 }
 
 func resolveUpstream(where string, ru *rawUpstream, format string, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Upstream, error) {
-	u := &Upstream{Preset: ru.Preset, Name: ru.Name, URL: ru.URL, Names: ru.Names, FileHosts: ru.FileHosts}
-	ttl, notFound, maxDownloads := ru.TTL, ru.NotFoundTTL, ru.MaxDownloads
+	u := &Upstream{Preset: ru.Preset, Name: ru.Name, URL: ru.URL, Names: ru.Names, FileHosts: ru.FileHosts, BlobHosts: ru.BlobHosts}
+	ttl, notFound, maxDownloads, libraryPrefix := ru.TTL, ru.NotFoundTTL, ru.MaxDownloads, ru.LibraryPrefix
 	if ru.Preset != "" {
 		p, ok := presets[ru.Preset]
 		if !ok {
@@ -237,6 +262,12 @@ func resolveUpstream(where string, ru *rawUpstream, format string, presets map[s
 		}
 		if maxDownloads == nil {
 			maxDownloads = p.MaxDownloads
+		}
+		if libraryPrefix == nil {
+			libraryPrefix = p.LibraryPrefix
+		}
+		if u.BlobHosts == nil {
+			u.BlobHosts = p.BlobHosts
 		}
 	}
 	if u.Name == "" {
@@ -271,6 +302,16 @@ func resolveUpstream(where string, ru *rawUpstream, format string, presets map[s
 	}
 	if len(u.FileHosts) > 0 && format != FormatPyPI {
 		return nil, fmt.Errorf("%s: file_hosts only applies to pypi repos", where)
+	}
+	// Only true is refused elsewhere: Show writes library_prefix and
+	// blob_hosts for oci upstreams alone, and a false or an empty list says
+	// nothing a pypi or raw upstream could misread (OCI spec §5.2).
+	u.LibraryPrefix = libraryPrefix != nil && *libraryPrefix
+	if u.LibraryPrefix && format != FormatOCI {
+		return nil, fmt.Errorf("%s: library_prefix only applies to oci repos", where)
+	}
+	if len(u.BlobHosts) > 0 && format != FormatOCI {
+		return nil, fmt.Errorf("%s: blob_hosts only applies to oci repos", where)
 	}
 	if err := checkGlobs(where+".names", u.Names); err != nil {
 		return nil, err

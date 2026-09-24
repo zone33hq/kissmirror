@@ -11,6 +11,7 @@ import (
 const (
 	FormatPyPI = "pypi"
 	FormatRaw  = "raw"
+	FormatOCI  = "oci"
 )
 
 // Config is the resolved configuration: defaults applied, presets expanded,
@@ -32,6 +33,8 @@ type Config struct {
 	// has to stay in step.
 	TrustedProxies []string
 	Repos          []*Repo // enabled repos only, sorted by name
+	// OCI holds the format-wide settings of the OCI spec §5.2.
+	OCI OCI
 
 	// trusted is TrustedProxies parsed once, at load. It is unexported so
 	// that it can never disagree with the strings above: TrustsProxy reads
@@ -165,9 +168,23 @@ type Repo struct {
 	Format string `yaml:"format"`
 	// UnusedDays is the repo's own value when it sets one, else
 	// cleanup.unused_days; 0 keeps objects forever (cleanup rule 1, §10).
-	UnusedDays int         `yaml:"unused_days"`
-	Deny       []string    `yaml:"deny,omitempty"`
-	Upstreams  []*Upstream `yaml:"upstreams"`
+	UnusedDays int      `yaml:"unused_days"`
+	Deny       []string `yaml:"deny,omitempty"`
+	// Aliases are URL prefixes routed to this repo as if they were /<name>
+	// (OCI spec §4.4: Nexus-shaped paths). Each starts with "/". Only a pypi
+	// or raw repo has one: an oci repo has no /<name> path to stand for.
+	Aliases []string `yaml:"aliases,omitempty"`
+	// Listen is an oci repo's own listener (OCI spec §4.4: Nexus's connector
+	// port), on which bare /v2/<name> is always this repo. Empty: none.
+	Listen    string      `yaml:"listen,omitempty"`
+	Upstreams []*Upstream `yaml:"upstreams"`
+}
+
+// OCI is the format-wide configuration of the OCI spec §5.2.
+type OCI struct {
+	// DefaultRepo owns bare /v2/<name> requests on the main listener (§4.1
+	// rule 2). It must name an enabled oci repo; the built-in is "docker".
+	DefaultRepo string `yaml:"default_repo"`
 }
 
 // Upstream is one source of a repo. URL always ends in "/".
@@ -184,6 +201,13 @@ type Upstream struct {
 	// widen the upstream back to the preset's hosts.
 	FileHosts    []string `yaml:"file_hosts"`
 	MaxDownloads int      `yaml:"max_downloads"`
+	// LibraryPrefix (oci) makes a single-segment image name library/<name>
+	// before the upstream is asked and in the store key (OCI spec §4.2):
+	// Docker Hub's official images.
+	LibraryPrefix bool `yaml:"library_prefix,omitempty"`
+	// BlobHosts (oci) lists the hosts blob downloads are known to redirect
+	// to. Informational (OCI spec §7.2): blob redirects follow any HTTPS host.
+	BlobHosts []string `yaml:"blob_hosts,omitempty"`
 }
 
 // Auth holds where a credential comes from and, unexported, its value. YAML

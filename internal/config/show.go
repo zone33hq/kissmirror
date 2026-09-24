@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"io"
 
 	"gopkg.in/yaml.v3"
@@ -18,11 +19,14 @@ type showDoc struct {
 	// TrustedProxies has no omitempty: an explicit empty list is the
 	// default and must be written, so that a reload of Show's own output
 	// keeps trusting nobody whatever a later version defaults to.
-	TrustedProxies []string   `yaml:"trusted_proxies"`
-	Log            Log        `yaml:"log"`
-	Egress         Egress     `yaml:"egress"`
-	Cleanup        Cleanup    `yaml:"cleanup"`
-	Repos          *yaml.Node `yaml:"repos"`
+	TrustedProxies []string `yaml:"trusted_proxies"`
+	Log            Log      `yaml:"log"`
+	Egress         Egress   `yaml:"egress"`
+	Cleanup        Cleanup  `yaml:"cleanup"`
+	// OCI is written even when its default is empty, so that a reload of
+	// Show's own output never falls back to the built-in docker repo.
+	OCI   OCI        `yaml:"oci"`
+	Repos *yaml.Node `yaml:"repos"`
 }
 
 // Show writes the effective configuration as YAML. The output is a valid
@@ -38,6 +42,11 @@ func (c *Config) Show(w io.Writer) error {
 		if err := value.Encode(r); err != nil {
 			return err
 		}
+		if r.Format == FormatOCI {
+			if err := showOCIUpstreams(&value, r.Upstreams); err != nil {
+				return err
+			}
+		}
 		key := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: r.Name}
 		repos.Content = append(repos.Content, key, &value)
 	}
@@ -45,7 +54,7 @@ func (c *Config) Show(w io.Writer) error {
 		Listen: c.Listen, AdminListen: c.AdminListen, Data: c.Data, TLS: c.TLS,
 		Dashboard: c.Dashboard, ShutdownDrain: c.ShutdownDrain, BuiltinRepos: false,
 		TrustedProxies: c.TrustedProxies,
-		Log:            c.Log, Egress: c.Egress, Cleanup: c.Cleanup, Repos: repos,
+		Log:            c.Log, Egress: c.Egress, Cleanup: c.Cleanup, OCI: c.OCI, Repos: repos,
 	}
 	enc := yaml.NewEncoder(w)
 	enc.SetIndent(2)
@@ -54,3 +63,38 @@ func (c *Config) Show(w io.Writer) error {
 	}
 	return enc.Close()
 }
+
+// showOCIUpstreams writes library_prefix and blob_hosts on every upstream of
+// an oci repo, false and empty included. The Upstream fields omit them when
+// empty, so that pypi and raw upstreams do not carry keys of another format;
+// an oci upstream must carry them, because an explicit false or [] overrides
+// its preset, and a reload of Show's output would otherwise give the preset's
+// values back (OCI spec §5.2).
+func showOCIUpstreams(repo *yaml.Node, ups []*Upstream) error {
+	list := mapGet(repo, "upstreams")
+	if list == nil || len(list.Content) != len(ups) {
+		return errors.New("config: show: the upstreams of an oci repo did not encode as a list")
+	}
+	for i, up := range ups {
+		node := list.Content[i]
+		// Removed and written again, so that every oci upstream shows the
+		// two keys in the same order whether or not they were empty.
+		mapDelete(node, "library_prefix")
+		mapDelete(node, "blob_hosts")
+		var prefix yaml.Node
+		if err := prefix.Encode(up.LibraryPrefix); err != nil {
+			return err
+		}
+		hosts := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+		if len(up.BlobHosts) == 0 {
+			hosts.Style = yaml.FlowStyle // "[]", as file_hosts shows it
+		}
+		for _, h := range up.BlobHosts {
+			hosts.Content = append(hosts.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: h})
+		}
+		node.Content = append(node.Content, scalarKey("library_prefix"), &prefix, scalarKey("blob_hosts"), hosts)
+	}
+	return nil
+}
+
+func scalarKey(k string) *yaml.Node { return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: k} }

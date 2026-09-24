@@ -78,6 +78,7 @@ func load(defaults, user []byte, opts Options) (*Config, error) {
 	if opts.Data != "" {
 		raw.Data = opts.Data
 	}
+	raw.userDefaultRepo = mapGet(mapGet(uroot, "oci"), "default_repo") != nil
 	return resolve(&raw, opts)
 }
 

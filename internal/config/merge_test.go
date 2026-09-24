@@ -93,7 +93,8 @@ func TestNullNeverOverridesTheDefaults(t *testing.T) {
 	if cfg.Listen != ":8080" {
 		t.Errorf("listen: %q", cfg.Listen)
 	}
-	if len(cfg.Repos) != 1 || cfg.Repos[0].Name != "pypi" {
+	// The built-in repos: pypi and the seven oci ones.
+	if len(cfg.Repos) != 8 || cfg.Repo("pypi") == nil {
 		t.Errorf("repos: %+v", cfg.Repos)
 	}
 	// A null for a repo the defaults define keeps the built-in repo.
@@ -101,7 +102,7 @@ func TestNullNeverOverridesTheDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Repos) != 1 || cfg.Repos[0].Name != "pypi" {
+	if len(cfg.Repos) != 8 || cfg.Repo("pypi") == nil {
 		t.Fatalf("repos: %+v", cfg.Repos)
 	}
 	// A null for a key the defaults do not have is still an empty definition.

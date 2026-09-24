@@ -18,7 +18,7 @@ func writeConfig(t *testing.T, text string) string {
 
 func TestConfigCheck(t *testing.T) {
 	code, out, _ := runCLI("config", "check", writeConfig(t, "data: /d\n"))
-	if code != 0 || out != "ok: 1 repo enabled: pypi\n" {
+	if code != 0 || out != "ok: 8 repos enabled: docker, ecr-public, gcr, ghcr, k8s, mcr, pypi, quay\n" {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 	code, out, _ = runCLI("config", "check", "--data", "/d")
@@ -30,13 +30,19 @@ func TestConfigCheck(t *testing.T) {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 	// Two or more repos: the count and the names, in order.
+	// One repo: the singular. builtin_repos: false leaves the one named here.
+	code, out, _ = runCLI("config", "check", writeConfig(t, "data: /d\nbuiltin_repos: false\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n"))
+	if code != 0 || out != "ok: 1 repo enabled: tools\n" {
+		t.Fatalf("code %d, out %q", code, out)
+	}
 	code, out, _ = runCLI("config", "check", writeConfig(t, `
 data: /d
+builtin_repos: false
 repos:
   tools: { format: raw, upstreams: [ { name: a, url: "https://x/" } ] }
   alpha: { format: raw, upstreams: [ { name: a, url: "https://x/" } ] }
 `))
-	if code != 0 || out != "ok: 3 repos enabled: alpha, pypi, tools\n" {
+	if code != 0 || out != "ok: 2 repos enabled: alpha, tools\n" {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 }

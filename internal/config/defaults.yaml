@@ -20,6 +20,41 @@ presets:
     url: https://pypi.org/simple/
     file_hosts: [files.pythonhosted.org]
     ttl: 10m
+  # Container registries (OCI spec §5.1). A preset's name is the registry's
+  # name in image references, which is what the guides print. blob_hosts
+  # lists where blob downloads are known to redirect; it is informational,
+  # because blob redirects follow any HTTPS host (OCI spec §7.2).
+  docker.io:
+    format: oci
+    url: https://registry-1.docker.io/
+    # Docker Hub's official images are library/<name>: dockerd sends that,
+    # and a client that names nginx alone must reach the same object.
+    library_prefix: true
+    blob_hosts: [production.cloudflare.docker.com]
+  ghcr.io:
+    format: oci
+    url: https://ghcr.io/
+    blob_hosts: [pkg-containers.githubusercontent.com]
+  quay.io:
+    format: oci
+    url: https://quay.io/
+    blob_hosts: []
+  gcr.io:
+    format: oci
+    url: https://gcr.io/
+    blob_hosts: [storage.googleapis.com]
+  mcr.microsoft.com:
+    format: oci
+    url: https://mcr.microsoft.com/
+    blob_hosts: []
+  registry.k8s.io:
+    format: oci
+    url: https://registry.k8s.io/
+    blob_hosts: []
+  public.ecr.aws:
+    format: oci
+    url: https://public.ecr.aws/
+    blob_hosts: []
 
 # Built-in repos, enabled by default. Names are frozen once released, because
 # they appear in client URLs.
@@ -28,3 +63,36 @@ repos:
     format: pypi
     upstreams:
       - preset: pypi.org
+  docker:
+    format: oci
+    upstreams:
+      - preset: docker.io
+  ghcr:
+    format: oci
+    upstreams:
+      - preset: ghcr.io
+  quay:
+    format: oci
+    upstreams:
+      - preset: quay.io
+  gcr:
+    format: oci
+    upstreams:
+      - preset: gcr.io
+  mcr:
+    format: oci
+    upstreams:
+      - preset: mcr.microsoft.com
+  k8s:
+    format: oci
+    upstreams:
+      - preset: registry.k8s.io
+  ecr-public:
+    format: oci
+    upstreams:
+      - preset: public.ecr.aws
+
+# The oci repo that owns bare /v2/<name>, which is what dockerd's
+# registry-mirrors sends (OCI spec §4.1, rule 2).
+oci:
+  default_repo: docker
