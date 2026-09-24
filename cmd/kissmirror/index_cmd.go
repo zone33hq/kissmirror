@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/index"
@@ -14,16 +16,48 @@ import (
 )
 
 func init() {
-	register("index", "rebuild the index offline", runIndex)
+	register("index", "rebuild, verify or restamp the index and the store offline", runIndex)
 }
 
+const indexUsage = `Usage: kissmirror index rebuild  --data dir [--allow-case-insensitive-fs]
+       kissmirror index verify   --data dir [--allow-case-insensitive-fs]
+       kissmirror index restamp  --data dir [--allow-case-insensitive-fs]
+
+rebuild  empties the index and fills it again from the store.
+verify   reports the objects whose modification time is not the one their
+         sidecar records, and the sidecars whose object is missing.
+restamp  sets the modification time of those objects from their sidecar.
+
+An object is only served while it carries its sidecar's fetched_at as its
+modification time (the stamp of spec §4.5), which is what makes a half-copied
+file impossible to serve. A backup tool that rounds timestamps breaks that
+stamp on every file it restores, and the whole cache then looks absent: every
+object is fetched again. Nothing deletes it — a running instance counts such
+pairs and says so — but until restamp runs, the copies take room and serve
+nobody. Copy a data directory with a tool that keeps nanoseconds:
+tar --format=posix, rsync -a, cp -a. When one did not, restamp repairs it.
+
+All three take the data directory's lock, so none of them runs while a
+kissmirror serve holds it.`
+
 func runIndex(args []string, stdout, stderr io.Writer) int {
-	const usage = "Usage: kissmirror index rebuild --data dir [--allow-case-insensitive-fs]"
-	if len(args) == 0 || args[0] != "rebuild" {
-		fmt.Fprintln(stderr, usage)
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, indexUsage)
 		return 2
 	}
-	fs := flag.NewFlagSet("index rebuild", flag.ContinueOnError)
+	var run func(*store.FS, io.Writer, io.Writer) (int, error)
+	switch args[0] {
+	case "rebuild":
+		run = rebuildIndex
+	case "verify":
+		run = func(st *store.FS, stdout, stderr io.Writer) (int, error) { return stampCheck(st, false, stdout) }
+	case "restamp":
+		run = func(st *store.FS, stdout, stderr io.Writer) (int, error) { return stampCheck(st, true, stdout) }
+	default:
+		fmt.Fprintln(stderr, indexUsage)
+		return 2
+	}
+	fs := flag.NewFlagSet("index "+args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	data := fs.String("data", "", "data directory")
 	allow := fs.Bool("allow-case-insensitive-fs", false, "accept a case-insensitive filesystem (development only)")
@@ -31,42 +65,178 @@ func runIndex(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *data == "" || fs.NArg() != 0 {
-		fmt.Fprintln(stderr, usage)
+		fmt.Fprintln(stderr, indexUsage)
 		return 2
 	}
-	if err := rebuildIndex(*data, *allow, stdout, stderr); err != nil {
+	code, err := withStore(*data, *allow, stdout, stderr, run)
+	if err != nil {
 		fmt.Fprintln(stderr, "kissmirror:", err)
 		return 1
 	}
-	return 0
+	return code
 }
 
-// rebuildIndex empties the objects table and fills it again from the store.
-// The statistics are kept. The store's lock makes sure no server is running.
-func rebuildIndex(dir string, allowCaseInsensitive bool, stdout, stderr io.Writer) error {
+// withStore opens the data directory, which takes its lock: a serve that
+// holds it makes every one of these commands refuse, because all three read
+// or write files the running instance owns.
+func withStore(dir string, allowCaseInsensitive bool, stdout, stderr io.Writer,
+	run func(*store.FS, io.Writer, io.Writer) (int, error)) (int, error) {
 	if _, err := os.Stat(filepath.Join(dir, "kissmirror.json")); err != nil {
-		return fmt.Errorf("%s is not a KissMirror data directory (no kissmirror.json)", dir)
+		return 1, fmt.Errorf("%s is not a KissMirror data directory (no kissmirror.json)", dir)
 	}
 	st, err := store.OpenFS(dir, store.FSOptions{AllowCaseInsensitive: allowCaseInsensitive})
 	if err != nil {
-		return err
+		return 1, err
 	}
 	defer st.Close()
+	return run(st, stdout, stderr)
+}
+
+// rebuildIndex empties the objects table and fills it again from the store.
+// The statistics are kept.
+func rebuildIndex(st *store.FS, stdout, stderr io.Writer) (int, error) {
 	ix, err := index.Open(filepath.Join(st.Root(), index.FileName))
 	if err != nil {
-		return err
+		return 1, err
 	}
 	defer ix.Close()
 	if err := ix.Replaced(); err != nil {
 		fmt.Fprintf(stderr, "kissmirror: the index file could not be read and was replaced; its statistics are lost: %v\n", err)
 	}
 	if err := ix.Reset(); err != nil {
-		return err
+		return 1, err
 	}
 	n, err := ix.Rebuild(context.Background(), st, time.Now())
 	if err != nil {
-		return err
+		return 1, err
 	}
 	fmt.Fprintf(stdout, "indexed %d objects\n", n)
-	return nil
+	return 0, nil
+}
+
+// fault is one thing wrong with a pair of files.
+type fault struct {
+	id    store.ID
+	kind  string // "stamp", "size" or "missing"
+	fixed bool
+	err   error
+}
+
+// stampCheck walks meta/ and compares every sidecar with its object. It does
+// not go through store.Walk or store.Orphans: Walk skips a pair whose object
+// does not carry the stamp, and Orphans leaves such a pair alone and only
+// counts it. The whole point here is to name each such object, tell it apart
+// from one that is really gone, and repair it.
+//
+// With repair set it also sets the modification times. It returns the exit
+// code: 1 when anything is still wrong at the end.
+func stampCheck(st *store.FS, repair bool, stdout io.Writer) (int, error) {
+	root := st.MetaRoot()
+	var faults []fault
+	checked := 0
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".json") {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		m, err := store.DecodeMeta(b)
+		if err != nil {
+			// An unreadable sidecar, or one from a later version: neither is
+			// a stamp fault, and neither is this command's business.
+			return nil
+		}
+		checked++
+		if f, ok := checkStamp(st, m, repair); ok {
+			faults = append(faults, f)
+		}
+		return nil
+	})
+	if err != nil {
+		return 1, fmt.Errorf("%s: %w", root, err)
+	}
+	return reportFaults(stdout, faults, checked, repair), nil
+}
+
+// checkStamp compares one object with its sidecar, and repairs the stamp
+// when it is asked to. A size that does not match is never repaired: the
+// bytes are not the ones the sidecar describes, and only a fresh download
+// can fix that.
+func checkStamp(st *store.FS, m *store.Meta, repair bool) (fault, bool) {
+	path := st.ObjectPath(m.ID())
+	fi, err := os.Lstat(path)
+	switch {
+	case err != nil && os.IsNotExist(err):
+		return fault{id: m.ID(), kind: "missing"}, true
+	case err != nil:
+		return fault{id: m.ID(), kind: "missing", err: err}, true
+	case !fi.Mode().IsRegular():
+		return fault{id: m.ID(), kind: "missing"}, true
+	case fi.Size() != m.Size:
+		return fault{id: m.ID(), kind: "size"}, true
+	case fi.ModTime().Equal(m.FetchedAt):
+		return fault{}, false
+	}
+	f := fault{id: m.ID(), kind: "stamp"}
+	if repair {
+		if err := os.Chtimes(path, m.FetchedAt, m.FetchedAt); err != nil {
+			f.err = err
+		} else {
+			f.fixed = true
+		}
+	}
+	return f, true
+}
+
+// reportFaults prints one line per fault, then a summary, and returns the
+// exit code. The lines are sorted, so that two runs over the same directory
+// can be compared.
+func reportFaults(stdout io.Writer, faults []fault, checked int, repair bool) int {
+	sort.Slice(faults, func(i, j int) bool { return faults[i].id.String() < faults[j].id.String() })
+	stamps, sizes, missing, fixed, failed := 0, 0, 0, 0, 0
+	for _, f := range faults {
+		switch {
+		case f.err != nil:
+			failed++
+			fmt.Fprintf(stdout, "%s: %s: %v\n", f.id, f.kind, f.err)
+		case f.kind == "stamp" && f.fixed:
+			stamps, fixed = stamps+1, fixed+1
+			fmt.Fprintf(stdout, "%s: modification time set from the sidecar\n", f.id)
+		case f.kind == "stamp":
+			stamps++
+			fmt.Fprintf(stdout, "%s: the object does not carry its sidecar's modification time\n", f.id)
+		case f.kind == "size":
+			sizes++
+			fmt.Fprintf(stdout, "%s: the object has another size than its sidecar says\n", f.id)
+		default:
+			missing++
+			fmt.Fprintf(stdout, "%s: the sidecar has no object\n", f.id)
+		}
+	}
+	fmt.Fprintf(stdout, "checked %d sidecars: %d with a wrong modification time, %d of another size, %d without an object\n",
+		checked, stamps, sizes, missing)
+	if repair {
+		fmt.Fprintf(stdout, "repaired %d\n", fixed)
+	}
+	// Nothing is left to do only when every fault was a stamp and every
+	// stamp was repaired.
+	if failed > 0 || sizes > 0 || missing > 0 || stamps > fixed {
+		if stamps > fixed && !repair {
+			fmt.Fprintln(stdout, "run `kissmirror index restamp --data <dir>` to set the modification times from the sidecars")
+			fmt.Fprintln(stdout, "and copy a data directory with tar --format=posix, rsync -a or cp -a, which keep them")
+		}
+		return 1
+	}
+	return 0
 }

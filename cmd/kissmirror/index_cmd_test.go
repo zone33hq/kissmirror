@@ -37,6 +37,15 @@ func seedDataDir(t *testing.T, keys ...string) string {
 	return dir
 }
 
+// objectPath is where seedDataDir's objects live.
+func objectPath(dir, key string) string {
+	return filepath.Join(dir, "objects", "tools", "up", filepath.FromSlash(key))
+}
+
+func metaPath(dir, key string) string {
+	return filepath.Join(dir, "meta", "tools", "up", filepath.FromSlash(key)) + ".json"
+}
+
 func TestIndexRebuild(t *testing.T) {
 	dir := seedDataDir(t, "a", "b/c")
 	// History must survive an offline rebuild.
@@ -79,30 +88,154 @@ func TestIndexRebuildReportsAReplacedIndex(t *testing.T) {
 	}
 }
 
-func TestIndexRebuildRefusesARunningStore(t *testing.T) {
+func TestIndexRefusesARunningStore(t *testing.T) {
 	dir := seedDataDir(t, "a")
 	st, err := store.OpenFS(dir, store.FSOptions{AllowCaseInsensitive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	code, _, errs := runCLI("index", "rebuild", "--data", dir, "--allow-case-insensitive-fs")
-	if code != 1 || !strings.Contains(errs, "in use") {
-		t.Fatalf("code %d, stderr %q", code, errs)
+	// All three commands touch what a running instance owns.
+	for _, sub := range []string{"rebuild", "verify", "restamp"} {
+		code, _, errs := runCLI("index", sub, "--data", dir, "--allow-case-insensitive-fs")
+		if code != 1 || !strings.Contains(errs, "in use") {
+			t.Errorf("index %s: code %d, stderr %q", sub, code, errs)
+		}
 	}
 }
 
-func TestIndexRebuildRefusesAnotherDirectory(t *testing.T) {
-	code, _, errs := runCLI("index", "rebuild", "--data", t.TempDir())
-	if code != 1 || !strings.Contains(errs, "not a KissMirror data directory") {
-		t.Fatalf("code %d, stderr %q", code, errs)
+func TestIndexRefusesAnotherDirectory(t *testing.T) {
+	for _, sub := range []string{"rebuild", "verify", "restamp"} {
+		code, _, errs := runCLI("index", sub, "--data", t.TempDir())
+		if code != 1 || !strings.Contains(errs, "not a KissMirror data directory") {
+			t.Errorf("index %s: code %d, stderr %q", sub, code, errs)
+		}
 	}
 }
 
 func TestIndexUsage(t *testing.T) {
-	for _, args := range [][]string{{"index"}, {"index", "frob"}, {"index", "rebuild"}, {"index", "rebuild", "--data", "x", "extra"}} {
+	for _, args := range [][]string{
+		{"index"}, {"index", "frob"},
+		{"index", "rebuild"}, {"index", "rebuild", "--data", "x", "extra"},
+		{"index", "verify"}, {"index", "restamp"},
+	} {
 		if code, _, _ := runCLI(args...); code != 2 {
 			t.Errorf("%v: code %d, want 2", args, code)
 		}
+	}
+}
+
+// breakStamp is what a restore by a backup tool that rounds timestamps does
+// to every object it copies: the bytes are right, the modification time is
+// not, and the store then serves nothing.
+func breakStamp(t *testing.T, dir, key string) {
+	t.Helper()
+	rounded := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(objectPath(dir, key), rounded, rounded); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIndexVerifyFindsABrokenStamp(t *testing.T) {
+	dir := seedDataDir(t, "a", "b/c")
+	breakStamp(t, dir, "a")
+
+	code, out, errs := runCLI("index", "verify", "--data", dir, "--allow-case-insensitive-fs")
+	if code != 1 {
+		t.Fatalf("code %d, want 1 when something is wrong; out %q, stderr %q", code, out, errs)
+	}
+	if !strings.Contains(out, "tools/up/a: the object does not carry its sidecar's modification time") {
+		t.Errorf("out = %q", out)
+	}
+	if strings.Contains(out, "tools/up/b/c") {
+		t.Errorf("the healthy object must not be reported: %q", out)
+	}
+	if !strings.Contains(out, "checked 2 sidecars: 1 with a wrong modification time") {
+		t.Errorf("summary missing from %q", out)
+	}
+	for _, tool := range []string{"tar --format=posix", "rsync -a", "cp -a", "index restamp"} {
+		if !strings.Contains(out, tool) {
+			t.Errorf("the advice must name %s: %q", tool, out)
+		}
+	}
+}
+
+func TestIndexVerifyIsSilentOnAHealthyStore(t *testing.T) {
+	dir := seedDataDir(t, "a", "b/c")
+	code, out, errs := runCLI("index", "verify", "--data", dir, "--allow-case-insensitive-fs")
+	if code != 0 {
+		t.Fatalf("code %d, out %q, stderr %q", code, out, errs)
+	}
+	if out != "checked 2 sidecars: 0 with a wrong modification time, 0 of another size, 0 without an object\n" {
+		t.Errorf("out = %q", out)
+	}
+}
+
+func TestIndexVerifyReportsASidecarWithoutAnObject(t *testing.T) {
+	dir := seedDataDir(t, "a")
+	if err := os.Remove(objectPath(dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := runCLI("index", "verify", "--data", dir, "--allow-case-insensitive-fs")
+	if code != 1 || !strings.Contains(out, "tools/up/a: the sidecar has no object") {
+		t.Fatalf("code %d, out %q", code, out)
+	}
+}
+
+func TestIndexVerifyReportsAnObjectOfAnotherSize(t *testing.T) {
+	dir := seedDataDir(t, "a")
+	if err := os.WriteFile(objectPath(dir, "a"), []byte("longer than three"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := runCLI("index", "verify", "--data", dir, "--allow-case-insensitive-fs")
+	if code != 1 || !strings.Contains(out, "another size") {
+		t.Fatalf("code %d, out %q", code, out)
+	}
+	// A restamp must not paper over it: only a fresh download can.
+	code, out, _ = runCLI("index", "restamp", "--data", dir, "--allow-case-insensitive-fs")
+	if code != 1 || !strings.Contains(out, "repaired 0") {
+		t.Fatalf("code %d, out %q", code, out)
+	}
+}
+
+func TestIndexRestampRepairsTheStamps(t *testing.T) {
+	dir := seedDataDir(t, "a", "b/c")
+	breakStamp(t, dir, "a")
+	breakStamp(t, dir, "b/c")
+
+	code, out, errs := runCLI("index", "restamp", "--data", dir, "--allow-case-insensitive-fs")
+	if code != 0 {
+		t.Fatalf("code %d, out %q, stderr %q", code, out, errs)
+	}
+	if !strings.Contains(out, "repaired 2") {
+		t.Errorf("out = %q", out)
+	}
+	// The store serves them again: Stat is the check the read path makes.
+	st, err := store.OpenFS(dir, store.FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"a", "b/c"} {
+		if _, err := st.Stat(context.Background(), store.ID{Repo: "tools", Upstream: "up", Key: key}); err != nil {
+			t.Errorf("%s is still not served: %v", key, err)
+		}
+	}
+	// The lock goes before the next command asks for it.
+	st.Close()
+	if code, _, _ := runCLI("index", "verify", "--data", dir, "--allow-case-insensitive-fs"); code != 0 {
+		t.Errorf("verify after restamp: code %d, want 0", code)
+	}
+}
+
+func TestIndexVerifyIgnoresASidecarItCannotRead(t *testing.T) {
+	dir := seedDataDir(t, "a")
+	if err := os.WriteFile(metaPath(dir, "junk"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// An unreadable sidecar, or one from a later version, is reconcile's
+	// business, not this command's: it says nothing about a stamp.
+	code, out, _ := runCLI("index", "verify", "--data", dir, "--allow-case-insensitive-fs")
+	if code != 0 || !strings.Contains(out, "checked 1 sidecars") {
+		t.Fatalf("code %d, out %q", code, out)
 	}
 }
