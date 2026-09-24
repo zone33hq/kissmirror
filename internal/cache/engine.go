@@ -265,6 +265,32 @@ func (e *Engine) Invalidate(ctx context.Context, id store.ID) error {
 	return e.store.PutMeta(ctx, id, m)
 }
 
+// linkBlob gives id, a blob reference that is not held, a sidecar of its own
+// when the store already holds the blob's bytes, whichever repo and upstream
+// brought them (OCI spec §6.1): nothing is downloaded. It indexes the new
+// reference like a commit, under the object's lock, and reports whether the
+// reference is there now. store.ErrNotFound, a blob the store does not have,
+// is the ordinary answer and says nothing; any other failure is logged, and
+// the caller downloads as if nothing were held.
+//
+// m is built like the Meta of a commit, with Size 0: the store fills in the
+// size of the blob it holds, and the identifier fields.
+func (e *Engine) linkBlob(ctx context.Context, id store.ID, m *store.Meta) bool {
+	defer e.keys.Lock(id)()
+	if _, err := e.store.Stat(ctx, id); err == nil {
+		return true // a concurrent request linked it first
+	}
+	if err := e.store.LinkBlob(ctx, id, m); err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			e.log.Warn("reference not linked", "id", id.String(), "err", err)
+		}
+		return false
+	}
+	e.indexed("upsert", id, e.index.Upsert(index.RowFromMeta(m, e.now())))
+	e.log.Debug("reference linked", "id", id.String())
+	return true
+}
+
 // commit stores a finished temporary file and indexes it, under the
 // object's lock.
 func (e *Engine) commit(ctx context.Context, id store.ID, tmp *os.File, m *store.Meta) error {
@@ -315,6 +341,15 @@ type source struct {
 	sha256 string      // the expected hash, "" when the index page gives none
 	held   *store.Meta // the copy held, for a conditional request; nil for none
 	meta   store.Meta  // Kind, Name and the default ContentType of the object
+
+	// What the OCI format adds (OCI spec §6.1, §6.2, §7.2).
+	blob   bool        // fetched with FetchBlob, whose redirects may go to any https host
+	header http.Header // headers of the upstream request: the Accept of a manifest
+	// narrow says that header asks for less than the object can be: a
+	// manifest asked with the client's own Accept, whose 404 can mean "not in
+	// the media types that client lists" (review 1, F7). Such a 404 is not
+	// remembered under name; a 200 still clears the entry.
+	narrow bool
 }
 
 // fill is one download (spec §6.6). It belongs to no client: it runs on the
@@ -338,6 +373,11 @@ type fill struct {
 	written int64
 	done    bool
 	err     error
+	// verified says that the bytes matched the expected hash. Until then a
+	// reader is not handed the last byte of a body whose length was declared,
+	// so that a body that fails the check is never received whole
+	// (servable).
+	verified bool
 
 	// refs counts the requests that hold the fill. It is taken with the
 	// engine's table locked, so a request that found the fill can always

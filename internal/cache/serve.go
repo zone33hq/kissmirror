@@ -21,8 +21,23 @@ const (
 const clientClosedRequest = 499
 
 // immutable reports whether objects of that kind never change once fetched
-// (spec §6.2).
-func immutable(k store.Kind) bool { return k == store.KindFile || k == store.KindMetadata }
+// (spec §6.2): pypi files and their metadata, and what a registry names by
+// digest (OCI spec §6.1, §6.2).
+func immutable(k store.Kind) bool {
+	return k == store.KindFile || k == store.KindMetadata || byDigest(k)
+}
+
+// byDigest reports whether objects of that kind are named by their sha256
+// digest, which a registry client checks against Docker-Content-Digest (OCI
+// spec §6.1, §6.2).
+func byDigest(k store.Kind) bool { return k == store.KindBlob || k == store.KindManifest }
+
+// setDigest sets the headers of an object named by its digest: the digest
+// itself, and the ETag a registry gives, which is the digest quoted.
+func setDigest(h http.Header, hex string) {
+	h.Set("Docker-Content-Digest", "sha256:"+hex)
+	h.Set("ETag", `"sha256:`+hex+`"`)
+}
 
 // serveObject answers a request from the store (spec §6.7): Range support,
 // the sha256 as ETag, conditional requests honoured. obj is handed to
@@ -32,7 +47,11 @@ func (e *Engine) serveObject(w http.ResponseWriter, r *http.Request, id store.ID
 	defer obj.Close()
 	h := w.Header()
 	h.Set("Content-Type", contentType(m.ContentType))
-	h.Set("ETag", `"`+m.SHA256+`"`)
+	if byDigest(m.Kind) {
+		setDigest(h, m.SHA256)
+	} else {
+		h.Set("ETag", `"`+m.SHA256+`"`)
+	}
 	h.Set(CacheHeader, string(res))
 	var modified time.Time
 	if immutable(m.Kind) {

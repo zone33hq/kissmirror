@@ -24,6 +24,11 @@ type UpstreamStatus struct {
 	BreakerOpen bool
 	LastError   string    // the last failure, "" while the upstream has not failed
 	LastErrorAt time.Time // when it happened
+	// Docker Hub's pull budget as the upstream last announced it (OCI spec
+	// §7.3): zero while it has sent none.
+	RateLimit     int64
+	RateRemaining int64
+	RateLimitAt   time.Time
 }
 
 // Status reports the state of every configured repo and upstream.
@@ -40,6 +45,7 @@ func (e *Engine) Status() Status {
 			if c := e.clients[clientKey{repo.Name, up.Name}]; c != nil {
 				us.BreakerOpen = c.BreakerOpen()
 				us.LastError, us.LastErrorAt = c.LastError()
+				us.RateLimit, us.RateRemaining, us.RateLimitAt = c.RateLimit()
 			}
 			rs.Upstreams = append(rs.Upstreams, us)
 		}

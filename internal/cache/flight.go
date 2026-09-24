@@ -11,6 +11,7 @@ import (
 
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/jonhicks/kissmirror/internal/upstream"
 )
 
 // pageTimeout bounds one page request with its retries. It belongs to the
@@ -68,19 +69,25 @@ func (e *Engine) flyPage(fl *flight, q LookupRequest, up *config.Upstream, heade
 	ctx, cancel := context.WithTimeout(e.ctx, pageTimeout)
 	defer cancel()
 	id := q.id(up)
-	h := header.Clone()
-	if h == nil {
-		h = http.Header{}
-	}
-	if held != nil {
-		if held.ETag != "" {
-			h.Set("If-None-Match", held.ETag)
+	var resp *upstream.PageResponse
+	var err error
+	if q.fetch != nil {
+		resp, err = q.fetch(ctx, up, held)
+	} else {
+		h := header.Clone()
+		if h == nil {
+			h = http.Header{}
 		}
-		if held.LastModified != "" {
-			h.Set("If-Modified-Since", held.LastModified)
+		if held != nil {
+			if held.ETag != "" {
+				h.Set("If-None-Match", held.ETag)
+			}
+			if held.LastModified != "" {
+				h.Set("If-Modified-Since", held.LastModified)
+			}
 		}
+		resp, err = e.client(q.Repo.Name, up).Page(ctx, q.URL(up), h)
 	}
-	resp, err := e.client(q.Repo.Name, up).Page(ctx, q.URL(up), h)
 	if err != nil {
 		fl.err = err
 		return

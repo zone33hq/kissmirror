@@ -10,11 +10,17 @@ import (
 // Headers of the client's request that a pass-through forwards, and headers
 // of the upstream's answer that it relays.
 var (
-	forwardedHeaders = []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since"}
+	// Accept is forwarded because the negotiation is the upstream's (step-1
+	// spec §2): a registry chooses the manifest format by it (OCI spec §6.3).
+	forwardedHeaders = []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since", "Accept"}
 	// Content-Encoding is relayed because a pass-through hands the client the
 	// upstream's own bytes: the framing of those bytes goes with them, or the
-	// client cannot decode what it is given.
-	relayedHeaders = []string{"Content-Type", "Content-Encoding", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"}
+	// client cannot decode what it is given. Docker-Content-Digest is what a
+	// registry client checks a manifest against; Link carries the pagination
+	// of a tags list, and OCI-Filters-Applied what a referrers answer
+	// filtered (OCI spec §4.3).
+	relayedHeaders = []string{"Content-Type", "Content-Encoding", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified",
+		"Docker-Content-Digest", "Link", "OCI-Filters-Applied"}
 )
 
 // passthrough proxies one request to the upstream without caching it: a
@@ -29,13 +35,26 @@ var (
 // HTTP/1.1 whose answer carries no length cannot tell, and nothing here can
 // change that — the upstream's framing is the client's only evidence.
 func (e *Engine) passthrough(w http.ResponseWriter, r *http.Request, c *upstream.Client, rawurl string) (Outcome, int) {
-	header := http.Header{}
+	return e.relay(w, r, source{client: c, url: rawurl})
+}
+
+// relay is passthrough for the upstream request a source describes: the GET
+// or the HEAD of a blob goes through FetchBlob, whose redirects are the
+// registry's (OCI spec §7.2).
+func (e *Engine) relay(w http.ResponseWriter, r *http.Request, src source) (Outcome, int) {
+	c := src.client
+	// The source's own headers (the Accept a manifest is asked with) are the
+	// default; what the client sent wins.
+	header := src.header.Clone()
+	if header == nil {
+		header = http.Header{}
+	}
 	for _, k := range forwardedHeaders {
 		if v := r.Header.Get(k); v != "" {
 			header.Set(k, v)
 		}
 	}
-	resp, err := c.Fetch(r.Context(), r.Method, rawurl, header)
+	resp, err := src.fetch(r.Context(), r.Method, header)
 	if err != nil {
 		return Outcome{}, 0
 	}

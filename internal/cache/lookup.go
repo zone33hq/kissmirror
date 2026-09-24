@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -20,6 +21,14 @@ type LookupRequest struct {
 	Package     string                        // the package name, for the index; empty for raw
 	URL         func(*config.Upstream) string // where an upstream keeps the object
 	ContentType string                        // used when the upstream sends none
+
+	// fetch, when set, replaces the page request of a flight (flyPage): a tag
+	// is revalidated by a HEAD, not by a conditional GET, and its fill
+	// commits a manifest before the tag object (tag.go, OCI spec §6.3). What
+	// it returns is acted on like a page: a 200 is stored as the object, a
+	// 304 bumps checked_at, a 404 or a 410 is "not found", anything else is
+	// an upstream failure. Formats never set it.
+	fetch func(ctx context.Context, up *config.Upstream, held *store.Meta) (*upstream.PageResponse, error)
 }
 
 func (q LookupRequest) id(up *config.Upstream) store.ID {

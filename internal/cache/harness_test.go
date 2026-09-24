@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -40,7 +41,11 @@ type fakeUpstream struct {
 	down     bool
 }
 
-func newUpstream(t *testing.T) *fakeUpstream {
+func newUpstream(t *testing.T) *fakeUpstream { return newFakeUpstream(t, false) }
+
+// newFakeUpstream is newUpstream, over TLS when tls is set: the certificate is
+// the one every httptest TLS server shares, which the rig's egress trusts.
+func newFakeUpstream(t *testing.T, tls bool) *fakeUpstream {
 	u := &fakeUpstream{handlers: map[string]http.HandlerFunc{}, hits: map[string]int{}}
 	u.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u.mu.Lock()
@@ -62,7 +67,11 @@ func newUpstream(t *testing.T) *fakeUpstream {
 			u.conns.Add(1)
 		}
 	}
-	u.Start()
+	if tls {
+		u.StartTLS()
+	} else {
+		u.Start()
+	}
 	t.Cleanup(u.Close)
 	return u
 }
@@ -159,7 +168,8 @@ type rig struct {
 	tallies *metrics.Tallies
 	events  *metrics.Events
 	clock   *clock
-	repo    *config.Repo
+	repo    *config.Repo   // the first repo, which most tests have alone
+	repos   []*config.Repo // every repo, in order
 	ups     map[string]*fakeUpstream
 	front   *httptest.Server
 }
@@ -168,6 +178,14 @@ type rig struct {
 type upstreamSpec struct {
 	name  string
 	names []string
+	tls   bool // served over https, with a certificate the rig trusts
+}
+
+// repoSpec declares one repo of a rig and its upstreams. Upstream names are
+// unique across the rig, so that g.ups and g.upstream need no repo.
+type repoSpec struct {
+	name string
+	ups  []upstreamSpec
 }
 
 // testRoutes maps a path prefix of the front server to the engine entry
@@ -177,6 +195,13 @@ var testRoutes = map[string]func(g *rig, w http.ResponseWriter, r *http.Request,
 // newRig builds a raw repo "tools" with the given upstreams, in order, and a
 // front server that dispatches over testRoutes.
 func newRig(t *testing.T, specs ...upstreamSpec) *rig {
+	t.Helper()
+	return newRigOf(t, repoSpec{name: "tools", ups: specs})
+}
+
+// newRigOf builds a rig of several repos: what a blob held by one repo and
+// asked through another needs (OCI spec §6.1).
+func newRigOf(t *testing.T, repos ...repoSpec) *rig {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.OpenFS(dir, store.FSOptions{AllowCaseInsensitive: true})
@@ -190,18 +215,30 @@ func newRig(t *testing.T, specs ...upstreamSpec) *rig {
 	g := &rig{
 		t: t, st: st, ix: ix, reg: metrics.NewRegistry(), tallies: metrics.NewTallies(), events: metrics.NewEvents(),
 		clock: &clock{t: time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)}, ups: map[string]*fakeUpstream{},
-		repo: &config.Repo{Name: "tools", Format: config.FormatRaw},
 	}
-	for _, s := range specs {
-		u := newUpstream(t)
-		g.ups[s.name] = u
-		g.repo.Upstreams = append(g.repo.Upstreams, &config.Upstream{
-			Name: s.name, URL: u.URL + "/", Names: s.names,
-			TTL: config.TTL{D: time.Hour}, NotFoundTTL: config.Duration(10 * time.Minute), MaxDownloads: 8,
-		})
+	var egress config.Egress
+	for _, rs := range repos {
+		repo := &config.Repo{Name: rs.name, Format: config.FormatRaw}
+		for _, s := range rs.ups {
+			u := newFakeUpstream(t, s.tls)
+			if s.tls && egress.CAFile == "" {
+				egress.CAFile = filepath.Join(dir, "ca.pem")
+				pemCert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: u.Certificate().Raw})
+				if err := os.WriteFile(egress.CAFile, pemCert, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			g.ups[s.name] = u
+			repo.Upstreams = append(repo.Upstreams, &config.Upstream{
+				Name: s.name, URL: u.URL + "/", Names: s.names,
+				TTL: config.TTL{D: time.Hour}, NotFoundTTL: config.Duration(10 * time.Minute), MaxDownloads: 8,
+			})
+		}
+		g.repos = append(g.repos, repo)
 	}
+	g.repo = g.repos[0]
 	g.eng, err = New(Options{
-		Config: &config.Config{Repos: []*config.Repo{g.repo}}, Store: st, Index: ix,
+		Config: &config.Config{Repos: g.repos, Egress: egress}, Store: st, Index: ix,
 		Registry: g.reg, Tallies: g.tallies, Events: g.events, Now: g.clock.now,
 	})
 	if err != nil {
@@ -228,9 +265,11 @@ func (g *rig) route(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *rig) upstream(name string) *config.Upstream {
-	for _, up := range g.repo.Upstreams {
-		if up.Name == name {
-			return up
+	for _, repo := range g.repos {
+		for _, up := range repo.Upstreams {
+			if up.Name == name {
+				return up
+			}
 		}
 	}
 	g.t.Fatalf("no upstream %q", name)

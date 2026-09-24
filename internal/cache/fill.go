@@ -129,7 +129,10 @@ func (e *Engine) download(f *fill) error {
 		return upstream.ErrBreakerOpen
 	}
 
-	header := http.Header{}
+	header := f.src.header.Clone()
+	if header == nil {
+		header = http.Header{}
+	}
 	if f.src.held != nil {
 		if f.src.held.ETag != "" {
 			header.Set("If-None-Match", f.src.held.ETag)
@@ -138,7 +141,7 @@ func (e *Engine) download(f *fill) error {
 			header.Set("If-Modified-Since", f.src.held.LastModified)
 		}
 	}
-	resp, err := f.src.client.Fetch(e.ctx, http.MethodGet, f.src.url, header)
+	resp, err := f.src.fetch(e.ctx, http.MethodGet, header)
 	if err != nil {
 		return err
 	}
@@ -164,11 +167,27 @@ func (e *Engine) download(f *fill) error {
 		// The consequences of a "not found" are drawn once, here, before the
 		// fill leaves the table: every reader would otherwise delete the same
 		// object and write the same negative entry.
-		e.notFound(f.id, f.src.name, f.src.held != nil)
+		name := f.src.name
+		if f.src.narrow {
+			name = ""
+		}
+		e.notFound(f.id, name, f.src.held != nil)
 		f.answered(resp)
 		return nil
 	}
 	return fmt.Errorf("cache: %s answered %d for %s", f.id.Upstream, resp.StatusCode, f.id.Key)
+}
+
+// fetch sends the request of a fill or of a pass-through: through FetchBlob
+// for a blob, whose download a registry redirects to a CDN (OCI spec §7.2),
+// through Fetch otherwise. The HEAD of a blob that is not held goes the same
+// way as its GET (review 1, F10): the registry redirects it just the same,
+// and step 1's rule would follow a redirect from https to plain http.
+func (s source) fetch(ctx context.Context, method string, header http.Header) (*http.Response, error) {
+	if s.blob {
+		return s.client.FetchBlob(ctx, method, s.url, header)
+	}
+	return s.client.Fetch(ctx, method, s.url, header)
 }
 
 // notFound records that the upstream does not have the object: a copy that
@@ -280,6 +299,10 @@ func (e *Engine) receive(f *fill, resp *http.Response) error {
 		e.event("warn", f.id.Repo, f.id.Upstream, "hash mismatch on %s, discarded", f.id.Key)
 		return fmt.Errorf("cache: hash mismatch on %s: got %s, the index says %s", f.id.Key, digest, f.src.sha256)
 	}
+	f.mu.Lock()
+	f.verified = true // the readers may have the last byte now, before the commit
+	f.cond.Broadcast()
+	f.mu.Unlock()
 
 	m := f.src.meta
 	m.URL, m.Size, m.SHA256 = f.src.url, written, digest
@@ -380,6 +403,24 @@ func (f *fill) waitDone(ctx context.Context) error {
 	return f.err
 }
 
+// withheld reports whether the last byte of the body is kept from the
+// readers: a hash is expected and has not been checked yet. f.mu is held.
+func (f *fill) withheld() bool { return f.src.sha256 != "" && !f.verified }
+
+// servable is how many bytes the readers may be handed. f.mu is held.
+func (f *fill) servable() int64 {
+	if f.withheld() && f.size > 0 && f.written == f.size {
+		return f.written - 1
+	}
+	return f.written
+}
+
+// complete reports whether a reader at off has handed over the whole
+// declared body. f.mu is held.
+func (f *fill) complete(off int64) bool {
+	return f.size >= 0 && off == f.size && !f.withheld()
+}
+
 func (f *fill) wake() {
 	f.mu.Lock()
 	f.cond.Broadcast()
@@ -399,6 +440,14 @@ func (f *fill) wake() {
 // dropped for nothing. Without a declared size — a chunked upstream — there is
 // no way to know the body is complete before the fill says so, and the reader
 // still waits.
+//
+// A body whose hash is checked (a pypi file the index gives a hash for, an
+// OCI blob or manifest, whose digest is its name) keeps its last byte from
+// the readers until the check passed: a client that has every byte but one
+// has not got the body, and one that fails the check is received as a
+// broken transfer, never as a complete answer (OCI spec §6.1, "nothing is
+// served"). The check comes before the commit, so a one-shot client still
+// finishes without waiting for the store.
 func (f *fill) stream(ctx context.Context, w io.Writer, flush func()) (int64, error) {
 	stop := context.AfterFunc(ctx, f.wake)
 	defer stop()
@@ -410,12 +459,12 @@ func (f *fill) stream(ctx context.Context, w io.Writer, flush func()) (int64, er
 		// "every declared byte is out" is part of the wait condition as well as
 		// of the check below, so that a reader which already holds the whole
 		// body never waits — not even for one the upstream declared empty.
-		for off >= f.written && !f.done && ctx.Err() == nil && !(f.size >= 0 && off == f.size) {
+		for off >= f.servable() && !f.done && ctx.Err() == nil && !f.complete(off) {
 			f.cond.Wait()
 		}
-		written, done, ferr, file, size := f.written, f.done, f.err, f.rd, f.size
+		written, done, ferr, file, complete := f.servable(), f.done, f.err, f.rd, f.complete(off)
 		f.mu.Unlock()
-		if size >= 0 && off == size {
+		if complete {
 			// Every declared byte has been handed to the client: this reader
 			// is finished, whatever is left for the fill to do — and whether
 			// or not the client has since closed its side.

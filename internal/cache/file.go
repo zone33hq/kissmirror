@@ -26,12 +26,26 @@ type FileRequest struct {
 	// held, so that a hit never reads a page. Its errors map to answers:
 	// ErrNotFound is a 404, ErrDenied a 403, anything else a 502.
 	Resolve func(ctx context.Context) (url, sha256 string, err error)
+
+	// Set by ServeBlob and ServeManifest, which are ServeFile for an object
+	// named by its digest (OCI spec §12: "a FileRequest whose Resolve returns
+	// the digest as the hash"). A format never sets them.
+	blob     bool        // fetched with FetchBlob; another reference's copy is reused
+	header   http.Header // headers of the fill's request: a manifest's Accept
+	negative string      // the negative cache's name for a 404, "" for none
+	narrow   bool        // asked in narrower terms than the object's: a 404 is not remembered
+	platform string      // Meta.Platform of a manifest
 }
 
 // ServeFile answers a GET or a HEAD for an immutable file: from the store,
 // or through a download that every concurrent requester shares.
 func (e *Engine) ServeFile(w http.ResponseWriter, r *http.Request, q FileRequest) (out Outcome) {
 	defer e.finish(r, q.Repo.Name, &out, time.Now())
+	return e.serveFile(w, r, q)
+}
+
+// serveFile is ServeFile without the counting, which its callers do.
+func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest) Outcome {
 	if refused, ok := refuseMethod(w, r); !ok {
 		return refused
 	}
@@ -67,6 +81,9 @@ func (e *Engine) ServeFile(w http.ResponseWriter, r *http.Request, q FileRequest
 			e.log.Error("store", "id", id.String(), "err", err)
 			return Fail(w, http.StatusInternalServerError, Failed, id.Upstream, "the store failed")
 		}
+		if q.negative != "" && e.negativeFresh(LookupRequest{Repo: q.Repo, Name: q.negative}, q.Upstream) {
+			return Fail(w, http.StatusNotFound, NotFound, id.Upstream, "not found upstream")
+		}
 		if !resolved {
 			if rawurl, want, err = q.Resolve(r.Context()); err != nil {
 				// Resolving reads a page, which the client can leave in the
@@ -78,11 +95,33 @@ func (e *Engine) ServeFile(w http.ResponseWriter, r *http.Request, q FileRequest
 			}
 			resolved = true
 		}
+		if q.blob {
+			// The store may hold the bytes under another reference, or under
+			// none after a crash between the blob and its sidecar (OCI spec
+			// §6.1, §11): this reference is then described without a
+			// download, and served like any hit, a HEAD or a Range included.
+			// One that went again in between is looked up again.
+			now := e.now()
+			m := &store.Meta{
+				Kind: q.Kind, Name: q.Package, URL: rawurl, SHA256: want,
+				ContentType: q.ContentType, FetchedAt: now, CheckedAt: now,
+			}
+			if e.linkBlob(r.Context(), id, m) {
+				if out, ok := e.serveHeld(w, r, id, Hit); ok {
+					return out
+				}
+				continue
+			}
+		}
+		src := source{
+			client: c, url: rawurl, sha256: want, name: q.negative, narrow: q.narrow,
+			meta: store.Meta{Kind: q.Kind, Name: q.Package, ContentType: q.ContentType, Platform: q.platform},
+			blob: q.blob, header: q.header,
+		}
 		if e.mustPassThrough(r) || e.cannotStore(id) {
-			out, status := e.passthrough(w, r, c, rawurl)
+			out, status := e.relay(w, r, src)
 			return e.afterPassthrough(w, out, status, id.Upstream)
 		}
-		src := source{client: c, url: rawurl, sha256: want, meta: store.Meta{Kind: q.Kind, Name: q.Package, ContentType: q.ContentType}}
 		f, err := e.startFill(id, src)
 		switch {
 		case err != nil:
@@ -154,7 +193,7 @@ func (e *Engine) streamFill(w http.ResponseWriter, r *http.Request, f *fill, res
 		case errors.Is(ferr, errLocal):
 			// The upstream answered; it is this side that could not keep the
 			// bytes. The client still gets them, from the same upstream.
-			out, status := e.passthrough(w, r, f.src.client, f.src.url)
+			out, status := e.relay(w, r, f.src)
 			return e.afterPassthrough(w, out, status, f.id.Upstream)
 		default:
 			return Fail(w, http.StatusBadGateway, Failed, f.id.Upstream, "the upstream failed")
@@ -173,6 +212,9 @@ func (e *Engine) streamFill(w http.ResponseWriter, r *http.Request, f *fill, res
 	h.Set("Content-Type", contentType(firstNonEmpty(upstreamHeader.Get("Content-Type"), f.src.meta.ContentType)))
 	if size >= 0 {
 		h.Set("Content-Length", formatInt(size)) // so that the client detects a truncated transfer
+	}
+	if byDigest(f.src.meta.Kind) && f.src.sha256 != "" {
+		setDigest(h, f.src.sha256)
 	}
 	if immutable(f.src.meta.Kind) {
 		h.Set("Cache-Control", immutableCache)
@@ -199,7 +241,7 @@ func (e *Engine) serveWhenStored(w http.ResponseWriter, r *http.Request, f *fill
 	case r.Context().Err() != nil:
 		return Outcome{Status: clientClosedRequest, Upstream: f.id.Upstream}
 	case errors.Is(err, errLocal):
-		out, status := e.passthrough(w, r, f.src.client, f.src.url)
+		out, status := e.relay(w, r, f.src)
 		return e.afterPassthrough(w, out, status, f.id.Upstream)
 	case err != nil:
 		return Fail(w, http.StatusBadGateway, Failed, f.id.Upstream, "the upstream failed")
