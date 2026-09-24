@@ -112,6 +112,8 @@ type rigOptions struct {
 	// connect from and most of them are about what a proxy in front says. A
 	// test about an untrusted peer sets it to an address nothing uses.
 	TrustedProxies []string
+	// LogRequests is `log.requests`; empty means the default, every request.
+	LogRequests string
 	// Dashboard, Status and Admin are the handlers of §11.2 and §11.3. The
 	// server mounts whatever it is given; what they answer is their packages'
 	// business, so the rig passes stubs.
@@ -185,6 +187,7 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 	if err := g.cfg.SetTrustedProxies(o.TrustedProxies); err != nil {
 		t.Fatal(err)
 	}
+	g.cfg.Log.Requests = o.LogRequests
 	var caPEM []byte
 	if o.TLS {
 		var cert, key string
@@ -196,7 +199,7 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 	g.eng, err = cache.New(cache.Options{
 		Config: g.cfg, Store: st, Index: nopIndex{}, Registry: reg,
 		Tallies: metrics.NewTallies(), Events: metrics.NewEvents(),
-		Logger: logger, OnRequest: g.record(RequestLog(logger, g.cfg.TrustsProxy)),
+		Logger: logger, OnRequest: g.record(RequestLog(logger, g.cfg.TrustsProxy, g.cfg.Log.Requests)),
 	})
 	if err != nil {
 		t.Fatal(err)

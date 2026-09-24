@@ -118,7 +118,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 
 	eng, err := cache.New(cache.Options{
 		Config: cfg, Store: st, Index: ix, Registry: reg, Tallies: tallies, Events: events,
-		Logger: log, OnRequest: server.RequestLog(log, cfg.TrustsProxy),
+		Logger: log, OnRequest: server.RequestLog(log, cfg.TrustsProxy, cfg.Log.Requests),
 	})
 	if err != nil {
 		return err

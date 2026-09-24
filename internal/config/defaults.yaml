@@ -9,7 +9,7 @@ builtin_repos: true
 # trusts nobody: the listener is anonymous, so a header from an untrusted
 # peer must never decide what the log or a guide says.
 trusted_proxies: []
-log: { level: info, format: json }
+log: { level: info, format: json, requests: all }
 cleanup: { max_size: 0, unused_days: 90, min_free: 5%, at: "03:00" }
 
 # Upstream presets: what the project tests against. A preset carries the URL

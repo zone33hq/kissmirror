@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jonhicks/kissmirror/internal/cache"
+	"github.com/jonhicks/kissmirror/internal/config"
 )
 
 // RequestLog returns the hook the engine calls once per answered request
@@ -22,13 +23,19 @@ import (
 // credential.
 // trusted decides whether the connection's X-Forwarded-For may name the
 // client (`trusted_proxies`); nil trusts nobody, which is the default.
-func RequestLog(log *slog.Logger, trusted func(remote string) bool) func(*http.Request, string, cache.Outcome, time.Duration) {
+// requests is `log.requests`: which lines are written at all (see
+// requestLineWanted); the hook still runs for every request, so the metrics
+// and the tallies it feeds never depend on it.
+func RequestLog(log *slog.Logger, trusted func(remote string) bool, requests string) func(*http.Request, string, cache.Outcome, time.Duration) {
 	return func(r *http.Request, repo string, o cache.Outcome, took time.Duration) {
 		result := string(o.Result)
 		if result == "" {
 			// A refused method or a client that left has no result; the
 			// histogram labels it the same way (spec §6.8).
 			result = "none"
+		}
+		if !requestLineWanted(requests, o.Status, result, o.Aborted()) {
+			return
 		}
 		client := ClientAddr(r, trusted)
 		attrs := []any{
@@ -56,6 +63,26 @@ func RequestLog(log *slog.Logger, trusted func(remote string) bool) func(*http.R
 			attrs = append(attrs, "aborted", true)
 		}
 		log.Info("request", attrs...)
+	}
+}
+
+// requestLineWanted is the selection `log.requests` makes (spec §11.5). A
+// mirror in front of a build farm serves tens of thousands of clean hits a
+// second, and a line for each costs cores and disk for information nobody
+// reads at that rate; the lines that are read are the ones about something
+// going wrong. "all" (and an unset value) keeps every line; "errors" keeps a
+// status of 400 or more, a stale answer (an upstream failure was papered
+// over with a held copy) and a transfer that was cut; "none" keeps nothing.
+// A line with no result — a request that named no repo — is kept under
+// "errors" by its status alone.
+func requestLineWanted(mode string, status int, result string, aborted bool) bool {
+	switch mode {
+	case config.LogRequestsNone:
+		return false
+	case config.LogRequestsErrors:
+		return status >= 400 || result == string(cache.Stale) || aborted
+	default:
+		return true
 	}
 }
 

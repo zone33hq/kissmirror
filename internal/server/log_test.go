@@ -181,3 +181,74 @@ func TestBoundPath(t *testing.T) {
 		t.Errorf("the cut left an invalid rune: %q", got[max(0, len(got)-16):])
 	}
 }
+
+// `log.requests: errors` keeps the line for what an operator would look for
+// — a status of 400 or more, a stale answer, a cut transfer — and drops the
+// clean hits and misses that make up a busy mirror's traffic (spec §11.5).
+// Metrics and /_status are untouched: only "which one" depends on the
+// setting, never "how many".
+func TestLogRequestsErrorsKeepsOnlyTheInterestingLines(t *testing.T) {
+	g := newRig(t, func(o *rigOptions) { o.LogRequests = "errors" })
+	g.serveFile("/a.txt", "x")
+	g.get("/tools/a.txt") // a miss
+	g.get("/tools/a.txt") // a hit
+	if lines := g.logs.all("request"); len(lines) != 0 {
+		t.Fatalf("%d request lines for a miss and a hit under errors: %v", len(lines), lines)
+	}
+	g.get("/tools/missing.txt")                                         // 404 from the upstream: notfound
+	if _, _, err := g.try(http.MethodPut, "/tools/a.txt"); err != nil { // 405
+		t.Fatal(err)
+	}
+	var lines []map[string]any
+	eventually(t, "the two refusals to be logged", func() bool {
+		lines = g.logs.all("request")
+		return len(lines) >= 2
+	})
+	if len(lines) != 2 || lines[0]["status"] != int64(404) || lines[1]["status"] != int64(405) {
+		t.Errorf("lines under errors: %v", lines)
+	}
+}
+
+// `log.requests: none` writes no request line at all, whatever happened; the
+// engine's hook still runs, so the metrics and the tallies are counted.
+func TestLogRequestsNoneLogsNothing(t *testing.T) {
+	g := newRig(t, func(o *rigOptions) { o.LogRequests = "none" })
+	g.serveFile("/a.txt", "x")
+	g.get("/tools/a.txt")
+	g.get("/tools/missing.txt")
+	if _, _, err := g.try(http.MethodPut, "/tools/a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if lines := g.logs.all("request"); len(lines) != 0 {
+		t.Errorf("%d request lines under none: %v", len(lines), lines)
+	}
+}
+
+// The selection itself, over every result the engine can report.
+func TestRequestLineWanted(t *testing.T) {
+	cases := []struct {
+		mode    string
+		status  int
+		result  string
+		aborted bool
+		want    bool
+	}{
+		{"all", 200, "hit", false, true},
+		{"", 200, "hit", false, true}, // unset: the default
+		{"errors", 200, "hit", false, false},
+		{"errors", 200, "miss", false, false},
+		{"errors", 200, "passthrough", false, false},
+		{"errors", 200, "stale", false, true},
+		{"errors", 200, "hit", true, true},
+		{"errors", 403, "denied", false, true},
+		{"errors", 404, "notfound", false, true},
+		{"errors", 405, "none", false, true},
+		{"errors", 502, "error", false, true},
+		{"none", 502, "error", true, false},
+	}
+	for _, c := range cases {
+		if got := requestLineWanted(c.mode, c.status, c.result, c.aborted); got != c.want {
+			t.Errorf("%s %d %s aborted=%v: %v, want %v", c.mode, c.status, c.result, c.aborted, got, c.want)
+		}
+	}
+}

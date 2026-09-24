@@ -125,3 +125,26 @@ func TestTheNonRepoLineCountsTheBytes(t *testing.T) {
 		t.Fatalf("bytes %v, want %d", attrs["bytes"], len(body))
 	}
 }
+
+// The non-repo line follows `log.requests` too: under errors only a status
+// of 400 or more is written, under none nothing is.
+func TestNonRepoLineFollowsLogRequests(t *testing.T) {
+	g := newRig(t, func(o *rigOptions) { o.LogRequests = "errors" })
+	g.get("/")
+	g.get("/nope/")
+	var lines []map[string]any
+	eventually(t, "the 404 to be logged", func() bool {
+		lines = g.logs.all("request")
+		return len(lines) >= 1
+	})
+	if len(lines) != 1 || lines[0]["path"] != "/nope/" || lines[0]["status"] != int64(404) {
+		t.Errorf("lines under errors: %v", lines)
+	}
+
+	g = newRig(t, func(o *rigOptions) { o.LogRequests = "none" })
+	g.get("/")
+	g.get("/nope/")
+	if lines := g.logs.all("request"); len(lines) != 0 {
+		t.Errorf("%d lines under none: %v", len(lines), lines)
+	}
+}

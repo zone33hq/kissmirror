@@ -130,7 +130,18 @@ func (t TLS) Enabled() bool { return t.Cert != "" }
 type Log struct {
 	Level  string `yaml:"level"`
 	Format string `yaml:"format"`
+	// Requests selects which client requests get their log line (spec
+	// §11.5): every one (the default), only the ones an operator would look
+	// for, or none. Metrics, /_status and the events never depend on it.
+	Requests string `yaml:"requests"`
 }
+
+// The values of `log.requests`.
+const (
+	LogRequestsAll    = "all"    // one line per client request
+	LogRequestsErrors = "errors" // a status of 400 or more, a stale answer, a cut transfer
+	LogRequestsNone   = "none"   // no request line at all
+)
 
 // Egress is how KissMirror reaches its upstreams. The proxy URL never holds
 // credentials: they come from ProxyAuth, through the environment or a file,

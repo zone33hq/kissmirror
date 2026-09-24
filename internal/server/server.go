@@ -114,6 +114,8 @@ type Server struct {
 	// trusted decides whether a connection's X-Forwarded-* headers are
 	// believed (`trusted_proxies`, spec §11.5).
 	trusted func(remote string) bool
+	// logRequests is `log.requests`, the selection both request lines make.
+	logRequests string
 
 	// admin is the second listener of spec §11.1. It carries no TLS and is
 	// not drained: it is the operator's own socket on loopback, and an
@@ -152,7 +154,8 @@ func New(o Options) (*Server, error) {
 	s := &Server{
 		cfg: o.Config, log: o.Logger, health: o.Health,
 		grace: o.WriteGrace, rate: o.WriteRate, chunk: o.WriteChunk, engine: o.Engine, now: o.Now,
-		trusted: o.Config.TrustsProxy,
+		trusted:     o.Config.TrustsProxy,
+		logRequests: o.Config.Log.Requests,
 	}
 
 	repos := map[string]http.Handler{}

@@ -83,6 +83,9 @@ func (s *Server) logRequest(r *http.Request, cw *writer, took time.Duration) {
 		// empty, and that is what the client saw.
 		status = http.StatusOK
 	}
+	if !requestLineWanted(s.logRequests, status, "", false) {
+		return
+	}
 	client := ClientAddr(r, s.trusted)
 	attrs := []any{
 		"method", r.Method,

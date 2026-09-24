@@ -59,6 +59,7 @@ func TestValidationFailures(t *testing.T) {
 		{"bad drain", "data: /d\nshutdown_drain: -5s\n", "invalid duration"},
 		{"bad log level", "data: /d\nlog: { level: loud }\n", "log.level"},
 		{"bad log format", "data: /d\nlog: { format: xml }\n", "log.format"},
+		{"bad log requests", "data: /d\nlog: { requests: some }\n", "log.requests"},
 		{"bad proxy", "data: /d\negress: { proxy: \"not a url\" }\n", "egress.proxy"},
 		{"missing ca_file", "data: /d\negress: { ca_file: /no/such/ca.pem }\n", "egress.ca_file"},
 		{"credentials in the proxy URL", "data: /d\negress: { proxy: \"http://svc:hunter2@proxy.corp:3128\" }\n", "put them in egress.proxy_auth"},

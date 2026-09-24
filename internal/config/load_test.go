@@ -40,7 +40,7 @@ func TestDefaultsOnly(t *testing.T) {
 	if !cfg.Dashboard || !cfg.BuiltinRepos || cfg.TLS.Enabled() || cfg.ShutdownDrain != Duration(10*time.Second) {
 		t.Errorf("flags: %+v", cfg)
 	}
-	if cfg.Log != (Log{Level: "info", Format: "json"}) {
+	if cfg.Log != (Log{Level: "info", Format: "json", Requests: LogRequestsAll}) {
 		t.Errorf("log: %+v", cfg.Log)
 	}
 	wantCleanup := Cleanup{UnusedDays: 90, MinFree: MinFree{Percent: 5}, At: ClockTime{Hour: 3}}

@@ -51,6 +51,8 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 		return nil, fmt.Errorf("log.level: %q is not one of debug, info, warn, error", cfg.Log.Level)
 	case !slices.Contains([]string{"json", "text"}, cfg.Log.Format):
 		return nil, fmt.Errorf("log.format: %q is not one of json, text", cfg.Log.Format)
+	case !slices.Contains([]string{LogRequestsAll, LogRequestsErrors, LogRequestsNone}, cfg.Log.Requests):
+		return nil, fmt.Errorf("log.requests: %q is not one of all, errors, none", cfg.Log.Requests)
 	case cfg.Cleanup.UnusedDays < 0:
 		return nil, errors.New("cleanup.unused_days: must not be negative")
 	}
