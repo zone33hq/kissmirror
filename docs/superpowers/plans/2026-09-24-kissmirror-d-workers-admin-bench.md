@@ -24831,6 +24831,7 @@ packages:
   - curl
   - jq
   - sysstat
+  - glances
   - openssl
   - ca-certificates
 users:
@@ -24905,6 +24906,7 @@ packages:
   - curl
   - jq
   - sysstat
+  - glances
   - ca-certificates
 write_files:
   - path: /etc/sysctl.d/99-kissmirror-bench.conf
