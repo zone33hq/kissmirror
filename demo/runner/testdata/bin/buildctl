@@ -7,11 +7,13 @@
 #   FAKE_BUILD_FAIL_MSG   what that first attempt prints (default: a plain error)
 #   FAKE_BUILD_SLEEP      seconds each build takes
 #   FAKE_FAIL             contains "workers": buildkitd never answers
+#   FAKE_WORKERS_SLEEP    seconds `debug workers` takes before it answers
 echo "buildctl $*" >> "$FAKE_LOG"
 
 case "$*" in
 *"debug workers"*)
 	case " $FAKE_FAIL " in *" workers "*) echo "connection refused" >&2; exit 1 ;; esac
+	[ -z "${FAKE_WORKERS_SLEEP:-}" ] || sleep "$FAKE_WORKERS_SLEEP"
 	exit 0
 	;;
 esac

@@ -138,20 +138,27 @@ func TestReconnectOnEveryExitPath(t *testing.T) {
 		wantCode     int
 		wantComplete bool
 		cut          bool // whether Act 3 got as far as the disconnect
+		// buildkitWait, when set, replaces the harness's budget: the case in
+		// which buildkitd never answers waits for all of it.
+		buildkitWait time.Duration
 	}{
-		{"a job fails in act 3", map[string]string{"FAKE_BUILD_FAIL": "cut:raw"}, 1, true, true},
-		{"a job fails in act 2", map[string]string{"FAKE_BUILD_FAIL": "warm:pypi"}, 1, true, true},
-		{"the invalidation fails", map[string]string{"FAKE_FAIL": "exec"}, 1, false, true},
-		{"the disconnect fails", map[string]string{"FAKE_FAIL": "network-disconnect"}, 1, false, true},
-		{"buildkit never restarts", map[string]string{"FAKE_FAIL": "start"}, 1, false, false},
-		{"buildkitd never answers", map[string]string{"FAKE_FAIL": "workers"}, 1, false, false},
+		{"a job fails in act 3", map[string]string{"FAKE_BUILD_FAIL": "cut:raw"}, 1, true, true, 0},
+		{"a job fails in act 2", map[string]string{"FAKE_BUILD_FAIL": "warm:pypi"}, 1, true, true, 0},
+		{"the invalidation fails", map[string]string{"FAKE_FAIL": "exec"}, 1, false, true, 0},
+		{"the disconnect fails", map[string]string{"FAKE_FAIL": "network-disconnect"}, 1, false, true, 0},
+		{"buildkit never restarts", map[string]string{"FAKE_FAIL": "start"}, 1, false, false, 0},
+		{"buildkitd never answers", map[string]string{"FAKE_FAIL": "workers"}, 1, false, false, time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			for k, v := range tc.env {
 				t.Setenv(k, v)
 			}
-			code := h.runner(true).execute(context.Background())
+			r := h.runner(true)
+			if tc.buildkitWait > 0 {
+				r.buildkitWait = tc.buildkitWait
+			}
+			code := r.execute(context.Background())
 			if code != tc.wantCode {
 				t.Errorf("exit %d, want %d; output:\n%s", code, tc.wantCode, h.ui.String())
 			}
@@ -173,6 +180,23 @@ func TestReconnectOnEveryExitPath(t *testing.T) {
 				t.Errorf("a spurious reconnect failure:\n%s", out)
 			}
 		})
+	}
+}
+
+// A buildkitd that takes longer than a second to answer its first call still
+// gets its run. The fake stands in for the process start that a machine busy
+// with other work (a whole-tree test run, a race run, a build) can stretch
+// past a second: the runner's budget for BuildKit is what the harness sets,
+// and a budget sized for the test in which BuildKit never answers made the
+// healthy runs fail on such a machine.
+func TestSlowBuildKitAnswerStillRuns(t *testing.T) {
+	h := newHarness(t)
+	t.Setenv("FAKE_WORKERS_SLEEP", "1.5")
+	if code := h.runner(true).execute(context.Background()); code != 0 {
+		t.Fatalf("exit %d; output:\n%s", code, h.ui.String())
+	}
+	if s := h.summary(); !s.Complete {
+		t.Errorf("incomplete run: %q", s.Failure)
 	}
 }
 

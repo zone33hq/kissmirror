@@ -242,7 +242,11 @@ func (h *harness) runner(quick bool) *runner {
 		dashboard: "http://localhost:8080/",
 	}, NewUI(&h.ui, false))
 	r.healthWait = 300 * time.Millisecond
-	r.buildkitWait = time.Second
+	// A buildkitd that answers returns at once, so a generous budget costs
+	// the passing tests nothing, and it has to cover a process start, which a
+	// busy machine can stretch past a second. The test in which BuildKit
+	// never answers sets its own short budget.
+	r.buildkitWait = 30 * time.Second
 	r.figuresWait = 3 * time.Second
 	return r
 }
