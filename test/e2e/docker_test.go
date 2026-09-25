@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,11 +127,16 @@ func checkBases(t *testing.T, r *Row, bodies []string) {
 	}
 }
 
-// netArgs are the arguments that let a container reach the instance
-// (ruling 7).
+// runArgs are the arguments of a row's `docker run`: the networking that
+// lets the container reach the instance (ruling 7), and the privileges of a
+// row that starts a daemon of its own.
 func (in *instance) runArgs(r *Row) []string {
 	args := []string{"run", "--rm", "-i"}
-	args = append(args, in.netArgs...)
+	_, netArgs := in.hostFor(r)
+	args = append(args, netArgs...)
+	if r.Privileged {
+		args = append(args, "--privileged")
+	}
 	if r.User != "" {
 		args = append(args, "--user", r.User)
 	}
@@ -181,19 +187,34 @@ func writeContext(t *testing.T, dir, dockerfile string, files map[string]string)
 }
 
 // assertOutput checks the exit code and what the row's own script printed.
-func assertOutput(t *testing.T, r *Row, out string, code, run int) {
+// The expected strings are templates like the script, so that a row can
+// expect a digest the fixture computed.
+func assertOutput(t *testing.T, r *Row, v vars, out string, code, run int) {
 	t.Helper()
 	if code != r.Assert.Exit {
 		t.Fatalf("run %d exited %d, want %d", run, code, r.Assert.Exit)
 	}
-	for _, want := range r.Assert.StdoutContains {
+	for i, want := range r.Assert.StdoutContains {
+		want = render(t, fmt.Sprintf("%s.stdout_contains[%d]", r.ID, i), want, v)
 		if !strings.Contains(out, want) {
 			t.Errorf("run %d: %q is not in the output", run, want)
 		}
 	}
-	for _, bad := range r.Assert.StdoutAbsent {
+	for i, bad := range r.Assert.StdoutAbsent {
+		bad = render(t, fmt.Sprintf("%s.stdout_absent[%d]", r.ID, i), bad, v)
 		if strings.Contains(out, bad) {
 			t.Errorf("run %d: %q must not be in the output", run, bad)
+		}
+	}
+}
+
+// assertLast checks what the last run alone must print.
+func assertLast(t *testing.T, r *Row, v vars, out string) {
+	t.Helper()
+	for i, want := range r.Assert.LastContains {
+		want = render(t, fmt.Sprintf("%s.last_stdout_contains[%d]", r.ID, i), want, v)
+		if !strings.Contains(out, want) {
+			t.Errorf("the last run: %q is not in the output", want)
 		}
 	}
 }

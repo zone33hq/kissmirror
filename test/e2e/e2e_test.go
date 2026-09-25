@@ -14,10 +14,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/format/oci"
 	"github.com/jonhicks/kissmirror/internal/format/pypi"
 	"github.com/jonhicks/kissmirror/internal/format/raw"
 	"github.com/jonhicks/kissmirror/internal/guides"
@@ -37,14 +39,15 @@ func TestMatrixRunsEverySnippet(t *testing.T) {
 	}
 	run := map[string]bool{}
 	for _, r := range m.Rows {
-		for _, id := range r.Snippets {
-			run[r.Format+"/"+r.GuideEnv+"/"+id] = true
+		for _, s := range r.Snippets {
+			env, id := r.snippetEnv(s)
+			run[r.Format+"/"+env+"/"+id] = true
 		}
 	}
 	reg, repos := referenceRegistry()
 	for format, repo := range repos {
 		for _, env := range reg.Envs(format) {
-			g, err := reg.Render(format, env, guides.DataForHost("http://mirror.example:8080", repo))
+			g, err := reg.Render(format, env, guides.DataForHost("http://mirror.example:8080", repo, "docker"))
 			if err != nil {
 				t.Fatalf("%s/%s: %v", format, env, err)
 			}
@@ -65,8 +68,9 @@ func TestMatrixRunsEverySnippet(t *testing.T) {
 			t.Errorf("row %s has format %q", r.ID, r.Format)
 			continue
 		}
-		for _, id := range r.Snippets {
-			if _, err := reg.Snippet(r.GuideEnv, id, guides.DataForHost("http://mirror.example:8080", repo)); err != nil {
+		for _, s := range r.Snippets {
+			env, id := r.snippetEnv(s)
+			if _, err := reg.Snippet(env, id, guides.DataForHost("http://mirror.example:8080", repo, "docker")); err != nil {
 				t.Errorf("row %s: %v", r.ID, err)
 			}
 		}
@@ -75,8 +79,22 @@ func TestMatrixRunsEverySnippet(t *testing.T) {
 
 // referenceRegistry is the guides of this build, with a repo shaped like the
 // test instance's: plain HTTP and a pinned upstream, so that the variants of
-// §11.7 are the ones the matrix runs.
+// §11.7 are the ones the matrix runs. The oci repo has a listener of its own,
+// so that the connector-port snippet of OCI spec §4.4 is one to run.
 func referenceRegistry() (*guides.Registry, map[string]*config.Repo) {
+	reg := newGuides()
+	pinned := []*config.Upstream{{Name: "internal", Names: []string{"internal-*"}}, {Name: "public"}}
+	return reg, map[string]*config.Repo{
+		"pypi": {Name: "pypi", Format: "pypi", Upstreams: pinned},
+		"raw":  {Name: "raw", Format: "raw", Upstreams: []*config.Upstream{{Name: "files"}}},
+		"oci": {Name: "docker", Format: "oci", Listen: ":8082", Upstreams: []*config.Upstream{
+			{Name: "docker.io", Preset: "docker.io", URL: "https://registry-1.docker.io/", LibraryPrefix: true},
+		}},
+	}
+}
+
+// newGuides is every format's guides, as the binary registers them.
+func newGuides() *guides.Registry {
 	reg := guides.New()
 	for _, tpl := range pypi.Guides() {
 		reg.Add("pypi", tpl)
@@ -84,11 +102,10 @@ func referenceRegistry() (*guides.Registry, map[string]*config.Repo) {
 	for _, tpl := range raw.Templates() {
 		reg.Add("raw", tpl)
 	}
-	pinned := []*config.Upstream{{Name: "internal", Names: []string{"internal-*"}}, {Name: "public"}}
-	return reg, map[string]*config.Repo{
-		"pypi": {Name: "pypi", Format: "pypi", Upstreams: pinned},
-		"raw":  {Name: "raw", Format: "raw", Upstreams: []*config.Upstream{{Name: "files"}}},
+	for _, tpl := range oci.Guides() {
+		reg.Add("oci", tpl)
 	}
+	return reg
 }
 
 func TestE2E(t *testing.T) {
@@ -114,6 +131,12 @@ func TestE2E(t *testing.T) {
 	t.Run("rows", func(t *testing.T) {
 		for _, r := range m.Rows {
 			if quick && r.Tier != "quick" {
+				continue
+			}
+			if r.Arch != "" && r.Arch != runtime.GOARCH {
+				t.Run(r.ID, func(t *testing.T) {
+					t.Skipf("%s is published for linux/%s only, and this host is %s", r.Image, r.Arch, runtime.GOARCH)
+				})
 				continue
 			}
 			if r.StopInternal {
@@ -175,23 +198,39 @@ func runRow(t *testing.T, in *instance, r *Row) {
 // they belong, and the row's script uses them.
 func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guides.Snippet, body string) {
 	script := in.prelude(t, r, v, snips) + body
-	u := in.fixtureFor(r)
+	u := in.countsFor(r)
 	start := u.Snapshot()
+	var otherStart fixture.Counts
+	if r.Format == "oci" {
+		otherStart = in.otherRegistry(r).Snapshot()
+	}
 	var first, last fixture.Counts
 	for i := 0; i < r.Runs; i++ {
 		if i > 0 && r.StopInternal {
 			in.stopInternalUpstream(t)
 		}
+		if i == 1 && r.MoveTag != nil {
+			in.moveTag(t, r)
+		}
 		before := u.Snapshot()
 		out, code := docker(t, fmt.Sprintf("%s#%d", r.ID, i+1), script, in.runArgs(r)...)
-		assertOutput(t, r, out, code, i+1)
+		assertOutput(t, r, v, out, code, i+1)
+		if i == r.Runs-1 {
+			assertLast(t, r, v, out)
+		}
 		delta := u.Snapshot().Since(before)
 		if i == 0 {
 			first = delta
 		}
 		last = delta
 	}
-	assertFixture(t, r, v, first, last, u.Snapshot().Since(start))
+	total := u.Snapshot().Since(start)
+	if r.Format == "oci" {
+		in.assertRegistry(t, r, first, last, total, in.otherRegistry(r).Snapshot().Since(otherStart))
+	} else {
+		assertFixture(t, r, v, first, last, total)
+	}
+	in.assertMetrics(t, r)
 }
 
 // runCI parses the CI snippet, checks that it says what the instance needs,
@@ -252,7 +291,8 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 			code = rc
 		}
 	}
-	assertOutput(t, r, out, code, 1)
+	assertOutput(t, r, v, out, code, 1)
+	assertLast(t, r, v, out)
 	delta := u.Snapshot().Since(before)
 	assertFixture(t, r, v, delta, delta, delta)
 }

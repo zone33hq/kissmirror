@@ -3,8 +3,9 @@
 # A row is a container image pinned by digest, the guide snippets it runs —
 # rendered for the test instance exactly as users read them (§2, §11.7) — the
 # shell that runs them, and what must be true afterwards. The harness
-# (e2e_test.go) starts the real binary and two fixture upstreams, then runs one
-# `docker run` (or `docker build`) per row, in parallel.
+# (e2e_test.go) starts the real binary, two fixture upstreams and two fixture
+# registries, then runs one `docker run` (or `docker build`) per row, in
+# parallel.
 #
 # Digests are the manifest-list digests, so a row is the same image on every
 # architecture. They were taken with
@@ -597,3 +598,528 @@ rows:
     assert:
       stdout_contains: ["KM-ARTIFACT-OK", "KM-TARBALL-OK", "KM-NO-LEAK"]
       stdout_absent: ["KM-LEAKED"]
+
+  # ---------------------------------------------------------------- oci (OCI spec §10)
+  #
+  # The oci rows pull the fixture registries' generated images through the
+  # docker repo (registry 1: Docker Hub's shapes, Bearer tokens, a blob CDN,
+  # library/) and the ghcr repo (registry 2: a private registry behind Basic
+  # credentials). `family:` names the images: <family>/app, <family>/base,
+  # <family> and docker/<family>. The docker repo is the default oci repo,
+  # reached by the bare /v2/<name>: /v2/docker/<name> is Docker Hub's own
+  # docker/ namespace, so no row names the docker repo in a path. Template
+  # values of the oci rows, besides .Host, .HostPort and .Work:
+  #   .Image .BaseImage .SingleImage .NamespaceImage .NamespaceDigest
+  #   .IndexDigest .MovedDigest .Platform .OtherPlatform
+  # The clients' digests were taken on 2026-09-24, the same way as above.
+  # Every image is published for linux/amd64 and linux/arm64, so no row
+  # needs `arch:`.
+  # A daemon started by a row writes its log under /tmp and prints it when it
+  # does not come up; the loops wait for it, they never time anything.
+
+  - id: dockerd-mirror
+    title: "Docker Engine 27.5.1 in Docker-in-Docker: registry-mirrors for Docker Hub, cold then warm, library/ added by the mirror"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    tier: quick
+    privileged: true
+    format: oci
+    guide: dockerd
+    snippets: [daemon.json]
+    place:
+      daemon.json: /etc/docker/daemon.json
+    setup: &dockerd |
+      # dind mounts an empty tmpfs over /tmp unless /tmp is a mount point
+      # already, which would hide this row's files: mount one first, with
+      # the files in it.
+      cp -a /tmp /tmp.row
+      mount -t tmpfs tmpfs /tmp
+      cp -a /tmp.row/. /tmp/
+      dind dockerd --host=unix:///var/run/docker.sock >/tmp/dockerd.log 2>&1 &
+      i=0
+      until docker info >/dev/null 2>&1; do
+        i=$((i+1))
+        if [ $i -gt 600 ]; then cat /tmp/dockerd.log; exit 1; fi
+        sleep 0.1
+      done
+      docker version --format 'dockerd {{"{{"}}.Server.Version{{"}}"}}'
+    runs: 2
+    script: |
+      docker pull {{.Image}}
+      docker image inspect {{.Image}} >/dev/null && echo KM-INSPECT-OK
+      # Pull the image twice (the guide's own check): the second pull takes
+      # every layer from the mirror again.
+      docker rmi {{.Image}}
+      docker pull {{.Image}}
+      # dockerd sends library/<name> for a one-segment name itself; a
+      # reference that names the mirror sends the bare name, which reaches
+      # the default repo and which the mirror normalises to the same object
+      # (OCI spec §4.1 rule 2, §4.2).
+      docker pull {{.SingleImage}}
+      docker pull {{.HostPort}}/{{.SingleImage}}
+      docker image inspect {{.HostPort}}/{{.SingleImage}} >/dev/null && echo KM-LIBRARY-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-INSPECT-OK", "KM-LIBRARY-OK", "KM-OK"]
+      registry:
+        requests_first_min: 4
+        requests_last: 0
+        blob_requests_per_layer: 1
+        platforms: [native]
+        token_requests: 1
+        cdn_saw_auth: false
+        references: 1
+
+  - id: dockerd-docker-namespace
+    title: "Docker Engine 27.5.1: registry-mirrors and an image of Docker Hub's own docker/ namespace, the default repo's name"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    privileged: true
+    format: oci
+    guide: dockerd
+    snippets: [daemon.json]
+    place:
+      daemon.json: /etc/docker/daemon.json
+    setup: *dockerd
+    script: |
+      # dockerd sends /v2/docker/<family>/…: the default repo, image
+      # docker/<family>, and never the one-segment <family>.
+      docker pull {{.NamespaceImage}}
+      echo KM-OK
+    assert:
+      stdout_contains: ["Digest: {{.NamespaceDigest}}", "KM-OK"]
+      registry:
+        requests_first_min: 4
+        blob_requests_per_layer: 1
+        platforms: [native]
+
+  - id: dockerd-rewritten
+    title: "Docker Engine 27.5.1: a reference rewritten through the ghcr repo, plain HTTP by insecure-registries"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    privileged: true
+    format: oci
+    guide: dockerd
+    snippets: [daemon.json, docker.pull]
+    snippet_repos:
+      docker.pull: ghcr
+    registry: "2"
+    place:
+      daemon.json: /etc/docker/daemon.json
+    setup: *dockerd
+    runs: 2
+    script: |
+      export IMAGE={{.Image}}:latest
+      sh -e {{.Work}}/snippets/docker.pull
+      docker image inspect {{.HostPort}}/ghcr/{{.Image}}:latest >/dev/null && echo KM-INSPECT-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-INSPECT-OK", "KM-OK"]
+      registry:
+        requests_first_min: 4
+        requests_last: 0
+        blob_requests_per_layer: 1
+        platforms: [native]
+        references: 1
+
+  - id: dockerd-port
+    title: "Docker Engine 27.5.1: registry-mirrors on the docker repo's own port, the Nexus connector-port form"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    privileged: true
+    format: oci
+    guide: dockerd
+    snippets: [daemon.json.port]
+    place:
+      daemon.json.port: /etc/docker/daemon.json
+    setup: *dockerd
+    runs: 2
+    script: |
+      cat /etc/docker/daemon.json
+      docker pull {{.Image}}
+      docker image inspect {{.Image}} >/dev/null && echo KM-INSPECT-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-INSPECT-OK", "KM-OK"]
+      registry:
+        requests_first_min: 4
+        requests_last: 0
+        blob_requests_per_layer: 1
+        platforms: [native]
+
+  - id: containerd
+    title: "containerd 1.7.25 and ctr from the docker:27-dind image: hosts.toml for Docker Hub and for ghcr.io"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    privileged: true
+    format: oci
+    guide: containerd
+    snippets: [hosts.toml.hub, hosts.toml.registry]
+    snippet_repos:
+      hosts.toml.registry: ghcr
+    place:
+      hosts.toml.hub: /etc/containerd/certs.d/docker.io/hosts.toml
+      hosts.toml.registry: /etc/containerd/certs.d/ghcr.io/hosts.toml
+    setup: |
+      containerd >/tmp/containerd.log 2>&1 &
+      i=0
+      until ctr version >/dev/null 2>&1; do
+        i=$((i+1))
+        if [ $i -gt 600 ]; then cat /tmp/containerd.log; exit 1; fi
+        sleep 0.1
+      done
+      ctr version | grep -m1 Version
+    runs: 2
+    script: |
+      ctr image pull --hosts-dir /etc/containerd/certs.d docker.io/{{.Image}}:latest
+      ctr image ls -q | grep -qx docker.io/{{.Image}}:latest && echo KM-HUB-OK
+      # The same image through the ghcr repo, with containerd's own copy
+      # gone: its layers are in the mirror's store already, so registry 2
+      # serves the manifests and no blob, and each layer gains a reference.
+      ctr image rm --sync docker.io/{{.Image}}:latest
+      ctr image pull --hosts-dir /etc/containerd/certs.d ghcr.io/{{.Image}}:latest
+      ctr image ls -q | grep -qx ghcr.io/{{.Image}}:latest && echo KM-GHCR-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-HUB-OK", "KM-GHCR-OK", "KM-OK"]
+      registry:
+        requests_first_min: 4
+        requests_last: 0
+        blob_requests_per_layer: 1
+        platforms: [native]
+        references: 2
+        other_registry_blobs: 0
+
+  - id: podman
+    title: "podman 5.8.7 on quay.io/podman/stable: registries.conf with a mirror for docker.io, pulled twice"
+    image: quay.io/podman/stable
+    tag: v5.8.7
+    digest: sha256:0da679a76d0ec35880419caeaf89b3627c3fbbc8e6cbf5456b69368b58bac628
+    privileged: true
+    format: oci
+    guide: podman
+    snippets: [registries.conf]
+    place:
+      registries.conf: /etc/containers/registries.conf.d/kissmirror-docker.conf
+    runs: 2
+    script: |
+      podman --version
+      podman pull docker.io/{{.Image}}:latest
+      podman rmi docker.io/{{.Image}}:latest
+      podman pull docker.io/{{.Image}}:latest
+      podman image exists docker.io/{{.Image}}:latest && echo KM-IMAGE-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMAGE-OK", "KM-OK"]
+      registry:
+        requests_first_min: 4
+        requests_last: 0
+        blob_requests_per_layer: 1
+        platforms: [native]
+
+  - id: skopeo
+    title: "skopeo 1.22.3 on quay.io/skopeo/stable: copy --all of a whole index through the ghcr repo, then inspect --raw"
+    image: quay.io/skopeo/stable
+    tag: v1.22.3
+    digest: sha256:6cc6b5002dc40f2adf2b3b32e775c9d50c3cf63e15100f15581be6971ab0c9e5
+    format: oci
+    guide: podman
+    snippets: [registries.conf]
+    repo: ghcr
+    registry: "2"
+    place:
+      registries.conf: /etc/containers/registries.conf.d/kissmirror-ghcr.conf
+    runs: 2
+    script: |
+      skopeo --version
+      rm -rf {{.Work}}/out
+      skopeo copy --all docker://ghcr.io/{{.Image}}:latest dir:{{.Work}}/out
+      ls {{.Work}}/out
+      skopeo inspect --raw docker://ghcr.io/{{.Image}}:latest > {{.Work}}/index.json
+      cat {{.Work}}/index.json; echo
+      grep -q '"architecture":"amd64"' {{.Work}}/index.json && grep -q '"architecture":"arm64"' {{.Work}}/index.json && echo KM-INDEX-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-INDEX-OK", "KM-OK"]
+      registry:
+        requests_first_min: 10
+        requests_last: 0
+        blob_requests_per_layer: 1
+        platforms: [linux/amd64, linux/arm64]
+        index_requests: 1
+        references: 1
+
+  - id: buildkit
+    title: "BuildKit v0.33.0 on moby/buildkit: buildkitd.toml mirrors for docker.io, a FROM of a Docker Hub image"
+    image: moby/buildkit
+    tag: v0.33.0
+    digest: sha256:6c2fa84a6b61ccd72899dde4239f8d5717f05f9a8ca6f3cad185fb1a95a94de3
+    privileged: true
+    format: oci
+    guide: buildkit
+    snippets: [buildkitd.toml]
+    place:
+      buildkitd.toml: /etc/buildkit/buildkitd.toml
+    setup: &buildkitd |
+      buildkitd --config /etc/buildkit/buildkitd.toml >/tmp/buildkitd.log 2>&1 &
+      i=0
+      until buildctl debug workers >/dev/null 2>&1; do
+        i=$((i+1))
+        if [ $i -gt 600 ]; then cat /tmp/buildkitd.log; exit 1; fi
+        sleep 0.1
+      done
+      buildctl --version
+    runs: 2
+    script: |
+      mkdir -p {{.Work}}/ctx
+      printf 'FROM {{.BaseImage}}:latest\nCOPY hello.txt /hello.txt\n' > {{.Work}}/ctx/Dockerfile
+      echo hello > {{.Work}}/ctx/hello.txt
+      buildctl build --frontend dockerfile.v0 --local context={{.Work}}/ctx --local dockerfile={{.Work}}/ctx \
+        --output type=local,dest={{.Work}}/rootfs
+      test -s {{.Work}}/rootfs/km/{{.Family}}/shared.txt && echo KM-BASE-LAYERS-OK
+      test -s {{.Work}}/rootfs/hello.txt && echo KM-BUILD-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-BASE-LAYERS-OK", "KM-BUILD-OK", "KM-OK"]
+      registry:
+        requests_first_min: 4
+        requests_last: 0
+        blob_requests_per_layer: 1
+        platforms: [native]
+
+  - id: buildx
+    title: "docker buildx in Docker-in-Docker: a builder created with the guide's buildkitd.toml, a two-platform build"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    privileged: true
+    network: "buildx create pulls moby/buildkit:buildx-stable-1 from Docker Hub for the builder"
+    format: oci
+    guide: buildkit
+    snippets: [buildkitd.toml, buildx.create]
+    place:
+      buildkitd.toml: /etc/buildkit/buildkitd.toml
+    setup: *dockerd
+    script: |
+      docker buildx version
+      sh -e {{.Work}}/snippets/buildx.create
+      mkdir -p {{.Work}}/ctx
+      printf 'FROM {{.BaseImage}}:latest\nCOPY hello.txt /hello.txt\n' > {{.Work}}/ctx/Dockerfile
+      echo hello > {{.Work}}/ctx/hello.txt
+      # A multi-platform build pulls every platform of its base image
+      # through the mirror (OCI spec §8).
+      docker buildx build --platform linux/amd64,linux/arm64 --output type=local,dest={{.Work}}/out {{.Work}}/ctx
+      test -s {{.Work}}/out/linux_amd64/km/{{.Family}}/base-amd64.txt && echo KM-AMD64-OK
+      test -s {{.Work}}/out/linux_arm64/km/{{.Family}}/base-arm64.txt && echo KM-ARM64-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-AMD64-OK", "KM-ARM64-OK", "KM-OK"]
+      registry:
+        requests_first_min: 6
+        blob_requests_per_layer: 1
+        platforms: [linux/amd64, linux/arm64]
+
+  - id: kaniko
+    title: "kaniko 1.28.5, the osscontainertools fork's debug executor: --registry-map and --insecure-pull, a FROM of Docker Hub"
+    image: ghcr.io/osscontainertools/kaniko
+    tag: v1.28.5-debug
+    digest: sha256:d6d74217dc077acfd3094992e917c357080a2d3fdd1042a49e34e29a7e57c572
+    entrypoint: /busybox/sh
+    format: oci
+    guide: kaniko
+    snippets: [kaniko.args]
+    runs: 2
+    script: |
+      mkdir -p /workspace
+      printf 'FROM {{.BaseImage}}:latest\nCOPY hello.txt /hello.txt\n' > /workspace/Dockerfile
+      echo hello > /workspace/hello.txt
+      cd /workspace
+      sh -e {{.Work}}/snippets/kaniko.args
+      # kaniko builds in its own root: the base image's layers and the COPY
+      # are there once it is done.
+      test -s /km/{{.Family}}/shared.txt && echo KM-BASE-LAYERS-OK
+      test -s /hello.txt && echo KM-BUILD-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-BASE-LAYERS-OK", "KM-BUILD-OK", "KM-OK"]
+      registry:
+        requests_first_min: 4
+        requests_last: 0
+        blob_requests_per_layer: 1
+        platforms: [native]
+
+  - id: dockerfile
+    title: "the Dockerfile guide's FROM with a rewritten reference, built by BuildKit v0.33.0 (buildctl), plain HTTP by buildkitd.toml"
+    image: moby/buildkit
+    tag: v0.33.0
+    digest: sha256:6c2fa84a6b61ccd72899dde4239f8d5717f05f9a8ca6f3cad185fb1a95a94de3
+    privileged: true
+    format: oci
+    guide: dockerfile
+    snippets: [buildkit/buildkitd.toml, dockerfile.from]
+    place:
+      buildkit/buildkitd.toml: /etc/buildkit/buildkitd.toml
+    setup: *buildkitd
+    runs: 2
+    script: |
+      mkdir -p {{.Work}}/ctx
+      cp {{.Work}}/snippets/dockerfile.from {{.Work}}/ctx/Dockerfile
+      # The build argument is the one the snippet tells the reader to pass,
+      # and it names this instance.
+      REGISTRY=$(sed -n 's/.*--build-arg REGISTRY=\([^ ]*\).*/\1/p' {{.Work}}/snippets/dockerfile.from)
+      echo "REGISTRY=$REGISTRY"
+      case "$REGISTRY" in {{.HostPort}}|{{.HostPort}}/*) ;; *) echo "KM-REGISTRY-NOT-THIS-INSTANCE"; exit 1;; esac
+      buildctl build --frontend dockerfile.v0 --local context={{.Work}}/ctx --local dockerfile={{.Work}}/ctx \
+        --opt build-arg:REGISTRY="$REGISTRY" --opt build-arg:IMAGE={{.BaseImage}}:latest \
+        --output type=local,dest={{.Work}}/rootfs
+      test -s {{.Work}}/rootfs/km/{{.Family}}/shared.txt && echo KM-BASE-LAYERS-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-BASE-LAYERS-OK", "KM-OK"]
+      registry:
+        requests_first_min: 4
+        requests_last: 0
+        blob_requests_per_layer: 1
+        platforms: [native]
+
+  - id: multiarch-pull
+    title: "Docker Engine 27.5.1: docker pull --platform of both platforms of one tag, one index, two manifests, layer 1 once"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    privileged: true
+    format: oci
+    guide: dockerd
+    snippets: [daemon.json]
+    place:
+      daemon.json: /etc/docker/daemon.json
+    setup: *dockerd
+    script: |
+      docker pull --platform {{.OtherPlatform}} {{.Image}}
+      docker image inspect {{.Image}} | grep -q '"Architecture": "{{slice .OtherPlatform 6}}"' && echo KM-OTHER-OK
+      docker pull --platform {{.Platform}} {{.Image}}
+      docker image inspect {{.Image}} | grep -q '"Architecture": "{{slice .Platform 6}}"' && echo KM-NATIVE-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-OTHER-OK", "KM-NATIVE-OK", "KM-OK"]
+      registry:
+        blob_requests_per_layer: 1
+        platforms: [linux/amd64, linux/arm64]
+        index_requests: 1
+        references: 1
+
+  - id: dedup-two-registries
+    title: "Docker Engine 27.5.1: one image through the docker repo and the ghcr repo, one blob per layer, two references"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    privileged: true
+    format: oci
+    guide: dockerd
+    snippets: [daemon.json, docker.pull]
+    snippet_repos:
+      docker.pull: ghcr
+    place:
+      daemon.json: /etc/docker/daemon.json
+    setup: *dockerd
+    script: |
+      docker pull {{.Image}}
+      # dockerd's own copy goes, so that the second pull asks the mirror for
+      # every layer again, through the other repo.
+      docker rmi {{.Image}}
+      export IMAGE={{.Image}}:latest
+      sh -e {{.Work}}/snippets/docker.pull
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-OK"]
+      registry:
+        blob_requests_per_layer: 1
+        platforms: [native]
+        references: 2
+        other_registry_blobs: 0
+
+  - id: tag-moves
+    title: "Docker Engine 27.5.1: a tag moved on the registry is served at its new digest after one HEAD"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    privileged: true
+    format: oci
+    guide: dockerd
+    snippets: [daemon.json]
+    place:
+      daemon.json: /etc/docker/daemon.json
+    setup: *dockerd
+    runs: 2
+    move_tag: { image: app, tag: latest, to: "2.0" }
+    script: |
+      docker pull {{.Image}}:latest
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-OK"]
+      last_stdout_contains: ["Digest: {{.MovedDigest}}"]
+      registry:
+        blob_requests_per_layer: 1
+        platforms: [native]
+        head_revalidations: 1
+
+  - id: bearer-and-redirect
+    title: "skopeo 1.22.3 through the docker repo: Bearer tokens once per scope, blobs from a CDN that never sees a credential"
+    image: quay.io/skopeo/stable
+    tag: v1.22.3
+    digest: sha256:6cc6b5002dc40f2adf2b3b32e775c9d50c3cf63e15100f15581be6971ab0c9e5
+    format: oci
+    guide: podman
+    snippets: [registries.conf]
+    place:
+      registries.conf: /etc/containers/registries.conf.d/kissmirror-docker.conf
+    script: |
+      skopeo copy docker://docker.io/{{.Image}}:latest dir:{{.Work}}/out
+      skopeo copy docker://docker.io/{{.BaseImage}}:latest dir:{{.Work}}/base
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-OK"]
+      registry:
+        blob_requests_per_layer: 1
+        platforms: [native]
+        token_requests: 1
+        cdn_saw_auth: false
+      metrics:
+        - name: kissmirror_upstream_ratelimit_limit
+          labels: ['repo="docker"', 'upstream="docker.io"']
+          value: 100
+        - name: kissmirror_upstream_ratelimit_remaining
+          labels: ['repo="docker"', 'upstream="docker.io"']
+          value: 90
+
+  - id: nexus-pypi-alias
+    title: "pip through the Nexus-shaped URL /repository/pypi-all/simple/: an existing client configuration, unchanged"
+    image: python
+    tag: 3.14-slim
+    digest: sha256:caaf356f40667c496d405780745b9ac25771c189a51dfcc42430d531ea09f8a2
+    tier: quick
+    format: pypi
+    guide: pip
+    runs: 2
+    setup: |
+      # What a machine configured for Nexus already has (OCI spec §4.4).
+      cat > /etc/pip.conf <<'KM_PIP'
+      [global]
+      index-url = {{.Host}}/repository/pypi-all/simple/
+      trusted-host = {{.Hostname}}
+      KM_PIP
+    script: |
+      python3 -m pip install --no-cache-dir --force-reinstall -r requirements.txt
+      python3 -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK 1.1.0", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        wheels_last: 0
+        pages_min: 1

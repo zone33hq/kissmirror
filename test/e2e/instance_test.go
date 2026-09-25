@@ -20,8 +20,6 @@ import (
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/format/pypi"
-	"github.com/jonhicks/kissmirror/internal/format/raw"
 	"github.com/jonhicks/kissmirror/internal/guides"
 	"github.com/jonhicks/kissmirror/test/e2e/fixture"
 )
@@ -29,44 +27,62 @@ import (
 // internalPassword is the credential of the Nexus-like fixture. It reaches
 // the binary through the environment, the way §5.3 says a secret does, so
 // that the configuration file the suite writes holds no secret either.
+//
+// The private registry behind the ghcr repo is reached the same way, with a
+// credential of its own.
 const (
 	internalUser     = "kissmirror"
 	internalPassword = "e2e-not-a-real-secret"
 	passwordEnv      = "KM_E2E_INTERNAL_PASSWORD"
+	registryUser     = "kissmirror"
+	registryPassword = "e2e-registry-not-a-real-secret"
+	registryEnv      = "KM_E2E_REGISTRY_PASSWORD"
 )
 
-// instance is one running KissMirror with its two fixture upstreams, and
+// instance is one running KissMirror with its fixture upstreams, and
 // everything a row needs to be rendered and executed against it.
 type instance struct {
 	public   *fixture.Upstream // the JSON index, unpinned
 	internal *fixture.Upstream // the HTML-only, basic-auth, relative-link index, pinned to internal-*
 
-	cfg  *config.Config
-	reg  *guides.Registry
-	repo map[string]*config.Repo // by format name
+	// registries are the two fixture registries of the oci rows, by the name
+	// a row gives them: "1" behind the docker repo, "2" behind ghcr.
+	registries map[string]*fixture.Registry
 
-	addr    string // 127.0.0.1:port, as the harness reaches it
-	host    string // scheme://host:port, as a container reaches it
-	netArgs []string
+	cfg    *config.Config
+	reg    *guides.Registry
+	repo   map[string]*config.Repo // by format name, for pypi and raw
+	byName map[string]*config.Repo // by repo name, for the oci repos
+
+	addr     string // 127.0.0.1:port, as the harness reaches it
+	host     string // scheme://host:port, as a container reaches it
+	netArgs  []string
+	admin    string // the admin listener, 127.0.0.1:port
+	data     string // the data directory, where blobs/ is
+	repoPort string // the port of the docker repo's own listener (OCI spec §4.4)
 
 	stopInternal sync.Once
 }
 
+// registryRepos pairs each fixture registry with the repo it stands behind.
+var registryRepos = map[string]string{"1": "docker", "2": "ghcr"}
+
 // start brings the whole instance up for the duration of the test.
 func start(t *testing.T, m *Matrix) *instance {
 	t.Helper()
-	in := &instance{repo: map[string]*config.Repo{}}
+	in := &instance{repo: map[string]*config.Repo{}, byName: map[string]*config.Repo{}}
 
 	// Every row owns a project family, so that two rows running at the same
 	// time never see each other's downloads in the fixture's counters.
-	var public, internalFamilies []string
+	var public, internalFamilies, images []string
 	for _, r := range m.Rows {
-		if r.Format != "pypi" {
-			continue
-		}
-		if r.Upstream == "internal" {
+		switch {
+		case r.Format == "oci":
+			images = append(images, r.Family)
+		case r.Format != "pypi":
+		case r.Upstream == "internal":
 			internalFamilies = append(internalFamilies, r.Family)
-		} else {
+		default:
 			public = append(public, r.Family)
 		}
 	}
@@ -75,18 +91,38 @@ func start(t *testing.T, m *Matrix) *instance {
 		Mode: fixture.ModeNexus, Families: internalFamilies,
 		Username: internalUser, Password: internalPassword,
 	})
+	// Registry 1 is Docker Hub as a mirror meets it: the library/ namespace,
+	// the Docker media types, anonymous Bearer tokens from a realm, blobs
+	// redirected to a CDN on another host, and the pull budget in headers.
+	// Registry 2 is a private registry, the company's Nexus say: OCI media
+	// types and Basic credentials on every request. Both serve every family,
+	// so that one image can be pulled through two repos (OCI spec §6.1).
+	in.registries = map[string]*fixture.Registry{
+		"1": fixture.StartRegistry(t, fixture.RegistryOptions{
+			Families: images, LibraryPrefix: true, DockerMediaTypes: true,
+			Bearer: true, BlobRedirect: true, RateLimit: &fixture.RateLimit{Limit: 100, Remaining: 90},
+		}),
+		"2": fixture.StartRegistry(t, fixture.RegistryOptions{
+			Families: images, Username: registryUser, Password: registryPassword,
+		}),
+	}
 
 	dir := t.TempDir()
+	in.data = filepath.Join(dir, "data")
 	cfgPath := filepath.Join(dir, "kissmirror.yaml")
-	if err := os.WriteFile(cfgPath, []byte(in.configFile(filepath.Join(dir, "data"))), 0o644); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(in.configFile(in.data)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// The harness reads the same file the binary does, for the repos the
-	// guides are rendered with. The credential is handed over explicitly
-	// rather than put in this process's environment: only the child needs it.
+	// guides are rendered with. The credentials are handed over explicitly
+	// rather than put in this process's environment: only the child needs
+	// them.
 	cfg, err := config.Load(config.Options{Path: cfgPath, Getenv: func(name string) (string, bool) {
-		if name == passwordEnv {
+		switch name {
+		case passwordEnv:
 			return internalPassword, true
+		case registryEnv:
+			return registryPassword, true
 		}
 		return os.LookupEnv(name)
 	}})
@@ -95,18 +131,18 @@ func start(t *testing.T, m *Matrix) *instance {
 	}
 	in.cfg = cfg
 	for _, r := range cfg.Repos {
-		in.repo[r.Format] = r
+		in.byName[r.Name] = r
+		if r.Format != "oci" {
+			in.repo[r.Format] = r
+		}
 	}
 
-	in.reg = guides.New()
-	for _, tpl := range pypi.Guides() {
-		in.reg.Add("pypi", tpl)
-	}
-	for _, tpl := range raw.Templates() {
-		in.reg.Add("raw", tpl)
-	}
+	in.reg = newGuides()
 
 	in.serve(t, cfgPath)
+	// The docker repo's listener is on port 0, like the main one; the guide
+	// is rendered for the port it took, as a user's own file would name it.
+	in.byName["docker"].Listen = net.JoinHostPort("0.0.0.0", in.repoPort)
 
 	// Ruling 7: on Linux the containers share the host's network stack; on
 	// macOS they reach the host by name, and the listener is on 0.0.0.0 for
@@ -127,6 +163,13 @@ func start(t *testing.T, m *Matrix) *instance {
 // Nexus-like upstream comes first and whose public upstream comes second, and
 // one raw repo. builtin_repos is off, so nothing here can reach the real
 // pypi.org.
+//
+// The oci repos of OCI spec §5.1 keep their names and presets, with the
+// presets' URLs pointed at the fixture registries: the guides are then
+// rendered for docker.io and ghcr.io, as users read them, and a client that
+// fell back to the real registry would find none of the fixture's images.
+// The docker repo has a listener of its own and the pypi repo an alias, which
+// are the two Nexus shapes of §4.4.
 func (in *instance) configFile(data string) string {
 	return fmt.Sprintf(`# Generated by test/e2e. Nothing here reaches the internet.
 listen: "0.0.0.0:0"
@@ -138,9 +181,12 @@ dashboard: false
 builtin_repos: false
 shutdown_drain: 0s
 log: { level: info, format: json }
+oci: { default_repo: docker }
 repos:
   pypi:
     format: pypi
+    # The URL an existing Nexus client configuration points at.
+    aliases: ["/repository/pypi-all"]
     upstreams:
       # The pinned upstream is first, so that a pinned name never reaches the
       # public one (spec §6.1). Its short ttl is what makes the outage row a
@@ -161,7 +207,28 @@ repos:
       - name: files
         url: %q
         ttl: 10m
-`, data, in.internal.SimpleURL(), internalUser, passwordEnv, in.public.SimpleURL(), in.public.RawURL())
+  docker:
+    format: oci
+    # Nexus's connector port for this repo: port 0 here, like the main
+    # listener.
+    listen: "0.0.0.0:0"
+    upstreams:
+      # Tags stay fresh for the length of a row, so that a warm pull asks
+      # nothing; the tag row invalidates through the admin API instead.
+      - preset: docker.io
+        url: %q
+        ttl: 10m
+  ghcr:
+    format: oci
+    upstreams:
+      - preset: ghcr.io
+        url: %q
+        ttl: 10m
+        auth:
+          username: %q
+          password_env: %s
+`, data, in.internal.SimpleURL(), internalUser, passwordEnv, in.public.SimpleURL(), in.public.RawURL(),
+		in.registries["1"].URL(), in.registries["2"].URL(), registryUser, registryEnv)
 }
 
 // serve runs the real binary and waits for its health endpoint. The port is
@@ -175,7 +242,7 @@ func (in *instance) serve(t *testing.T, cfgPath string) {
 	// machine, which is exactly what the flag is for; the store's own tests
 	// are what guard the rule.
 	cmd := exec.CommandContext(ctx, bin, "serve", "--config", cfgPath, "--allow-case-insensitive-fs")
-	cmd.Env = append(os.Environ(), passwordEnv+"="+internalPassword)
+	cmd.Env = append(os.Environ(), passwordEnv+"="+internalPassword, registryEnv+"="+registryPassword)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -185,11 +252,15 @@ func (in *instance) serve(t *testing.T, cfgPath string) {
 		t.Fatalf("%s serve: %v", bin, err)
 	}
 
+	// The first `listening` line is the main listener's, with the admin
+	// one's address; one more follows per repo with a listener of its own.
+	type listening struct{ Msg, Addr, Admin, Repo string }
 	var (
 		mu       sync.Mutex
 		log      strings.Builder
 		done     = make(chan struct{})
-		listened = make(chan string, 1)
+		listened = make(chan listening, 1)
+		repoLn   = make(chan listening, 1)
 	)
 	go func() {
 		defer close(done)
@@ -201,12 +272,17 @@ func (in *instance) serve(t *testing.T, cfgPath string) {
 			log.WriteString(line)
 			log.WriteByte('\n')
 			mu.Unlock()
-			var rec struct{ Msg, Addr string }
-			if json.Unmarshal([]byte(line), &rec) == nil && rec.Msg == "listening" {
-				select {
-				case listened <- rec.Addr:
-				default:
-				}
+			var rec listening
+			if json.Unmarshal([]byte(line), &rec) != nil || rec.Msg != "listening" {
+				continue
+			}
+			ch := listened
+			if rec.Repo != "" {
+				ch = repoLn
+			}
+			select {
+			case ch <- rec:
+			default:
 			}
 		}
 	}()
@@ -220,20 +296,37 @@ func (in *instance) serve(t *testing.T, cfgPath string) {
 	})
 
 	select {
-	case addr := <-listened:
+	case rec := <-listened:
 		// The wildcard address is where it listens ("[::]:54321" on a
 		// dual-stack machine); the harness itself talks to it on loopback.
-		_, port, err := net.SplitHostPort(addr)
+		_, port, err := net.SplitHostPort(rec.Addr)
 		if err != nil {
-			t.Fatalf("the listening address %q is not host:port: %v", addr, err)
+			t.Fatalf("the listening address %q is not host:port: %v", rec.Addr, err)
 		}
 		in.addr = "127.0.0.1:" + port
+		if _, adminPort, err := net.SplitHostPort(rec.Admin); err == nil {
+			in.admin = "127.0.0.1:" + adminPort
+		} else {
+			t.Fatalf("the listening line names no admin listener (%q): the oci rows read `admin blobs`", rec.Admin)
+		}
 	case <-done:
 		// stderr closed before a listening line: the binary refused to start,
 		// and the log the cleanup prints says why.
 		t.Fatal("kissmirror serve exited before it listened")
 	case <-time.After(30 * time.Second):
 		t.Fatal("kissmirror serve never logged a listening address")
+	}
+	select {
+	case rec := <-repoLn:
+		_, port, err := net.SplitHostPort(rec.Addr)
+		if err != nil || rec.Repo != "docker" {
+			t.Fatalf("the repo listener line %+v is not the docker repo's host:port", rec)
+		}
+		in.repoPort = port
+	case <-done:
+		t.Fatal("kissmirror serve exited before the docker repo's own listener was up")
+	case <-time.After(30 * time.Second):
+		t.Fatal("kissmirror serve never logged the docker repo's own listener")
 	}
 	in.waitHealthy(t)
 }

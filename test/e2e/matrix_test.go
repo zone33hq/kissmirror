@@ -5,6 +5,8 @@ package e2e
 import (
 	"fmt"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -44,11 +46,37 @@ type Row struct {
 	User       string   `yaml:"user"`       // docker run --user
 	Env        []string `yaml:"env"`        // docker run -e
 
-	Format   string            `yaml:"format"`   // "pypi" or "raw"
-	GuideEnv string            `yaml:"guide"`    // the guide environment
-	Snippets []string          `yaml:"snippets"` // the snippet identifiers this row runs
-	Place    map[string]string `yaml:"place"`    // snippet id -> where its body belongs in the container
-	Check    bool              `yaml:"check"`    // also run the guide's "how to check" block
+	// Privileged is docker run --privileged: the rows that start a daemon of
+	// their own inside the container (dockerd, containerd, podman, BuildKit).
+	Privileged bool `yaml:"privileged"`
+	// Arch, when set, is the only architecture the row runs on ("amd64" or
+	// "arm64"): a client published for one architecture only. Elsewhere the
+	// harness skips it and says why, rather than the row being deleted.
+	Arch string `yaml:"arch"`
+
+	Format   string `yaml:"format"` // "pypi", "raw" or "oci"
+	GuideEnv string `yaml:"guide"`  // the guide environment
+	// Snippets are the snippet identifiers this row runs, from the row's
+	// guide, or "<env>/<id>" for a snippet of another guide of the same
+	// format: a Dockerfile built by BuildKit needs BuildKit's configuration
+	// as well as the Dockerfile.
+	Snippets []string          `yaml:"snippets"`
+	Place    map[string]string `yaml:"place"` // snippet -> where its body belongs in the container
+	Check    bool              `yaml:"check"` // also run the guide's "how to check" block
+
+	// Repo is the oci repo the row's snippets are rendered for (default
+	// docker); SnippetRepos names another for one snippet, since a row may
+	// configure Docker Hub through one repo and pull through another.
+	Repo         string            `yaml:"repo"`
+	SnippetRepos map[string]string `yaml:"snippet_repos"`
+	// Registry is which fixture registry of an oci row the assertions read:
+	// "1" (the default), the Docker-Hub-like one behind the docker repo, or
+	// "2", the private one behind the ghcr repo. Both serve every family.
+	Registry string `yaml:"registry"`
+	// MoveTag moves a tag of the row's family on its registry after the first
+	// run, and invalidates the mirror's copy of it through the admin API:
+	// the tag-freshness row of OCI spec §6.3.
+	MoveTag *MoveTag `yaml:"move_tag"`
 
 	// Family is the fixture project family this row installs; it defaults to
 	// the row's id, so that rows can run in parallel and still assert what
@@ -81,6 +109,14 @@ type Base struct {
 	Digest string `yaml:"digest"`
 }
 
+// MoveTag points <image>:<tag> of the row's family at what <to>, another tag
+// of the same image, points at.
+type MoveTag struct {
+	Image string `yaml:"image"` // "app" or "base"
+	Tag   string `yaml:"tag"`
+	To    string `yaml:"to"`
+}
+
 // Build describes a "docker build" row.
 type Build struct {
 	Dockerfile string            `yaml:"dockerfile"` // the snippet id whose body is the Dockerfile
@@ -100,7 +136,61 @@ type Assert struct {
 	Exit           int      `yaml:"exit"`
 	StdoutContains []string `yaml:"stdout_contains"`
 	StdoutAbsent   []string `yaml:"stdout_absent"`
-	Fixture        Fixture  `yaml:"fixture"`
+	// LastContains is what the last run alone must print: after a tag moved,
+	// the new digest.
+	LastContains []string       `yaml:"last_stdout_contains"`
+	Fixture      Fixture        `yaml:"fixture"`
+	Registry     RegistryAssert `yaml:"registry"`
+	// Metrics are series of /_metrics that must hold a value once the row
+	// ran: the rate-limit gauges of OCI spec §7.3.
+	Metrics []MetricAssert `yaml:"metrics"`
+}
+
+// RegistryAssert is what an oci row made the fixture registries serve,
+// counted over the row's own family only (its app, base and one-segment
+// images), so that rows do not see each other's traffic.
+type RegistryAssert struct {
+	// RequestsFirstMin is the least number of requests the first run made the
+	// row's registry answer: a cold pull really went upstream.
+	RequestsFirstMin int `yaml:"requests_first_min"`
+	// RequestsLast is how many the last run may make it answer, HEADs
+	// included. Zero is the warm pull of acceptance criterion 1.
+	RequestsLast *int `yaml:"requests_last"`
+	// BlobRequestsPerLayer is how many times every blob the row's registry
+	// served was downloaded from it, over the whole row: 1 is "one upstream
+	// download per blob" (criteria 1 and 3).
+	BlobRequestsPerLayer int `yaml:"blob_requests_per_layer"`
+	// Platforms are the platform manifests the registry served, exactly:
+	// "native" is the host's own. The mirror never picks a platform
+	// (OCI spec §8), so no other one may have been asked for.
+	Platforms []string `yaml:"platforms"`
+	// IndexRequests is how many times an index of the family was downloaded,
+	// by tag or by digest (criterion 5: once).
+	IndexRequests *int `yaml:"index_requests"`
+	// HeadRevalidations is how many HEADs of a tag the registry answered
+	// (criterion 6: one per moved tag).
+	HeadRevalidations *int `yaml:"head_revalidations"`
+	// TokenRequests is how many tokens were issued per scope the row used
+	// (OCI spec §7.1: one, then the cache).
+	TokenRequests *int `yaml:"token_requests"`
+	// CDNSawAuth is whether the blob CDN of registry 1 was ever sent an
+	// Authorization header (OCI spec §7.2: never).
+	CDNSawAuth *bool `yaml:"cdn_saw_auth"`
+	// References is how many references `admin blobs` must report for every
+	// blob the row's registry served, each stored once under blobs/
+	// (criterion 4: two, through two repos).
+	References int `yaml:"references"`
+	// OtherRegistryBlobs is how many blobs of the family the other registry
+	// served: zero when the store already held them (dedup, OCI spec §6.1).
+	OtherRegistryBlobs *int `yaml:"other_registry_blobs"`
+}
+
+// MetricAssert is one series of /_metrics: the family and label fragments
+// it must carry, and its value.
+type MetricAssert struct {
+	Name   string   `yaml:"name"`
+	Labels []string `yaml:"labels"`
+	Value  float64  `yaml:"value"`
 }
 
 // Fixture is what the upstream must have been asked, counted over the row's
@@ -175,7 +265,56 @@ func (r *Row) normalise() error {
 	if r.Tier == "quick" && r.Network != "" {
 		return fmt.Errorf("a row that needs the network at run time cannot be quick")
 	}
+	switch r.Arch {
+	case "", "amd64", "arm64":
+	default:
+		return fmt.Errorf("arch %q is not amd64 or arm64", r.Arch)
+	}
+	if r.Format != "oci" {
+		if r.Repo != "" || r.Registry != "" || len(r.SnippetRepos) > 0 || r.MoveTag != nil {
+			return fmt.Errorf("repo, registry, snippet_repos and move_tag are for oci rows")
+		}
+		return nil
+	}
+	// The family is an image name's first segment on both registries.
+	if !familyRE.MatchString(r.Family) {
+		return fmt.Errorf("family %q is not an image name segment", r.Family)
+	}
+	if r.Repo == "" {
+		r.Repo = "docker"
+	}
+	if r.Registry == "" {
+		r.Registry = "1"
+	}
+	if r.Registry != "1" && r.Registry != "2" {
+		return fmt.Errorf("registry %q is not 1 or 2", r.Registry)
+	}
+	for s := range r.SnippetRepos {
+		if !slices.Contains(r.Snippets, s) {
+			return fmt.Errorf("snippet_repos names %q, which the row does not run", s)
+		}
+	}
 	return nil
+}
+
+// familyRE is one segment of an image name (OCI spec §4.2).
+var familyRE = regexp.MustCompile(`^[a-z0-9]+([._-][a-z0-9]+)*$`)
+
+// snippetEnv splits a snippet of the row into its guide environment and its
+// identifier: "<env>/<id>" names another guide, a bare id the row's own.
+func (r *Row) snippetEnv(s string) (env, id string) {
+	if env, id, ok := strings.Cut(s, "/"); ok {
+		return env, id
+	}
+	return r.GuideEnv, s
+}
+
+// snippetRepo is the repo a snippet of an oci row is rendered for.
+func (r *Row) snippetRepo(s string) string {
+	if repo := r.SnippetRepos[s]; repo != "" {
+		return repo
+	}
+	return r.Repo
 }
 
 // Ref is the image as docker must be asked for it: pinned by digest, with the

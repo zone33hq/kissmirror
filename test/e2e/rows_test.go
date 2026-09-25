@@ -9,6 +9,7 @@ import (
 	"testing"
 	"text/template"
 
+	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/guides"
 	"github.com/jonhicks/kissmirror/test/e2e/fixture"
 )
@@ -35,14 +36,25 @@ type vars struct {
 	AppMod, LibMod, CoreMod string
 	AppVersion              string
 	Work                    string
+
+	// The oci rows' images, as their registry names them: <family>/app,
+	// <family>/base, the one-segment <family> and docker/<family>, with
+	// the latter's index digest; the digest app:latest has when the row
+	// starts and the one a moved tag points at; the host's own platform and
+	// the other one of the two every image carries.
+	Image, BaseImage, SingleImage   string
+	NamespaceImage, NamespaceDigest string
+	IndexDigest, MovedDigest        string
+	Platform, OtherPlatform         string
 }
 
 func (in *instance) varsFor(r *Row) vars {
-	hostPort := strings.TrimPrefix(in.host, "http://")
+	host, _ := in.hostFor(r)
+	hostPort := strings.TrimPrefix(host, "http://")
 	app, lib, core := r.Family+"-app", r.Family+"-lib", r.Family+"-core"
 	hostname, _, _ := net.SplitHostPort(hostPort)
 	v := vars{
-		Host: in.host, HostPort: hostPort, Hostname: hostname,
+		Host: host, HostPort: hostPort, Hostname: hostname,
 		Index:    in.host + "/pypi/simple/",
 		RawBase:  in.host + "/raw",
 		Example:  fixture.RawExamplePath,
@@ -52,6 +64,18 @@ func (in *instance) varsFor(r *Row) vars {
 		App:      app, Lib: lib, Core: core,
 		AppMod: mod(app), LibMod: mod(lib), CoreMod: mod(core),
 		Work: workDir,
+	}
+	if r.Format == "oci" {
+		reg := in.registries[r.Registry]
+		v.Image, v.BaseImage, v.SingleImage = fixture.AppName(r.Family), fixture.BaseName(r.Family), r.Family
+		v.NamespaceImage = fixture.DockerNamespaceName(r.Family)
+		v.NamespaceDigest = reg.Image(v.NamespaceImage, "latest").Index.Digest
+		v.IndexDigest = reg.Image(v.Image, "latest").Index.Digest
+		if r.MoveTag != nil {
+			v.MovedDigest = reg.Image(r.Family+"/"+r.MoveTag.Image, r.MoveTag.To).Index.Digest
+		}
+		v.Platform, v.OtherPlatform = nativePlatform(), otherPlatform()
+		return v
 	}
 	if p := in.fixtureFor(r).Project(app); p != nil {
 		v.AppVersion = p.Dists[len(p.Dists)-1].Version
@@ -80,27 +104,39 @@ func render(t *testing.T, what, body string, v vars) string {
 // (spec §2: what is documented is what is tested).
 func (in *instance) snippets(t *testing.T, r *Row) map[string]guides.Snippet {
 	t.Helper()
-	repo := in.repo[r.Format]
-	if repo == nil {
-		t.Fatalf("no repo of format %q in the configuration", r.Format)
-	}
-	d := guides.DataForHost(in.host, repo)
+	host, _ := in.hostFor(r)
 	out := map[string]guides.Snippet{}
-	for _, id := range r.Snippets {
-		s, err := in.reg.Snippet(r.GuideEnv, id, d)
+	for _, s := range r.Snippets {
+		env, id := r.snippetEnv(s)
+		snip, err := in.reg.Snippet(env, id, guides.DataForHost(host, in.repoFor(t, r, s), "docker"))
 		if err != nil {
-			t.Fatalf("snippet %s/%s: %v", r.GuideEnv, id, err)
+			t.Fatalf("snippet %s/%s: %v", env, id, err)
 		}
-		out[id] = s
+		out[s] = snip
 	}
 	return out
+}
+
+// repoFor is the repo a snippet of a row is rendered for: the one of its
+// format, or for an oci row the one it names.
+func (in *instance) repoFor(t *testing.T, r *Row, snippet string) *config.Repo {
+	t.Helper()
+	repo := in.repo[r.Format]
+	if r.Format == "oci" {
+		repo = in.byName[r.snippetRepo(snippet)]
+	}
+	if repo == nil {
+		t.Fatalf("row %s: no repo for snippet %q in the configuration", r.ID, snippet)
+	}
+	return repo
 }
 
 // checkBlock is the guide's "how to check that traffic goes through
 // KissMirror" (§11.7). The raw guides write it as shell, so a row can run it.
 func (in *instance) checkBlock(t *testing.T, r *Row) string {
 	t.Helper()
-	g, err := in.reg.Render(r.Format, r.GuideEnv, guides.DataForHost(in.host, in.repo[r.Format]))
+	host, _ := in.hostFor(r)
+	g, err := in.reg.Render(r.Format, r.GuideEnv, guides.DataForHost(host, in.repoFor(t, r, ""), "docker"))
 	if err != nil {
 		t.Fatalf("guide %s/%s: %v", r.Format, r.GuideEnv, err)
 	}
@@ -117,8 +153,8 @@ func (in *instance) prelude(t *testing.T, r *Row, v vars, snips map[string]guide
 	var b strings.Builder
 	b.WriteString("set -e\n")
 	fmt.Fprintf(&b, "mkdir -p %s/snippets\ncd %s\n", workDir, workDir)
-	for _, id := range r.Snippets {
-		heredoc(&b, workDir+"/snippets/"+id, snips[id].Body+"\n")
+	for _, s := range r.Snippets {
+		heredoc(&b, workDir+"/snippets/"+snippetFile(r, s), snips[s].Body+"\n")
 	}
 	if r.Check {
 		heredoc(&b, workDir+"/snippets/check.sh", in.checkBlock(t, r)+"\n")
@@ -127,16 +163,24 @@ func (in *instance) prelude(t *testing.T, r *Row, v vars, snips map[string]guide
 		heredoc(&b, workDir+"/requirements.txt", v.App+"\n")
 		heredoc(&b, workDir+"/requirements-hashes.txt", in.hashedRequirements(t, r, v))
 	}
-	for id, where := range r.Place {
-		if _, ok := snips[id]; !ok {
-			t.Fatalf("row %s places snippet %q, which it does not run", r.ID, id)
+	for s, where := range r.Place {
+		if _, ok := snips[s]; !ok {
+			t.Fatalf("row %s places snippet %q, which it does not run", r.ID, s)
 		}
-		fmt.Fprintf(&b, "mkdir -p \"$(dirname %s)\"\ncp %s/snippets/%s %s\n", where, workDir, id, where)
+		fmt.Fprintf(&b, "mkdir -p \"$(dirname %s)\"\ncp %s/snippets/%s %s\n", where, workDir, snippetFile(r, s), where)
 	}
 	if r.Setup != "" {
 		b.WriteString(render(t, r.ID+".setup", r.Setup, v) + "\n")
 	}
 	return b.String()
+}
+
+// snippetFile is the name a snippet's body is written under in the
+// container: its identifier, without the environment a row may prefix it
+// with.
+func snippetFile(r *Row, s string) string {
+	_, id := r.snippetEnv(s)
+	return id
 }
 
 // hashedRequirements pins every project of the row's family to a version and

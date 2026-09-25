@@ -36,7 +36,8 @@ tidy:
 
 # The offline client matrix (spec §13.1). e2e runs every row of
 # test/e2e/matrix.yaml, e2e-quick the subset every pull request runs: the
-# oldest and the newest pip rows and one raw row. Both need docker; without it
+# oldest and the newest pip rows, one raw row, and since step 2 the dockerd
+# mirror row and the Nexus-shaped pypi alias row. Both need docker; without it
 # the suite skips, unless KISSMIRROR_E2E_REQUIRE=1. The timeout leaves room for
 # the image pulls, which are part of a cold run.
 E2E_TIMEOUT ?= 40m
