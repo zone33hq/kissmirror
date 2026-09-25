@@ -490,6 +490,48 @@ const (
 	idleTimeout    = 60 * time.Second
 )
 
+// The health check of a pooled HTTP/2 connection. A connection that has
+// received no frame for pingAfter is sent a PING, and closed if the answer
+// does not come within pingTimeout; the requests waiting on it fail then.
+//
+// Without it, a connection whose network is gone — a partition, a container
+// cut from its egress network — stays in the pool, open, because nothing ever
+// tells the client: no FIN, no RST. The next request goes down it, and waits
+// the whole response header timeout (30 s), once per attempt of a page (about
+// 91 s with its retries), while a new connection would have failed at once.
+// With it, a dead connection is found within pingAfter + pingTimeout of its
+// last frame (20 s), which is the bound on the first request that needs the
+// upstream after the cut: a page with its retries takes about 21 s, since the
+// retries dial afresh and fail at once, and so does every request after it,
+// until the breaker opens. A connection that has been idle, and dead, for
+// longer than that is found by the same PINGs before any request arrives.
+//
+// The PING tests the connection, not the upstream's patience: it is answered
+// by the peer's HTTP/2 layer whatever its handlers are doing, so a slow
+// upstream — a token realm that thinks, a repository manager that takes 20 s
+// to its headers, a body that trickles — keeps answering it, and the timeouts
+// of spec §7.1 still decide about those. A PING is only sent on a connection
+// that has been silent for pingAfter, one every 5 s at most: nothing a server
+// counts as abuse.
+//
+// pingTimeout is not a round trip's worth. The answer to a PING travels
+// behind the DATA frames already queued on the connection, up to its flow
+// control window, so on a slow link a large body's data can hold it for
+// seconds while the connection is perfectly alive; and a PING that times out
+// closes the connection with every stream on it, each a failure for the
+// breaker. 15 s is Go's own default for PingTimeout, of the order gRPC's
+// keepalive uses, and still far below the 91 s it replaces. Vars, so that
+// tests can shorten them.
+//
+// HTTP/1.1 has no equivalent: there, a request on a dead pooled connection
+// waits the header timeout. What bounds the damage is that a failure closes
+// the other idle connections (send), so that it is waited once, not once per
+// connection of the pool.
+var (
+	pingAfter   = 5 * time.Second
+	pingTimeout = 15 * time.Second
+)
+
 // failureEventEvery bounds how often the failures of one upstream reach the
 // event ring: an upstream that is down must not push everything else out of
 // the dashboard (spec §11.3).
@@ -586,6 +628,7 @@ func New(repo string, up *config.Upstream, egress config.Egress, o Options) (*Cl
 		MaxIdleConnsPerHost:   up.MaxDownloads,
 		IdleConnTimeout:       90 * time.Second,
 		ForceAttemptHTTP2:     true,
+		HTTP2:                 &http.HTTP2Config{SendPingTimeout: pingAfter, PingTimeout: pingTimeout},
 	}
 	if egress.CAFile != "" {
 		pool, err := caPool(egress.CAFile)
@@ -948,6 +991,16 @@ func (c *Client) send(ctx context.Context, method, rawurl string, header http.He
 		c.observe(took)
 		c.count("error", true, err)
 		c.breaker.Report(Failure)
+		// The idle connections of a failing upstream are suspect: when the
+		// network is gone they are all dead, and each would make a request
+		// wait the header timeout before anyone knows. They are closed, and
+		// the next request dials, which fails at once or finds the upstream
+		// back. A request in flight on another connection is not touched.
+		// Until the next request starts, an HTTP/1.1 connection that turns
+		// idle is closed too (the transport's rule after
+		// CloseIdleConnections), so a healthy upstream that failed once pays
+		// a new handshake for each of those, not just one.
+		c.http.CloseIdleConnections()
 		return nil, err
 	}
 	c.observe(took)
@@ -3286,9 +3339,11 @@ import (
 var ctx = context.Background()
 
 // fakeUpstream is a scriptable upstream: a handler per path, a count of the
-// requests each path received, and a switch that makes everything fail.
+// requests each path received, a switch that makes everything fail, and a
+// network that can be cut.
 type fakeUpstream struct {
 	*httptest.Server
+	net      *cuttable
 	conns    atomic.Int32 // TCP connections accepted
 	mu       sync.Mutex
 	handlers map[string]http.HandlerFunc
@@ -3297,11 +3352,12 @@ type fakeUpstream struct {
 	down     bool
 }
 
-func newUpstream(t *testing.T) *fakeUpstream { return newFakeUpstream(t, false) }
+func newUpstream(t *testing.T) *fakeUpstream { return newFakeUpstream(t, upstreamSpec{}) }
 
-// newFakeUpstream is newUpstream, over TLS when tls is set: the certificate is
-// the one every httptest TLS server shares, which the rig's egress trusts.
-func newFakeUpstream(t *testing.T, tls bool) *fakeUpstream {
+// newFakeUpstream is newUpstream, over TLS when s.tls is set, and speaking
+// HTTP/2 when s.h2 is also set: the certificate is the one every httptest TLS
+// server shares, which the rig's egress trusts.
+func newFakeUpstream(t *testing.T, s upstreamSpec) *fakeUpstream {
 	u := &fakeUpstream{handlers: map[string]http.HandlerFunc{}, hits: map[string]int{}}
 	u.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u.mu.Lock()
@@ -3323,13 +3379,94 @@ func newFakeUpstream(t *testing.T, tls bool) *fakeUpstream {
 			u.conns.Add(1)
 		}
 	}
-	if tls {
+	u.net = newCuttable(u.Listener)
+	u.Listener = u.net
+	if s.tls {
+		u.EnableHTTP2 = s.h2
 		u.StartTLS()
 	} else {
 		u.Start()
 	}
 	t.Cleanup(u.Close)
+	// Registered after u.Close, so run before it: what the cut holds is let
+	// go first.
+	t.Cleanup(u.net.release)
 	return u
+}
+
+// cut cuts the upstream's network (see cuttable).
+func (u *fakeUpstream) cut() { u.net.cut() }
+
+// cuttable is a listener whose network can be cut the way a partition or a
+// `docker network disconnect` cuts it: the connections already open stay
+// open but carry nothing more in either direction — a read gets no byte, a
+// write never leaves — and a new connection fails at once. Nothing is closed,
+// so no FIN or RST tells the client: exactly what a pooled connection sees
+// when the route to its peer disappears.
+type cuttable struct {
+	net.Listener
+	cutOnce, releaseOnce sync.Once
+	cutC                 chan struct{} // closed by cut
+	released             chan struct{} // closed at the end of the test, to let everything go
+}
+
+func newCuttable(l net.Listener) *cuttable {
+	return &cuttable{Listener: l, cutC: make(chan struct{}), released: make(chan struct{})}
+}
+
+func (l *cuttable) cut()     { l.cutOnce.Do(func() { close(l.cutC) }) }
+func (l *cuttable) release() { l.releaseOnce.Do(func() { close(l.released) }) }
+
+func (l *cuttable) isCut() bool {
+	select {
+	case <-l.cutC:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l *cuttable) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if l.isCut() {
+			// A dial after the cut fails at once, as ENETUNREACH does: the
+			// connection is dropped before a byte is exchanged.
+			c.Close()
+			continue
+		}
+		return &cuttableConn{Conn: c, l: l}, nil
+	}
+}
+
+type cuttableConn struct {
+	net.Conn
+	l *cuttable
+}
+
+// Read blocks for good once the network is cut. A read already waiting when
+// the cut comes returns what the kernel had, and that is thrown away: a byte
+// the client sent after the cut never reached the server.
+func (c *cuttableConn) Read(p []byte) (int, error) {
+	if !c.l.isCut() {
+		n, err := c.Conn.Read(p)
+		if !c.l.isCut() {
+			return n, err
+		}
+	}
+	<-c.l.released
+	return 0, net.ErrClosed
+}
+
+func (c *cuttableConn) Write(p []byte) (int, error) {
+	if c.l.isCut() {
+		<-c.l.released
+		return 0, net.ErrClosed
+	}
+	return c.Conn.Write(p)
 }
 
 // notFoundWithAPage answers a path with the kind of 5 KiB error page a
@@ -3435,6 +3572,7 @@ type upstreamSpec struct {
 	name  string
 	names []string
 	tls   bool         // served over https, with a certificate the rig trusts
+	h2    bool         // and over HTTP/2, which needs tls
 	auth  *config.Auth // the upstream's own credentials; nil for none
 }
 
@@ -3477,7 +3615,7 @@ func newRigOf(t *testing.T, repos ...repoSpec) *rig {
 	for _, rs := range repos {
 		repo := &config.Repo{Name: rs.name, Format: config.FormatRaw}
 		for _, s := range rs.ups {
-			u := newFakeUpstream(t, s.tls)
+			u := newFakeUpstream(t, s)
 			if s.tls && egress.CAFile == "" {
 				egress.CAFile = filepath.Join(dir, "ca.pem")
 				pemCert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: u.Certificate().Raw})
@@ -22696,7 +22834,7 @@ export CGO_ENABLED = 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -X github.com/jonhicks/kissmirror/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-live crash bench loadgen \
+.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-live demo e2e-demo crash bench loadgen \
 	bench-cloud bench-cloud-up bench-cloud-down
 
 build:
@@ -22757,6 +22895,20 @@ e2e-quick: build
 e2e-live: build
 	$(GO) test -tags live -count=1 -v ./test/live/ -timeout $(LIVE_TIMEOUT)
 
+# The demo (demo/README.md): real builds through KissMirror cold, warm and cut
+# off from the internet, and a scoreboard. It builds its own images from this
+# checkout, so it does not depend on `build`. e2e-demo is its live acceptance:
+# the quick run, then the assertions of demo spec §10 on summary.json.
+# Nightly with e2e-live, never blocking; KISSMIRROR_DEMO_FULL=1 makes it the
+# full run.
+DEMO_TIMEOUT ?= 70m
+
+demo:
+	demo/run.sh
+
+e2e-demo:
+	$(GO) test -tags live -count=1 -v -run '^TestDemo$$' ./test/live/ -timeout $(DEMO_TIMEOUT)
+
 # The crash suite and the figures test (spec §13.1): kill -9 during fills, a
 # deleted index, and the three places that count hits, misses and bytes agreeing
 # with each other. No docker and no network: the upstream is the e2e fixture.
@@ -22810,5 +22962,6 @@ git commit -m "test(e2e,live): the npm fixture registry, thirteen matrix rows fo
 | Topic | What the plan does, and why |
 |---|---|
 | Amendments after the drafting and the review (already in the code above, and written into spec §14) | The lanes' rulings: names follow npm's rule for existing packages (capitals accepted, `-`, `node_modules`, `favicon.ico` and leading dots refused); the rewriter splices tarball URLs into the upstream's bytes and drops a version whose tarball cannot be served; npm does not rewrite mirror URLs back (probed), so the guides give a search-and-replace; the upstream of a tarball is chosen before the engine's file request, from the abbreviated document, and remembered in an origins cache; no separate not-found entry for an unlisted file; a tarball URL without `.tgz` is named `<name>-<version>.tgz`; gzip audit bodies are decoded in the format; `services: false` loads everywhere and `show` writes it on npm upstreams; the Dockerfile guide is env `docker`; `client-config npm --env`; each guide's pitfalls say what its client does with lockfiles; only the npm rows install from an npmjs-named lockfile; Node 20 rows removed (end of life); the `edge` row field; the live harness moves its listeners when the default ports are taken. The review's (Fable, live probe with a fake pinned registry, the public registry and npm 11 in `node:24`) findings, fixed in one wave and re-reviewed: **Critical**, a document render cost ten times the document, once per host, undeduplicated and unbounded (2.2 GB for 24 concurrent requests) → one sentinel-based copy per document, singleflight, four large renders at a time, a splicing rewrite at 1.2 times the document, 60 MB for the same burst; **Important**, audit bodies sent the pinned scopes' names to the public registry → stripped from both body shapes, `audit=false` in the pitfalls; the read-only 405 body was plain text, which npm never shows → JSON; the operator memory note. **Minor**, fixed: no invented `Content-Type` on relayed answers, a request without `Host` answers 400, SRI `sha256-` verified, the Dockerfile guide's `CMD`. The scoped re-review of that wave found one **Important** of its own: the legacy audit-body stripper cost depth times size (a hostile 7.5 KB gzipped request nested ten thousand levels took 25 s of CPU and 70 GB of allocation) → rewritten as a single pass and capped at 64 levels of nesting (400 beyond); `listed` reads a tarball's `dist` with the same raw scanner instead of decoding the whole document. |
+| Re-based before the execution | The draft was made against main af2c632; by the time execution started, main was at 16c2be3 with other sessions' code (an HTTP/2 health check and an idle-connection close in `internal/upstream/client.go`, a cuttable network in the cache test harness, the demo's Makefile targets and live test). The three files this plan replaces whole that had changed there (`client.go` in Task 1, `internal/cache/harness_test.go` in Task 2, the `Makefile` in Task 6) were merged, every task replayed again on a clean checkout of 16c2be3 (red before its code, green after, end state equal to the draft), and the blocks above are the merged files. |
 | Deferred minors (none blocking) | An upstream document over 64 MiB reaches the format as a plain upstream error with no event naming the package (the engine would have to carry `ErrPageTooLarge`); a repo with several upstreams reads one document per package after a restart until the origins cache warms; the legacy audit body's root `name` is still sent, and a lockfile v1 alias written as a value (`npm:@myco/x@1.0.0`) is not stripped; a hash mismatch found after the headers went out is an aborted transfer, re-fetched on the next request (step-1 engine; a remembered mismatch would spare the upstream); `admin purge` takes a key glob (`'<name>/*'`), a bare package name deletes nothing and could expand; the nightly job must set `KISSMIRROR_E2E_EDGE=1` (no CI exists yet); a version whose last `dist` carries a non-string `integrity` or `shasum` is advertised by the document but refused by the tarball lookup (fail closed, a 404; the rewrite could drop it); a flat audit body of about 8 KB costs about 115 ms and 140 MB of short-lived allocation per request with no concurrency bound on the audit endpoints (linear, a memo of the pin check per name would halve it); the depth cap counts JSON levels, not dependency levels (about 31 nested `node_modules`); one `listed` test case named "escapes are read" carries no escape. |
 | Rulings on the review's declined list | The thirteen rows, the fuzzers, the race runs and the live install are the evidence; Artifactory and GitHub Packages stay untested upstreams (§3); the stricter pypi sha256 form is safer than the mismatch-after-download it replaces and is covered by the engine's `parseHash` tests. |
