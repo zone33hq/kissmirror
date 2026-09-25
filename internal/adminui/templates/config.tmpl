@@ -1,0 +1,5 @@
+{{define "content"}}{{with .Page}}
+<h1>Configuration</h1>
+<p class="muted">The effective configuration, as <code>kissmirror config show</code> prints it: defaults applied, secrets never shown. It is read-only here; the configuration stays a file.</p>
+<pre>{{.Text}}</pre>
+{{end}}{{end}}

@@ -1,0 +1,22 @@
+{{define "content"}}{{with .Page}}
+<h1>Cleanup</h1>
+<section class="panel">
+<h3>rules in force</h3>
+{{if .Rules}}<dl class="report">{{range .Rules}}<dt>{{.Name}}</dt><dd>{{.Value}}</dd>{{end}}</dl>{{end}}
+{{if .Repos}}<h3>unused_days per repo</h3>
+<dl class="report">{{range .Repos}}<dt>{{.Name}}</dt><dd>{{.Value}}</dd>{{end}}</dl>{{end}}
+<form method="post" action="/_admin/cleanup">
+<input type="hidden" name="csrf" value="{{$.Token}}">
+<div class="actions"><button type="submit" class="danger">Run cleanup now</button>
+<span class="muted">Deletes what the rules above select, now rather than at the scheduled time.</span></div>
+</form>
+</section>
+<section class="panel">
+<h3>last report</h3>
+{{with .Last}}
+<p class="muted">Run from this page at {{.At}}.</p>
+<dl class="report">{{range .Entries}}<dt>{{.Name}}</dt><dd>{{.Value}}</dd>{{end}}</dl>
+{{if .Truncated}}<p class="muted">The report is longer than this page shows.</p>{{end}}
+{{else}}<p class="muted">No cleanup has been run from this page since the instance started; the scheduled passes are in the events.</p>{{end}}
+</section>
+{{end}}{{end}}

@@ -1,0 +1,16 @@
+{{define "content"}}{{with .Page}}
+<h1>Blobs</h1>
+{{if .Dedup}}<section class="facts"><p class="dedup"><b>{{.Dedup}}</b> <span class="muted">by sharing image layers</span></p></section>{{end}}
+{{with .Problem}}<p class="notice warn">{{.}}</p>{{end}}
+{{if .Rows}}
+<p class="muted">{{len .Rows}} blobs, from {{if eq .Source "store"}}a walk of the store{{else}}the index{{end}}{{if .After}}, after {{.After}}{{end}}.</p>
+<div class="scroll">
+<table>
+  <tr><th>digest</th><th class="n">size</th><th class="n">references</th><th>last access</th></tr>
+  {{range .Rows}}<tr><td class="key">{{.Hex}}</td><td class="n">{{.Size}}</td><td class="n">{{.References}}</td><td>{{.LastAccess}}</td></tr>
+  {{end}}
+</table>
+</div>
+{{else if not .Problem}}<p class="muted">No blob{{if .After}} after {{.After}}{{end}}.</p>{{end}}
+<div class="links">{{if .First}}<a href="{{.First}}">first page</a>{{end}}{{if .Next}}<a href="{{.Next}}">next page</a>{{end}}</div>
+{{end}}{{end}}

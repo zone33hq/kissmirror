@@ -1,0 +1,27 @@
+{{define "content"}}{{with .Page}}
+<section class="panel">
+<h1>{{.Verb}} {{.Count}}?</h1>
+<dl class="report">
+  <dt>action</dt><dd>{{.Verb}}: {{.Effect}}.</dd>
+  <dt>repo</dt><dd>{{.Repo}}</dd>
+  <dt>what</dt><dd>{{.Scope}}</dd>
+  <dt>count</dt><dd>{{.Count}}</dd>
+  {{if .Bytes}}<dt>size</dt><dd>{{.Bytes}}</dd>{{end}}
+  {{if .Walk}}<dt>source</dt><dd>a walk of the store</dd>{{end}}
+</dl>
+{{with .Note}}<p class="notice warn">{{.}}</p>{{end}}
+{{if .Shown}}
+<h3>{{if .More}}the first {{len .Shown}}{{else}}the objects{{end}}</h3>
+<ul class="keys">{{range .Shown}}<li class="key">{{.Repo}} / {{.Upstream}} / {{.Key}}</li>{{end}}</ul>
+{{if .More}}<p class="muted">and {{.More}} more.</p>{{end}}
+{{end}}
+<form method="post" action="/_admin/confirm">
+<input type="hidden" name="csrf" value="{{$.Token}}">
+{{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+{{end}}<div class="actions">
+  <button type="submit"{{if .Purge}} class="danger"{{end}}>Confirm</button>
+  <a href="{{.Back}}">Back</a>
+</div>
+</form>
+</section>
+{{end}}{{end}}

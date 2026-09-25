@@ -1,0 +1,12 @@
+{{define "content"}}{{with .Page}}
+<h1>Search</h1>
+<form method="get" action="/_admin/search" class="filters">
+  <label>key or package name contains <input type="search" name="q" value="{{.Q}}" required></label>
+  <label>limit <input type="number" name="limit" value="{{.Limit}}" min="1" max="5000"></label>
+  <label class="check"><input type="checkbox" name="walk" value="1"{{if .Walk}} checked{{end}}> walk the store</label>
+  <button type="submit">Search</button>
+</form>
+{{with .Problem}}<p class="notice warn">{{.}}</p>{{end}}
+{{end}}
+{{if .Page.Q}}{{template "listing" .}}{{end}}
+{{end}}

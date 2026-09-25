@@ -1,0 +1,10 @@
+{{define "content"}}{{with .Page}}
+<section class="panel">
+<h1>{{if .Stopped}}Stopped{{else}}Done{{end}}</h1>
+{{if .Purge}}<p>Deleted {{objects .Done}}, {{.Bytes}}.</p>
+{{else}}<p>Invalidated {{objects .Done}}: the next request for each revalidates it with its upstream.</p>{{end}}
+{{if .Skipped}}<p class="muted">{{.Skipped}} skipped: they were no longer in the store.</p>{{end}}
+{{if .Stopped}}<p class="notice warn">The {{if .Purge}}purge{{else}}invalidation{{end}} stopped: {{.Stopped}}.{{if .Purge}} What is counted above is already gone; running it again is safe.{{end}}</p>{{end}}
+<p><a href="{{.Back}}">Back to the list</a></p>
+</section>
+{{end}}{{end}}

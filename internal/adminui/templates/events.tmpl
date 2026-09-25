@@ -1,0 +1,23 @@
+{{define "content"}}{{with .Page}}
+<h1>Events and upstreams</h1>
+<h3>upstreams</h3>
+{{if .Repos}}
+<div class="scroll">
+<table>
+  <tr><th>repo</th><th>upstream</th><th>state</th><th>last error</th><th>when</th><th>pull budget</th></tr>
+  {{range $r := .Repos}}{{range .Upstreams}}<tr{{if .Bad}} class="warn"{{end}}><td>{{$r.Name}}</td><td>{{.Name}}</td><td>{{if .Bad}}<span class="badge warn">{{.State}}</span>{{else}}{{.State}}{{end}}</td><td>{{.LastError}}</td><td>{{.LastErrorAt}}</td><td>{{.Budget}}</td></tr>
+  {{end}}{{end}}
+</table>
+</div>
+{{else}}<p class="muted">No upstream to report on yet.</p>{{end}}
+<h3>recent events, newest first</h3>
+{{if .Events}}
+<div class="scroll">
+<table class="events">
+  <tr><th>when</th><th>level</th><th>where</th><th>what</th></tr>
+  {{range .Events}}<tr{{if .Warn}} class="warn"{{end}}><td>{{.When}}</td><td>{{.Level}}</td><td>{{.Where}}</td><td>{{.Message}}</td></tr>
+  {{end}}
+</table>
+</div>
+{{else}}<p class="muted">Nothing notable has happened.</p>{{end}}
+{{end}}{{end}}

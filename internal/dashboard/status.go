@@ -98,6 +98,16 @@ type Deps struct {
 	// Started is when the process began serving; Now is the clock.
 	Started time.Time
 	Now     func() time.Time
+
+	// Operator says whether a request carries a signed-in operator (step-3
+	// spec §5): the page then renders its signed-in variant. Nil: no admin UI.
+	Operator Operator
+}
+
+// Operator is what the dashboard asks about a request's session; the admin
+// UI implements it. The dashboard never sees the session itself.
+type Operator interface {
+	SignedIn(r *http.Request) bool
 }
 
 func (d Deps) now() time.Time {

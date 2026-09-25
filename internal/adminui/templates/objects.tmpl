@@ -1,0 +1,20 @@
+{{define "content"}}{{with .Page}}
+<h1>Objects{{if .Repo}} of {{.Repo}}{{end}}</h1>
+{{if .Repos}}
+<section class="panel">
+<p>Choose a repo to list its objects.</p>
+<div class="links">{{range .Repos}}<a href="/_admin/objects?repo={{.}}">{{.}}</a>{{end}}</div>
+</section>
+{{end}}
+<form method="get" action="/_admin/objects" class="filters">
+  <label>repo <input type="text" name="repo" value="{{.Repo}}" required></label>
+  <label>upstream <input type="text" name="upstream" value="{{.Upstream}}"></label>
+  <label>glob <input type="text" name="glob" value="{{.Glob}}" placeholder="files/*"></label>
+  <label>limit <input type="number" name="limit" value="{{.Limit}}" min="1" max="5000"></label>
+  <label class="check"><input type="checkbox" name="walk" value="1"{{if .Walk}} checked{{end}}> walk the store</label>
+  <button type="submit">List</button>
+</form>
+{{with .Problem}}<p class="notice warn">{{.}}</p>{{end}}
+{{end}}
+{{if .Page.Repo}}{{template "listing" .}}{{end}}
+{{end}}

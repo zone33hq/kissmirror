@@ -1,0 +1,7 @@
+{{define "content"}}{{with .Page}}
+<section class="panel">
+<h1>{{.Heading}}</h1>
+<p>{{.Text}}</p>
+<p><a href="{{if .Back}}{{.Back}}{{else}}/{{end}}">Back</a></p>
+</section>
+{{end}}{{end}}

@@ -1,0 +1,15 @@
+{{define "content"}}{{with .Page}}
+<section class="panel">
+<h1>The index is being rebuilt</h1>
+<p>While it is rebuilt the index does not describe the store, so a listing or an action based on it would miss objects. Retry in a moment, or walk the store instead: slower, because it reads every sidecar, but exact.</p>
+{{if .Walk}}<p><a href="{{.Walk}}">List by walking the store</a></p>{{end}}
+{{if .Fields}}
+<form method="post" action="/_admin/confirm">
+<input type="hidden" name="csrf" value="{{$.Token}}">
+{{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+{{end}}<div class="actions"><button type="submit">Count it again by walking the store</button></div>
+</form>
+{{end}}
+<p><a href="{{if .Back}}{{.Back}}{{else}}/{{end}}">Back</a></p>
+</section>
+{{end}}{{end}}

@@ -1,0 +1,64 @@
+{{- /*
+The layout of every admin page (step-3 spec §5): the dashboard's stylesheet,
+the operator's top bar when there is a session, and the page's "content".
+No script and nothing fetched: the Content-Security-Policy forbids both.
+Every POST form carries the session's token as the field "csrf"
+(dashboard.TokenField).
+*/ -}}
+{{define "layout"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · KissMirror admin</title>
+<style>{{.CSS}}</style>
+</head>
+<body>
+<main>
+{{if .Token}}
+<nav class="topbar">
+  <a class="home" href="/">KissMirror</a>
+  {{range .Links}}<a href="{{.URL}}"{{if eq .Name $.Nav}} aria-current="page"{{end}}>{{.Name}}</a>
+  {{end}}<form method="post" action="{{.Logout}}"><input type="hidden" name="csrf" value="{{.Token}}"><button type="submit">sign out</button></form>
+</nav>
+{{end}}
+{{template "content" .}}
+</main>
+</body>
+</html>
+{{end}}
+
+{{- /* listing is the table of the objects and search pages, with the four
+actions of §5 below it. The actions post to the confirmation page, which
+changes nothing: only its own Confirm does. */ -}}
+{{define "listing"}}{{with .Page}}
+{{if .Rows}}
+<p class="muted">{{objects (len .Rows)}}, from {{if eq .Source "store"}}a walk of the store (the sidecars record no access, so last access and hits are unknown){{else}}the index{{end}}.
+{{if .Full}}The listing reached its limit of {{.Limit}}: there may be more. Narrow it, or raise the limit (at most 5000).{{end}}</p>
+<form method="post" action="/_admin/confirm">
+<input type="hidden" name="csrf" value="{{$.Token}}">
+<input type="hidden" name="from" value="{{.From}}">
+{{if .Repo}}<input type="hidden" name="repo" value="{{.Repo}}">{{end}}
+{{if .Upstream}}<input type="hidden" name="upstream" value="{{.Upstream}}">{{end}}
+{{if .Glob}}<input type="hidden" name="glob" value="{{.Glob}}">{{end}}
+{{if .Q}}<input type="hidden" name="q" value="{{.Q}}">{{end}}
+{{if .Walk}}<input type="hidden" name="walk" value="1">{{end}}
+<div class="scroll">
+<table>
+  <tr><th></th>{{if eq .From "search"}}<th>repo</th>{{end}}<th>key</th><th>kind</th><th class="n">size</th><th>upstream</th><th>last access</th><th class="n">hits</th></tr>
+  {{range .Rows}}<tr><td><input type="checkbox" name="sel" value="{{.Value}}" aria-label="select {{.Key}}"></td>{{if eq $.Page.From "search"}}<td>{{.Repo}}</td>{{end}}<td class="key">{{.Key}}</td><td>{{.Kind}}</td><td class="n">{{.Size}}</td><td>{{.Upstream}}</td><td>{{.LastAccess}}</td><td class="n">{{if eq .LastAccess "unknown"}}?{{else}}{{.Hits}}{{end}}</td></tr>
+  {{end}}
+</table>
+</div>
+<div class="actions">
+  <button type="submit" name="do" value="purge-selected" class="danger">Purge selected</button>
+  <button type="submit" name="do" value="invalidate-selected">Invalidate selected</button>
+  <button type="submit" name="do" value="purge-matching" class="danger">Purge everything matching</button>
+  <button type="submit" name="do" value="invalidate-matching">Invalidate everything matching</button>
+</div>
+<p class="muted">Each action shows what it will do, and how much, before it does anything.</p>
+</form>
+{{else if not .Problem}}
+<p class="muted">Nothing matches.</p>
+{{end}}
+{{end}}{{end}}

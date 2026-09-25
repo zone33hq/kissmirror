@@ -1,0 +1,12 @@
+{{define "content"}}
+<section class="panel login">
+<h1>KissMirror admin</h1>
+<p class="muted">Sign in to administer this instance.</p>
+{{with .Page}}{{with .Refused}}<p class="notice warn">{{.}}</p>{{end}}{{end}}
+<form method="post" action="/_admin/login">
+  <label>password <input type="password" name="password" autocomplete="current-password" required autofocus></label>
+  <button type="submit">Sign in</button>
+</form>
+<p class="muted"><a href="/">Back to the dashboard</a></p>
+</section>
+{{end}}
