@@ -1,0 +1,5 @@
+# A run's logs and summary.json (demo spec §4).
+/out/
+# `go build` run inside demo/runner leaves the binary here (README.md says
+# to build with -o bin/demo-runner from the root instead).
+/runner/runner

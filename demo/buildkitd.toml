@@ -1,0 +1,33 @@
+# BuildKit's configuration for the demo (demo/compose.yaml mounts it at
+# /etc/buildkit/buildkitd.toml).
+
+# The RUN steps share buildkitd's own network namespace, which is on the
+# internal `builders` network alone. The default ("auto") gives each RUN step
+# a bridge of its own behind buildkitd; that works for addresses, but the
+# step's resolv.conf cannot use Docker's embedded DNS (127.0.0.11 is only
+# reachable inside buildkitd's namespace), so `kissmirror` would not resolve.
+# Host mode here means buildkitd's container, not the machine.
+[worker.oci]
+  networkMode = "host"
+
+# Every registry goes to KissMirror, in the form of OCI spec §15: a bare host
+# for Docker Hub, which KissMirror's default oci repo answers at /v2/…, and
+# host/<repo> for the others, BuildKit putting /v2 in front of the path
+# itself. If a mirror answers badly BuildKit falls back to the registry; on the
+# builders network that fallback cannot connect, so a mirror failure is a
+# build failure, which is what the demo needs.
+[registry."docker.io"]
+  mirrors = ["kissmirror:8080"]
+[registry."ghcr.io"]
+  mirrors = ["kissmirror:8080/ghcr"]
+[registry."quay.io"]
+  mirrors = ["kissmirror:8080/quay"]
+[registry."gcr.io"]
+  mirrors = ["kissmirror:8080/gcr"]
+[registry."public.ecr.aws"]
+  mirrors = ["kissmirror:8080/ecr-public"]
+[registry."kissmirror:8080"]
+  http = true
+
+[dns]
+  nameservers = ["127.0.0.11"]

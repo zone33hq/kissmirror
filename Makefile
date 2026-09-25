@@ -3,7 +3,7 @@ export CGO_ENABLED = 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -X github.com/jonhicks/kissmirror/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-live crash bench loadgen \
+.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-live demo e2e-demo crash bench loadgen \
 	bench-cloud bench-cloud-up bench-cloud-down
 
 build:
@@ -58,6 +58,20 @@ e2e-quick: build
 # because "no configuration file" is the thing being tested.
 e2e-live: build
 	$(GO) test -tags live -count=1 -v ./test/live/ -timeout $(LIVE_TIMEOUT)
+
+# The demo (demo/README.md): real builds through KissMirror cold, warm and cut
+# off from the internet, and a scoreboard. It builds its own images from this
+# checkout, so it does not depend on `build`. e2e-demo is its live acceptance:
+# the quick run, then the assertions of demo spec §10 on summary.json.
+# Nightly with e2e-live, never blocking; KISSMIRROR_DEMO_FULL=1 makes it the
+# full run.
+DEMO_TIMEOUT ?= 70m
+
+demo:
+	demo/run.sh
+
+e2e-demo:
+	$(GO) test -tags live -count=1 -v -run '^TestDemo$$' ./test/live/ -timeout $(DEMO_TIMEOUT)
 
 # The crash suite and the figures test (spec §13.1): kill -9 during fills, a
 # deleted index, and the three places that count hits, misses and bytes agreeing

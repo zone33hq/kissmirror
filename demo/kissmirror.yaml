@@ -1,0 +1,23 @@
+# KissMirror's configuration for the demo (demo/compose.yaml mounts it at
+# /etc/kissmirror.yaml). It is the built-in configuration plus one raw repo:
+# the built-in pypi and oci repos are what the pypi and oci workloads use, as
+# they are, because the demo shows the product as it ships.
+#
+# The admin listener stays on the container's loopback (the default); the
+# runner reaches it with `docker exec` to invalidate the repos before Act 3.
+
+# errors: the container's log holds what went wrong and nothing else, so that
+# after a failed act `docker logs kissmirror-demo` is short enough to read.
+log: { level: info, format: json, requests: errors }
+
+repos:
+  # The Go toolchain, for the raw workload. dl.google.com answers the file
+  # itself, with no redirect (checked on 2026-09-25); the raw format follows
+  # redirects anyway, so a move to a CDN host would not break the row. The
+  # file of a given version never changes, so the default 24 h ttl is only
+  # the interval at which KissMirror asks.
+  golang:
+    format: raw
+    upstreams:
+      - name: dl.google.com
+        url: https://dl.google.com/go/

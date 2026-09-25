@@ -1,0 +1,143 @@
+# The demo's topology (demo spec §5): KissMirror in front of BuildKit on a
+# network with no route out. demo/run.sh drives it; read this file for the
+# shape of the thing, and demo/runner for what compose cannot do (reset
+# BuildKit between acts, cut the network, time the jobs, read the metrics).
+#
+# Every container, network and volume has a fixed name, because the runner
+# works on them with plain `docker` commands from inside a container: it never
+# runs `docker compose` itself, since compose resolves bind mounts on the
+# client, and inside the runner's container the client's paths are not the
+# host's. Fixed names also make `./demo/run.sh down` and a leftover check
+# (`docker ps -a --filter name=kissmirror-demo`) exact.
+#
+# Rootless Docker is not supported (BuildKit here is privileged). On a host
+# with SELinux or user-namespace remapping, the `z` of the bind mounts and the
+# `userns_mode: host` / `label=disable` below are what let the containers read
+# their configuration and the runner use the Docker socket.
+name: kissmirror-demo
+
+services:
+  kissmirror:
+    # The checkout under test, built as it ships.
+    build:
+      context: ..
+      dockerfile: contrib/docker/Dockerfile
+      args:
+        # run.sh sets it from `git describe`, as the Makefile does.
+        VERSION: "${KISSMIRROR_DEMO_VERSION:-dev}"
+    image: kissmirror-demo/kissmirror:dev
+    container_name: kissmirror-demo
+    command: ["serve", "--data", "/data", "--config", "/etc/kissmirror.yaml"]
+    volumes:
+      - kissmirror-data:/data
+      - ./kissmirror.yaml:/etc/kissmirror.yaml:ro,z
+    # No ports of its own: the dashboard is published by `front`, below,
+    # because a port published here would go through the egress network,
+    # which Act 3 disconnects.
+    networks:
+      # KissMirror is the only container on the builders network with a way
+      # out that a builder can use.
+      builders: {}
+      egress: {}
+
+  front:
+    # alpine/socat:1.8.1.3, 2026-09-25.
+    image: alpine/socat:1.8.1.3@sha256:24220ef2c80a2a421ea08e4624488e985330c421b6aa3329bae14b0933a1d403
+    container_name: kissmirror-demo-front
+    # The dashboard's door, which stays open through Act 3: Docker publishes
+    # a port through a network that is not internal, and the only such
+    # network KissMirror is on is the egress network the cut removes. So the
+    # port is published here, on a network of its own (front), and every
+    # connection is relayed over the builders network to KissMirror.
+    #
+    # This container is on the builders network and has a way out (front is
+    # an ordinary bridge), and it gives the builders none: it is a fixed
+    # relay, not a proxy — each connection accepted on 8080 is joined to
+    # kissmirror:8080 and to nothing else, whatever the client sends (no
+    # CONNECT, no destination taken from the request) — and it routes no
+    # packets for anyone: nothing on the builders network has a route
+    # through it (an internal network has no gateway, and a RUN step may not
+    # add routes), and IP forwarding, which a container's namespace inherits
+    # from the host (where Docker turns it on), is turned off in its own
+    # (IPv4 only: none of the demo's networks has IPv6). A builder that
+    # connects here reaches KissMirror, as it would directly.
+    command: ["TCP-LISTEN:8080,fork,reuseaddr", "TCP:kissmirror:8080"]
+    sysctls:
+      net.ipv4.ip_forward: 0
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Loopback only: the dashboard is for the person at this machine.
+    ports:
+      - "127.0.0.1:${KISSMIRROR_DEMO_PORT:-8080}:8080"
+    depends_on: [kissmirror]
+    networks:
+      builders: {}
+      front: {}
+
+  buildkit:
+    # moby/buildkit:v0.33.0, 2026-09-25. The runner's buildctl is copied from
+    # the same digest (demo/runner/Dockerfile).
+    image: moby/buildkit:v0.33.0@sha256:6c2fa84a6b61ccd72899dde4239f8d5717f05f9a8ca6f3cad185fb1a95a94de3
+    container_name: kissmirror-demo-buildkit
+    # buildkitd needs it to mount the build's snapshots; and a privileged
+    # container cannot run in a remapped user namespace.
+    privileged: true
+    userns_mode: host
+    command: ["--addr", "tcp://0.0.0.0:1234", "--config", "/etc/buildkit/buildkitd.toml"]
+    volumes:
+      # The runner stops the container and empties this volume before every
+      # act, so that no layer survives from one act to the next.
+      - buildkit-state:/var/lib/buildkit
+      - ./buildkitd.toml:/etc/buildkit/buildkitd.toml:ro,z
+    networks:
+      builders: {}
+
+  demo:
+    # Started with `docker compose run`, never with `up`: the profile keeps it
+    # out of `up`, and `run` enables a service's profile by itself.
+    profiles: ["runner"]
+    build:
+      context: ..
+      dockerfile: demo/runner/Dockerfile
+    image: kissmirror-demo/runner:dev
+    # The Docker socket is root's on the host: with user namespaces remapped
+    # the runner's root would not be, and SELinux denies a container the
+    # socket unless its labelling is off (which also makes the bind mounts
+    # below readable without relabelling the checkout).
+    userns_mode: host
+    security_opt: ["label=disable"]
+    environment:
+      # Only for the banner: the runner reaches KissMirror by its name on the
+      # builders network, and the person reaches it here.
+      KISSMIRROR_DEMO_DASHBOARD: "http://localhost:${KISSMIRROR_DEMO_PORT:-8080}/"
+    volumes:
+      # The runner drives the daemon: recreates BuildKit's state, disconnects
+      # KissMirror, runs `kissmirror admin` inside it.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./workloads:/demo/workloads:ro
+      - ./out:/demo/out
+    networks:
+      builders: {}
+
+volumes:
+  kissmirror-data:
+    name: kissmirror-demo-data
+  buildkit-state:
+    name: kissmirror-demo-buildkit-state
+
+networks:
+  # internal: no route out of it at all. Whatever reaches BuildKit, and every
+  # RUN step (they share buildkitd's network namespace, buildkitd.toml), came
+  # from KissMirror.
+  builders:
+    name: kissmirror-demo-builders
+    internal: true
+  # KissMirror's way out; Act 3 disconnects it.
+  egress:
+    name: kissmirror-demo-egress
+  # Only for publishing the dashboard's port (front, above); nothing else is
+  # on it.
+  front:
+    name: kissmirror-demo-front
