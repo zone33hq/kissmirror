@@ -1,0 +1,28 @@
+{{define "purpose"}}
+Install Docker Engine from Docker's apt repository through {{.Repo}}, the signing key included, on Debian or Ubuntu. Then `apt-get update` and `apt-get install docker-ce`, as usual.
+{{end}}
+
+{{define "snippet:docker-ce.sources"}}
+# As root, on Debian or Ubuntu. The key comes through the mirror too.
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL "{{.Mirror}}/$(. /etc/os-release; echo "$ID")/gpg" -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+cat > /etc/apt/sources.list.d/docker.sources <<EOF
+Types: deb
+URIs: {{.Mirror}}/$(. /etc/os-release; echo "$ID")
+Suites: $(. /etc/os-release; echo $VERSION_CODENAME)
+Components: stable
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+{{end}}
+
+{{define "check"}}
+`apt-cache policy docker-ce` names {{.Mirror}}, and `curl -fsI {{.Mirror}}/ubuntu/dists/<codename>/InRelease` answers with an `X-KissMirror-Cache` header. The dashboard at {{.Host}}/ counts the downloads in the {{.Repo}} row.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "pitfall:curl" .}}
+{{template "pitfall:codename" .}}
+Docker keeps its packages under `dists/<codename>/pool/`, not beside `dists/`; the mirror serves that layout as it is.
+{{template "pitfalls:common" .}}
+{{end}}

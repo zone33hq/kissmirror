@@ -1,0 +1,351 @@
+package apt
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/guides"
+)
+
+// wantGuideSnippets is the fixed vocabulary of apt spec §9.1: the client
+// matrix runs each identifier, so a guide that loses one breaks the matrix.
+var wantGuideSnippets = map[string][]string{
+	"debian":     {"debian.sources", "sources.list.debian", "apt.check"},
+	"ubuntu":     {"ubuntu.sources", "sources.list.ubuntu", "apt.check"},
+	"dockerfile": {"dockerfile.debian", "dockerfile.ubuntu"},
+	"docker-ce":  {"docker-ce.sources"},
+	"microsoft":  {"microsoft.sources"},
+	"postgresql": {"postgresql.sources"},
+	"nodesource": {"nodesource.sources"},
+	"ppa":        {"ppa.sources"},
+}
+
+func aptRepo(name, preset, url string) *config.Repo {
+	return &config.Repo{Name: name, Format: config.FormatAPT, Upstreams: []*config.Upstream{
+		{Preset: preset, Name: preset, URL: url},
+	}}
+}
+
+// guideRepos are the repos the guides are rendered for in these tests: a
+// distribution's, its security and ports companions, and a third party's.
+func guideRepos() []*config.Repo {
+	return []*config.Repo{
+		aptRepo("debian", "deb.debian.org", "https://deb.debian.org/debian/"),
+		aptRepo("ubuntu-ports", "ports.ubuntu.com", "http://ports.ubuntu.com/ubuntu-ports/"),
+		aptRepo("docker-ce", "download.docker.com", "https://download.docker.com/linux/"),
+	}
+}
+
+// renderAll renders every guide into env -> snippet id -> body.
+func renderAll(t *testing.T, d guides.Data) map[string]map[string]string {
+	t.Helper()
+	out := map[string]map[string]string{}
+	for _, tpl := range Templates() {
+		g, err := tpl.Render(d)
+		if err != nil {
+			t.Fatalf("%s: %v", tpl.Env(), err)
+		}
+		out[tpl.Env()] = map[string]string{}
+		for _, s := range g.Snippets {
+			out[tpl.Env()][s.ID] = s.Body
+		}
+	}
+	return out
+}
+
+func TestGuidesCoverTheEnvironments(t *testing.T) {
+	reg := guides.New()
+	for _, tpl := range Templates() {
+		reg.Add(config.FormatAPT, tpl)
+	}
+	envs := reg.Envs(config.FormatAPT)
+	if strings.Join(envs, ",") != "debian,ubuntu,dockerfile,docker-ce,microsoft,postgresql,nodesource,ppa" {
+		t.Fatalf("environments: %v", envs)
+	}
+}
+
+func TestGuidesRenderEverySnippet(t *testing.T) {
+	for _, repo := range guideRepos() {
+		for _, host := range []string{"https://mirror.example", "http://mirror.example:8080"} {
+			for _, tpl := range Templates() {
+				g, err := tpl.Render(guides.DataForHost(host, repo, ""))
+				if err != nil {
+					t.Fatalf("%s/%s: %v", repo.Name, tpl.Env(), err)
+				}
+				if g.Purpose == "" || g.Check == "" || len(g.Pitfalls) == 0 {
+					t.Errorf("%s/%s: purpose %q, check %q, %d pitfalls", repo.Name, tpl.Env(), g.Purpose, g.Check, len(g.Pitfalls))
+				}
+				var ids []string
+				for _, s := range g.Snippets {
+					if s.Body == "" || s.Title == "" || (s.Lang != "bash" && s.Lang != "dockerfile") {
+						t.Errorf("%s/%s/%s: incomplete snippet %+v", repo.Name, tpl.Env(), s.ID, s)
+					}
+					for _, bad := range []string{"&amp;", "&#", "&lt;", "<no value>"} {
+						if strings.Contains(s.Body+g.Check+g.Purpose, bad) {
+							t.Errorf("%s/%s/%s: the text is escaped or incomplete (%q)", repo.Name, tpl.Env(), s.ID, bad)
+						}
+					}
+					ids = append(ids, s.ID)
+				}
+				if want := wantGuideSnippets[tpl.Env()]; strings.Join(ids, ",") != strings.Join(want, ",") {
+					t.Errorf("%s/%s: snippets %v, want %v", repo.Name, tpl.Env(), ids, want)
+				}
+			}
+		}
+	}
+}
+
+// sedExprRE finds the expressions of a rendered sed command: -e 's#…#…#' in
+// a command, -e "s#…#…#" in a Dockerfile.
+var sedExprRE = regexp.MustCompile(`-e (?:'s#([^#]*)#([^#]*)#'|"s#([^#]*)#([^#]*)#")`)
+
+// applySed applies the sed -E expressions of a snippet to a file, line by
+// line and first match per line, as sed does. The expressions use nothing
+// that POSIX extended expressions and Go's syntax spell differently but
+// the back-references, and, in a Dockerfile, the shell's quoting.
+func applySed(t *testing.T, snippet, file string) string {
+	t.Helper()
+	type expr struct {
+		re   *regexp.Regexp
+		repl string
+	}
+	var exprs []expr
+	for _, m := range sedExprRE.FindAllStringSubmatch(snippet, -1) {
+		from, to := m[1], m[2]
+		if m[3] != "" {
+			from = strings.ReplaceAll(m[3], `\$`, "$")
+			to = strings.ReplaceAll(m[4], "${APT_MIRROR}", "http://mirror.example:8080")
+		}
+		to = regexp.MustCompile(`\\([0-9])`).ReplaceAllString(to, "$${$1}")
+		exprs = append(exprs, expr{regexp.MustCompile(from), to})
+	}
+	if len(exprs) == 0 {
+		t.Fatalf("no sed expression in:\n%s", snippet)
+	}
+	lines := strings.Split(file, "\n")
+	for i, l := range lines {
+		for _, e := range exprs {
+			if loc := e.re.FindStringSubmatchIndex(l); loc != nil {
+				var dst []byte
+				dst = e.re.ExpandString(dst, e.repl, l, loc)
+				l = l[:loc[0]] + string(dst) + l[loc[1]:]
+			}
+		}
+		lines[i] = l
+	}
+	return strings.Join(lines, "\n")
+}
+
+// The sed of the Debian and Ubuntu guides, run over the files the images
+// and the installers write, rewrites the host and the path and nothing
+// else: the security archive is not taken for the main one, whose URL is a
+// prefix of it, and a trailing slash does not matter (§5.1).
+func TestSedRewritesTheDistributionFiles(t *testing.T) {
+	const m = "http://mirror.example:8080"
+	for _, c := range []struct {
+		env, id, in, want string
+	}{
+		{"debian", "debian.sources",
+			"Types: deb\nURIs: http://deb.debian.org/debian\nSuites: bookworm bookworm-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n\n" +
+				"Types: deb\nURIs: http://deb.debian.org/debian-security\nSuites: bookworm-security\n",
+			"Types: deb\nURIs: " + m + "/debian\nSuites: bookworm bookworm-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n\n" +
+				"Types: deb\nURIs: " + m + "/debian-security\nSuites: bookworm-security\n"},
+		{"debian", "sources.list.debian",
+			"deb http://deb.debian.org/debian bullseye main\ndeb https://security.debian.org/debian-security/ bullseye-security main\ndeb-src http://deb.debian.org/debian/ bullseye main\n# deb http://deb.debian.org/debian-debug bullseye main\n",
+			"deb " + m + "/debian bullseye main\ndeb " + m + "/debian-security bullseye-security main\ndeb-src " + m + "/debian bullseye main\n# deb http://deb.debian.org/debian-debug bullseye main\n"},
+		{"ubuntu", "ubuntu.sources",
+			"Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: noble noble-updates\n\nTypes: deb\nURIs: http://security.ubuntu.com/ubuntu/\nSuites: noble-security\n\nTypes: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports/\nSuites: noble noble-security\n",
+			"Types: deb\nURIs: " + m + "/ubuntu\nSuites: noble noble-updates\n\nTypes: deb\nURIs: " + m + "/ubuntu-security\nSuites: noble-security\n\nTypes: deb\nURIs: " + m + "/ubuntu-ports\nSuites: noble noble-security\n"},
+		{"ubuntu", "sources.list.ubuntu",
+			"deb http://fr.archive.ubuntu.com/ubuntu/ jammy main restricted\ndeb http://security.ubuntu.com/ubuntu/ jammy-security main\ndeb http://ports.ubuntu.com/ubuntu-ports/ jammy main\n",
+			"deb " + m + "/ubuntu jammy main restricted\ndeb " + m + "/ubuntu-security jammy-security main\ndeb " + m + "/ubuntu-ports jammy main\n"},
+	} {
+		// The guide of any repo of the family names the same three.
+		for _, name := range []string{c.env, c.env + "-security", c.env + "-ports"} {
+			snips := renderAll(t, guides.DataForHost(m, aptRepo(name, "", "http://x/"), ""))
+			if got := applySed(t, snips[c.env][c.id], c.in); got != c.want {
+				t.Errorf("%s/%s for %s:\n%s\nwant\n%s", c.env, c.id, name, got, c.want)
+			}
+			// The Dockerfile's sed is the same, with the mirror a variable.
+			build := snips["dockerfile"]["dockerfile."+c.env]
+			if got := applySed(t, build, c.in); got != c.want {
+				t.Errorf("dockerfile.%s for %s:\n%s\nwant\n%s", c.env, name, got, c.want)
+			}
+		}
+	}
+}
+
+// The Dockerfile snippets (§9.1): the mirror is a build argument whose
+// default is this instance, one sed covers both file forms, and the restore
+// line is the last of the one RUN, after the lists are removed.
+func TestDockerfileSnippets(t *testing.T) {
+	snips := renderAll(t, guides.DataForHost("http://mirror.example:8080", aptRepo("debian", "deb.debian.org", "https://deb.debian.org/debian/"), ""))
+	for id, c := range map[string]struct{ from, file string }{
+		"dockerfile.debian": {"FROM debian:13", "/etc/apt/sources.list.d/debian.sources /etc/apt/sources.list"},
+		"dockerfile.ubuntu": {"FROM ubuntu:24.04", "/etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list"},
+	} {
+		body := snips["dockerfile"][id]
+		for _, want := range []string{c.from, "ARG APT_MIRROR=http://mirror.example:8080\n", "--build-arg APT_MIRROR= .", c.file,
+			"sed -i.kissmirror.bak -E", `"s#`, "${APT_MIRROR}/", "apt-get update", "apt-get install -y --no-install-recommends $PACKAGES",
+			"rm -rf /var/lib/apt/lists/*"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s lacks %q:\n%s", id, want, body)
+			}
+		}
+		lines := strings.Split(body, "\n")
+		if last := lines[len(lines)-1]; !strings.Contains(last, `mv "$f.kissmirror.bak" "$f"`) || strings.HasSuffix(last, `\`) {
+			t.Errorf("%s: the restore is not the last line: %q", id, last)
+		}
+		if n := strings.Count(body, "\nRUN "); n != 1 {
+			t.Errorf("%s: %d RUN instructions, want the one", id, n)
+		}
+		if strings.Contains(body, "'s#") {
+			t.Errorf("%s: a single-quoted expression cannot read $APT_MIRROR:\n%s", id, body)
+		}
+	}
+}
+
+// The third-party guides fetch the key through the mirror, write a deb822
+// file naming the mirror with Signed-By, and take the suite from
+// /etc/os-release (§9.1).
+func TestThirdPartyGuides(t *testing.T) {
+	const m = "http://mirror.example:8080"
+	for _, c := range []struct {
+		repo, env, id string
+		want          []string
+	}{
+		{"docker-ce", "docker-ce", "docker-ce.sources", []string{
+			`curl -fsSL "` + m + `/docker-ce/$(. /etc/os-release; echo "$ID")/gpg" -o /etc/apt/keyrings/docker.asc`,
+			`URIs: ` + m + `/docker-ce/$(. /etc/os-release; echo "$ID")`, "Components: stable", "Signed-By: /etc/apt/keyrings/docker.asc",
+			"Suites: $(. /etc/os-release; echo $VERSION_CODENAME)\n"}},
+		{"microsoft", "microsoft", "microsoft.sources", []string{
+			`curl -fsSL "` + m + `/microsoft/keys/microsoft.asc"`,
+			`URIs: ` + m + `/microsoft/$(. /etc/os-release; echo "$ID/$VERSION_ID")/prod`, "Components: main",
+			"Suites: $(. /etc/os-release; echo $VERSION_CODENAME)\n"}},
+		{"postgresql", "postgresql", "postgresql.sources", []string{
+			`curl -fsSL "` + m + `/postgresql/ACCC4CF8.asc"`, "URIs: " + m + "/postgresql\n",
+			"Suites: $(. /etc/os-release; echo $VERSION_CODENAME)-pgdg\n"}},
+		{"nodesource", "nodesource", "nodesource.sources", []string{
+			`curl -fsSL "` + m + `/nodesource/gpgkey/nodesource-repo.gpg.key"`, "URIs: " + m + "/nodesource/node_$NODE_MAJOR.x\n",
+			"Suites: nodistro\n", `NODE_MAJOR="${NODE_MAJOR:-22}"`}},
+		{"ppa", "ppa", "ppa.sources", []string{
+			"URIs: " + m + "/ppa/$PPA/ubuntu\n", "https://keyserver.ubuntu.com/pks/lookup", `[ -s "$KEY" ] ||`,
+			"Suites: $(. /etc/os-release; echo $VERSION_CODENAME)\n"}},
+	} {
+		body := renderAll(t, guides.DataForHost(m, aptRepo(c.repo, "", "http://x/"), ""))[c.env][c.id]
+		for _, want := range c.want {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s lacks %q:\n%s", c.id, want, body)
+			}
+		}
+		// The here-document is unquoted, so that the shell fills the suite in
+		// when the file is written, not apt when it reads it. The snippet
+		// ends there: apt-get update and the install are the user's own.
+		if !strings.Contains(body, "<<EOF\nTypes: deb\n") || !strings.HasSuffix(body, "\nEOF") {
+			t.Errorf("%s: the sources file is not written as a here-document:\n%s", c.id, body)
+		}
+	}
+}
+
+// The pitfalls of §9.1 are in every guide, and the plain-http one follows
+// the instance's scheme.
+func TestPitfallsCoverSpec91(t *testing.T) {
+	for _, host := range []string{"http://mirror.example:8080", "https://mirror.example"} {
+		for _, tpl := range Templates() {
+			g, err := tpl.Render(guides.DataForHost(host, aptRepo("debian", "", "http://x/"), ""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := strings.Join(g.Pitfalls, "\n")
+			for _, want := range []string{"ca-certificates", "`apt-get update` must go through the mirror", "image layer",
+				"Valid-Until", "`Release.gpg`"} {
+				if !strings.Contains(p, want) {
+					t.Errorf("%s over %s: the pitfalls never say %q", tpl.Env(), host, want)
+				}
+			}
+			if insecure := strings.HasPrefix(host, "http://"); insecure != strings.Contains(p, "addressed over plain http") {
+				t.Errorf("%s over %s: the plain-http pitfall:\n%s", tpl.Env(), host, p)
+			}
+			for _, s := range g.Snippets {
+				if strings.Contains(s.Body, "http://") && !strings.HasPrefix(host, "http://") && !strings.Contains(s.Body, "https://keyserver") {
+					t.Errorf("%s/%s names plain http over TLS:\n%s", tpl.Env(), s.ID, s.Body)
+				}
+			}
+		}
+	}
+}
+
+// A distribution guide rendered for one of that distribution's repos names
+// the repos after it; rendered for any other repo, it names the catalogue's.
+func TestDistributionRepoNames(t *testing.T) {
+	for _, c := range []struct {
+		repo     *config.Repo
+		deb, ubu distro
+	}{
+		{aptRepo("debian", "deb.debian.org", "https://deb.debian.org/debian/"),
+			distro{"debian", "debian-security", "debian-ports"}, distro{"ubuntu", "ubuntu-security", "ubuntu-ports"}},
+		{aptRepo("km-deb-security", "deb.debian.org-security", "http://x/"),
+			distro{"km-deb", "km-deb-security", "km-deb-ports"}, distro{"ubuntu", "ubuntu-security", "ubuntu-ports"}},
+		{aptRepo("km-ubuntu-ports", "ports.ubuntu.com", "http://x/"),
+			distro{"debian", "debian-security", "debian-ports"}, distro{"km-ubuntu", "km-ubuntu-security", "km-ubuntu-ports"}},
+		{aptRepo("apt-u22", "archive.ubuntu.com", "http://x/"),
+			distro{"debian", "debian-security", "debian-ports"}, distro{"apt-u22", "apt-u22-security", "apt-u22-ports"}},
+		{aptRepo("docker-ce", "download.docker.com", "http://x/"),
+			distro{"debian", "debian-security", "debian-ports"}, distro{"ubuntu", "ubuntu-security", "ubuntu-ports"}},
+	} {
+		v, err := newView(guides.DataForHost("http://m:8080", c.repo, ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Debian != c.deb || v.Ubuntu != c.ubu {
+			t.Errorf("%s: %+v %+v", c.repo.Name, v.Debian, v.Ubuntu)
+		}
+	}
+	body := renderAll(t, guides.DataForHost("http://m:8080", aptRepo("apt-u22", "archive.ubuntu.com", "http://x/"), ""))["ubuntu"]["sources.list.ubuntu"]
+	if !strings.Contains(body, "#http://m:8080/apt-u22\\2#") || !strings.Contains(body, "#http://m:8080/apt-u22-security\\1#") {
+		t.Errorf("the sed does not name the guide's repos:\n%s", body)
+	}
+}
+
+func TestGuideNeedsARepo(t *testing.T) {
+	for _, tpl := range Templates() {
+		if _, err := tpl.Render(guides.Data{Host: "https://m.example"}); err == nil {
+			t.Errorf("%s: rendered without a repo", tpl.Env())
+		}
+	}
+}
+
+// Debian testing and unstable have no VERSION_ID in /etc/os-release, so the
+// microsoft sources line names debian//prod there: the guide says so, and
+// what to write instead.
+func TestMicrosoftPitfallReleasesWithoutAVersion(t *testing.T) {
+	for _, tpl := range Templates() {
+		if tpl.Env() != "microsoft" {
+			continue
+		}
+		g, err := tpl.Render(guides.DataForHost("http://mirror.example", aptRepo("microsoft", "", "http://x/"), ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := strings.Join(g.Pitfalls, "\n")
+		for _, want := range []string{"VERSION_ID", "testing", "debian/13/prod"} {
+			if !strings.Contains(p, want) {
+				t.Errorf("the microsoft pitfalls never say %q:\n%s", want, p)
+			}
+		}
+	}
+}
+
+// apt.check's first grep fails when no source names the mirror: under
+// `sh -e` that stops the script, which is the check failing. The snippet
+// says so, so that nobody appends `|| true` to it.
+func TestAptCheckSaysWhatItsExitStatusMeans(t *testing.T) {
+	all := renderAll(t, guides.DataForHost("http://mirror.example", aptRepo("debian", "", "http://x/"), ""))
+	for _, env := range []string{"debian", "ubuntu"} {
+		if body := all[env]["apt.check"]; !strings.Contains(body, "# grep exits 1") {
+			t.Errorf("%s apt.check does not say what its exit status means:\n%s", env, body)
+		}
+	}
+}

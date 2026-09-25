@@ -1,0 +1,34 @@
+{{define "purpose"}}
+Use a Launchpad PPA through {{.Repo}}: one repo serves every PPA, and which ones may be used is this instance's deny list. Then `apt-get update` and `apt-get install`, as usual.
+{{end}}
+
+{{define "snippet:ppa.sources"}}
+# As root, on Ubuntu. PPA is owner/name, as in ppa:owner/name; FINGERPRINT
+# is its signing key's, from the PPA's Launchpad page.
+PPA="${PPA:?set PPA to owner/name, as in ppa:deadsnakes/ppa}"
+FINGERPRINT="${FINGERPRINT:?set FINGERPRINT to the fingerprint of the PPA signing key}"
+KEY="/etc/apt/keyrings/ppa-$(echo "$PPA" | tr / -).asc"
+install -m 0755 -d /etc/apt/keyrings
+# The one step that needs keyserver.ubuntu.com, which the mirror does not
+# serve; a key already in place is kept.
+[ -s "$KEY" ] || curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x$FINGERPRINT" -o "$KEY"
+chmod a+r "$KEY"
+cat > "/etc/apt/sources.list.d/ppa-$(echo "$PPA" | tr / -).sources" <<EOF
+Types: deb
+URIs: {{.Mirror}}/$PPA/ubuntu
+Suites: $(. /etc/os-release; echo $VERSION_CODENAME)
+Components: main
+Signed-By: $KEY
+EOF
+{{end}}
+
+{{define "check"}}
+`apt-cache policy` names {{.Mirror}}/<owner>/<name>/ubuntu, and the dashboard at {{.Host}}/ counts the downloads in the {{.Repo}} row.
+{{end}}
+
+{{define "pitfalls"}}
+The key comes from keyserver.ubuntu.com, the one host this guide needs besides the mirror: fetch it once where that host is reachable and keep the file beside your images. `add-apt-repository` would write the PPA's own host into the sources, not the mirror's.
+{{template "pitfall:curl" .}}
+{{template "pitfall:codename" .}}
+{{template "pitfalls:common" .}}
+{{end}}

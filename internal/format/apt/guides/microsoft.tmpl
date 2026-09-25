@@ -1,0 +1,29 @@
+{{define "purpose"}}
+Install Microsoft's packages (.NET, PowerShell, the Azure CLI and the rest of packages.microsoft.com) through {{.Repo}}, the signing key included. Then `apt-get update` and `apt-get install` of what you need, as usual.
+{{end}}
+
+{{define "snippet:microsoft.sources"}}
+# As root, on Debian or Ubuntu. The key comes through the mirror too.
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL "{{.Mirror}}/keys/microsoft.asc" -o /etc/apt/keyrings/microsoft.asc
+chmod a+r /etc/apt/keyrings/microsoft.asc
+cat > /etc/apt/sources.list.d/microsoft-prod.sources <<EOF
+Types: deb
+URIs: {{.Mirror}}/$(. /etc/os-release; echo "$ID/$VERSION_ID")/prod
+Suites: $(. /etc/os-release; echo $VERSION_CODENAME)
+Components: main
+Signed-By: /etc/apt/keyrings/microsoft.asc
+EOF
+{{end}}
+
+{{define "check"}}
+`apt-cache policy` names {{.Mirror}}/<distribution>/<version>/prod, and the dashboard at {{.Host}}/ counts the downloads in the {{.Repo}} row.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "pitfall:curl" .}}
+{{template "pitfall:codename" .}}
+Debian testing and unstable have no `VERSION_ID` in `/etc/os-release`: there the line names `debian//prod`, which the mirror refuses with a 400, and the codename is one Microsoft does not publish. Write the stable release's instead, such as `debian/13/prod` with the suite `trixie`.
+Microsoft publishes one repository per distribution and version, `<distribution>/<version>/prod`, and a few per product under `repos/<name>`: each is the same path under {{.Mirror}} as under packages.microsoft.com.
+{{template "pitfalls:common" .}}
+{{end}}

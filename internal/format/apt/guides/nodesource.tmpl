@@ -1,0 +1,28 @@
+{{define "purpose"}}
+Install Node.js from NodeSource through {{.Repo}}, the signing key included. Then `apt-get update` and `apt-get install nodejs`, as usual.
+{{end}}
+
+{{define "snippet:nodesource.sources"}}
+# As root, on Debian or Ubuntu. NODE_MAJOR is the Node.js line to install.
+NODE_MAJOR="${NODE_MAJOR:-22}"
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL "{{.Mirror}}/gpgkey/nodesource-repo.gpg.key" -o /etc/apt/keyrings/nodesource.asc
+chmod a+r /etc/apt/keyrings/nodesource.asc
+cat > /etc/apt/sources.list.d/nodesource.sources <<EOF
+Types: deb
+URIs: {{.Mirror}}/node_$NODE_MAJOR.x
+Suites: nodistro
+Components: main
+Signed-By: /etc/apt/keyrings/nodesource.asc
+EOF
+{{end}}
+
+{{define "check"}}
+`apt-cache policy nodejs` names {{.Mirror}}/node_<major>.x, and the dashboard at {{.Host}}/ counts the downloads in the {{.Repo}} row.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "pitfall:curl" .}}
+NodeSource publishes one repository per Node.js line, `node_<major>.x`, each with the single suite `nodistro` for every distribution: the codename plays no part.
+{{template "pitfalls:common" .}}
+{{end}}
