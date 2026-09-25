@@ -362,7 +362,11 @@ func (c *Client) checkURL(rawurl string) error {
 // URL names goes with the first attempt, so that a registry challenges once
 // per scope and not once per request. A second 401 is the upstream's answer
 // and is returned as it is; so is a 401 that names no realm, which is the
-// Basic auth of step 1.
+// Basic auth of step 1. A realm that refuses the scope (a 403, or a 401 to a
+// request without credentials) leaves the first 401 as the answer, without
+// its body (refusedAnswer), rather than an error: for ghcr.io that refusal is
+// the only "not found" there is, and the tag lookup must see a status to
+// read it as one (OCI spec §7.1).
 func (c *Client) do(ctx context.Context, method, rawurl string, header http.Header, identity bool) (*http.Response, error) {
 	if err := c.checkURL(rawurl); err != nil {
 		return nil, err
@@ -388,6 +392,12 @@ func (c *Client) do(ctx context.Context, method, rawurl string, header http.Head
 		c.tokens.forget(ch.scope, bearer)
 	}
 	token, err := c.token(ctx, ch)
+	var refused *realmRefusedError
+	if errors.As(err, &refused) {
+		// The realm refused the scope: the challenge is the registry's
+		// answer, as a second 401 would be, and is not retried.
+		return refusedAnswer(resp), nil
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -323,6 +323,67 @@ func TestARegistryThatRefusesTheImageMeansNotFound(t *testing.T) {
 	}
 }
 
+// A token realm that refuses the scope is the only place where some
+// registries say "not found": ghcr.io's realm answers 403 for an unknown or
+// private repository, and the registry is never asked with a token (OCI spec
+// §7.1, §15). That refusal is a 404 recorded as not found, remembered as a
+// negative entry, asked of the next candidate when there is one; it is
+// neither retried nor an upstream failure.
+func TestARealmThatRefusesTheScopeMeansNotFound(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			g := newRigOf(t,
+				repoSpec{name: "ghcr", ups: []upstreamSpec{{name: "gh"}}},
+				repoSpec{name: "docker", ups: []upstreamSpec{{name: "first"}, {name: "second"}}})
+			rec := g.record()
+			for _, name := range []string{"gh", "first"} {
+				u := g.ups[name]
+				u.handle("/token", func(w http.ResponseWriter, r *http.Request) {
+					http.Error(w, `{"errors":[{"code":"DENIED","message":"requested access to the resource is denied"}]}`, status)
+				})
+				for _, image := range []string{"owner/typo", "myco/app"} {
+					u.handle(manifestPath(image, "latest"), func(w http.ResponseWriter, r *http.Request) {
+						w.Header().Set("WWW-Authenticate", `Bearer realm="`+u.URL+`/token",service="registry.test",scope="repository:`+image+`:pull"`)
+						http.Error(w, `{"errors":[{"code":"UNAUTHORIZED"}]}`, http.StatusUnauthorized)
+					})
+				}
+			}
+			g.ups["second"].serveManifest("myco/app", "latest", ociIndex, nginxIndex)
+
+			// One candidate: a 404, not found, remembered.
+			path := manifestPath("owner/typo", "latest")
+			for i := 0; i < 2; i++ {
+				resp, _, err := g.get("/tag/ghcr/latest?name=owner/typo")
+				if err != nil || resp.StatusCode != http.StatusNotFound || resp.Header.Get(CacheHeader) != "notfound" {
+					t.Fatalf("request %d: %v %v, want a 404 not found", i, resp, err)
+				}
+				if o, _ := rec.last(t); o.Result != NotFound {
+					t.Errorf("request %d recorded %q, want %q", i, o.Result, NotFound)
+				}
+				g.settle()
+			}
+			if n, m := g.ups["gh"].hitsOf(path), g.ups["gh"].hitsOf("/token"); n != 1 || m != 1 {
+				t.Errorf("the registry was asked %d times and its realm %d, want once each: no retry, then the negative entry", n, m)
+			}
+			if c := g.countsOf("ghcr", 2); c.UpstreamErrors != 0 {
+				t.Errorf("tallies %+v: a refused scope is not an upstream failure", c)
+			}
+			for _, ev := range g.events.Recent() {
+				t.Errorf("event %+v", ev)
+			}
+
+			// Two candidates: the second one answers.
+			info, err := g.resolveTag("docker", "myco/app", "latest")
+			if err != nil || info.Upstream.Name != "second" {
+				t.Fatalf("%+v %v, want the second candidate's tag", info, err)
+			}
+			if n := g.ups["first"].hitsOf(manifestPath("myco/app", "latest")); n != 1 {
+				t.Errorf("the first registry was asked %d times, want once", n)
+			}
+		})
+	}
+}
+
 // A 401 without a Bearer challenge is the Basic authentication of step 1
 // refusing the configured credentials: a misconfiguration, not an answer
 // about the image. It stays an upstream failure, so that it shows as one.

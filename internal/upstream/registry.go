@@ -242,6 +242,44 @@ func (c *Client) token(ctx context.Context, ch challenge) (string, error) {
 	}
 }
 
+// realmRefusedError is a token realm refusing the scope of a challenge: the
+// registry's way of saying that it has no such image for this client. ghcr.io
+// answers 403 from its realm for an unknown or private repository, and that
+// refusal appears nowhere else. do turns it into the registry's own
+// challenge, which the tag lookup reads as "not found" (OCI spec §7.1, §15).
+// Its message names the realm's host and its status, never the token or the
+// query of the token request.
+type realmRefusedError struct{ err error }
+
+func (e *realmRefusedError) Error() string { return e.err.Error() }
+
+// refusedAnswer is what a request is answered when the realm refused the
+// scope of its challenge: the registry's challenge itself, its 401 status
+// and its headers (WWW-Authenticate among them), with no body. The body of
+// the challenge was drained for the retry that did not happen, so its
+// length and its encoding no longer describe anything and are dropped: a
+// pass-through relays those headers to a client.
+func refusedAnswer(challenged *http.Response) *http.Response {
+	h := challenged.Header.Clone()
+	h.Del("Content-Length")
+	h.Del("Content-Encoding")
+	return &http.Response{
+		Status: challenged.Status, StatusCode: challenged.StatusCode,
+		Proto: challenged.Proto, ProtoMajor: challenged.ProtoMajor, ProtoMinor: challenged.ProtoMinor,
+		Header: h, Body: http.NoBody, ContentLength: 0, Request: challenged.Request,
+	}
+}
+
+// refusedScope reports whether a realm's answer refuses the scope rather
+// than failing (OCI spec §7.1): a 403 always, a 401 only when no credentials
+// went with the request. A 401 to credentials is the realm refusing them
+// (Docker Hub's realm answers 401 to a wrong password): a misconfiguration
+// that must show as the upstream failure it is, never as every image of the
+// upstream being gone, as for the Basic registry of step 1.
+func refusedScope(status int, sentCredentials bool) bool {
+	return status == http.StatusForbidden || (status == http.StatusUnauthorized && !sentCredentials)
+}
+
 // fetchToken asks the realm for a token (the token protocol of the Docker
 // registry, which every public registry follows). The realm's host is
 // neither the upstream's nor a file host, and it is allowed all the same:
@@ -249,7 +287,9 @@ func (c *Client) token(ctx context.Context, ch challenge) (string, error) {
 // request, which is how an account raises Docker Hub's pull limit; an https
 // upstream never sends them to a plain http realm. Neither the credentials,
 // nor the token, nor the query of the request (the scope names an image)
-// reach an error, a log line or an event.
+// reach an error, a log line or an event. A realm that refuses the scope
+// (refusedScope) is a *realmRefusedError, which is not a failure of the
+// upstream; any other answer than a 200 is one.
 func (c *Client) fetchToken(ctx context.Context, ch challenge) (string, time.Duration, error) {
 	u, err := url.Parse(ch.realm)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -277,8 +317,10 @@ func (c *Client) fetchToken(ctx context.Context, ch challenge) (string, time.Dur
 		return "", 0, fmt.Errorf("upstream %s/%s: token request: %w", c.Repo, c.Upstream.Name, err)
 	}
 	req.Header.Set("User-Agent", "kissmirror/"+buildinfo.Version)
+	sentCredentials := false
 	if a := c.Upstream.Auth; a != nil && a.Password() != "" {
 		req.SetBasicAuth(a.Username, a.Password())
+		sentCredentials = true
 	}
 	start := time.Now()
 	resp, err := c.http.Do(req)
@@ -299,6 +341,12 @@ func (c *Client) fetchToken(ctx context.Context, ch challenge) (string, time.Dur
 	if resp.StatusCode != http.StatusOK {
 		Drain(resp.Body)
 		err := fmt.Errorf("upstream %s/%s: the token realm %s answered %d", c.Repo, c.Upstream.Name, u.Host, resp.StatusCode)
+		if refusedScope(resp.StatusCode, sentCredentials) {
+			// An answer about the image, not a failure of the upstream:
+			// counted as a request, neither remembered nor announced.
+			c.count(codeClass(resp.StatusCode), false, nil)
+			return "", 0, &realmRefusedError{err: err}
+		}
 		c.count(codeClass(resp.StatusCode), true, err)
 		return "", 0, err
 	}

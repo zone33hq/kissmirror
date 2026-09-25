@@ -390,12 +390,12 @@ func TestTokensAndCredentialsNeverLeak(t *testing.T) {
 	}
 	body(t, resp)
 
-	ts.set(func(ts *tokenServer) { ts.status = http.StatusForbidden })
+	ts.set(func(ts *tokenServer) { ts.status = http.StatusInternalServerError })
 	_, ferr := c.Fetch(ctx, http.MethodGet, reg.URL+"/v2/library/redis/manifests/latest", nil)
 	if ferr == nil {
-		t.Fatal("a realm that refuses must fail the request")
+		t.Fatal("a realm that fails must fail the request")
 	}
-	if !strings.HasPrefix(ferr.Error(), "upstream docker/hub: ") || !strings.Contains(ferr.Error(), "403") {
+	if !strings.HasPrefix(ferr.Error(), "upstream docker/hub: ") || !strings.Contains(ferr.Error(), "500") {
 		t.Errorf("error: %v", ferr)
 	}
 	last, _ := c.LastError()
@@ -409,6 +409,102 @@ func TestTokensAndCredentialsNeverLeak(t *testing.T) {
 				t.Errorf("%q leaked into %q", secret, s)
 			}
 		}
+	}
+}
+
+// A realm that refuses the scope (ghcr.io answers 403 for an unknown or
+// private repository, a realm without credentials 401) is the registry's
+// "not found", which appears nowhere else: the request is answered with the
+// registry's own challenge, a 401 with its WWW-Authenticate and no body, so
+// that the tag lookup maps it to not found (OCI spec §7.1, §15). It is
+// neither retried by Page, nor a failure of the upstream: no last error, no
+// event, no upstream error in the tallies. No token was issued, so none is
+// held.
+func TestARealmThatRefusesTheScopeAnswersWithTheChallenge(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			ts := newTokenServer(t, "tok-1")
+			ts.set(func(ts *tokenServer) { ts.status = status })
+			reg := newRegistry(t, ts.URL+"/token", "tok-1")
+			d := newDeps()
+			c, _ := clockedClient(t, d, reg.URL, nil, config.Egress{})
+			url := reg.URL + "/v2/owner/typo/manifests/latest"
+
+			resp, err := c.Fetch(ctx, http.MethodGet, url, nil)
+			if err != nil {
+				t.Fatalf("Fetch = %v, want the challenge as the answer", err)
+			}
+			if b := body(t, resp); resp.StatusCode != http.StatusUnauthorized || b != "" {
+				t.Errorf("status %d, body %q, want the 401 and no body", resp.StatusCode, b)
+			}
+			if ch, ok := parseChallenge(resp.Header); !ok || ch.scope != "repository:owner/typo:pull" {
+				t.Errorf("the answer carries %q, want the registry's challenge", resp.Header.Values("WWW-Authenticate"))
+			}
+			if cl := resp.Header.Get("Content-Length"); cl != "" {
+				t.Errorf("Content-Length %q on an answer without a body", cl)
+			}
+
+			page, err := c.Page(ctx, url, nil)
+			if err != nil || page.Status != http.StatusUnauthorized || page.Header.Get("WWW-Authenticate") == "" {
+				t.Fatalf("Page = %+v, %v, want the 401 with its challenge", page, err)
+			}
+			if n, m := len(reg.authorizations()), len(ts.requests()); n != 2 || m != 2 {
+				t.Errorf("%d registry and %d realm requests, want one each per request: no retry", n, m)
+			}
+			if msg, _ := c.LastError(); msg != "" {
+				t.Errorf("last error %q: a refused scope is not a failure", msg)
+			}
+			if ev := d.events.Recent(); len(ev) != 0 {
+				t.Errorf("events %+v", ev)
+			}
+			if tl := d.tallies.Snapshot()["docker"]; tl.UpstreamErrors != 0 || tl.UpstreamRequests != 4 {
+				t.Errorf("tallies %+v, want 4 requests and no error", tl)
+			}
+		})
+	}
+}
+
+// With credentials, a realm's 401 is the realm refusing them (Docker Hub's
+// auth.docker.io answers 401 to a wrong password): a misconfiguration that
+// stays an upstream failure, so that a wrong password never turns every image
+// into a silent 404 (OCI spec §7.1). A 403 is still the scope refused, and a
+// realm that fails with a 5xx is an upstream failure as before.
+func TestARealmRefusalWithCredentialsAndARealmFailure(t *testing.T) {
+	auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "wrong"})
+	for _, tc := range []struct {
+		status int
+		auth   *config.Auth
+		failed bool
+	}{
+		{http.StatusUnauthorized, auth, true},
+		{http.StatusForbidden, auth, false},
+		{http.StatusInternalServerError, nil, true},
+		{http.StatusServiceUnavailable, auth, true},
+	} {
+		t.Run(fmt.Sprintf("%d/auth=%v", tc.status, tc.auth != nil), func(t *testing.T) {
+			ts := newTokenServer(t, "tok-1")
+			ts.set(func(ts *tokenServer) { ts.status = tc.status })
+			reg := newRegistry(t, ts.URL+"/token", "tok-1")
+			c, _ := clockedClient(t, newDeps(), reg.URL, tc.auth, config.Egress{})
+			resp, err := c.Fetch(ctx, http.MethodGet, reg.URL+"/v2/myco/app/manifests/latest", nil)
+			if !tc.failed {
+				if err != nil || resp.StatusCode != http.StatusUnauthorized {
+					t.Fatalf("%v %v, want the challenge", resp, err)
+				}
+				body(t, resp)
+				return
+			}
+			if err == nil {
+				body(t, resp)
+				t.Fatalf("status %d, want an upstream failure", resp.StatusCode)
+			}
+			if !strings.HasPrefix(err.Error(), "upstream docker/hub: ") || !strings.Contains(err.Error(), fmt.Sprint(tc.status)) {
+				t.Errorf("error %v", err)
+			}
+			if msg, _ := c.LastError(); msg == "" {
+				t.Error("a realm failure is the upstream's last error")
+			}
+		})
 	}
 }
 
