@@ -1,0 +1,285 @@
+# KissMirror step 5: apt pull-through
+
+Status: design approved in conversation on 2026-09-25; this document is the spec for the plan that follows (Plan H).
+
+Related: the step-1 spec `2026-09-18-kissmirror-core-raw-pypi-design.md` (the store, the engine, the upstream client, the workers, the guides and the matrix, which this step extends and does not repeat), the OCI spec `2026-09-24-kissmirror-oci-design.md` (aliases, which apply here too), the admin UI spec `2026-09-25-kissmirror-admin-ui-design.md` (the operator pages, which count this format like the others) and the npm spec `2026-09-25-kissmirror-npm-design.md` (step 4, which lands first; see §14).
+
+---
+
+## 1. Goal
+
+`kissmirror serve` becomes a pull-through cache for apt: `apt-get update`, `apt-get install`, `apt-get source` and `apt-get build-dep` on Debian and Ubuntu, in CI jobs and in Dockerfiles, go through the mirror to the distribution archives and to the common third-party repositories (Docker, Microsoft, PostgreSQL, NodeSource, Launchpad PPAs). A package file is fetched once and served from disk after. A client never sees an index file that disagrees with the `InRelease` the mirror served it, so an archive push upstream never produces "Hash Sum mismatch" behind the mirror.
+
+## 2. Principles, in addition to step 1's
+
+- **`InRelease` is the anchor.** The signed `InRelease` of a suite is the only mutable object of an archive that matters; it names every index file by sha256. The mirror revalidates `InRelease` and serves every index file as the immutable object that hash names. The consistency apt needs follows from content addressing, not from timing.
+- **Signatures pass through.** The mirror never re-signs and never verifies a signature. It reads the signed body of `InRelease` for its hash table and serves the file as the upstream wrote it; clients verify it with their own keyring, as they would against the archive.
+- **No engine change.** apt uses what the engine already has: revalidated objects, immutable files with a sha256 resolved by the format, pass-through. apt's code lives in new files; the shared files only gain lines (§14).
+- **Read-only.** Hosted apt repositories, with their generated and signed indexes, are a later step. A write answers 405 with the read-only line of the npm spec §4.
+
+## 3. Scope
+
+In: the archive layout of `dists/` and `pool/` under any path prefix; `InRelease`, `Release` and `Release.gpg`; every index file an `InRelease` lists (`Packages`, `Sources`, `Translation-*`, `Contents-*`, dep11, cnf, pdiff `Index` and patches), compressed or not, by path and by hash; binary packages (`.deb`, `.udeb`, `.ddeb`) and source packages (`.dsc`, `.tar.*`, `.diff.gz`), verified; signing keys and other files the upstreams publish beside their archives; ten presets and ten built-in repos (§5.1); guides for the distributions, Dockerfiles and the five third-party repositories; matrix rows; dashboard, `/_status`, admin UI and metrics counting the format like the others.
+
+Out: hosted repositories and signing; flat repositories (`deb http://host/path ./`, no `dists/`), which work untested through the "other" class (§4.1) without the consistency rule; apt's `Acquire::http::Proxy` mode (absolute-form requests); `keyserver.ubuntu.com`; snapshot archives (`snapshot.debian.org`, `snapshot.ubuntu.com`) as tested presets; mirror-list methods (`mirror+http`), which work when the list names the mirror.
+
+## 4. Routing
+
+An `apt` repo is served under `/<repo>/` on the main listener, plus its aliases. A path below the prefix maps one to one onto the same path under the upstream's URL, as for raw (step-1 spec §8.5): the key is the decoded path, and the upstream URL is built from the key, never from the request's spelling. A path that fails `store.ValidateKey` answers 400 before any upstream call. `GET` and `HEAD` are served; any other method answers 405 with `Allow: GET, HEAD`.
+
+This one-to-one mapping covers every layout the presets use: an archive root (`/ubuntu/dists/noble/...`), a per-version root (`/microsoft/ubuntu/24.04/prod/dists/...`), a per-owner root (`/ppa/<owner>/<name>/ubuntu/dists/...`), and Docker's repository, which keeps its packages under `dists/<suite>/pool/`.
+
+### 4.1 Path classes
+
+The format sorts each path into one class, in this order:
+
+| Class | Paths | Served as | Store kind, key |
+|---|---|---|---|
+| **listing** | ends in `/` | pass-through, never cached | – |
+| **release** | `<root>/dists/<suite>/InRelease`, `.../Release`, `.../Release.gpg` | revalidated object (§4.2) | `page`, the path |
+| **index** | any other path under `<root>/dists/<suite>/` that is not a package file, or `.../by-hash/SHA256/<hex>` | immutable file resolved through the held `InRelease` (§4.3) | `file`, `<root>/dists/<suite>/<dir>/by-hash/SHA256/<hex>` |
+| **package** | a file name ending in `.deb`, `.udeb`, `.ddeb`, `.dsc`, `.diff.gz`, or containing `.tar.` | immutable file verified through a held index (§4.4) | `file`, the path |
+| **other** | anything else: `gpg`, `*.asc`, `*.gpg.key`, `README`, `ls-lR.gz` | revalidated object, as raw | `raw`, the path |
+
+`<root>` is everything before the first `dists` segment, possibly empty; `<suite>` is the one segment after `dists`, which is how every preset names its suites (`noble-security`, `bookworm-security`, `nodistro`). The class decides the handling, not the upstream: a path of the index class on a repo whose `InRelease` has no `SHA256` section falls back to the other class (§4.3).
+
+### 4.2 Release files
+
+`InRelease`, `Release` and `Release.gpg` are revalidated objects in the step-1 sense: fresh for the upstream's `ttl` (default `5m`, §5.2), revalidated with `If-Modified-Since` or `If-None-Match` when stale, served stale when the upstream fails and a copy is held, remembered as not found for `not_found_ttl`. `Cache-Control: max-age` is capped at the `ttl`.
+
+`Release` and `Release.gpg` are revalidated independently. During an archive push a client of the legacy pair may get a `Release` and a `Release.gpg` from two generations; apt then reports a bad signature and the next `apt-get update` succeeds. Every apt version under support fetches `InRelease` first, so the pair is a fallback only; the limitation is accepted and stated in the guides.
+
+The mirror reads `InRelease` without verifying it: it strips the clearsign framing (`-----BEGIN PGP SIGNED MESSAGE-----`, the `Hash:` armor headers, the signature block), undoes dash-escaping (`- ` at line start), accepts LF and CRLF, and parses the deb822 fields it needs: `SHA256` (path, size, hex per line), `Acquire-By-Hash`, `Valid-Until`, `Suite`, `Codename`. Any other field is ignored. An `InRelease` that does not parse leaves its suite's index paths in the other class, with an event naming the repo and suite once per start.
+
+### 4.3 Index files
+
+For a path of the index class the format:
+
+1. obtains the suite's `InRelease` through `Engine.Page` (so a stale one is revalidated first, and a held one is used while the upstream is down);
+2. for a `.../by-hash/SHA256/<hex>` path, takes `<hex>` as it is; otherwise looks the path, relative to `dists/<suite>/`, up in the `SHA256` section; a path the section does not list answers 404 (apt treats this as "not in this suite" for optional files);
+3. serves the immutable file keyed `<root>/dists/<suite>/<dir>/by-hash/SHA256/<hex>` with `ServeFile`, whose `Resolve` returns the upstream's by-hash URL when `InRelease` says `Acquire-By-Hash: yes` and the plain path otherwise, and `<hex>` as the sha256 to verify.
+
+Two consequences. A client that asks for `.../binary-amd64/Packages.xz` gets exactly the bytes its `InRelease` names, whether or not it uses by-hash and whatever the upstream published since. A plain path and its by-hash name share one stored object.
+
+A fill whose bytes do not match fails with 502 and an event, stores nothing, and is counted in `kissmirror_hash_mismatch_total` (the engine's rule for a hash mismatch). An upstream that has already dropped the object behind a by-hash URL answers 404; the answer is 404 and apt's next `update` takes the next `InRelease`.
+
+An `InRelease` that has no `SHA256` section (a few old third-party repositories publish MD5 and SHA1 only) makes its suite's index paths other-class objects: revalidated, not content-addressed, without the consistency rule. One `warn` event per repo and suite per start says so.
+
+### 4.4 Package files
+
+A hit is served from the store with no index read, keeping `sendfile`, ranges and HEAD. On a miss, the format finds the upstream, the URL and the sha256 through the indexes it holds:
+
+1. **Candidates.** For each upstream of the repo in order (pins applied to the suite, §5.3), each `InRelease` held for that upstream, each index entry of it that could list the file: `Packages` indexes for `.deb`, `.udeb`, `.ddeb`, restricted to the architecture in the file name (`_amd64.deb` → `binary-amd64`; `_all` matches every architecture); `Sources` indexes for source files. A path under `<root>/pool/<component>/` restricts to that component; a path under `<root>/dists/<suite>/pool/<component>/` (Docker's layout) restricts to that suite and component.
+2. **Lookups.** Each candidate index is parsed into a map from the file's path relative to `<root>` (a `Packages` stanza's `Filename`; a `Sources` stanza's `Directory` joined with each `Checksums-Sha256` entry) to its sha256. The map is built from the smallest compressed variant held (xz, then gz, then plain), or from that variant fetched by hash when none is held (the case of an index evicted by cleanup). Maps live in an in-memory LRU keyed by the index's sha256, so an entry never goes stale; the LRU is bounded by `apt.index_cache` (§5.2), counted as the bytes of keys and hashes.
+3. **First match.** The first candidate that lists the path gives the upstream, the URL (`<upstream url><path>`) and the sha256 for `ServeFile`'s `Resolve`. A mismatch fails the fill as in §4.3.
+4. **No match.** The file is proxied from the first upstream in order (the suite's pin applies when the path names a suite) with `ServePassthrough`: streamed to the client, not stored, counted as `passthrough`, with one `info` event per repo and path per start. apt still verifies it against its own lists. This covers a client whose lists did not come through the mirror and an index gone from both the store and the upstream.
+
+An index that fails to parse is skipped as a candidate with an event; its bytes are still served, since they passed the hash check.
+
+### 4.5 Other files
+
+Signing keys and the other files an upstream keeps beside its archive are revalidated objects exactly like raw files, so a CI job with no internet access fetches the repository key through the mirror too: `<mirror>/docker-ce/ubuntu/gpg`, `<mirror>/microsoft/keys/microsoft.asc`, `<mirror>/postgresql/ACCC4CF8.asc`, `<mirror>/nodesource/gpgkey/nodesource-repo.gpg.key`.
+
+### 4.6 `Valid-Until`
+
+apt refuses an `InRelease` past its `Valid-Until` (Debian security sets 7 days) whatever the mirror does, so a mirror cut off from its upstream keeps a suite usable until then. When the mirror serves an `InRelease` whose `Valid-Until` is less than 24 hours away or past, it records a `warn` event naming the repo, the suite and the date, once per suite per day. The event appears on the dashboard and in the admin UI like every other event.
+
+## 5. Configuration
+
+### 5.1 Presets and the built-in repos
+
+```yaml
+presets:
+  deb.debian.org:          { format: apt, url: https://deb.debian.org/debian/, ttl: 5m }
+  deb.debian.org-security: { format: apt, url: https://deb.debian.org/debian-security/, ttl: 5m }
+  archive.ubuntu.com:      { format: apt, url: http://archive.ubuntu.com/ubuntu/, ttl: 5m }
+  security.ubuntu.com:     { format: apt, url: http://security.ubuntu.com/ubuntu/, ttl: 5m }
+  ports.ubuntu.com:        { format: apt, url: http://ports.ubuntu.com/ubuntu-ports/, ttl: 5m }
+  download.docker.com:     { format: apt, url: https://download.docker.com/linux/, ttl: 5m }
+  packages.microsoft.com:  { format: apt, url: https://packages.microsoft.com/, ttl: 5m }
+  apt.postgresql.org:      { format: apt, url: https://apt.postgresql.org/pub/repos/apt/, ttl: 5m }
+  deb.nodesource.com:      { format: apt, url: https://deb.nodesource.com/, ttl: 5m }
+  ppa.launchpadcontent.net: { format: apt, url: https://ppa.launchpadcontent.net/, ttl: 5m }
+repos:
+  debian:          { format: apt, upstreams: [{ preset: deb.debian.org }] }
+  debian-security: { format: apt, upstreams: [{ preset: deb.debian.org-security }] }
+  ubuntu:          { format: apt, upstreams: [{ preset: archive.ubuntu.com }] }
+  ubuntu-security: { format: apt, upstreams: [{ preset: security.ubuntu.com }] }
+  ubuntu-ports:    { format: apt, upstreams: [{ preset: ports.ubuntu.com }] }
+  docker-ce:       { format: apt, upstreams: [{ preset: download.docker.com }] }
+  microsoft:       { format: apt, upstreams: [{ preset: packages.microsoft.com }] }
+  postgresql:      { format: apt, upstreams: [{ preset: apt.postgresql.org }] }
+  nodesource:      { format: apt, upstreams: [{ preset: deb.nodesource.com }] }
+  ppa:             { format: apt, upstreams: [{ preset: ppa.launchpadcontent.net }] }
+```
+
+What a client points at:
+
+| Repo | Client URL | Covers |
+|---|---|---|
+| `debian` | `<mirror>/debian` | Debian main archive, every architecture |
+| `debian-security` | `<mirror>/debian-security` | Debian security |
+| `ubuntu` | `<mirror>/ubuntu` | Ubuntu amd64 and i386: release, updates, backports |
+| `ubuntu-security` | `<mirror>/ubuntu-security` | Ubuntu amd64 and i386 security |
+| `ubuntu-ports` | `<mirror>/ubuntu-ports` | Ubuntu arm64, armhf, ppc64el, s390x, riscv64, security included |
+| `docker-ce` | `<mirror>/docker-ce/ubuntu`, `<mirror>/docker-ce/debian` | Docker Engine |
+| `microsoft` | `<mirror>/microsoft/ubuntu/<version>/prod`, `<mirror>/microsoft/debian/<version>/prod`, `<mirror>/microsoft/repos/<name>` | Microsoft packages |
+| `postgresql` | `<mirror>/postgresql` | PGDG, suites `<codename>-pgdg` |
+| `nodesource` | `<mirror>/nodesource/node_<major>.x` | NodeSource, suite `nodistro` |
+| `ppa` | `<mirror>/ppa/<owner>/<name>/ubuntu` | any Launchpad PPA |
+
+The built-in repos are enabled by default, like the others; `builtin_repos: false` turns them off with the others. A repo costs nothing until a client uses it. Names are frozen once released.
+
+Choices behind the table:
+
+- **One repo per host a sources file names.** The guides then rewrite a host and a path and nothing else, and Ubuntu security is not delayed behind the archive's sync.
+- **Ubuntu's archives are plain HTTP upstream.** `archive`, `security` and `ports` serve HTTPS unevenly across their mirror rotation; integrity rests on the signed `InRelease` and the hash chain, as it does for apt itself. Debian and the third-party hosts are HTTPS.
+- **No `file_hosts`.** None of these hosts redirects package downloads today. The live suite asserts it (§10), so a change shows as a failing row, not as an egress-fence refusal in production.
+- **`ppa` is one repo for every PPA.** It proxies one host, like the `docker` repo proxies Docker Hub; which PPAs a client may use is the operator's deny list, as for any repo.
+
+### 5.2 Format-specific keys
+
+| Key | Where | Meaning |
+|---|---|---|
+| `format: apt` | repo | this format |
+| `ttl` | preset or upstream | freshness of release-class and other-class objects; index and package files are immutable. Default `5m`: revalidation is one conditional GET, and everything under it is content-addressed |
+| `not_found_ttl` | preset or upstream | as step 1 |
+| `file_hosts`, `auth`, `names`, `aliases` | as step 1 and the OCI spec | unchanged |
+| `apt.index_cache` | top level | the LRU of §4.4; a size, default `64MiB` (about 400 000 entries) |
+
+```yaml
+apt:
+  index_cache: 64MiB
+```
+
+Validation (`internal/config/apt.go`) fails the start on a non-positive or unparsable `apt.index_cache` with a key-named message. Everything else is step 1's validation.
+
+### 5.3 Private archives and pins
+
+```yaml
+repos:
+  ubuntu:
+    upstreams:
+      - name: company
+        url: https://apt.corp/ubuntu/
+        auth: { username: ci, password_file: /etc/kissmirror/apt-password }
+        names: ["acme-*"]
+      - preset: archive.ubuntu.com
+```
+
+For apt the name that pins and the deny list match is the **suite**: a release-class or index-class path matched by an upstream's `names` is asked from that upstream only, even while it is down; a suite matched by none goes to the first upstream that has it. A package file follows the upstream whose index listed it (§4.4), so a pinned suite's packages are never asked from another upstream. Other-class paths match `names` on the full path, as raw. `auth` is step 1's block; it applies to every request to that upstream.
+
+## 6. Upstream client
+
+Unchanged: `Accept-Encoding: identity`, the breaker, the redirect rule that drops credentials across hosts, the egress fence. Package URLs are built from the upstream's own base and a `Filename` checked by `store.ValidateKey`, so they never leave its host. apt's own `Range` and `If-Range` requests for partial downloads are answered by the hit path; the fill always downloads whole files.
+
+## 7. Store and index
+
+No new kind: release files are `page`, index and package files are `file`, other files are `raw`. Keys are the paths of §4.1, per repo and upstream.
+
+`PackageName`:
+
+- a key under `<root>/pool/<component>/<prefix>/<source>/` maps to `<source>`, the source package, so `kissmirror admin purge --package nginx` and the admin UI's search act on every binary and source file of it;
+- any other package-class key maps to the part of its file name before the first `_`;
+- release, index and other keys map to `""`: they are not packages, and a listing of packages does not show them.
+
+Cleanup, reconcile and the not-found cache apply as in step 1. An index evicted by cleanup is fetched again by hash when a lookup needs it (§4.4).
+
+## 8. Dashboard, `/_status`, metrics, admin
+
+Nothing format-specific: the `apt` repos appear with hits, misses, stale answers, pass-through, bytes and upstream health like the others; `kissmirror_requests_total` carries their names; the admin UI's objects, search, purge and invalidate act on the keys of §7. Invalidating an `InRelease` makes the next request revalidate it; its index files stay, since they are immutable. The events of §4.2 to §4.6 appear with the others.
+
+## 9. Guides and client matrix
+
+### 9.1 Guides
+
+One template per environment, rendered for the instance and served at `/_guides/apt/<env>` and by `kissmirror client-config --repo <repo> --env <env>`:
+
+| Env | Snippets | Content |
+|---|---|---|
+| `debian` | `debian.sources`, `sources.list.debian`, `apt.check` | the deb822 file of Debian 12 and later (`/etc/apt/sources.list.d/debian.sources`) pointing at `debian` and `debian-security`; the one-line form; `curl -fsI <mirror>/debian/dists/<codename>/InRelease` |
+| `ubuntu` | `ubuntu.sources`, `sources.list.ubuntu`, `apt.check` | the deb822 file of 24.04 and later pointing at `ubuntu` and `ubuntu-security`, the `ubuntu-ports` variant for other architectures; the `sources.list` of 22.04 |
+| `dockerfile` | `dockerfile.debian`, `dockerfile.ubuntu` | `ARG APT_MIRROR=<mirror>`, then one `sed` that rewrites whichever of the two file forms the image has, then `apt-get update && apt-get install`, then an optional line that restores the original sources so the final image does not carry the mirror's URL |
+| `docker-ce` | `docker-ce.sources` | the key fetched through the mirror into `/etc/apt/keyrings/docker.asc`, a deb822 file with `Signed-By` and the codename from `/etc/os-release` |
+| `microsoft` | `microsoft.sources` | the same shape, `<mirror>/microsoft/<distro>/<version>/prod` |
+| `postgresql` | `postgresql.sources` | the same shape, suite `<codename>-pgdg` |
+| `nodesource` | `nodesource.sources` | the same shape, suite `nodistro`, the major version as a variable |
+| `ppa` | `ppa.sources` | a deb822 file for `<owner>/<name>`; the key by fingerprint from `keyserver.ubuntu.com`, stated as the one step that needs that host |
+
+Every guide's pitfalls say: address the mirror over **http** in a fresh image, which has no `ca-certificates` yet (apt verifies integrity itself; https would need that package first); `apt-get update` must go through the mirror too, or package files are proxied rather than cached (§4.4); the mirror's URL is baked into an image layer unless the restore line runs; `Valid-Until` bounds how long a mirror cut off from its upstream serves Debian security (§4.6); the legacy `Release`/`Release.gpg` pair may fail once during a push (§4.2).
+
+### 9.2 Offline fixture
+
+A static signed archive is committed under `test/e2e/fixture/apt/`, a few KB: tiny binary packages for two architectures and `all`, one source package, `Packages`, `Sources`, `Release` and `InRelease` in two generations (`g1`, `g2`, the second as an archive push would leave it, by-hash objects of both kept), with `Acquire-By-Hash: yes`, and the test signing key. `gen.sh` beside it regenerates the tree with `dpkg-deb`, `dpkg-scanpackages`, `dpkg-scansources` and `gpg` in a pinned Debian container; it is run by hand, and its output is committed, so the test suite needs no OpenPGP library and the repository stays reproducible.
+
+`test/e2e/fixture/apt.go` serves the archive under each layout of §5.1 (an archive root, Docker's `dists/<suite>/pool/`, the PPA path, the Microsoft path, the NodeSource `nodistro` suite, the key paths), under one prefix per row family so that counters stay separate, and switches a family from `g1` to `g2` on a control request. The harness points each apt preset at it.
+
+### 9.3 Client matrix
+
+Rows appended at the end of `test/e2e/matrix.yaml`. Each row writes a sources file that names the **real** host (`http://deb.debian.org/debian`, `http://archive.ubuntu.com/ubuntu`, ...) with `signed-by` the test key and the fixture's suite, then runs its guide's snippets verbatim, so the rewrite itself is under test; then `apt-get update`, `apt-get install`, and a second container's install, which must fetch no package file from the fixture:
+
+- Debian 12 (apt 2.6) and Debian 13 (apt 3.0), deb822;
+- Ubuntu 22.04 (apt 2.4, `sources.list`), 24.04 (apt 2.8) and 26.04, deb822; 22.04 and 26.04 are the quick tier;
+- `apt-source`: `apt-get source` on Debian 13, through `Sources` and a `.dsc`;
+- `apt-ports`: Ubuntu 24.04, `arch: arm64`, through `ubuntu-ports`;
+- `apt-dockerfile-debian`, `apt-dockerfile-ubuntu`: `docker build` with the Dockerfile guide;
+- `apt-push`: `update` on `g1`, the fixture switches to `g2` with the preset's `ttl` at 0, `update` and `install` again; asserts no `Hash Sum mismatch` and that the second install got `g2`'s package;
+- five third-party rows, one per preset, each fetching its key through the mirror;
+- edge, nightly, never blocking: Debian testing and the Ubuntu development release.
+
+The client support policy of step 1 §11.7 applies: a row is added with a distribution release and removed at the end of its standard support.
+
+## 10. Testing and acceptance
+
+Unit tests, in the format's own harness against a fake upstream:
+
+- `InRelease` parsing: the clearsign framing, dash-escaping, CRLF, a missing `SHA256` section, `Acquire-By-Hash`, `Valid-Until`; a fuzz test on the parser.
+- Index parsing: `Packages` and `Sources` stanzas, continuation lines, `Directory` with `Checksums-Sha256`, xz, gz and plain input; a fuzz test.
+- Path classes: a table over every layout of §5.1, and invalid keys answered 400.
+- Consistency: the fake upstream moves to a new `InRelease` between a client's `InRelease` and its `Packages` request; the client gets the bytes its `InRelease` named; a plain path and its by-hash name are one stored object.
+- Package lookup: first match across upstreams, suite pins, `_all` against every architecture, the component and Docker-layout narrowing, LRU eviction under `index_cache`, the evicted-index case (the index fetched by hash, then the package served), an unlisted file proxied and not stored, a hash mismatch answered 502 with nothing stored.
+- Release files: revalidation, 304, stale serving while the upstream is down with index and package files still served, the `Valid-Until` event.
+- `PackageName` over pool, Docker and flat keys.
+- Configuration: the presets and repos are present, `builtin_repos: false` removes them, `apt.index_cache` is validated, `config show` lists them.
+
+End to end: the fixture and rows of §9.2 and §9.3.
+
+Live, nightly, opt-in: a real `apt-get update` and `apt-get install` of a small package through each of the ten built-in repos with the real keys (`ubuntu-ports` on arm64), asserting that no package download was redirected to another host.
+
+Acceptance:
+
+1. Every blocking matrix row is green, and each row's second install fetched no package file from the fixture.
+2. `apt-push` is green: no `Hash Sum mismatch` across an archive push.
+3. The live suite is green against the ten built-in repos.
+4. A `docker build` of an Ubuntu image with the Dockerfile guide, run twice with `--no-cache`, fetches no package file from upstream the second time.
+5. A package file altered on the fixture between two fills is refused, and the previous good copy keeps serving.
+6. Hits keep `sendfile` (the step-1 test extended to a `.deb`).
+7. The dashboard, `/_status`, `/_metrics` and the admin UI count and list the `apt` repos like the others; a purge of a source package from the admin UI removes its binary and source files.
+8. `kissmirror config check` refuses a bad `apt.index_cache` with a key-named message.
+
+## 11. Internal components (additions)
+
+- `internal/format/apt`: `New(format.Deps)`; `handler.go` (the classes of §4.1 and the dispatch to the engine), `release.go` (the `InRelease` reader of §4.2 and the `Valid-Until` event), `index.go` (the `Packages` and `Sources` parsers), `lookup.go` (the candidates and the LRU of §4.4), `package.go` (`PackageName`), `guides.go` with `guides/`, a fake-upstream harness and the fuzz tests.
+- `internal/config/apt.go`: `apt.index_cache` and its validation.
+- `test/e2e/fixture/apt.go` and `test/e2e/fixture/apt/` (the committed archive and `gen.sh`); rows at the end of `test/e2e/matrix.yaml`; the apt case of `test/live`.
+- Lines added to shared files, and nothing else changed in them: `internal/config/config.go` (`FormatAPT`, the `apt` block's field), `internal/config/resolve.go` (the format check, the default `ttl` of 5m), `internal/config/defaults.yaml` (ten presets, ten repos, the `apt` block), `internal/config/show.go`, `cmd/kissmirror/formats.go` (the registration), the e2e harness (the fixture's start and the preset overrides).
+
+## 12. Departures from earlier documents
+
+| Earlier | Now |
+|---|---|
+| Step-1 spec §5 names `ubuntu` and `debian` as the later built-in repos and `archive.ubuntu.com`, `security.ubuntu.com`, `ports.ubuntu.com`, `deb.debian.org` as presets | Ten repos and ten presets: the security and ports archives are their own repos, and five third-party repositories are tested defaults |
+| Step-1 spec §14 lists apt as step 4 | npm took step 4; apt is step 5, apk follows, RPM and Maven later (decision of 2026-09-25) |
+| VISION rates apt proxying "easy" | Easy only with the consistency rule of §2: index files are served by the hash the held `InRelease` names, never on a timer |
+| Formats verify a file against a hash from their own page | A package file is verified against a hash from an index that is itself verified against `InRelease`; one link longer, same engine call |
+
+## 13. Assumptions
+
+- apt, in every version of §9.3, fetches `InRelease` before any index file of a suite and verifies every index file against it; the mirror's consistency rule relies on the first and apt enforces the second.
+- The preset hosts keep serving `InRelease` with a `SHA256` section and do not redirect package downloads; the live suite is the check, and a redirect would become a `file_hosts` entry, which is a data change.
+- An upstream that advertises `Acquire-By-Hash: yes` keeps the objects of at least the previous generation, as Debian's and Ubuntu's archives do; one that does not only costs a 404 and one more `apt-get update`.
+- The trusted network of step 1 holds: the mirror is anonymous read, and the `ppa` repo is as open as the operator's deny list leaves it.
+
+## 14. Landing after step 4
+
+The npm cycle (Plan G) and this one touch the same shared files (§11, last item). This spec and Plan H's code-first draft are written against the current main; Plan H is rebased onto the main that contains Plan G before its verifier runs, and merged after Plan G. apt's code lives in new files and the shared files only gain lines, so the rebase is a matter of one-line conflicts.
