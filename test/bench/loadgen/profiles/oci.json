@@ -1,0 +1,153 @@
+{
+  "v": 1,
+  "images": [
+    {
+      "name": "alpine",
+      "source": "docker.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc, recorded 2026-09-25",
+      "platforms": [
+        {
+          "platform": "linux/amd64",
+          "config": 612,
+          "layers": [
+            3630321
+          ]
+        },
+        {
+          "platform": "linux/arm64",
+          "config": 628,
+          "layers": [
+            4092319
+          ]
+        }
+      ]
+    },
+    {
+      "name": "nginx",
+      "source": "docker.io/library/nginx:1.27@sha256:6784fb0834aa7dbbe12e3d7471e69c290df3e6ba810dc38b34ae33d3c1c05f7d, recorded 2026-09-25",
+      "platforms": [
+        {
+          "platform": "linux/amd64",
+          "config": 8584,
+          "layers": [
+            28230129,
+            44151007,
+            628,
+            956,
+            405,
+            1211,
+            1399
+          ]
+        },
+        {
+          "platform": "linux/arm64",
+          "config": 8599,
+          "layers": [
+            28077675,
+            40754280,
+            628,
+            955,
+            404,
+            1210,
+            1398
+          ]
+        }
+      ]
+    },
+    {
+      "name": "python-slim",
+      "source": "docker.io/library/python:3.12-slim@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9, recorded 2026-09-25",
+      "platforms": [
+        {
+          "platform": "linux/amd64",
+          "config": 5652,
+          "layers": [
+            29830418,
+            1294121,
+            12116303,
+            249
+          ]
+        },
+        {
+          "platform": "linux/arm64",
+          "config": 5679,
+          "layers": [
+            30189691,
+            1275313,
+            12052713,
+            249
+          ]
+        }
+      ]
+    },
+    {
+      "name": "node",
+      "source": "docker.io/library/node:22@sha256:363e1587494626837fa7f9a23bdb453d13b0ff3c67c705c2805cfc69c2d2fad7, recorded 2026-09-25",
+      "platforms": [
+        {
+          "platform": "linux/amd64",
+          "config": 6699,
+          "layers": [
+            48503440,
+            24056077,
+            64424271,
+            211707818,
+            3321,
+            58456192,
+            1250673,
+            449
+          ]
+        },
+        {
+          "platform": "linux/arm64",
+          "config": 6715,
+          "layers": [
+            48389910,
+            23627721,
+            64500108,
+            203421216,
+            3324,
+            58585004,
+            1250678,
+            449
+          ]
+        }
+      ]
+    },
+    {
+      "name": "cuda-runtime",
+      "source": "docker.io/nvidia/cuda:12.4.1-runtime-ubuntu22.04@sha256:517da2300c184c9999ec203c2665244bdebd3578d12fcc7065e83667932643d9, recorded 2026-09-25",
+      "platforms": [
+        {
+          "platform": "linux/amd64",
+          "config": 13939,
+          "layers": [
+            29533419,
+            4623694,
+            57593640,
+            185,
+            6886,
+            1374295401,
+            64047,
+            1684,
+            1523
+          ]
+        },
+        {
+          "platform": "linux/arm64",
+          "config": 13746,
+          "layers": [
+            27359551,
+            4574770,
+            381409,
+            187,
+            6886,
+            1373445836,
+            63756,
+            1684,
+            1523
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -160,7 +160,12 @@ func TestSelectStarterErrors(t *testing.T) {
 			t.Errorf("%q: want an error", items)
 			continue
 		}
-		for _, want := range []string{"formats: pypi, oci", "repos: pypi, docker, ghcr, quay, gcr, mcr, k8s, ecr-public", "or all"} {
+		for _, want := range []string{
+			"formats: pypi, oci, npm, apt;",
+			"repos: pypi, docker, ghcr, quay, gcr, mcr, k8s, ecr-public, npm, debian, debian-security, ubuntu, " +
+				"ubuntu-security, ubuntu-ports, docker-ce, microsoft, postgresql, nodesource, ppa;",
+			"or all",
+		} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("%q: %q lacks %q", items, err, want)
 			}

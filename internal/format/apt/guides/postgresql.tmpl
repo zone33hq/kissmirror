@@ -1,0 +1,29 @@
+{{define "purpose"}}
+Install PostgreSQL's own packages (PGDG) through {{.Repo}}, the signing key included. Then `apt-get update` and `apt-get install postgresql-<major>`, as usual.
+{{end}}
+
+{{define "snippet:postgresql.sources"}}
+# As root, on Debian or Ubuntu. The key comes through the mirror too.
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL "{{.Mirror}}/ACCC4CF8.asc" -o /etc/apt/keyrings/postgresql.asc
+chmod a+r /etc/apt/keyrings/postgresql.asc
+cat > /etc/apt/sources.list.d/pgdg.sources <<EOF
+Types: deb
+URIs: {{.Mirror}}
+Suites: $(. /etc/os-release; echo $VERSION_CODENAME)-pgdg
+Components: main
+Signed-By: /etc/apt/keyrings/postgresql.asc
+EOF
+{{end}}
+
+{{define "check"}}
+`apt-cache policy postgresql` names {{.Mirror}}, and the dashboard at {{.Host}}/ counts the downloads in the {{.Repo}} row.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "pitfall:curl" .}}
+{{template "pitfall:codename" .}}
+PGDG's suites are the distribution's codename followed by `-pgdg`: bookworm-pgdg, noble-pgdg.
+{{template "pitfall:republished" .}}
+{{template "pitfalls:common" .}}
+{{end}}

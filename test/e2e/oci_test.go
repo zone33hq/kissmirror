@@ -65,6 +65,8 @@ func (in *instance) countsFor(r *Row) snapshotter {
 		return in.registries[r.Registry]
 	case "npm":
 		return in.npmFor(r)
+	case "apt":
+		return in.apt
 	}
 	return in.fixtureFor(r)
 }

@@ -36,6 +36,9 @@ type Deps struct {
 	// URLs are (npm spec §4.3): config.Config.TrustsProxy, the rule of the
 	// guides (spec §11.5). nil trusts nobody.
 	Trusted guides.Trusted
+	// Config is the resolved configuration, for the format-wide settings
+	// a format reads at start (apt.index_cache); nil in client-config.
+	Config *config.Config
 }
 
 // Format is one repository format.

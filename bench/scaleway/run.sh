@@ -6,10 +6,11 @@
 #   bench/scaleway/run.sh provision  mount the volume, push the binaries, write the config and the
 #                                    self-signed certificate, start the service, wait for /_health
 #   bench/scaleway/run.sh seed       generate the tree on the client and fill the mirror's cache through it
-#   bench/scaleway/run.sh bench      the measurement: plain HTTP, then HTTPS (HTTPS=0 skips the second leg)
+#   bench/scaleway/run.sh bench      the measurement: plain HTTP, then HTTPS (HTTPS=0 skips the second leg);
+#                                    SCENARIO=oci first pull-storms a cold round on the HTTP listener
 #   bench/scaleway/run.sh report     out/run-<ts>/results.md from the captured data (RECORD=1 also
-#                                    writes bench/results/<version>-<date>.md, from the run's own
-#                                    run.env, suffixed -2, -3, … rather than overwriting)
+#                                    writes bench/results/<version>-<date>.md, -oci.md for SCENARIO=oci,
+#                                    from the run's own run.env, suffixed -2, -3, … rather than overwriting)
 #   bench/scaleway/run.sh all        build up provision seed bench report
 #   bench/scaleway/run.sh down       terraform destroy (asks; YES=1 skips the prompt)
 #
@@ -17,6 +18,18 @@
 # RECORD=1 (write bench/results/<version>-<date>.md), CLIENTS (200), DURATION (60s),
 # SMALL (10000), SMALL_SIZE (4KiB), LARGE (8), LARGE_SIZE (512MiB), MIX (90:10),
 # SEED (1), CONCURRENCY (32, the fill's parallelism).
+#
+# SCENARIO=oci (bench OCI spec §6) benches container images instead of files:
+# the server's bench repo is an oci repo and the default OCI repo, the client
+# generates images shaped by PROFILE (profiles/oci.json, about 3.9 GB a set,
+# built into loadgen) and seeds COPIES (1) copies of them; `bench` pull-storms a
+# fresh cold round (ROUND: by default the next one the client's tree has not
+# had, so a second `bench` on the same machines is cold again) with
+# COLD_CLIENTS (20) clients in COLD_SHAPE (storm, or spread), then measures warm
+# pulls on each leg with CLIENTS (50 for oci) and DURATION (600s for oci).
+# SMALL, LARGE and MIX do not apply. Each cold round adds about 3.9 GB on both
+# machines. SCENARIO must be the same for `provision` (which writes the
+# server's configuration) and for `seed` and `bench`.
 #
 # The three ports are not tunables: they are constants here and in variables.tf,
 # which the security groups come from, and have to agree.
@@ -43,8 +56,23 @@ OUT="$HERE/out"
 mkdir -p "$OUT"
 
 # Tunables.
-CLIENTS="${CLIENTS:-200}"
-DURATION="${DURATION:-60s}"
+SCENARIO="${SCENARIO:-raw}"
+# oci's own defaults: its heaviest image is a 1.4 GB pull with a 1.37 GB layer
+# on one connection. With 200 clients × 3 connections sharing a 10 GbE link
+# no such pull finishes in 60 s, and the whole pulls and the blob latencies
+# would describe the small images only; 50 clients for 600 s let the heavy
+# image complete pulls on every leg. The headline, pull-equivalents/s, does
+# not depend on either. The length also keeps the transfers the deadline cuts
+# (about half a heavy layer per client, some 26 GB in all) under a tenth of
+# what a leg carries down to about 3.5 Gbit/s, where loadgen's cut-bytes
+# warning starts (a TLS-bound HTTPS leg below that still warns, and rightly).
+if [ "$SCENARIO" = oci ]; then
+  CLIENTS="${CLIENTS:-50}"
+  DURATION="${DURATION:-600s}"
+else
+  CLIENTS="${CLIENTS:-200}"
+  DURATION="${DURATION:-60s}"
+fi
 SMALL="${SMALL:-10000}"
 SMALL_SIZE="${SMALL_SIZE:-4KiB}"
 LARGE="${LARGE:-8}"
@@ -54,6 +82,11 @@ SEED="${SEED:-1}"
 CONCURRENCY="${CONCURRENCY:-32}"
 HTTPS="${HTTPS:-1}"
 RECORD="${RECORD:-0}"
+PROFILE="${PROFILE:-profiles/oci.json}"
+COPIES="${COPIES:-1}"
+ROUND="${ROUND:-}"
+COLD_CLIENTS="${COLD_CLIENTS:-20}"
+COLD_SHAPE="${COLD_SHAPE:-storm}"
 
 # Ports: the same values as variables.tf, which is where the security groups and
 # the Terraform side of the listeners come from. Constants on purpose, not
@@ -84,6 +117,11 @@ warn_running() {
 }
 
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; warn_running; exit 1; }
+
+case "$SCENARIO" in
+  raw | oci) ;;
+  *) die "SCENARIO=$SCENARIO: the scenarios are raw and oci" ;;
+esac
 
 load_env() {
   [ -f "$ROOT/.env" ] || die "no $ROOT/.env with SCW_ACCESS_KEY / SCW_SECRET_KEY / SCW_DEFAULT_PROJECT_ID"
@@ -204,6 +242,11 @@ cmd_up() {
 # set, pypi and docker, is listed beside it, as an instance with no repos: of
 # its own would have it: the bench instance is the instance users would run,
 # not a stripped one.
+#
+# SCENARIO=oci: the bench repo is an oci repo whose upstream is the load
+# generator's registry, and the default OCI repo in place of the built-in
+# docker repo (still listed, as the demo set has it), so that the clients pull
+# /v2/warm/... as dockerd's registry-mirrors does.
 server_config() {
   local leg="$1" listen tls=""
   if [ "$leg" = https ]; then
@@ -222,6 +265,23 @@ dashboard: true
 shutdown_drain: 0s
 log: { level: info, format: json }
 $tls
+CFG
+  if [ "$SCENARIO" = oci ]; then
+    cat <<CFG
+oci: { default_repo: bench }
+repos:
+  pypi:
+  docker:
+  bench:
+    format: oci
+    upstreams:
+      - name: seed
+        url: "http://$CLIENT_IP:$SEED_PORT"
+        ttl: 8760h
+CFG
+    return
+  fi
+  cat <<CFG
 repos:
   pypi:
   docker:
@@ -275,7 +335,11 @@ REMOTE
   # `| head` would leave the pipeline on a SIGPIPE under `set -o pipefail`, so
   # the check is an exit status, not a few lines of usage.
   rssh "$CLIENT_IP" 'chmod 755 /usr/local/bin/loadgen; mkdir -p /root/bench; loadgen help >/dev/null && echo "loadgen installed"'
-  log "provisioned: mirror http://$SERVER_IP:$HTTP_PORT/bench/, seed tree will be served on $CLIENT_IP:$SEED_PORT"
+  if [ "$SCENARIO" = oci ]; then
+    log "provisioned: mirror http://$SERVER_IP:$HTTP_PORT (oci repo bench, the default), registry will be served on $CLIENT_IP:$SEED_PORT"
+  else
+    log "provisioned: mirror http://$SERVER_IP:$HTTP_PORT/bench/, seed tree will be served on $CLIENT_IP:$SEED_PORT"
+  fi
 }
 
 # leg_url <leg>: the mirror's base URL for a leg, as the client reaches it.
@@ -311,6 +375,10 @@ switch_leg() {
 
 cmd_seed() {
   hosts
+  if [ "$SCENARIO" = oci ]; then
+    seed_oci
+    return
+  fi
   log "client: generating $SMALL x $SMALL_SIZE and $LARGE x $LARGE_SIZE, then filling the mirror's cache"
   rssh "$CLIENT_IP" bash -s -- "$SEED_PORT" "$SERVER_IP" "$HTTP_PORT" "$SMALL" "$SMALL_SIZE" "$LARGE" "$LARGE_SIZE" "$SEED" "$CONCURRENCY" <<'REMOTE'
 set -euo pipefail
@@ -321,6 +389,26 @@ loadgen seed \
   --mirror "http://$2:$3/bench/" \
   --small "$4" --small-size "$5" --large "$6" --large-size "$7" \
   --seed "$8" --concurrency "$9" \
+  --out /root/bench/seed.json
+df -h /
+REMOTE
+  log "seeded"
+}
+
+# seed_oci: SCENARIO=oci's seed. The profile is read from the client's
+# /root/bench when it is there and from the copy built into loadgen otherwise,
+# so a PROFILE of the repository (profiles/oci.json) needs no copying.
+seed_oci() {
+  log "client: generating $COPIES cop(ies) of $PROFILE, then pulling every image through the mirror"
+  rssh "$CLIENT_IP" bash -s -- "$SEED_PORT" "$SERVER_IP" "$HTTP_PORT" "$PROFILE" "$COPIES" "$SEED" "$CONCURRENCY" <<'REMOTE'
+set -euo pipefail
+cd /root/bench
+loadgen seed --format oci \
+  --tree /root/bench/tree \
+  --listen ":$1" \
+  --mirror "http://$2:$3" \
+  --profile "$4" --copies "$5" \
+  --seed "$6" --concurrency "$7" \
   --out /root/bench/seed.json
 df -h /
 REMOTE
@@ -366,6 +454,7 @@ capture_status() {
 leg() {
   local dir="$1" name="$2" insecure="" url
   url="$(leg_url "$name")/bench/"
+  if [ "$SCENARIO" = oci ]; then url="$(leg_url "$name")"; fi
   if [ "$name" = https ]; then insecure="--insecure"; fi
   snapshot_metrics "$dir" "$name" before
   capture_start "$name"
@@ -375,15 +464,61 @@ leg() {
   # clears it and stops them itself.
   # shellcheck disable=SC2064  # expanded now on purpose: the trap names this leg
   trap "capture_stop '$dir' '$name'" EXIT
-  log "leg $name: $CLIENTS clients, $DURATION, mix $MIX (by client) against $url"
-  # shellcheck disable=SC2086
-  rssh "$CLIENT_IP" "cd /root/bench && loadgen run --tree /root/bench/tree --mirror '$url' \
-    --clients $CLIENTS --duration $DURATION --mix '$MIX' --label $name $insecure \
-    --out /root/bench/results-$name.json" | tee "$dir/$name.log"
+  if [ "$SCENARIO" = oci ]; then
+    log "leg $name: $CLIENTS clients, $DURATION, warm image pulls against $url"
+    # shellcheck disable=SC2086
+    # The results file is removed first, so that a run that fails before it
+    # writes one never leaves the previous run's to be copied.
+    rssh "$CLIENT_IP" "cd /root/bench && rm -f /root/bench/results-$name.json && loadgen run --format oci --tree /root/bench/tree --mirror '$url' \
+      --clients $CLIENTS --duration $DURATION --label $name $insecure \
+      --out /root/bench/results-$name.json" | tee "$dir/$name.log"
+  else
+    log "leg $name: $CLIENTS clients, $DURATION, mix $MIX (by client) against $url"
+    # shellcheck disable=SC2086
+    rssh "$CLIENT_IP" "cd /root/bench && loadgen run --tree /root/bench/tree --mirror '$url' \
+      --clients $CLIENTS --duration $DURATION --mix '$MIX' --label $name $insecure \
+      --out /root/bench/results-$name.json" | tee "$dir/$name.log"
+  fi
   trap - EXIT
   capture_stop "$dir" "$name"
   snapshot_metrics "$dir" "$name" after
   rscp "root@$CLIENT_IP:/root/bench/results-$name.json" "$dir/results-$name.json"
+}
+
+# cold_leg <dir>: SCENARIO=oci's cold phase, on the plain HTTP listener. The
+# client serves the registry for as long as the storm lasts. A deduplication
+# failure (a blob fetched from the registry twice) or a failed client makes
+# loadgen exit 1; that is a result, not a broken run, so it is recorded, the
+# warm legs still run, and `bench` fails after the report instead of before it.
+COLD_FAILED=0
+cold_leg() {
+  local dir="$1" url
+  url="$(leg_url http)"
+  snapshot_metrics "$dir" cold before
+  capture_start cold
+  # shellcheck disable=SC2064  # expanded now on purpose, as in leg
+  trap "capture_stop '$dir' cold" EXIT
+  local round=""
+  if [ -n "$ROUND" ]; then round="--round $ROUND"; fi
+  log "cold: round ${ROUND:-next of the tree}, $COLD_CLIENTS clients, $COLD_SHAPE, against $url"
+  # The results file is removed first: the copy below tolerates its absence,
+  # and a cold phase that failed before writing it must not leave the last
+  # run's figures to be reported as this one's.
+  # shellcheck disable=SC2086
+  if ! rssh "$CLIENT_IP" "cd /root/bench && rm -f /root/bench/results-cold.json && loadgen cold --tree /root/bench/tree --listen ':$SEED_PORT' \
+    --mirror '$url' --profile '$PROFILE' --seed $SEED $round --clients $COLD_CLIENTS \
+    --shape $COLD_SHAPE --label http --out /root/bench/results-cold.json" | tee "$dir/cold.log"; then
+    COLD_FAILED=1
+    # Recorded in the run's own run.env, so that the report names the failure
+    # even when loadgen died before writing results-cold.json (a full disk
+    # while the round was generated, a port still held).
+    echo "cold_failed=1" >> "$dir/run.env"
+    log "cold: loadgen reported a failure (see $dir/cold.log); the warm legs run anyway"
+  fi
+  trap - EXIT
+  capture_stop "$dir" cold
+  snapshot_metrics "$dir" cold after
+  rscp "root@$CLIENT_IP:/root/bench/results-cold.json" "$dir/results-cold.json" 2>/dev/null || true
 }
 
 cmd_bench() {
@@ -404,17 +539,27 @@ cmd_bench() {
     echo "kissmirror_version=$(rssh "$SERVER_IP" 'kissmirror version 2>/dev/null | head -1' || true)"
     echo "clients=$CLIENTS"
     echo "duration=$DURATION"
-    echo "mix=$MIX"
-    echo "small=$SMALL"
-    echo "small_size=$SMALL_SIZE"
-    echo "large=$LARGE"
-    echo "large_size=$LARGE_SIZE"
+    if [ "$SCENARIO" = oci ]; then
+      echo "scenario=oci"
+      echo "profile=$PROFILE"
+      echo "copies=$COPIES"
+      echo "round=${ROUND:-next}"
+      echo "cold_clients=$COLD_CLIENTS"
+      echo "cold_shape=$COLD_SHAPE"
+    else
+      echo "mix=$MIX"
+      echo "small=$SMALL"
+      echo "small_size=$SMALL_SIZE"
+      echo "large=$LARGE"
+      echo "large_size=$LARGE_SIZE"
+    fi
     echo "https=$HTTPS"
   } > "$dir/run.env"
 
   # The service is on the HTTP listener after provision; a re-run of `bench`
   # may find it on the TLS one, so the leg is always switched explicitly.
   switch_leg http
+  if [ "$SCENARIO" = oci ]; then cold_leg "$dir"; fi
   leg "$dir" http
   if [ "$HTTPS" != 0 ]; then
     switch_leg https
@@ -428,6 +573,7 @@ cmd_bench() {
 
   log "captured into $dir"
   cmd_report "$dir"
+  if [ "$COLD_FAILED" = 1 ]; then die "the cold phase failed: see the report's cold section and $dir/cold.log"; fi
 }
 
 # run_meta <dir> <version|date>: one line of the run's own run.env. A standalone
@@ -450,6 +596,17 @@ run_meta() {
   printf '%s' "$value"
 }
 
+# run_scenario <dir>: the scenario a run measured, from its run.env; a run.env
+# without the line is raw (every run before the oci scenario). Read only, unlike
+# run_meta: a raw run's run.env is never touched.
+run_scenario() {
+  local value=""
+  if [ -f "$1/run.env" ]; then
+    value=$(awk -F= '$1 == "scenario" { sub(/^[^=]*=/, ""); print; exit }' "$1/run.env")
+  fi
+  printf '%s' "${value:-raw}"
+}
+
 cmd_report() {
   local dir="${1:-}"
   if [ -z "$dir" ]; then dir=$(find "$OUT" -maxdepth 1 -type d -name 'run-*' | sort | tail -1); fi
@@ -460,6 +617,9 @@ cmd_report() {
   if [ "$RECORD" = 1 ]; then
     local base record n=2
     base="$ROOT/bench/results/$(run_meta "$dir" version)-$(run_meta "$dir" date)"
+    # An oci record is a figure of another kind: its own name, so that it is
+    # never read against the raw record of the same release.
+    if [ "$(run_scenario "$dir")" = oci ]; then base="$base-oci"; fi
     mkdir -p "$ROOT/bench/results"
     # Two runs on the same commit on the same day — an HTTPS=0 smoke run and
     # then the real one, which is the first day — must not replace each other
@@ -496,5 +656,5 @@ case "${1:-}" in
   report) cmd_report "${2:-}" ;;
   down) cmd_down ;;
   all) cmd_all ;;
-  *) sed -n '2,34p' "$0"; exit 2 ;;
+  *) sed -n '2,44p' "$0"; exit 2 ;;
 esac

@@ -138,7 +138,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	}
 	defer eng.Close()
 
-	formats := newFormats(format.Deps{Engine: eng, Index: ix, Logger: log, Events: events, Now: time.Now, Trusted: cfg.TrustsProxy})
+	formats := newFormats(format.Deps{Engine: eng, Index: ix, Logger: log, Events: events, Now: time.Now, Trusted: cfg.TrustsProxy, Config: cfg})
 	guideReg := newGuides(formats)
 
 	background, stopBackground := context.WithCancel(context.Background())

@@ -123,7 +123,7 @@ type layerSpec struct {
 
 // variant is one version of an image: which layers each platform has.
 type variant struct {
-	image   string // "app" or "base"
+	image   string // "app", "base" or "single"
 	version string // "1", "2": a moved tag points at another version
 	layers  func(arch string) []layerSpec
 }
@@ -136,6 +136,16 @@ func appVariant(family, version string) variant {
 			{family, "app-" + arch + "-v" + version},
 		}
 	}}
+}
+
+// singleVariant is the one-segment image: app 1.0's layers under a config
+// of its own, so that its config, platform manifests and index are its own
+// digests. A daemon that pulled app first then holds none of them and must
+// fetch each under the one-segment name, whatever it kept of app.
+func singleVariant(family string) variant {
+	v := appVariant(family, "1")
+	v.image = "single"
+	return v
 }
 
 func baseVariant(family string) variant {

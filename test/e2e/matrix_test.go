@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/jonhicks/kissmirror/test/e2e/fixture"
 )
 
 // The matrix is data (spec §13.1): a row names an image pinned by digest, the
@@ -30,7 +32,7 @@ type Row struct {
 	// "build" (docker build, for the Dockerfile snippets) or "ci" (a CI
 	// snippet: parsed, then its variables and commands run in the image).
 	Kind  string `yaml:"kind"`
-	Tier  string `yaml:"tier"` // "quick" or "full"
+	Tier  string `yaml:"tier"` // "quick", "full" or "edge" (development releases: nightly, never blocking)
 	Image string `yaml:"image"`
 	Tag   string `yaml:"tag"`
 	// Digest pins the image. It is the manifest-list digest, so that the row
@@ -51,14 +53,15 @@ type Row struct {
 	Privileged bool `yaml:"privileged"`
 	// Edge marks the edge column (npm spec §9.2): a client's nightly build,
 	// which runs only when KISSMIRROR_E2E_EDGE=1 says so and never blocks
-	// anything else. It is never quick.
+	// anything else. It is never quick, and it is not the tier "edge" of
+	// the distributions' development releases (apt spec §9.2).
 	Edge bool `yaml:"edge"`
 	// Arch, when set, is the only architecture the row runs on ("amd64" or
 	// "arm64"): a client published for one architecture only. Elsewhere the
 	// harness skips it and says why, rather than the row being deleted.
 	Arch string `yaml:"arch"`
 
-	Format   string `yaml:"format"` // "pypi", "raw", "oci" or "npm"
+	Format   string `yaml:"format"` // "pypi", "raw", "oci", "npm" or "apt"
 	GuideEnv string `yaml:"guide"`  // the guide environment
 	// Snippets are the snippet identifiers this row runs, from the row's
 	// guide, or "<env>/<id>" for a snippet of another guide of the same
@@ -71,6 +74,7 @@ type Row struct {
 	// Repo is the oci repo the row's snippets are rendered for (default
 	// docker); SnippetRepos names another for one snippet, since a row may
 	// configure Docker Hub through one repo and pull through another.
+	// For an apt row it is the row's own repo (default the family).
 	Repo         string            `yaml:"repo"`
 	SnippetRepos map[string]string `yaml:"snippet_repos"`
 	// Registry is which fixture registry of an oci row the assertions read:
@@ -81,6 +85,18 @@ type Row struct {
 	// run, and invalidates the mirror's copy of it through the admin API:
 	// the tag-freshness row of OCI spec §6.3.
 	MoveTag *MoveTag `yaml:"move_tag"`
+
+	// APTPreset is the preset of an apt row's repo: the harness gives each
+	// apt row a repo of its own, Repo, with that preset and its URL pointed
+	// at the row's family on the apt fixture, so that the guides name the
+	// real host (apt spec §9.3) and the counters stay the row's own.
+	APTPreset string `yaml:"apt_preset"`
+	// APTTTL is that repo's ttl, 10m by default: fresh for the length of a
+	// row. The push row sets 0s, so that the next update sees the push.
+	APTTTL string `yaml:"apt_ttl"`
+	// APTGeneration moves the row's family on the apt fixture to that
+	// generation after the first run: an archive push (apt spec §9.3).
+	APTGeneration string `yaml:"apt_generation"`
 
 	// Family is the fixture project family this row installs; it defaults to
 	// the row's id, so that rows can run in parallel and still assert what
@@ -132,6 +148,17 @@ type Build struct {
 	Args       map[string]string `yaml:"args"`       // --build-arg, templated
 	Context    map[string]string `yaml:"context"`    // extra files in the build context, templated
 	RunAfter   string            `yaml:"run_after"`  // a command run in the built image
+	// OwnArgs are --build-arg values, templated, that the row passes for its
+	// own fixture and the snippet does not publish, so checkBuildArgs leaves
+	// them alone: the packages an apt row installs, which only the fixture
+	// has.
+	OwnArgs map[string]string `yaml:"own_args"`
+	// AfterFrom are Dockerfile lines, templated, that the harness inserts
+	// after the snippet's first FROM line and nowhere else: what an apt row
+	// needs in the image before the snippet's own RUN, its sources file
+	// naming the real host and the fixture's key. The snippet is otherwise
+	// the Dockerfile as users read it.
+	AfterFrom string `yaml:"after_from"`
 }
 
 // CI describes a CI snippet row.
@@ -226,6 +253,11 @@ type Fixture struct {
 	TarballsLast     *int `yaml:"tarballs_last"`
 	DocumentsMin     int  `yaml:"documents_min"`
 	DocumentsLast    *int `yaml:"documents_last"`
+
+	// The apt rows' keys, counted over the row's family on the apt fixture:
+	// apt_packages_min, apt_packages_last, apt_package_repeats_max and
+	// apt_indexes_min.
+	fixture.APTExpect `yaml:",inline"`
 }
 
 func loadMatrix(path string) (*Matrix, error) {
@@ -282,6 +314,11 @@ func (r *Row) normalise() error {
 	default:
 		return fmt.Errorf("kind %q is not run, build or ci", r.Kind)
 	}
+	switch r.Tier {
+	case "quick", "full", "edge":
+	default:
+		return fmt.Errorf("tier %q is not quick, full or edge", r.Tier)
+	}
 	if r.Tier == "quick" && r.Network != "" {
 		return fmt.Errorf("a row that needs the network at run time cannot be quick")
 	}
@@ -300,6 +337,12 @@ func (r *Row) normalise() error {
 	case "", "amd64", "arm64":
 	default:
 		return fmt.Errorf("arch %q is not amd64 or arm64", r.Arch)
+	}
+	if r.Format != "apt" && (r.APTPreset != "" || r.APTTTL != "" || r.APTGeneration != "") {
+		return fmt.Errorf("apt_preset, apt_ttl and apt_generation are for apt rows")
+	}
+	if r.Format == "apt" {
+		return r.normaliseAPT()
 	}
 	if r.Format != "oci" {
 		if r.Repo != "" || r.Registry != "" || len(r.SnippetRepos) > 0 || r.MoveTag != nil {

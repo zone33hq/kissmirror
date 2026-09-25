@@ -5,6 +5,11 @@ One file per measured release: `<version>-<date>.md`, for example
 that a regression is noticed."* This directory is the record; a regression is
 read by comparing two files of it.
 
+An oci record (`SCENARIO=oci`, bench OCI spec) is `<version>-<date>-oci.md`:
+container-image pulls, not files. Its rows are `manifest` and `blob` plus pulls
+per second, and a cold section with the upstream fetches per blob; it is never
+compared with a raw record.
+
 ## How a file gets here
 
     RECORD=1 bench/scaleway/run.sh all      # or: RECORD=1 make bench-cloud

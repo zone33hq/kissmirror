@@ -12,6 +12,14 @@
 # MIX is a share of the clients: 90:10 over 50 clients is 45 looping on the
 # small files and 5 on the large ones, for the whole run. The small row of the
 # table is then metadata service under load and the large row is the link.
+#
+# SCENARIO=oci (bench OCI spec §6) benches container images instead: the bench
+# repo is an oci repo and the default OCI repo, its upstream the load
+# generator's registry, and the phases are seed (generate and fill the warm
+# set), cold (a pull storm on a round the mirror has never seen, which fails
+# when a blob is fetched from the registry twice) and run (warm pulls). Its
+# tunables: PROFILE (profiles/oci-small.json, about 240 MB a set), COPIES (1),
+# COLD_CLIENTS (20), and CLIENTS and DURATION as above.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -27,10 +35,18 @@ LARGE_SIZE="${LARGE_SIZE:-128MiB}"
 MIX="${MIX:-90:10}"
 MIRROR_PORT="${MIRROR_PORT:-18080}"
 SEED_PORT="${SEED_PORT:-19080}"
+SCENARIO="${SCENARIO:-raw}"
+PROFILE="${PROFILE:-profiles/oci-small.json}"
+COPIES="${COPIES:-1}"
+COLD_CLIENTS="${COLD_CLIENTS:-20}"
 
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 log() { printf '\033[1;34m[bench]\033[0m %s\n' "$*" >&2; }
 
+case "$SCENARIO" in
+  raw | oci) ;;
+  *) die "SCENARIO=$SCENARIO: the scenarios are raw and oci" ;;
+esac
 [ -x "$BIN" ] || die "$BIN is missing: run 'make build' first"
 [ -x "$LOADGEN" ] || die "$LOADGEN is missing: run 'make bench' (it builds it)"
 
@@ -59,6 +75,23 @@ data: "$WORK/data"
 dashboard: false
 shutdown_drain: 0s
 log: { level: warn, format: json }
+CFG
+if [ "$SCENARIO" = oci ]; then
+  # The bench repo is the default OCI repo, so the pulls are /v2/warm/...,
+  # which is what dockerd's registry-mirrors sends. Its ttl is a year for the
+  # same reason as raw's: no tag revalidates while run measures.
+  cat >> "$WORK/kissmirror.yaml" <<CFG
+oci: { default_repo: bench }
+repos:
+  bench:
+    format: oci
+    upstreams:
+      - name: seed
+        url: "http://127.0.0.1:$SEED_PORT"
+        ttl: 8760h
+CFG
+else
+  cat >> "$WORK/kissmirror.yaml" <<CFG
 repos:
   bench:
     format: raw
@@ -67,6 +100,7 @@ repos:
         url: "http://127.0.0.1:$SEED_PORT/"
         ttl: 8760h
 CFG
+fi
 
 log "starting the mirror on 127.0.0.1:$MIRROR_PORT (data in $WORK/data)"
 # --allow-case-insensitive-fs: the work directory is under /tmp, which on macOS
@@ -81,17 +115,37 @@ for _ in $(seq 1 100); do
 done
 curl -fsS "http://127.0.0.1:$MIRROR_PORT/_health" >/dev/null || { cat "$WORK/kissmirror.log" >&2; die "/_health never answered"; }
 
-log "seeding $SMALL x $SMALL_SIZE and $LARGE x $LARGE_SIZE, then filling the cache"
-"$LOADGEN" seed \
-  --tree "$WORK/tree" --listen "127.0.0.1:$SEED_PORT" \
-  --mirror "http://127.0.0.1:$MIRROR_PORT/bench/" \
-  --small "$SMALL" --small-size "$SMALL_SIZE" --large "$LARGE" --large-size "$LARGE_SIZE" \
-  --concurrency 8
+if [ "$SCENARIO" = oci ]; then
+  MIRROR="http://127.0.0.1:$MIRROR_PORT"
+  log "seeding $COPIES cop(ies) of $PROFILE, then filling the cache"
+  "$LOADGEN" seed --format oci \
+    --tree "$WORK/tree" --listen "127.0.0.1:$SEED_PORT" --mirror "$MIRROR" \
+    --profile "$PROFILE" --copies "$COPIES" --concurrency 8
 
-log "running $CLIENTS clients for $DURATION"
-"$LOADGEN" run \
-  --tree "$WORK/tree" --mirror "http://127.0.0.1:$MIRROR_PORT/bench/" \
-  --clients "$CLIENTS" --duration "$DURATION" --mix "$MIX" --label loopback \
-  --out "$WORK/results.json"
+  log "cold: $COLD_CLIENTS clients pull-storm round 1, image after image"
+  "$LOADGEN" cold \
+    --tree "$WORK/tree" --listen "127.0.0.1:$SEED_PORT" --mirror "$MIRROR" \
+    --profile "$PROFILE" --clients "$COLD_CLIENTS" --shape storm --label loopback \
+    --out "$WORK/cold.json"
+
+  log "running $CLIENTS clients for $DURATION (warm pulls, nothing upstream)"
+  "$LOADGEN" run --format oci \
+    --tree "$WORK/tree" --mirror "$MIRROR" \
+    --clients "$CLIENTS" --duration "$DURATION" --label loopback \
+    --out "$WORK/results.json"
+else
+  log "seeding $SMALL x $SMALL_SIZE and $LARGE x $LARGE_SIZE, then filling the cache"
+  "$LOADGEN" seed \
+    --tree "$WORK/tree" --listen "127.0.0.1:$SEED_PORT" \
+    --mirror "http://127.0.0.1:$MIRROR_PORT/bench/" \
+    --small "$SMALL" --small-size "$SMALL_SIZE" --large "$LARGE" --large-size "$LARGE_SIZE" \
+    --concurrency 8
+
+  log "running $CLIENTS clients for $DURATION"
+  "$LOADGEN" run \
+    --tree "$WORK/tree" --mirror "http://127.0.0.1:$MIRROR_PORT/bench/" \
+    --clients "$CLIENTS" --duration "$DURATION" --mix "$MIX" --label loopback \
+    --out "$WORK/results.json"
+fi
 
 log "this is a smoke figure on this machine, not the published one (bench/results/ holds those)"

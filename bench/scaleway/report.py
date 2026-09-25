@@ -12,6 +12,11 @@ Reads what run.sh's bench phase captured into out/run-<ts>/:
     iostat-<leg>.log            the store volume during the leg
     status-after.json           /status from the admin listener, when it answered
 
+and, for SCENARIO=oci (run.env's scenario=oci), the cold phase's
+results-cold.json, metrics-cold-{before,after}.prom, sar-cold.log and
+iostat-cold.log, with legs whose classes are manifest and blob rather than
+small and large.
+
 The client-side figures come from the load generator; the server-side ones
 from the difference between the two /_metrics documents. Both are printed,
 because a disagreement between them is exactly what spec §13.2 item 9 is
@@ -290,7 +295,11 @@ def print_leg(run, name, res):
         print(f'- error: `{sample}`')
     if res.get('error_samples'):
         print()
+    print_server_side(run, name, res)
 
+
+def print_server_side(run, name, res):
+    """The mirror's counters, the network and the disk over one leg."""
     before = parse_prom(os.path.join(run, f'metrics-{name}-before.prom'))
     after = parse_prom(os.path.join(run, f'metrics-{name}-after.prom'))
     if after:
@@ -331,11 +340,250 @@ def print_leg(run, name, res):
         print()
 
 
+# SCENARIO=oci (bench OCI spec). The rows are named for what a pull asks:
+# manifests (tags, indexes, platform manifests) and blobs (configs, layers).
+OCI_MEANING = (
+    '- **manifest**: every request for a tag, an index or a platform\'s manifest — the metadata of a pull, '
+    'and what a runner waits on before the first layer.\n'
+    '- **blob**: every config and layer; its throughput is what the link carried to the runners, and its '
+    'latency is the time of one whole blob.\n'
+    '- **pull-equivalents/s**: the blob throughput in pulls of the set\'s mean size, the figure that does not '
+    'depend on the duration; **pulls/s** counts whole pulls only and favours the small images when the heavy ones '
+    'cannot finish within the leg (the per-image table and the warnings say when).\n'
+)
+
+
+def oci_of(res):
+    """The oci part of a run result (loadgen's results.oci)."""
+    return res.get('oci') or {}
+
+
+def is_oci(run, env, all_legs):
+    return (env.get('scenario') == 'oci' or any(res.get('format') == 'oci' for _, res in all_legs)
+            or os.path.exists(os.path.join(run, 'results-cold.json')))
+
+
+def ms(seconds):
+    return f'{seconds * 1000:.2f} ms'
+
+
+def cold_clients(cold):
+    """The clients that pulled, and those asked for when spread used fewer."""
+    asked, active = cold.get('clients', '?'), cold.get('active_clients', cold.get('clients', '?'))
+    if active != asked:
+        return f'{asked} clients asked for, {active} pulled'
+    return f'{asked} clients'
+
+
+def print_oci_header(run, env, seed, cold):
+    print(f'# KissMirror benchmark, oci, {os.path.basename(run)}\n')
+    link = link_gbit(env)
+    link_text = f'{link:.1f} Gbit/s' if link else 'unknown bandwidth'
+    print(f'- version: `{env.get("version", "?")}`, binary reports `{env.get("kissmirror_version", "?")}`')
+    print(f'- server: {env.get("server_type", "?")} ({link_text}, {env.get("server_cores", "?")} cores, '
+          f'kernel {env.get("server_kernel", "?")}); client: {env.get("client_type", "?")}')
+    print(f'- images: profile `{env.get("profile", "?")}`, {env.get("copies", "?")} cop(ies) in the warm set')
+    print(f'- warm: {env.get("clients", "?")} clients, {env.get("duration", "?")} per leg, each a whole pull at a '
+          f'time (layers three at a time, as dockerd)')
+    # The round actually measured is the cold phase's own: run.env says only
+    # what was asked for ("next" when ROUND was left to the tree).
+    round_used = cold.get('round', '?') if cold else env.get('round', '?')
+    print(f'- cold: round {round_used}, {env.get("cold_clients", "?")} clients, shape '
+          f'{env.get("cold_shape", "?")}, on the HTTP listener')
+    if seed:
+        fill = seed.get('fill') or {}
+        print(f'- seed: {seed.get("images", "?")} warm images, {human(seed.get("bytes", 0))} in the tree, filled with '
+              f'{fill.get("pulls", 0)} pulls ({fill.get("blobs", 0)} blobs, {fill.get("misses", 0)} misses) in '
+              f'{fill.get("seconds", 0):.0f} s; {fill.get("verified", 0)} pulled again with every blob a hit')
+    print()
+    print('The oci figure is the reference for images (bench OCI spec §1): warm pull-equivalents per second (the '
+          'blob throughput in pulls of the set\'s mean size) and the link they fill, and what a pull storm on images '
+          'nobody has cached does.')
+    cores = env.get('server_cores')
+    if cores and cores.isdigit() and int(cores) > REFERENCE_CORES:
+        print(f'\n> This machine has {cores} cores against the reference\'s {REFERENCE_CORES} (HA design §8); the '
+              f'link was chosen over the core count, as for the raw record.')
+    print()
+
+
+def print_oci_summary(env, all_legs, cold):
+    link = link_gbit(env)
+    print('## Result\n')
+    if all_legs:
+        print('| leg | pull-equivalents/s | pulls/s | blob throughput | share of the link | manifest p50 | manifest p99 | '
+              'blob p50 | blob p99 | errors |')
+        print('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
+        for name, res in all_legs:
+            o = oci_of(res)
+            m = res['classes'].get('manifest', {})
+            b = res['classes'].get('blob', {})
+            g = gbit(b.get('bytes_per_second', 0))
+            share = f'{100 * g / link:.0f} % of {link:.1f} Gbit/s' if link else '?'
+            print(f'| {name} | {o.get("pull_equivalents_per_second", 0):.1f} | {o.get("pulls_per_second", 0):.1f} | '
+                  f'{g:.2f} Gbit/s | {share} | '
+                  f'{ms(m.get("p50_seconds", 0))} | {ms(m.get("p99_seconds", 0))} | '
+                  f'{ms(b.get("p50_seconds", 0))} | {ms(b.get("p99_seconds", 0))} | {res["total"]["errors"]} |')
+        print()
+        for name, res in all_legs:
+            for w in oci_of(res).get('warnings') or []:
+                print(f'> **Warning** ({name}): {w}.\n')
+    if cold:
+        over = len(cold.get('over_fetched') or [])
+        unfetched = cold.get('unfetched', 0)
+        if over:
+            verdict = f'**{over} objects fetched from the registry more than once**'
+        elif cold.get('failed', 0):
+            verdict = f'**{cold["failed"]} pulls failed**'
+        elif unfetched:
+            verdict = f'**the round was already cached ({unfetched} paths never reached the registry): not a cold figure**'
+        else:
+            verdict = 'every blob fetched from the registry once'
+        print(f'Cold ({cold.get("shape", "?")}, {cold_clients(cold)}): {cold.get("pulls", 0)} pulls, '
+              f'{cold.get("failed", 0)} failed, pull p50 {ms(cold.get("pull_p50_seconds", 0))}, '
+              f'p95 {ms(cold.get("pull_p95_seconds", 0))}; {verdict}.\n')
+
+
+def print_cold(run, cold):
+    print(f'## Cold round {cold.get("round", "?")}, {cold.get("shape", "?")}\n')
+    print(f'- {cold_clients(cold)}, {cold.get("images", "?")} images of profile '
+          f'`{cold.get("profile", "?")}` ({cold.get("copies", "?")} cop(ies)), platform {cold.get("platform", "?")}, '
+          f'against `{cold.get("mirror", "?")}`\n')
+    print('| pulls | failed | pull p50 | pull p95 | pull max | wall | to the clients | from the registry |')
+    print('|---:|---:|---:|---:|---:|---:|---:|---:|')
+    print(f'| {cold.get("pulls", 0)} | {cold.get("failed", 0)} | {ms(cold.get("pull_p50_seconds", 0))} | '
+          f'{ms(cold.get("pull_p95_seconds", 0))} | {ms(cold.get("pull_max_seconds", 0))} | '
+          f'{cold.get("seconds", 0):.1f} s | {human(cold.get("client_bytes", 0))} '
+          f'({gbit(cold.get("client_bytes_per_second", 0)):.2f} Gbit/s) | {human(cold.get("registry_bytes", 0))} '
+          f'({gbit(cold.get("registry_bytes_per_second", 0)):.2f} Gbit/s) |')
+    print()
+    per_blob = cold.get('fetches_per_blob') or {}
+    dist = ', '.join(f'{k} GET(s) × {v} blobs' for k, v in sorted(per_blob.items(), key=lambda kv: int(kv[0])))
+    print(f'Upstream fetches per blob ({cold.get("blobs", 0)} blobs): {dist or "none"}; the registry answered '
+          f'{cold.get("tag_heads", 0)} HEADs on tags (revalidations, allowed in any number), '
+          f'{cold.get("digest_manifest_heads", 0)} on manifests by digest and {cold.get("blob_heads", 0)} on blobs.\n')
+    over = cold.get('over_fetched') or []
+    if over:
+        print('**Deduplication failure**: these paths were answered more than one GET.\n')
+        print('| path | GETs |')
+        print('|---|---:|')
+        for o in over:
+            print(f'| `{o["path"]}` | {o["gets"]} |')
+        print()
+    # A round already cached is said once, by loadgen's own warning below.
+    for w in cold.get('warnings') or []:
+        print(f'> **Warning**: {w}.\n')
+    for sample in (cold.get('error_samples') or [])[:5]:
+        print(f'- error: `{sample}`')
+    if cold.get('error_samples'):
+        print()
+    before = parse_prom(os.path.join(run, 'metrics-cold-before.prom'))
+    after = parse_prom(os.path.join(run, 'metrics-cold-after.prom'))
+    if after:
+        d = delta(before, after)
+        print('The mirror\'s own counters over the phase (spec §11.4):\n')
+        print(f'- client requests by result: {counts(by_label(d, "kissmirror_client_requests_total", "result"))}')
+        print(f'- upstream requests by class: {counts(by_label(d, "kissmirror_upstream_requests_total", "code_class"))}')
+        up = sum(by_label(d, 'kissmirror_upstream_bytes_total', 'upstream').values())
+        print(f'- upstream bytes: {human(up)}; readers that joined a download in flight: '
+              f'{int(sum(by_label(d, "kissmirror_download_readers_coalesced_total", "repo").values()))}')
+        print()
+    net = sar_summary(os.path.join(run, 'sar-cold.log'))
+    if net:
+        print('| interface | rx | tx |')
+        print('|---|---:|---:|')
+        for iface, v in sorted(net.items()):
+            print(f'| {iface} | {v["rx"] * 8 / 1e6:.2f} Gbit/s | {v["tx"] * 8 / 1e6:.2f} Gbit/s |')
+        print()
+
+
+def print_oci_leg(run, name, res):
+    print(f'## Leg {name}\n')
+    o = oci_of(res)
+    print(f'- {res["clients"]} clients, {res["seconds"]:.1f} s against `{res["mirror"]}`, platform '
+          f'{o.get("platform", "?")}, {o.get("images", "?")} warm images of profile `{o.get("profile", "?")}`\n')
+    print('| class | clients | requests | req/s | bytes | throughput | mean | p50 | p95 | p99 | max | errors |')
+    print('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
+    for cls in ('manifest', 'blob'):
+        c = res['classes'].get(cls)
+        if c:
+            row(cls, c)
+    row('**total**', res['total'])
+    print()
+    print(f'**{o.get("pull_equivalents_per_second", 0):.1f} pull-equivalents/s** (blob bytes per second over the mean '
+          f'pull of the set, {human(o.get("mean_pull_bytes", 0))}); whole pulls: {o.get("pulls_per_second", 0):.1f} '
+          f'pulls/s ({o.get("pulls", 0)})\n')
+    if o.get('per_image'):
+        print('| image | pulls | mean | p95 | bytes |')
+        print('|---|---:|---:|---:|---:|')
+        for im in o['per_image']:
+            print(f'| `{im["image"]}` | {im["pulls"]} | {ms(im["mean_seconds"])} | {ms(im["p95_seconds"])} | '
+                  f'{human(im["bytes"])} |')
+        print()
+    for w in o.get('warnings') or []:
+        print(f'> **Warning**: {w}.\n')
+    print(OCI_MEANING)
+    cut = res['total'].get('cut', 0)
+    if cut:
+        print(f'- {cut} transfers were still in flight at the deadline and were cut there; the bytes they '
+              f'had read are counted, so the throughput is bytes over the duration exactly.\n')
+    for sample in res.get('error_samples', [])[:5]:
+        print(f'- error: `{sample}`')
+    if res.get('error_samples'):
+        print()
+    print_server_side(run, name, res)
+
+
+def print_cold_lost(run):
+    """The cold phase failed before writing its results: say so, with the end
+    of its log, rather than leave a record that looks complete without a cold
+    figure."""
+    print('## Cold phase\n')
+    print('**The cold phase failed before writing its results**: this run has no cold figure. '
+          'The end of `cold.log`:\n')
+    lines = []
+    p = os.path.join(run, 'cold.log')
+    if os.path.exists(p):
+        with open(p, errors='replace') as f:
+            lines = f.read().splitlines()[-20:]
+    print('```')
+    print('\n'.join(lines) if lines else '(no cold.log)')
+    print('```\n')
+
+
+def main_oci(run, env, seed, all_legs):
+    cold = load_json(run, 'results-cold.json')
+    print_oci_header(run, env, seed, cold)
+    # run.sh writes cold_failed=1 when loadgen cold exited non-zero; with no
+    # results file, the log is all there is to say why.
+    cold_lost = env.get('cold_failed') == '1' and not cold
+    if not all_legs and not cold and not cold_lost:
+        print('No phase produced results: the run failed before the measurement.')
+        return
+    print_oci_summary(env, all_legs, cold)
+    if cold:
+        print_cold(run, cold)
+    elif cold_lost:
+        print_cold_lost(run)
+    for name, res in all_legs:
+        print_oci_leg(run, name, res)
+    if env.get('https') == '0':
+        print('> The HTTPS leg was skipped (HTTPS=0).\n')
+    status = load_json(run, 'status-after.json')
+    if status:
+        print('## /status after the run\n')
+        print('```json')
+        print(json.dumps(status, indent=1)[:4000])
+        print('```')
+
+
 def main():
     run = sys.argv[1]
     env = load_env(run)
     seed = load_json(run, 'seed.json')
     all_legs = legs(run)
+    if is_oci(run, env, all_legs):
+        main_oci(run, env, seed, all_legs)
+        return
     print_header(run, env, seed)
     if not all_legs:
         print('No leg produced results: the run failed before the measurement.')

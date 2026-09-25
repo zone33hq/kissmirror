@@ -167,6 +167,13 @@ repos:
         # upstream.
         ttl: 8760h
 `, filepath.Join(dir, "data"), upstream)
+	return serveConfig(t, bin, cfgPath, cfg)
+}
+
+// serveConfig writes a configuration, runs the binary on it and returns the
+// address it listened on, once /_health answers.
+func serveConfig(t *testing.T, bin, cfgPath, cfg string) string {
+	t.Helper()
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}

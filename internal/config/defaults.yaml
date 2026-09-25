@@ -67,6 +67,52 @@ presets:
     url: https://registry.npmjs.org/
     services: true
     ttl: 10m
+  # apt archives (apt spec §5.1): one preset per host a sources file names.
+  # ttl is the freshness of InRelease and of the files beside the archive;
+  # everything InRelease names is content-addressed. None of these hosts
+  # redirects package downloads, so none has file_hosts. Ubuntu's archives
+  # are plain HTTP: their mirror rotation serves HTTPS unevenly, and
+  # integrity rests on the signed InRelease, as it does for apt itself.
+  deb.debian.org:
+    format: apt
+    url: https://deb.debian.org/debian/
+    ttl: 5m
+  deb.debian.org-security:
+    format: apt
+    url: https://deb.debian.org/debian-security/
+    ttl: 5m
+  archive.ubuntu.com:
+    format: apt
+    url: http://archive.ubuntu.com/ubuntu/
+    ttl: 5m
+  security.ubuntu.com:
+    format: apt
+    url: http://security.ubuntu.com/ubuntu/
+    ttl: 5m
+  ports.ubuntu.com:
+    format: apt
+    url: http://ports.ubuntu.com/ubuntu-ports/
+    ttl: 5m
+  download.docker.com:
+    format: apt
+    url: https://download.docker.com/linux/
+    ttl: 5m
+  packages.microsoft.com:
+    format: apt
+    url: https://packages.microsoft.com/
+    ttl: 5m
+  apt.postgresql.org:
+    format: apt
+    url: https://apt.postgresql.org/pub/repos/apt/
+    ttl: 5m
+  deb.nodesource.com:
+    format: apt
+    url: https://deb.nodesource.com/
+    ttl: 5m
+  ppa.launchpadcontent.net:
+    format: apt
+    url: https://ppa.launchpadcontent.net/
+    ttl: 5m
 
 # The built-in repo catalogue (defaults first-run spec §2.2): the tested
 # definition of each built-in repo. A catalogue entry exists on an instance
@@ -121,6 +167,60 @@ catalogue:
     note: the public npm registry
     upstreams:
       - preset: registry.npmjs.org
+  # apt archives (apt spec §5.1): one repo per host a sources file names, so
+  # that a guide rewrites a host and a path and nothing else. Where a client
+  # points at more than <mirror>/<repo>, the note says the path (the spec's
+  # table), since presets and the dashboard are where a user reads it.
+  debian:
+    format: apt
+    note: the Debian archive, every architecture
+    upstreams:
+      - preset: deb.debian.org
+  debian-security:
+    format: apt
+    note: Debian security updates
+    upstreams:
+      - preset: deb.debian.org-security
+  ubuntu:
+    format: apt
+    note: Ubuntu amd64 and i386 (release, updates, backports)
+    upstreams:
+      - preset: archive.ubuntu.com
+  ubuntu-security:
+    format: apt
+    note: Ubuntu amd64 and i386 security updates
+    upstreams:
+      - preset: security.ubuntu.com
+  ubuntu-ports:
+    format: apt
+    note: Ubuntu arm64, armhf, ppc64el, s390x, riscv64, security included
+    upstreams:
+      - preset: ports.ubuntu.com
+  docker-ce:
+    format: apt
+    note: Docker Engine; point apt at /docker-ce/ubuntu or /docker-ce/debian
+    upstreams:
+      - preset: download.docker.com
+  microsoft:
+    format: apt
+    note: Microsoft packages; point apt at /microsoft/<distro>/<version>/prod or /microsoft/repos/<name>
+    upstreams:
+      - preset: packages.microsoft.com
+  postgresql:
+    format: apt
+    note: PostgreSQL (PGDG), suites <codename>-pgdg
+    upstreams:
+      - preset: apt.postgresql.org
+  nodesource:
+    format: apt
+    note: NodeSource; point apt at /nodesource/node_<major>.x, suite nodistro
+    upstreams:
+      - preset: deb.nodesource.com
+  ppa:
+    format: apt
+    note: any Launchpad PPA; point apt at /ppa/<owner>/<name>/ubuntu
+    upstreams:
+      - preset: ppa.launchpadcontent.net
 
 # The repos of an instance with no configuration file, or with a file that
 # has no repos: of its own: a working demo. A user's repos: replaces this map
@@ -134,3 +234,11 @@ repos:
 # this value counts as unset (defaults first-run spec §2.4).
 oci:
   default_repo: docker
+
+# The memory kept for the Packages and Sources indexes a package lookup has
+# parsed (apt spec §4.4, §5.2), counted as the bytes of their entries, a
+# path and a hash each: about 400 000 entries. The process takes two to three
+# times that. An index larger than the whole of it is read up to it only, and
+# the files it lists past that point are proxied, not cached.
+apt:
+  index_cache: 64MiB

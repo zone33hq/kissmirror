@@ -96,6 +96,21 @@ func TestOCIContentIsConsistent(t *testing.T) {
 	if single := r.Image(r.SingleName("demo"), "latest"); ns.Index.Digest == single.Index.Digest {
 		t.Errorf("docker/demo must not be the same image as %s", r.SingleName("demo"))
 	}
+	// The one-segment image shares app's layers but not its config: its
+	// platform manifests are then its own, and a daemon that already pulled
+	// app must still fetch them under the one-segment name.
+	single := r.Image(r.SingleName("demo"), "latest")
+	for _, p := range fixture.Platforms {
+		sp, ap := single.Platform(p), app.Platform(p)
+		if sp.Manifest.Digest == ap.Manifest.Digest || sp.Config.Digest == ap.Config.Digest {
+			t.Errorf("%s: %s must not share app's manifest or config", p, r.SingleName("demo"))
+		}
+		for i := range ap.Layers {
+			if sp.Layers[i].Digest != ap.Layers[i].Digest {
+				t.Errorf("%s: %s must share app's layer %d", p, r.SingleName("demo"), i+1)
+			}
+		}
+	}
 
 	again := fixture.NewRegistry(fixture.RegistryOptions{Families: []string{"demo"}})
 	if again.Image(fixture.AppName("demo"), "latest").Index.Digest != app.Index.Digest {

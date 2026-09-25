@@ -1493,3 +1493,603 @@ rows:
       stdout_absent: ["KM-LEAKED"]
       fixture:
         tarballs_first_min: 4
+
+  # ---------------------------------------------------------------- apt (apt spec §9.3)
+  #
+  # The apt rows install from the signed archive of test/e2e/fixture/apt/
+  # (gen.sh): km-hello, arch-specific, which prints "KM-APT-OK <gen> <arch>
+  # data=<gen>" and depends on km-data (Architecture: all), and the source
+  # package km-hello. Each row has a repo of its own, `repo:` (the row's id
+  # by default), whose `apt_preset:` URL points at the row's family on the
+  # apt fixture. The guides are therefore rendered for the real host, and a
+  # row writes a sources file naming it (http://deb.debian.org/debian,
+  # http://archive.ubuntu.com/ubuntu/, ...) with the suite kmtest and
+  # Signed-By the fixture's key, which the harness puts at .APTKeyFile; then
+  # it runs the guide's snippets verbatim, so the rewrite itself is under
+  # test. A third-party guide takes its suite from /etc/os-release, so those
+  # rows switch it to kmtest after the snippet. Every row runs twice, in two
+  # containers (a build row builds twice with --no-cache): the second must
+  # fetch no package file from the fixture.
+  #
+  # Template values of the apt rows, besides .Host, .HostPort and .Work:
+  #   .APTKey .APTKeyFile .Mirror
+  # The digests were taken on 2026-09-25, the same way as above; Debian 13's
+  # is the one gen.sh runs in. No row needs the network: nothing but the
+  # fixture's archive is in any sources file.
+
+  - id: apt-debian12
+    title: "Debian 12 — apt 2.6, debian.sources (deb822) rewritten by the guide's sed"
+    image: debian
+    tag: "12"
+    digest: sha256:f37a335e82bca302e955fa39f9dfe28f1be618f016f8a2b56318e5a5111afc26
+    format: apt
+    apt_preset: deb.debian.org
+    guide: debian
+    snippets: [debian.sources, apt.check]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      cat > /etc/apt/sources.list.d/debian.sources <<'KM_SOURCES'
+      Types: deb
+      URIs: http://deb.debian.org/debian
+      Suites: kmtest
+      Components: main
+      Signed-By: {{.APTKeyFile}}
+      KM_SOURCES
+    script: |
+      sh -e snippets/debian.sources
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+      sh -e snippets/apt.check
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "{{.Mirror}} kmtest/main", "every Debian source goes through {{.Host}}"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
+  - id: apt-debian13
+    title: "Debian 13 — apt 3.0, debian.sources (deb822)"
+    image: debian
+    tag: "13"
+    digest: sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c
+    format: apt
+    apt_preset: deb.debian.org
+    guide: debian
+    snippets: [debian.sources, apt.check]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      cat > /etc/apt/sources.list.d/debian.sources <<'KM_SOURCES'
+      Types: deb
+      URIs: http://deb.debian.org/debian
+      Suites: kmtest
+      Components: main
+      Signed-By: {{.APTKeyFile}}
+      KM_SOURCES
+    script: |
+      sh -e snippets/debian.sources
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+      sh -e snippets/apt.check
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "{{.Mirror}} kmtest/main", "every Debian source goes through {{.Host}}"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
+  - id: apt-ubuntu2204
+    title: "Ubuntu 22.04 — apt 2.4, the one-line sources.list rewritten by the guide's sed"
+    image: ubuntu
+    tag: "22.04"
+    digest: sha256:b8b6ee6aa931ecd9d0d952abc34dc0e5f7c6a30c6bb71b079fe399fde0329c02
+    tier: quick
+    format: apt
+    apt_preset: archive.ubuntu.com
+    guide: ubuntu
+    snippets: [sources.list.ubuntu, apt.check]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      cat > /etc/apt/sources.list <<'KM_SOURCES'
+      deb [signed-by={{.APTKeyFile}}] http://archive.ubuntu.com/ubuntu/ kmtest main
+      KM_SOURCES
+    script: |
+      sh -e snippets/sources.list.ubuntu
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+      sh -e snippets/apt.check
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "{{.Mirror}} kmtest/main", "every Ubuntu source goes through {{.Host}}"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
+  - id: apt-ubuntu2404
+    title: "Ubuntu 24.04 — apt 2.8, ubuntu.sources (deb822)"
+    image: ubuntu
+    tag: "24.04"
+    digest: sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
+    format: apt
+    apt_preset: archive.ubuntu.com
+    guide: ubuntu
+    snippets: [ubuntu.sources, apt.check]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      cat > /etc/apt/sources.list.d/ubuntu.sources <<'KM_SOURCES'
+      Types: deb
+      URIs: http://archive.ubuntu.com/ubuntu/
+      Suites: kmtest
+      Components: main
+      Signed-By: {{.APTKeyFile}}
+      KM_SOURCES
+    script: |
+      sh -e snippets/ubuntu.sources
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+      sh -e snippets/apt.check
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "{{.Mirror}} kmtest/main", "every Ubuntu source goes through {{.Host}}"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
+  - id: apt-ubuntu2604
+    title: "Ubuntu 26.04 — apt 3.2, ubuntu.sources (deb822)"
+    image: ubuntu
+    tag: "26.04"
+    digest: sha256:da6fc2be547864451aa253836dd926da33623312df4a9a243e35dc877c378a78
+    tier: quick
+    format: apt
+    apt_preset: archive.ubuntu.com
+    guide: ubuntu
+    snippets: [ubuntu.sources, apt.check]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      cat > /etc/apt/sources.list.d/ubuntu.sources <<'KM_SOURCES'
+      Types: deb
+      URIs: http://archive.ubuntu.com/ubuntu/
+      Suites: kmtest
+      Components: main
+      Signed-By: {{.APTKeyFile}}
+      KM_SOURCES
+    script: |
+      sh -e snippets/ubuntu.sources
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+      sh -e snippets/apt.check
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "{{.Mirror}} kmtest/main", "every Ubuntu source goes through {{.Host}}"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
+  - id: apt-source
+    title: "apt-get source on Debian 13 — Sources and a .dsc through the one-line form's deb-src"
+    image: debian
+    tag: "13"
+    digest: sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c
+    format: apt
+    apt_preset: deb.debian.org
+    guide: debian
+    snippets: [sources.list.debian]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list.d/debian.sources
+      cat > /etc/apt/sources.list <<'KM_SOURCES'
+      deb [signed-by={{.APTKeyFile}}] http://deb.debian.org/debian kmtest main
+      deb-src [signed-by={{.APTKeyFile}}] http://deb.debian.org/debian kmtest main
+      KM_SOURCES
+    script: |
+      sh -e snippets/sources.list.debian
+      # A directory the _apt user may write to, so that the download is
+      # sandboxed as it is on a real machine. dpkg-dev is not in the image:
+      # the files are downloaded and checked, not unpacked.
+      mkdir -p {{.Work}}/src && chmod 777 {{.Work}}/src && cd {{.Work}}/src
+      apt-get source --download-only km-hello
+      ls km-hello_1.0.dsc km-hello_1.0.tar.xz && echo KM-SOURCE-OK
+    assert:
+      stdout_contains: ["KM-SOURCE-OK"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
+  - id: apt-ports
+    title: "Ubuntu 24.04 on arm64 through the ports repo — ports.ubuntu.com rewritten by the same sed"
+    image: ubuntu
+    tag: "24.04"
+    digest: sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
+    arch: arm64
+    format: apt
+    apt_preset: ports.ubuntu.com
+    guide: ubuntu
+    snippets: [ubuntu.sources]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      cat > /etc/apt/sources.list.d/ubuntu.sources <<'KM_SOURCES'
+      Types: deb
+      URIs: http://ports.ubuntu.com/ubuntu-ports/
+      Suites: kmtest
+      Components: main
+      Signed-By: {{.APTKeyFile}}
+      KM_SOURCES
+    script: |
+      sh -e snippets/ubuntu.sources
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1 arm64", "data=g1"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
+  - id: apt-dockerfile-debian
+    title: "docker build with the Dockerfile guide on Debian 13, twice with --no-cache: nothing of the mirror in the image"
+    kind: build
+    image: debian
+    tag: "13"
+    digest: sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c
+    format: apt
+    apt_preset: deb.debian.org
+    guide: dockerfile
+    snippets: [dockerfile.debian]
+    runs: 2
+    bases:
+      - ref: debian:13 # 2026-09-25
+        digest: sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c
+    build:
+      dockerfile: dockerfile.debian
+      own_args:
+        PACKAGES: km-hello
+      context:
+        km-test.asc: "{{.APTKey}}"
+        debian.sources: |
+          Types: deb
+          URIs: http://deb.debian.org/debian
+          Suites: kmtest
+          Components: main
+          Signed-By: {{.APTKeyFile}}
+      after_from: |
+        COPY km-test.asc {{.APTKeyFile}}
+        COPY debian.sources /etc/apt/sources.list.d/debian.sources
+      run_after: |
+        km-hello
+        if grep -rqsF "{{.HostPort}}" /etc/apt /var/lib/apt/lists; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
+        ls /etc/apt/sources.list.d/ | grep -q kissmirror && echo KM-BACKUP-LEFT || echo KM-RESTORED
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "KM-NO-LEAK", "KM-RESTORED"]
+      stdout_absent: ["KM-LEAKED", "KM-BACKUP-LEFT", "Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
+  - id: apt-dockerfile-ubuntu
+    title: "docker build with the Dockerfile guide on Ubuntu 24.04, twice with --no-cache (acceptance criterion 4)"
+    kind: build
+    image: ubuntu
+    tag: "24.04"
+    digest: sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
+    format: apt
+    apt_preset: archive.ubuntu.com
+    guide: dockerfile
+    snippets: [dockerfile.ubuntu]
+    runs: 2
+    bases:
+      - ref: ubuntu:24.04 # 2026-09-25
+        digest: sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
+    build:
+      dockerfile: dockerfile.ubuntu
+      own_args:
+        PACKAGES: km-hello
+      context:
+        km-test.asc: "{{.APTKey}}"
+        ubuntu.sources: |
+          Types: deb
+          URIs: http://archive.ubuntu.com/ubuntu/
+          Suites: kmtest
+          Components: main
+          Signed-By: {{.APTKeyFile}}
+      after_from: |
+        COPY km-test.asc {{.APTKeyFile}}
+        COPY ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources
+      run_after: |
+        km-hello
+        if grep -rqsF "{{.HostPort}}" /etc/apt /var/lib/apt/lists; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
+        ls /etc/apt/ /etc/apt/sources.list.d/ | grep -q kissmirror && echo KM-BACKUP-LEFT || echo KM-RESTORED
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "KM-NO-LEAK", "KM-RESTORED"]
+      stdout_absent: ["KM-LEAKED", "KM-BACKUP-LEFT", "Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
+  # The fixture switches to g2 between the row's two containers, so each
+  # apt-get update sees one generation from its InRelease to its last
+  # package. The window this row cannot reach — a push between a client's
+  # InRelease and its index requests — is TestAClientGetsTheIndexItsInReleaseNamed
+  # and TestByHashNamesOfThePreviousGeneration in internal/format/apt.
+  - id: apt-push
+    title: "an archive push between two updates (repo ttl 0s): no Hash Sum mismatch, and the second install gets the new generation"
+    image: debian
+    tag: "13"
+    digest: sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c
+    format: apt
+    apt_preset: deb.debian.org
+    apt_ttl: 0s
+    apt_generation: g2
+    guide: debian
+    snippets: [debian.sources]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      cat > /etc/apt/sources.list.d/debian.sources <<'KM_SOURCES'
+      Types: deb
+      URIs: http://deb.debian.org/debian
+      Suites: kmtest
+      Components: main
+      Signed-By: {{.APTKeyFile}}
+      KM_SOURCES
+    script: |
+      sh -e snippets/debian.sources
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK"]
+      last_stdout_contains: ["KM-APT-OK g2", "data=g2"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        # g2's own package files: 1.1 of km-hello and km-data, each fetched
+        # once.
+        apt_packages_last: 2
+        apt_package_repeats_max: 1
+        apt_indexes_min: 2
+
+  # The five third-party repositories. Their guides fetch the key with curl,
+  # so these rows run on buildpack-deps' curl images, the official images
+  # plus curl and ca-certificates. The distribution's own sources are
+  # removed: nothing in these containers reaches the internet.
+
+  - id: apt-docker-ce
+    title: "Docker's repository on Debian 13 — the key through the mirror, packages under dists/<suite>/pool/"
+    image: buildpack-deps
+    tag: trixie-curl
+    digest: sha256:1fc77c1cf7efed94e9a8311321dd7c3c4e7294d1d2ddabb4f63b8ffbebb79ccf
+    format: apt
+    apt_preset: download.docker.com
+    guide: docker-ce
+    snippets: [docker-ce.sources]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/docker-ce.sources
+      sed -i 's/^Suites: .*/Suites: kmtest/' /etc/apt/sources.list.d/docker.sources
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
+  - id: apt-microsoft
+    title: "Microsoft's repository on Ubuntu 24.04 — <mirror>/microsoft/ubuntu/24.04/prod"
+    image: buildpack-deps
+    tag: noble-curl
+    digest: sha256:20153d0e51926e10ed2e2c17343edae0080e4537fa6d613f784b6f64d2df0b69
+    format: apt
+    apt_preset: packages.microsoft.com
+    guide: microsoft
+    snippets: [microsoft.sources]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/microsoft.sources
+      sed -i 's/^Suites: .*/Suites: kmtest/' /etc/apt/sources.list.d/microsoft-prod.sources
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "{{.Mirror}}/ubuntu/24.04/prod kmtest"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
+  - id: apt-postgresql
+    title: "PostgreSQL's repository (PGDG) on Debian 12 — suite <codename>-pgdg"
+    image: buildpack-deps
+    tag: bookworm-curl
+    digest: sha256:5135e67ffae6dc97b3d17d6d5b2b64bff157327afb8c8c3a19d0bbb44ee1899d
+    format: apt
+    apt_preset: apt.postgresql.org
+    guide: postgresql
+    snippets: [postgresql.sources]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/postgresql.sources
+      grep -q '^Suites: bookworm-pgdg$' /etc/apt/sources.list.d/pgdg.sources && echo KM-PGDG-SUITE
+      sed -i 's/^Suites: .*/Suites: kmtest/' /etc/apt/sources.list.d/pgdg.sources
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "KM-PGDG-SUITE"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
+  - id: apt-nodesource
+    title: "NodeSource on Ubuntu 24.04 — node_22.x, suite nodistro, as the guide writes it"
+    image: buildpack-deps
+    tag: noble-curl
+    digest: sha256:20153d0e51926e10ed2e2c17343edae0080e4537fa6d613f784b6f64d2df0b69
+    format: apt
+    apt_preset: deb.nodesource.com
+    guide: nodesource
+    snippets: [nodesource.sources]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/nodesource.sources
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "{{.Mirror}}/node_22.x nodistro"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
+  - id: apt-ppa
+    title: "a Launchpad PPA on Ubuntu 24.04 — <mirror>/ppa/<owner>/<name>/ubuntu, the key already in place"
+    image: buildpack-deps
+    tag: noble-curl
+    digest: sha256:20153d0e51926e10ed2e2c17343edae0080e4537fa6d613f784b6f64d2df0b69
+    format: apt
+    apt_preset: ppa.launchpadcontent.net
+    guide: ppa
+    snippets: [ppa.sources]
+    runs: 2
+    # The guide's one step outside the mirror is the key from
+    # keyserver.ubuntu.com: the row puts the fixture's key where the guide
+    # keeps a key it already has, so that the snippet runs offline.
+    env: [DEBIAN_FRONTEND=noninteractive, PPA=kmtest/hello, FINGERPRINT=the-row-places-the-key]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+      cp {{.APTKeyFile}} /etc/apt/keyrings/ppa-kmtest-hello.asc
+    script: |
+      sh -e snippets/ppa.sources
+      sed -i 's/^Suites: .*/Suites: kmtest/' /etc/apt/sources.list.d/ppa-kmtest-hello.sources
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "{{.Mirror}}/kmtest/hello/ubuntu kmtest"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
+  # The development releases: nightly, never blocking (`tier: edge`, which
+  # only KISSMIRROR_E2E_TIER=edge runs). Their tags move; the digests are
+  # bumped with the others.
+
+  - id: apt-debian-testing
+    title: "Debian testing — the next apt, debian.sources"
+    image: debian
+    tag: testing
+    digest: sha256:16faa8d1cd99fcb2d30eebe90454e26b20499055fa7094e9b55d32d1a7666f08
+    tier: edge
+    format: apt
+    apt_preset: deb.debian.org
+    guide: debian
+    snippets: [debian.sources, apt.check]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      cat > /etc/apt/sources.list.d/debian.sources <<'KM_SOURCES'
+      Types: deb
+      URIs: http://deb.debian.org/debian
+      Suites: kmtest
+      Components: main
+      Signed-By: {{.APTKeyFile}}
+      KM_SOURCES
+    script: |
+      sh -e snippets/debian.sources
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+      sh -e snippets/apt.check
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "every Debian source goes through {{.Host}}"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
+  - id: apt-ubuntu-devel
+    title: "Ubuntu's development release — the next apt, ubuntu.sources"
+    image: ubuntu
+    tag: devel
+    digest: sha256:ee126c2fa0249079a7e24ae3a3d29b04783ef93ab33c868751c9a1289d3fffff
+    tier: edge
+    format: apt
+    apt_preset: archive.ubuntu.com
+    guide: ubuntu
+    snippets: [ubuntu.sources, apt.check]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      cat > /etc/apt/sources.list.d/ubuntu.sources <<'KM_SOURCES'
+      Types: deb
+      URIs: http://archive.ubuntu.com/ubuntu/
+      Suites: kmtest
+      Components: main
+      Signed-By: {{.APTKeyFile}}
+      KM_SOURCES
+    script: |
+      sh -e snippets/ubuntu.sources
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+      sh -e snippets/apt.check
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "every Ubuntu source goes through {{.Host}}"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
