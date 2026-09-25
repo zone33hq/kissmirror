@@ -1,5 +1,5 @@
 {{define "purpose"}}
-Point a Debian system at this instance: the archive through {{.Debian.Main}}, security updates {{if .DebianHas.Security}}through {{.Debian.Security}}{{else}}still from Debian's own servers until {{.Debian.Security}} is listed under `repos:`{{end}}. Only the host and the path change, so the suites, the components and the keys stay what the system had.
+Point a Debian system at this instance: the archive {{if .DebianHas.Main}}through {{.Debian.Main}}{{else}}still from deb.debian.org until {{.Debian.Main}} is listed under `repos:`{{end}}, security updates {{if .DebianHas.Security}}through {{.Debian.Security}}{{else}}still from Debian's own servers until {{.Debian.Security}} is listed under `repos:`{{end}}. Only the host and the path change, so the suites, the components and the keys stay what the system had.
 {{end}}
 
 {{define "snippet:debian.sources"}}
@@ -7,9 +7,11 @@ Point a Debian system at this instance: the archive through {{.Debian.Main}}, se
 {{- range .DebianNotes}}
 # {{.}}
 {{- end}}
+{{- if .DebianSed}}
 sed -i -E \
   {{.DebianSed}} \
   /etc/apt/sources.list.d/debian.sources
+{{- end}}
 apt-get update
 {{end}}
 
@@ -18,26 +20,34 @@ apt-get update
 {{- range .DebianNotes}}
 # {{.}}
 {{- end}}
+{{- if .DebianSed}}
 sed -i -E \
   {{.DebianSed}} \
   /etc/apt/sources.list
+{{- end}}
 apt-get update
 {{end}}
 
 {{define "snippet:apt.check"}}
 apt-get update
-# The sources apt reads, which all name the mirror.
+# The sources that name the mirror.
 # grep exits 1 when none does: under sh -e that stops the script, and that
 # is the check failing.
 apt-cache policy | grep -F '{{.Host}}/'
+# Those left on Debian's own servers, if any: the rewrite's notes say which
+# repo to list for each.
 apt-cache policy | grep -E '(deb|security)\.debian\.org' || echo "every Debian source goes through {{.Host}}"
 {{end}}
 
 {{define "check"}}
+{{- if .DebianHas.Main}}
 Every `Get:` and `Hit:` line of `apt-get update` names {{.DebianURLs}}{{if not .DebianHas.Security}}, but for the security archive's, which stay on Debian's own servers{{end}}, and `curl -fsI {{.Host}}/{{.Debian.Main}}/dists/<codename>/InRelease` answers with an `X-KissMirror-Cache` header. Install a package on two machines: the dashboard at {{.Host}}/ counts a miss for the first and a hit for the second in the {{.Debian.Main}} row.
+{{- else}}
+Until {{.Debian.Main}} is listed under `repos:`, `apt-get update` fetches Debian's archive from deb.debian.org{{if .DebianURLs}}, and only the sources rewritten to {{.DebianURLs}} go through this instance{{end}}: `apt-cache policy | grep -F '{{.Host}}/'` lists the sources that name it.
+{{- end}}
 {{end}}
 
 {{define "pitfalls"}}
-The rewrite sends the archive to {{.Debian.Main}}{{if .DebianHas.Security}} and security updates to {{.Debian.Security}}{{end}}: with repos named otherwise on this instance, change the names in the sed before running it.
+{{if .DebianSends}}The rewrite sends {{.DebianSends}}: with repos named otherwise on this instance, change the names in the sed before running it.{{end}}
 {{template "pitfalls:common" .}}
 {{end}}

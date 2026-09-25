@@ -1,5 +1,5 @@
 {{define "purpose"}}
-Point an Ubuntu system at this instance: the archive through {{.Ubuntu.Main}}, security updates {{if .UbuntuHas.Security}}through {{.Ubuntu.Security}}{{else}}still from security.ubuntu.com until {{.Ubuntu.Security}} is listed under `repos:`{{end}}, and every architecture other than amd64 and i386 {{if .UbuntuHas.Ports}}through {{.Ubuntu.Ports}}{{else}}still from ports.ubuntu.com until {{.Ubuntu.Ports}} is listed{{end}}. Only the host and the path change, so the suites, the components and the keys stay what the system had.
+Point an Ubuntu system at this instance: the archive {{if .UbuntuHas.Main}}through {{.Ubuntu.Main}}{{else}}still from archive.ubuntu.com until {{.Ubuntu.Main}} is listed under `repos:`{{end}}, security updates {{if .UbuntuHas.Security}}through {{.Ubuntu.Security}}{{else}}still from security.ubuntu.com until {{.Ubuntu.Security}} is listed under `repos:`{{end}}, and every architecture other than amd64 and i386 {{if .UbuntuHas.Ports}}through {{.Ubuntu.Ports}}{{else}}still from ports.ubuntu.com until {{.Ubuntu.Ports}} is listed{{end}}. Only the host and the path change, so the suites, the components and the keys stay what the system had.
 {{end}}
 
 {{define "snippet:ubuntu.sources"}}
@@ -7,9 +7,11 @@ Point an Ubuntu system at this instance: the archive through {{.Ubuntu.Main}}, s
 {{- range .UbuntuNotes}}
 # {{.}}
 {{- end}}
+{{- if .UbuntuSed}}
 sed -i -E \
   {{.UbuntuSed}} \
   /etc/apt/sources.list.d/ubuntu.sources
+{{- end}}
 apt-get update
 {{end}}
 
@@ -18,27 +20,35 @@ apt-get update
 {{- range .UbuntuNotes}}
 # {{.}}
 {{- end}}
+{{- if .UbuntuSed}}
 sed -i -E \
   {{.UbuntuSed}} \
   /etc/apt/sources.list
+{{- end}}
 apt-get update
 {{end}}
 
 {{define "snippet:apt.check"}}
 apt-get update
-# The sources apt reads, which all name the mirror.
+# The sources that name the mirror.
 # grep exits 1 when none does: under sh -e that stops the script, and that
 # is the check failing.
 apt-cache policy | grep -F '{{.Host}}/'
+# Those left on Ubuntu's own servers, if any: the rewrite's notes say which
+# repo to list for each.
 apt-cache policy | grep -E '(archive|security|ports)\.ubuntu\.com' || echo "every Ubuntu source goes through {{.Host}}"
 {{end}}
 
 {{define "check"}}
+{{- if .UbuntuHas.Main}}
 Every `Get:` and `Hit:` line of `apt-get update` names {{.UbuntuURLs}}{{if not (and .UbuntuHas.Security .UbuntuHas.Ports)}}, but for the archives the rewrite leaves on Ubuntu's own servers{{end}}, and `curl -fsI {{.Host}}/{{.Ubuntu.Main}}/dists/<codename>/InRelease` answers with an `X-KissMirror-Cache` header. Install a package on two machines: the dashboard at {{.Host}}/ counts a miss for the first and a hit for the second.
+{{- else}}
+Until {{.Ubuntu.Main}} is listed under `repos:`, `apt-get update` fetches Ubuntu's archive from archive.ubuntu.com{{if .UbuntuURLs}}, and only the sources rewritten to {{.UbuntuURLs}} go through this instance{{end}}: `apt-cache policy | grep -F '{{.Host}}/'` lists the sources that name it.
+{{- end}}
 {{end}}
 
 {{define "pitfalls"}}
-The rewrite sends the archive to {{.Ubuntu.Main}}{{if .UbuntuHas.Security}}, security updates to {{.Ubuntu.Security}}{{end}}{{if .UbuntuHas.Ports}}, the ports archive to {{.Ubuntu.Ports}}{{end}}: with repos named otherwise on this instance, change the names in the sed before running it.
+{{if .UbuntuSends}}The rewrite sends {{.UbuntuSends}}: with repos named otherwise on this instance, change the names in the sed before running it.{{end}}
 The Ubuntu archive and its security archive serve amd64 and i386 only: an arm64 system's sources name ports.ubuntu.com, {{if .UbuntuHas.Ports}}which the same sed sends to {{.Ubuntu.Ports}}, security included{{else}}which the sed leaves there until {{.Ubuntu.Ports}} is listed under `repos:`{{end}}.
 {{template "pitfalls:common" .}}
 {{end}}

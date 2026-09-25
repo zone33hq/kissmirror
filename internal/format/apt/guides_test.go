@@ -422,6 +422,7 @@ func TestGuidesOnlyNameListedCompanions(t *testing.T) {
 	debSec := "deb http://security.debian.org/debian-security trixie-security main"
 	ubuSec := "deb http://security.ubuntu.com/ubuntu/ noble-security main"
 	ubuPorts := "deb http://ports.ubuntu.com/ubuntu-ports/ noble main"
+	ubuMain := "deb http://archive.ubuntu.com/ubuntu/ noble main"
 	for _, c := range []struct {
 		name       string
 		repo       string   // the repo the guide is rendered for
@@ -443,7 +444,18 @@ func TestGuidesOnlyNameListedCompanions(t *testing.T) {
 		{"ubuntu with both", "ubuntu", []string{"ubuntu", "ubuntu-security", "ubuntu-ports"}, "ubuntu", ubuntuFile,
 			"deb " + m + "/ubuntu noble main\ndeb " + m + "/ubuntu-security noble-security main\ndeb " + m + "/ubuntu-ports noble main\n", nil},
 		{"the ports repo's own guide", "ubuntu-ports", []string{"ubuntu-ports"}, "ubuntu", ubuntuFile,
-			"deb " + m + "/ubuntu noble main\n" + ubuSec + "\ndeb " + m + "/ubuntu-ports noble main\n", []string{"ubuntu-security"}},
+			ubuMain + "\n" + ubuSec + "\ndeb " + m + "/ubuntu-ports noble main\n", []string{"ubuntu", "ubuntu-security"}},
+		// A third party's repo listed alone: its Debian and Ubuntu guides,
+		// which the dashboard shows by default, rewrite nothing, and run no
+		// sed at all rather than one with no expression.
+		{"a third party alone, Debian", "docker-ce", []string{"docker-ce"}, "debian", debianFile,
+			debianFile, []string{"debian", "debian-security"}},
+		{"a third party alone, Ubuntu", "docker-ce", []string{"docker-ce"}, "ubuntu", ubuntuFile,
+			ubuntuFile, []string{"ubuntu", "ubuntu-security", "ubuntu-ports"}},
+		{"a third party with debian", "docker-ce", []string{"docker-ce", "debian"}, "debian", debianFile,
+			"deb " + m + "/debian trixie main\n" + debSec + "\n", []string{"debian-security"}},
+		{"a third party with ubuntu", "docker-ce", []string{"docker-ce", "ubuntu"}, "ubuntu", ubuntuFile,
+			"deb " + m + "/ubuntu noble main\n" + ubuSec + "\n" + ubuPorts + "\n", []string{"ubuntu-security", "ubuntu-ports"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := guides.DataForHost(m, aptRepo(c.repo, "", "http://x/"), "")
@@ -455,10 +467,19 @@ func TestGuidesOnlyNameListedCompanions(t *testing.T) {
 					env = "dockerfile"
 				}
 				body := snips[env][id]
-				if got := applySed(t, body, c.file); got != c.want {
+				got := c.file
+				if strings.Contains(body, "sed -i") {
+					got = applySed(t, body, c.file)
+				}
+				if got != c.want {
 					t.Errorf("%s:\n%s\nwant\n%s", id, got, c.want)
 				}
-				for _, repo := range []string{c.env + "-security", c.env + "-ports"} {
+				// A sed with no expression would read the file's name as its
+				// script.
+				if strings.Contains(body, "sed -i") != (c.want != c.file) {
+					t.Errorf("%s: a sed with nothing to rewrite, or none with something:\n%s", id, body)
+				}
+				for _, repo := range []string{c.env, c.env + "-security", c.env + "-ports"} {
 					note := "add " + repo + ": under repos: to mirror"
 					want := slices.Contains(c.notes, repo)
 					var line string
@@ -481,12 +502,10 @@ func TestGuidesOnlyNameListedCompanions(t *testing.T) {
 				t.Fatal(err)
 			}
 			prose := g.Purpose + "\n" + g.Check + "\n" + strings.Join(g.Pitfalls, "\n")
-			for _, repo := range []string{c.env + "-security", c.env + "-ports"} {
-				if slices.Contains(c.notes, repo) && strings.Contains(prose, "through "+repo) {
+			for _, repo := range []string{c.env, c.env + "-security", c.env + "-ports"} {
+				word := regexp.MustCompile(`(through |` + regexp.QuoteMeta(m) + `/)` + regexp.QuoteMeta(repo) + `([^-\w]|$)`)
+				if slices.Contains(c.notes, repo) && word.MatchString(prose) {
 					t.Errorf("the prose sends traffic through %s, which is not listed:\n%s", repo, prose)
-				}
-				if slices.Contains(c.notes, repo) && strings.Contains(prose, m+"/"+repo) {
-					t.Errorf("the prose names %s/%s, which is not listed:\n%s", m, repo, prose)
 				}
 			}
 		})
@@ -515,6 +534,20 @@ func TestGuidesWithEveryCompanionListed(t *testing.T) {
 				if body != want[env][id] {
 					t.Errorf("%s/%s for %s differs:\n%s\nwant\n%s", env, id, name, body, want[env][id])
 				}
+			}
+		}
+		// And the prose around them.
+		for _, tpl := range Templates() {
+			with, err := tpl.Render(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			without, err := tpl.Render(guides.DataForHost("http://m:8080", aptRepo(name, "", "http://x/"), ""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if guides.Text(with) != guides.Text(without) {
+				t.Errorf("%s for %s differs:\n%s\nwant\n%s", tpl.Env(), name, guides.Text(with), guides.Text(without))
 			}
 		}
 	}

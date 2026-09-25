@@ -16,9 +16,11 @@ ARG PACKAGES="ca-certificates curl"
 {{- end}}
 RUN set -e; \
     files=$(ls /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list 2>/dev/null || true); \
+{{- if .DebianSedBuild}}
     [ -z "$APT_MIRROR" ] || sed -i.kissmirror.bak -E \
         {{.DebianSedBuild}} \
         $files; \
+{{- end}}
     apt-get update; \
     apt-get install -y --no-install-recommends $PACKAGES; \
     rm -rf /var/lib/apt/lists/*; \
@@ -40,9 +42,11 @@ ARG PACKAGES="ca-certificates curl"
 {{- end}}
 RUN set -e; \
     files=$(ls /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list 2>/dev/null || true); \
+{{- if .UbuntuSedBuild}}
     [ -z "$APT_MIRROR" ] || sed -i.kissmirror.bak -E \
         {{.UbuntuSedBuild}} \
         $files; \
+{{- end}}
     apt-get update; \
     apt-get install -y --no-install-recommends $PACKAGES; \
     rm -rf /var/lib/apt/lists/*; \
@@ -57,6 +61,6 @@ Build twice with `docker build --no-cache .`: the dashboard at {{.Host}}/ counts
 The mirror is a build argument whose default is the mirror: a CI job builds through it with no flag, and `--build-arg APT_MIRROR=` builds from the distribution's archives where the mirror cannot be reached.
 The sed, `apt-get update`, the install, the removal of the lists and the restore are one `RUN`: split across several, the rewritten sources and the lists stay in a layer of the image even when a later step puts them back.
 The backups end in `.bak`, which apt ignores in `sources.list.d`, and the last line moves them back.
-The rewrite sends Debian to {{.DebianRepos}}, Ubuntu to {{.UbuntuRepos}}: with repos named otherwise on this instance, change the names in the sed.
+{{if or .DebianRepos .UbuntuRepos}}The rewrite sends {{if .DebianRepos}}Debian to {{.DebianRepos}}{{end}}{{if and .DebianRepos .UbuntuRepos}}, {{end}}{{if .UbuntuRepos}}Ubuntu to {{.UbuntuRepos}}{{end}}: with repos named otherwise on this instance, change the names in the sed.{{end}}
 {{template "pitfalls:common" .}}
 {{end}}

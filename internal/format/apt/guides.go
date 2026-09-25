@@ -162,24 +162,32 @@ type view struct {
 	// rewritten to (§5.1: one repo per host a sources file names).
 	Debian, Ubuntu distro
 
-	// DebianHas and UbuntuHas say which of the companions the configuration
-	// lists. They exist only when listed (defaults spec §8), so the sed
-	// leaves the line of a companion that is not on its upstream, where
-	// security updates and the other architectures still come from, rather
-	// than point apt at a repo that answers 404. DebianNotes and UbuntuNotes
-	// are the one-line comments a snippet puts above its command for each,
-	// saying which repo to list; DebianRepos and UbuntuRepos name the repos
-	// the sed does rewrite to, and DebianURLs and UbuntuURLs their URLs, for
-	// the prose.
-	DebianHas, UbuntuHas     companions
+	// DebianHas and UbuntuHas say which of the distribution's repos the
+	// configuration lists: its archive and the archive's companions. They
+	// exist only when listed (defaults spec §8), so the sed leaves the line
+	// of a repo that is not on its upstream, where packages, security
+	// updates and the other architectures still come from, rather than
+	// point apt at a repo that answers 404. The archive is always listed in
+	// its own guide and its companions'; it may not be in a third party's,
+	// whose card on the dashboard shows the Debian guide. DebianNotes and
+	// UbuntuNotes are the one-line comments a snippet puts above its
+	// command for each repo left out, saying which to list; DebianRepos and
+	// UbuntuRepos name the repos the sed does rewrite to, DebianURLs and
+	// UbuntuURLs their URLs, and DebianSends and UbuntuSends what goes to
+	// each, for the prose ("" when the sed rewrites nothing).
+	DebianHas, UbuntuHas     listedRepos
 	DebianNotes, UbuntuNotes []string
 	DebianRepos, UbuntuRepos string
 	DebianURLs, UbuntuURLs   string
+	DebianSends, UbuntuSends string
 
 	// DebianSed and UbuntuSed are the sed expressions that rewrite the
 	// distribution's hosts to the mirror, one "-e '...'" per line, for a
 	// command run as it is; DebianSedBuild and UbuntuSedBuild are the same
-	// with the mirror's host taken from $APT_MIRROR, for a Dockerfile.
+	// with the mirror's host taken from $APT_MIRROR, for a Dockerfile. They
+	// are empty when none of the distribution's repos is listed, and the
+	// templates then write no sed: one with no expression would read the
+	// file's name as its script.
 	DebianSed, UbuntuSed           string
 	DebianSedBuild, UbuntuSedBuild string
 }
@@ -219,12 +227,14 @@ var (
 	ubuntuPresets = []string{"archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com"}
 )
 
-// companions says which of a distribution's companion repos are listed.
-type companions struct{ Security, Ports bool }
+// listedRepos says which of a distribution's repos are listed.
+type listedRepos struct{ Main, Security, Ports bool }
 
-// The notes a snippet carries for a companion that is not listed, one
-// comment line each: what stays on the upstream, and the repo to list.
+// The notes a snippet carries for a repo that is not listed, one comment
+// line each: what stays on the upstream, and the repo to list.
 const (
+	debianMainNote     = "The archive stays on deb.debian.org: add %s: under repos: to mirror it."
+	ubuntuMainNote     = "The archive stays on archive.ubuntu.com: add %s: under repos: to mirror it."
 	debianSecurityNote = "Security updates stay on Debian's own servers: add %s: under repos: to mirror them."
 	ubuntuSecurityNote = "Security updates stay on security.ubuntu.com: add %s: under repos: to mirror them."
 	ubuntuPortsNote    = "arm64 and the other ports stay on ports.ubuntu.com: add %s: under repos: to mirror them."
@@ -251,10 +261,16 @@ func newView(d guides.Data) (view, error) {
 		Debian: distroRepos(d.Repo, "debian", debianPresets...),
 		Ubuntu: distroRepos(d.Repo, "ubuntu", ubuntuPresets...),
 	}
-	v.DebianHas = companions{Security: listed(d, v.Debian.Security)}
-	v.UbuntuHas = companions{Security: listed(d, v.Ubuntu.Security), Ports: listed(d, v.Ubuntu.Ports)}
+	v.DebianHas = listedRepos{Main: listed(d, v.Debian.Main), Security: listed(d, v.Debian.Security)}
+	v.UbuntuHas = listedRepos{Main: listed(d, v.Ubuntu.Main), Security: listed(d, v.Ubuntu.Security), Ports: listed(d, v.Ubuntu.Ports)}
+	if !v.DebianHas.Main {
+		v.DebianNotes = append(v.DebianNotes, fmt.Sprintf(debianMainNote, v.Debian.Main))
+	}
 	if !v.DebianHas.Security {
 		v.DebianNotes = append(v.DebianNotes, fmt.Sprintf(debianSecurityNote, v.Debian.Security))
+	}
+	if !v.UbuntuHas.Main {
+		v.UbuntuNotes = append(v.UbuntuNotes, fmt.Sprintf(ubuntuMainNote, v.Ubuntu.Main))
 	}
 	if !v.UbuntuHas.Security {
 		v.UbuntuNotes = append(v.UbuntuNotes, fmt.Sprintf(ubuntuSecurityNote, v.Ubuntu.Security))
@@ -262,8 +278,8 @@ func newView(d guides.Data) (view, error) {
 	if !v.UbuntuHas.Ports {
 		v.UbuntuNotes = append(v.UbuntuNotes, fmt.Sprintf(ubuntuPortsNote, v.Ubuntu.Ports))
 	}
-	v.DebianRepos, v.DebianURLs = prose(host, v.Debian.mirrored(v.DebianHas))
-	v.UbuntuRepos, v.UbuntuURLs = prose(host, v.Ubuntu.mirrored(v.UbuntuHas))
+	v.DebianRepos, v.DebianURLs, v.DebianSends = prose(host, v.Debian.mirrored(v.DebianHas))
+	v.UbuntuRepos, v.UbuntuURLs, v.UbuntuSends = prose(host, v.Ubuntu.mirrored(v.UbuntuHas))
 	v.DebianSed = sedArgs(debianRewrites(v), "'", host, "  ")
 	v.UbuntuSed = sedArgs(ubuntuRewrites(v), "'", host, "  ")
 	v.DebianSedBuild = sedArgs(debianRewrites(v), `"`, "${APT_MIRROR}", "        ")
@@ -286,25 +302,29 @@ type rewrite struct {
 // names Debian's images and installer write: deb.debian.org, and
 // security.debian.org for the security archive before Debian 12.
 //
-// The security archive is rewritten only when its repo is listed: the
-// main archive's expression never matches its URL, so the line then stays
-// as it is.
+// Each is rewritten only when its repo is listed: neither expression
+// matches the other's URL, so the line of one left out stays as it is.
 func debianRewrites(v view) []rewrite {
 	var out []rewrite
 	if v.DebianHas.Security {
 		out = append(out, rewrite{`https?://(deb|security)\.debian\.org/debian-security/?([[:space:]]|$)`, v.Debian.Security, 2})
 	}
-	return append(out, rewrite{`https?://deb\.debian\.org/debian/?([[:space:]]|$)`, v.Debian.Main, 1})
+	if v.DebianHas.Main {
+		out = append(out, rewrite{`https?://deb\.debian\.org/debian/?([[:space:]]|$)`, v.Debian.Main, 1})
+	}
+	return out
 }
 
 // ubuntuRewrites are Ubuntu's archive (with its country mirrors), its
 // security archive, and the ports archive of every other architecture,
 // which serves security too.
 //
-// The security and ports archives are rewritten only when their repos are
-// listed, as Debian's security archive is.
+// Each is rewritten only when its repo is listed, as Debian's are.
 func ubuntuRewrites(v view) []rewrite {
-	out := []rewrite{{`https?://([a-z]+\.)?archive\.ubuntu\.com/ubuntu/?([[:space:]]|$)`, v.Ubuntu.Main, 2}}
+	var out []rewrite
+	if v.UbuntuHas.Main {
+		out = append(out, rewrite{`https?://([a-z]+\.)?archive\.ubuntu\.com/ubuntu/?([[:space:]]|$)`, v.Ubuntu.Main, 2})
+	}
 	if v.UbuntuHas.Security {
 		out = append(out, rewrite{`https?://security\.ubuntu\.com/ubuntu/?([[:space:]]|$)`, v.Ubuntu.Security, 1})
 	}
@@ -314,34 +334,44 @@ func ubuntuRewrites(v view) []rewrite {
 	return out
 }
 
-// mirrored is the distribution's repos the sed rewrites to: its archive,
-// and each companion that is listed. Debian has no ports repo, and its
-// companions never say it is listed.
-func (d distro) mirrored(has companions) []string {
-	out := []string{d.Main}
+// target is a repo the sed rewrites to, and what a sources file sends it.
+type target struct{ repo, carries string }
+
+// mirrored is the distribution's repos the sed rewrites to, each that is
+// listed, the archive first. Debian has no ports repo, and its listedRepos
+// never says it is listed.
+func (d distro) mirrored(has listedRepos) []target {
+	var out []target
+	if has.Main {
+		out = append(out, target{d.Main, "the archive"})
+	}
 	if has.Security {
-		out = append(out, d.Security)
+		out = append(out, target{d.Security, "security updates"})
 	}
 	if has.Ports {
-		out = append(out, d.Ports)
+		out = append(out, target{d.Ports, "the ports archive"})
 	}
 	return out
 }
 
-// prose names repos as a sentence does, "a", "a and b" or "a, b and c",
-// and their URLs under host as alternatives, "h/a, h/b or h/c".
-func prose(host string, repos []string) (names, urls string) {
+// prose names the targets as a sentence does: the repos, "a", "a and b" or
+// "a, b and c"; their URLs under host as alternatives, "h/a, h/b or h/c";
+// and what goes to each, "the archive to a and security updates to b".
+// All three are "" for no target.
+func prose(host string, ts []target) (names, urls, sends string) {
 	join := func(words []string, conj string) string {
 		if len(words) < 2 {
 			return strings.Join(words, "")
 		}
 		return strings.Join(words[:len(words)-1], ", ") + " " + conj + " " + words[len(words)-1]
 	}
-	us := make([]string, len(repos))
-	for i, r := range repos {
-		us[i] = host + "/" + r
+	var ns, us, ss []string
+	for _, t := range ts {
+		ns = append(ns, t.repo)
+		us = append(us, host+"/"+t.repo)
+		ss = append(ss, t.carries+" to "+t.repo)
 	}
-	return join(repos, "and"), join(us, "or")
+	return join(ns, "and"), join(us, "or"), join(ss, "and")
 }
 
 // sedArgs writes the "-e" arguments of the rewrites, one per line with a
