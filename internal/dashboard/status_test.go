@@ -377,7 +377,12 @@ func TestStatusSaysWhichReposAreIdle(t *testing.T) {
 			if pypi.Idle != tc.pypi || tools.Idle != tc.tool {
 				t.Errorf("idle: pypi %v, tools %v; want %v, %v", pypi.Idle, tools.Idle, tc.pypi, tc.tool)
 			}
-			if pypi.LastUsed == nil || !pypi.LastUsed.Equal(tc.pypiUsed) {
+			// While the index rebuilds the last use is unknown, and the
+			// document says null, as the page says "unknown".
+			if !tc.ready && pypi.LastUsed != nil {
+				t.Errorf("pypi last_used = %v, want null while the index rebuilds", pypi.LastUsed)
+			}
+			if tc.ready && (pypi.LastUsed == nil || !pypi.LastUsed.Equal(tc.pypiUsed)) {
 				t.Errorf("pypi last_used = %v, want %v", pypi.LastUsed, tc.pypiUsed)
 			}
 			if tools.LastUsed != nil {
@@ -407,10 +412,15 @@ func TestARepoNoLongerConfiguredIsNeverIdle(t *testing.T) {
 	if gone.Name != "gone" || gone.Idle || gone.LastUsed == nil {
 		t.Fatalf("%+v: an unconfigured repo is an alert, never folded", gone)
 	}
+	// Its last use is unknown while the index rebuilds, like any other's.
+	deps.IndexReady = func() bool { return false }
+	if gone := Build(deps).Repos[2]; gone.LastUsed != nil {
+		t.Errorf("gone last_used = %v, want null while the index rebuilds", gone.LastUsed)
+	}
 }
 
-// last_used is RFC 3339, or null for a repo that holds nothing; idle is
-// always there. Both are additions under version 1.
+// last_used is RFC 3339, or null for a repo that holds nothing (or while the
+// last uses are unknown); idle is always there. Both are additions under version 1.
 func TestStatusCarriesLastUsedAndIdle(t *testing.T) {
 	deps, src := testDeps(t)
 	used := testTime.Add(-8 * 24 * time.Hour)

@@ -146,8 +146,8 @@ type StatusDoc struct {
 	// LastUseKnown says that the repos' last uses can be believed: the
 	// snapshot was built from a complete index and the index is still
 	// complete. The page reads it rather than deciding again, so that its
-	// "never" and this document's idle cannot disagree. Not in the JSON:
-	// null last uses with idle false already say it there.
+	// "never" and this document's idle and last_used cannot disagree. Not in
+	// the JSON: null last uses with idle false already say it there.
 	LastUseKnown bool `json:"-"`
 }
 
@@ -195,7 +195,8 @@ type RepoDoc struct {
 	// none, which is every repo of another format.
 	Platforms map[string]int64 `json:"platforms,omitempty"`
 	// LastUsed is the latest read of any of the repo's objects, null when it
-	// holds none or the figures are not in. Idle says that the page folds the
+	// holds none, the figures are not in, or they cannot be believed (the
+	// document's LastUseKnown is false: the page then says "unknown"). Idle says that the page folds the
 	// repo's card: nobody has read from it for IdleAfter (defaults first-run
 	// spec §5.2). Both were added in the defaults step under the same version:
 	// fields added, none renamed.
@@ -332,7 +333,7 @@ func Build(d Deps) StatusDoc {
 	for _, repo := range reposOf(d, status, snap) {
 		seen[repo.Name] = true
 		rf := workers.FiguresOf(snap, repo.Name)
-		rd := repoDoc(repo, rf, byRepo[repo.Name], sinceFlush(live, snap, repo.Name))
+		rd := repoDoc(repo, rf, byRepo[repo.Name], sinceFlush(live, snap, repo.Name), doc.LastUseKnown)
 		rd.Idle = doc.LastUseKnown && idle(rf.LastUsed, d.Started, now)
 		doc.Repos = append(doc.Repos, rd)
 	}
@@ -343,7 +344,7 @@ func Build(d Deps) StatusDoc {
 			if seen[rf.Repo] {
 				continue
 			}
-			doc.Repos = append(doc.Repos, repoDoc(repoSummary{Name: rf.Repo}, rf, cache.RepoStatus{}, sinceFlush(live, snap, rf.Repo)))
+			doc.Repos = append(doc.Repos, repoDoc(repoSummary{Name: rf.Repo}, rf, cache.RepoStatus{}, sinceFlush(live, snap, rf.Repo), doc.LastUseKnown))
 		}
 	}
 
@@ -419,8 +420,9 @@ func sinceFlush(live map[string]metrics.Counts, snap *Snapshot, repo string) ind
 // repoDoc assembles one repo from its four sources: the configuration (name
 // and format), the snapshot (everything that costs a query), the engine (what
 // is happening right now) and the traffic counted since the last flush, which
-// is added to the periods the flush has not reached yet.
-func repoDoc(repo repoSummary, rf RepoFigures, st cache.RepoStatus, since index.Counters) RepoDoc {
+// is added to the periods the flush has not reached yet. lastUseKnown is the
+// document's LastUseKnown: without it the last use is left null.
+func repoDoc(repo repoSummary, rf RepoFigures, st cache.RepoStatus, since index.Counters, lastUseKnown bool) RepoDoc {
 	day, total := rf.Window, rf.Totals
 	day.Add(since)
 	total.Add(since)
@@ -433,7 +435,11 @@ func repoDoc(repo repoSummary, rf RepoFigures, st cache.RepoStatus, since index.
 		// after it is published, so the document may hold it as it is.
 		Platforms: rf.Platforms,
 	}
-	if !rf.LastUsed.IsZero() {
+	// A last use that cannot be believed (the index is rebuilding, or the
+	// snapshot was built from an incomplete one) is null, so that the
+	// document says what the page's "unknown" says rather than a value the
+	// page declines to show.
+	if lastUseKnown && !rf.LastUsed.IsZero() {
 		at := rf.LastUsed.UTC()
 		rd.LastUsed = &at
 	}
