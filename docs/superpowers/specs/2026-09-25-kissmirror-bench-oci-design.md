@@ -83,10 +83,17 @@ someone records it again; `source` says what was recorded and when. The set
 covers the shapes a CI sees: `alpine` (one small layer), `nginx` (several small
 layers), `python:3.12-slim`, `node:22` (many layers, one large), and one heavy
 image of 1 to 2 GB (a data-science base) so that large-blob throughput is
-measured without filling a node's disk. Every image keeps the platforms the
-real index has, up to four (`linux/amd64`, `linux/arm64` first); a
-single-platform image is served as a plain manifest, a multi-platform one as an
-index.
+measured without filling a node's disk. Every image keeps `linux/amd64` and
+`linux/arm64` from the real index (the platforms runners use; more would only
+multiply the disk a copy takes); a single-platform image is served as a plain
+manifest, a multi-platform one as an index.
+
+As recorded on 2026-09-25 (through the internal mirror, by digest), the five
+images are `alpine:3.20`, `nginx:1.27`, `python:3.12-slim`, `node:22` and
+`nvidia/cuda:12.4.1-runtime-ubuntu22.04` (the heavy one: 9 layers, 1.47 GB for
+amd64). One copy of the profile is about 3.9 GB on the seed's disk and on the
+mirror's. `profiles/oci-small.json` keeps the first three (about 240 MB), for
+the laptop and the integration test's fast path.
 
 `--profile` names another file; the format is versioned and a phase refuses a
 version it does not know.
@@ -239,7 +246,8 @@ connections, so that the three parallel layer downloads do not queue.
   `oci` bench repo (`bench`, `oci.default_repo: bench`, upstream the seed on
   loopback, `ttl: 8760h` so that no tag revalidates during `run`), then `seed`,
   `cold` (storm), `run`. Tunables: `COPIES` (1), `CLIENTS` (50), `DURATION`
-  (30s), `COLD_CLIENTS` (20). A smoke figure, as today.
+  (30s), `COLD_CLIENTS` (20), `PROFILE` (`profiles/oci-small.json`). A smoke
+  figure, as today.
 - **Cloud bench:** `bench/scaleway/run.sh` takes the same `SCENARIO`; the
   server's configuration gains the same repo, the client runs the three
   phases, and the results land in `bench/results/<version>-<date>-oci.md`.
