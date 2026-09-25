@@ -32,3 +32,6 @@ bench/scaleway/__pycache__/
 # SDD scratch
 /.superpowers/
 .env
+.aider*
+# Local build tests (docker/pip snippets run by hand against a live instance).
+/exemples/
