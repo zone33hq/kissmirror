@@ -9,10 +9,14 @@
 // limiter slows down an address that keeps failing; every form carries a
 // per-session token; a POST is refused when its headers say that another
 // site sent it, and so is a GET that another site sent and that is not a
-// navigation (Sec-Fetch-Site "cross-site" or "same-site" with a
-// Sec-Fetch-Mode other than "navigate"). The pages call admin.Service, the same functions the
-// loopback API's handlers call (§7), so this package renders and routes and
-// decides nothing about what a purge means.
+// top-level navigation (Sec-Fetch-Site "cross-site" or "same-site" passes
+// only with Sec-Fetch-Mode "navigate" and a Sec-Fetch-Dest absent or
+// "document"; a destination of "iframe", "frame", "embed", "object" or any
+// other non-document one is refused, since browsers send "navigate" for a
+// frame too). A request with no Sec-Fetch-* headers at all, from an older
+// browser, goes through. The pages call admin.Service, the same functions
+// the loopback API's handlers call (§7), so this package renders and routes
+// and decides nothing about what a purge means.
 //
 // # Why there is no script
 //

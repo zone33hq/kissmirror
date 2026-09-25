@@ -21,8 +21,13 @@ type crossSite struct {
 	// sent by another site; "" when Origin is what refused it.
 	Site string
 	// Mode is Sec-Fetch-Mode when a GET was refused for not being a
-	// navigation; "" for a POST.
+	// navigation; "" for a POST, and for a GET refused for its destination
+	// alone.
 	Mode string
+	// Dest is Sec-Fetch-Dest when a GET was refused for not being a
+	// top-level document (a frame, an embed, an object, an image); "" for a
+	// POST, and for a GET refused for its mode alone.
+	Dest string
 	// Origin is the host the Origin header names; the header as it was sent
 	// when it names none ("null", or something unparsable); "" without one.
 	Origin string
@@ -52,8 +57,13 @@ func (c crossSite) String() string {
 			origin = fmt.Sprintf("Origin names %q", c.Origin)
 		}
 		mode := ""
-		if c.Mode != "" {
+		switch {
+		case c.Mode != "" && c.Dest != "":
+			mode = fmt.Sprintf(" with Sec-Fetch-Mode %q and Sec-Fetch-Dest %q, which is not a top-level navigation,", c.Mode, c.Dest)
+		case c.Mode != "":
 			mode = fmt.Sprintf(" with Sec-Fetch-Mode %q, which is not a navigation,", c.Mode)
+		case c.Dest != "":
+			mode = fmt.Sprintf(" with Sec-Fetch-Dest %q, which is not a top-level document,", c.Dest)
 		}
 		return fmt.Sprintf("the browser marked it Sec-Fetch-Site %q%s and %s, while %s. Open the admin UI at its own address and use its own pages.",
 			c.Site, mode, origin, reached)
@@ -81,8 +91,8 @@ func (c crossSite) String() string {
 //     X-Forwarded-Host from an address in trusted_proxies.
 //
 // The UI applies it whole to POSTs. A GET is refused only when it is not a
-// navigation (see fromAPage): a navigation changes nothing and is let
-// through, so that a link followed from another site (a wiki, a ticket),
+// top-level navigation (see fromAPage): such a navigation changes nothing and
+// is let through, so that a link followed from another site (a wiki, a ticket),
 // which SameSite=Strict sends without the cookie, lands signed out and goes
 // to the login like any other visit (the review's ruling M4). The form token
 // and SameSite=Strict are the other two layers.
@@ -119,24 +129,37 @@ func sameOrigin(r *http.Request, trusted guides.Trusted) (crossSite, bool) {
 
 // fromAPage reports whether a GET may reach the UI, and what was compared
 // when it may not. A GET whose Sec-Fetch-Site is "cross-site" or "same-site"
-// and whose Sec-Fetch-Mode is present and not "navigate" is refused: an
-// <img>, a fetch or an iframe's subresource sent by another site's page. From
-// a sibling host such a request carries the SameSite=Strict cookie, and a
-// listing with walk=1 reads every sidecar in the store whether or not the
-// page can read the answer. A navigation (Sec-Fetch-Mode "navigate"), or a
-// request from a browser that sends no Sec-Fetch-* headers at all, goes
-// through, and reaches the login or the operator's page as any visit does.
-// Origin is not compared on a GET: that is the POST rule of sameOrigin.
+// passes only as a top-level navigation: Sec-Fetch-Mode "navigate" and
+// Sec-Fetch-Dest absent or "document". Any other mode (an <img>, a fetch) is
+// refused, and so is any other destination ("iframe", "frame", "embed",
+// "object" or anything that is not a document), because current browsers
+// send Sec-Fetch-Mode "navigate" for a frame too and tell it apart only by
+// its destination. From a sibling host such a request carries the
+// SameSite=Strict cookie, and a listing with walk=1 reads every sidecar in
+// the store whether or not the page can read the answer: frame-ancestors
+// 'none' stops a frame's display only after the server has done the work.
+// A request from a browser that sends no Sec-Fetch-* headers at all goes
+// through (an absent Sec-Fetch-Mode counts as a navigation, as it always
+// has), as does a top-level navigation, and reaches the login or the
+// operator's page as any visit does. Origin is not compared on a GET: that
+// is the POST rule of sameOrigin.
 func fromAPage(r *http.Request, trusted guides.Trusted) (crossSite, bool) {
-	mode := r.Header.Get("Sec-Fetch-Mode")
-	if mode == "" || mode == "navigate" {
+	mode, dest := r.Header.Get("Sec-Fetch-Mode"), r.Header.Get("Sec-Fetch-Dest")
+	navigation := mode == "" || mode == "navigate"
+	document := dest == "" || dest == "document"
+	if navigation && document {
 		return crossSite{}, true
 	}
 	c, _ := sameOrigin(r, trusted)
 	if c.Site == "" {
 		return c, true
 	}
-	c.Mode = mode
+	if !navigation {
+		c.Mode = mode
+	}
+	if !document {
+		c.Dest = dest
+	}
 	return c, false
 }
 

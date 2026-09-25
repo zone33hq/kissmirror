@@ -467,11 +467,14 @@ func TestCrossSiteGetIsSentToTheLogin(t *testing.T) {
 		headers: map[string]string{"Sec-Fetch-Site": "cross-site"}}), http.StatusOK)
 }
 
-// A GET that is not a navigation (an <img>, a fetch, an iframe's
-// subresource) from another site is refused: from a sibling host it carries
-// the SameSite=Strict cookie, and a walk costs the instance a read of every
-// sidecar whether or not the page can read the answer. A navigation, or a
-// request from a browser that sends no fetch metadata, goes through.
+// A GET from another site that is not a top-level navigation (an <img>, a
+// fetch, a frame) is refused: from a sibling host it carries the
+// SameSite=Strict cookie, and a walk costs the instance a read of every
+// sidecar whether or not the page can read the answer. Current browsers send
+// Sec-Fetch-Mode "navigate" for a frame too, with Sec-Fetch-Dest "iframe" or
+// "frame", so the destination is what tells a frame from a followed link. A
+// top-level navigation (Sec-Fetch-Dest "document" or absent), or a request
+// from a browser that sends no fetch metadata, goes through.
 func TestNonNavigationGetFromAnotherSiteIsRefused(t *testing.T) {
 	g := newRig(t)
 	s, token := g.signIn()
@@ -479,29 +482,39 @@ func TestNonNavigationGetFromAnotherSiteIsRefused(t *testing.T) {
 	for _, h := range []map[string]string{
 		{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors"},
 		{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"},
-		{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "nested-navigate"},
+		{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe"},
+		{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "frame"},
 	} {
 		w := g.do(request{method: http.MethodGet, target: target, session: s, headers: h})
 		body := wantPage(t, w, http.StatusForbidden)
-		if !strings.Contains(body, h["Sec-Fetch-Mode"]) {
-			t.Errorf("%v: the refusal does not name the mode:\n%s", h, body)
+		// The refusal names what refused it: the destination of a frame, the
+		// mode of anything else.
+		named := h["Sec-Fetch-Mode"]
+		if d := h["Sec-Fetch-Dest"]; d != "" {
+			named = d
+		}
+		if !strings.Contains(body, named) {
+			t.Errorf("%v: the refusal does not name %q:\n%s", h, named, body)
 		}
 		if strings.Contains(body, `value="`+token+`"`) {
 			t.Errorf("%v: the refusal carries the session's token", h)
 		}
 	}
 	if len(g.svc.queries) != 0 {
-		t.Fatalf("a subresource from another site reached the service: %v", g.svc.queries)
+		t.Fatalf("a subresource or a frame from another site reached the service: %v", g.svc.queries)
 	}
-	for _, h := range []map[string]string{
+	served := []map[string]string{
 		{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate"},
+		{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
 		{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"},
+		{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
 		{"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "no-cors"},
 		{},
-	} {
+	}
+	for _, h := range served {
 		wantPage(t, g.do(request{method: http.MethodGet, target: target, session: s, headers: h}), http.StatusOK)
 	}
-	if len(g.svc.queries) != 4 {
-		t.Errorf("the navigations reached the service %d times, want 4", len(g.svc.queries))
+	if len(g.svc.queries) != len(served) {
+		t.Errorf("the navigations reached the service %d times, want %d", len(g.svc.queries), len(served))
 	}
 }
