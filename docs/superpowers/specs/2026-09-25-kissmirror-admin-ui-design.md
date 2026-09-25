@@ -1,0 +1,117 @@
+# KissMirror step 3: the admin web UI
+
+Status: design approved in conversation on 2026-09-25; this document is the spec for the plan that follows.
+
+Related: the step-1 spec `2026-09-18-kissmirror-core-raw-pypi-design.md` (§11.2 the admin API and CLI, §11.3 the dashboard, §11.7 the guides) and the step-2 spec `2026-09-24-kissmirror-oci-design.md` (§9 the blobs and the pull budget on the dashboard). This step changes neither the API nor the CLI.
+
+---
+
+## 1. Goal
+
+An operator does the daily work in a browser, with one password, without SSH and without the loopback socket: find objects and act on them, run housekeeping, read the health of the upstreams, see the effective configuration, reach the guides, and read the figures the dashboard already shows. Users, roles and LDAP come later (step-1 spec §14 item 8); this step leaves one seam for them and nothing else.
+
+## 2. Principles, in addition to step 1's
+
+- **One password, on the main listener.** The admin API stays on the loopback socket for the CLI; the UI is reachable where the dashboard is, behind a password. "Loopback is the credential" stays true for the API; the UI has its own.
+- **The dashboard stays public.** Signed out, `/` is the read-only page of step 1 (the same exposure as the package index); signed in, the same pages grow the actions and the operator pages. One UI, no duplicated views.
+- **One service, two fronts.** The API's handlers and the UI call the same functions, so a purge from the browser and a purge from the CLI are one code path with one set of tests.
+- **No script, no external resource.** `html/template`, embedded CSS, forms, server-side confirmation pages. It works in an air gap and under a strict CSP, like the dashboard.
+- **The configuration stays a file.** The UI shows it; it never edits it.
+
+## 3. Scope
+
+In: sign in and sign out; the signed-in dashboard; objects (list, search, purge, invalidate); blobs; events and upstream health; cleanup now; the effective configuration, read-only and redacted; links to the guides; the figures. Out: users, roles, LDAP, OIDC (one interface is the only provision); editing configuration; reconcile or rebuild triggers (they have no API today); per-action permissions; TLS termination changes.
+
+## 4. Configuration
+
+```yaml
+admin_ui:
+  password_file: /etc/kissmirror/admin-password   # or password_env; unset: no admin UI
+  session_hours: 12                                # idle limit; 1 to 168
+```
+
+Rules:
+
+- The UI exists only when a password is configured; without one, `/_admin/` answers 404 and `/` is exactly the step-1 dashboard.
+- The secret is read like an upstream's `auth`: from a file (whole content, trailing newline stripped; unreadable file fails the start) or an environment variable (unset fails the start). Exactly one of the two. It never appears in `config show`, `/_status`, a log, an event or an error.
+- `session_hours` outside 1 to 168 fails the start.
+- With the UI enabled and `tls` empty, `serve` logs a warning and records an event at start: `the admin UI is enabled over plain HTTP: the password travels in clear on the network; put TLS on the listener`. The dashboard's signed-out page carries no hint of it.
+
+## 5. Pages
+
+Every page is one `html/template`, with the dashboard's CSS and the dashboard's CSP, except that signed-in pages allow `form-action 'self'` (the dashboard's `form-action 'none'` stays for the signed-out page). No script anywhere: confirmation is a page, not a dialog.
+
+| Path | Signed out | Signed in |
+|---|---|---|
+| `/` | the step-1 dashboard, plus a "Sign in" link | the dashboard, plus a top bar (objects, search, blobs, events, cleanup, configuration, guides, sign out) and, per repo, links to its objects and its guides |
+| `/_admin/login` | the form: password, one field; on failure the same page with one line and no detail | redirects to `/` |
+| `/_admin/logout` | 404 | POST: ends the session, redirects to `/` |
+| `/_admin/objects` | redirects to login | list by `repo` (required), `upstream`, `glob`, `limit` (default 200, at most 5000), from the index, or from a store walk (`walk=1`, offered when the index is rebuilding, with the API's bounds); each row a checkbox, key, kind, size, upstream, last access, hits; below the table: "Purge selected", "Invalidate selected", "Purge everything matching" and "Invalidate everything matching" |
+| `/_admin/search` | redirects to login | `q` across repos, same rows and actions |
+| `/_admin/confirm` | 404 | POST from the lists: shows what will be done (the action, the repo, the glob or the selection, the count the service reports, the bytes when known), then "Confirm" or "Back"; the confirm POST performs it and shows the result (deleted, invalidated, skipped, partial with the reason) |
+| `/_admin/blobs` | redirects to login | hex, size, references, last access; paged with `after`; the dedup figures on top |
+| `/_admin/events` | redirects to login | the 50-event ring, newest first; every upstream with its state, breaker, last error and time, pull budget when seen |
+| `/_admin/cleanup` | redirects to login | GET: the last report and the rules in force; POST: runs cleanup now (the API's semantics: refused while the index rebuilds, one at a time), then shows the report |
+| `/_admin/config` | redirects to login | the effective configuration as `config show` prints it, secrets redacted, in a `<pre>` |
+| `/_admin/guides` | redirects to login | the guides index of §11.7 with the operator's links (the guides themselves stay public at `/_guides/`) |
+
+Every list is paged (the API's `after` cursor) and never unbounded. Every action answers with a page that says what happened; nothing happens on a GET. A signed-in page that meets a 503 from the service (the index rebuilding) says so and offers the walk.
+
+Figures: the dashboard already shows storage against `max_size`, free disk, objects, packages, hits, misses, stale, not found, errors, bytes served and fetched, bytes saved, the 24-hour sparkline, blobs and the pull budget; the signed-in dashboard adds nothing to them and links each repo's figures to its objects page. Every figure is also in `/_metrics` (step-1 §11.4, step-2 §9).
+
+## 6. Sign-in and sessions
+
+- **Check.** The submitted password is compared in constant time with the configured secret. The form has one field; there is no username in this step (`admin` is implied, and the later user store adds the field).
+- **Rate limit.** Per client address (as the request log computes it, `trusted_proxies` honoured): after five failures within ten minutes, every further attempt from that address waits ten seconds before it is answered, whatever the password; the counter resets on success or after ten minutes of quiet. Failures are logged with the address and never the password.
+- **Session.** On success a random 256-bit identifier is issued as the cookie `kissmirror_admin`, `HttpOnly`, `SameSite=Strict`, `Path=/`, `Secure` when the listener has TLS, no `Max-Age` (a browser session). Sessions live in memory: idle limit `session_hours`, absolute limit seven days, at most 100 sessions (the oldest goes). A restart ends every session; signing in again is the whole cost.
+- **CSRF.** Every form carries a per-session token checked on POST; every `/_admin/` request is refused (403) when `Origin` or `Sec-Fetch-Site` says cross-site, the same rule as the admin API. `SameSite=Strict` is the third layer.
+- **Sign out** invalidates the session server-side and clears the cookie.
+- **The seam for later.** One interface, `Authenticator`, with one method that takes the submitted credentials and returns a principal or a refusal; the single-password implementation is the only one in this step. Nothing else anticipates users.
+
+## 7. One service, two fronts
+
+The admin API's handlers of step 1 and step 2 become thin wrappers over a service (`internal/admin`'s exported functions or a small `Service` type): `Status`, `Objects`, `Search`, `Blobs`, `Purge`, `Invalidate`, `Cleanup`, each with the same arguments and the same results the API documents (counts, partial results with the reason, `ErrIndexNotReady`, the walk bound). The UI calls the service; the API keeps its JSON. A behaviour tested once for the API holds for the UI, and the UI's tests cover rendering and the flows, not the semantics.
+
+## 8. Server
+
+`/_admin/` is a reserved path (step-1 §8.1) served on the main listener only; repo listeners (step-2 §4.4) answer 404 for it. The dashboard handler receives the session lookup so that `/` renders its signed-in variant. Request logging and metrics treat `/_admin/` like the other non-repo paths (no repo, no cache result). The UI is never mounted on the admin socket.
+
+## 9. Security summary
+
+The password is read from a file or the environment and lives only in memory; it is compared in constant time and never written anywhere. Sessions are opaque random identifiers, never derived from the password. Cookies carry `HttpOnly`, `SameSite=Strict` and `Secure` under TLS. Forms carry a CSRF token; cross-site requests are refused by header; GETs change nothing. Login is rate-limited per address. Enabling the UI without TLS is warned about at start, because the trusted network is the only protection the password then has. The signed-out surface is exactly step 1's. Every list is bounded and every destructive action passes a confirmation page that shows its scope.
+
+## 10. Testing and acceptance
+
+Tests, in the step-1 tiers:
+
+- Unit: the secret loading and its failures; the rate limiter (five failures, the ten-second wait, the reset) with a fake clock; sessions (idle and absolute limits, the cap, sign out, a restart); CSRF (a missing or stale token, a cross-site `Origin`); redaction of the configuration.
+- Handlers, over a fake service: every page signed out and signed in; the confirmation flow for a selection, a glob and a whole repo; the walk offer under `ErrIndexNotReady`; the CSP of each page; `form-action` differs between the signed-out and signed-in dashboard; no page contains a `<script>`.
+- Integration, against the real binary: sign in, list a repo, purge one object through the confirmation page, invalidate a glob, run cleanup, read the configuration, sign out, and a second browser context being refused; the rate limit hit and released (the limiter's wait is configurable so that the test does not sleep ten seconds).
+- The step-2 matrix and crash suites are unchanged.
+
+Acceptance criteria:
+
+1. With `admin_ui` unset, the binary behaves exactly as step 2: the same pages, the same headers, `/_admin/` is 404.
+2. With a password set, an operator on the network signs in from a browser, finds a package by name, purges its files through the confirmation page, sees them gone from the dashboard's figures, and signs out; the CLI observes the same purge.
+3. Five wrong passwords from one address make the sixth attempt wait ten seconds; the right password after that succeeds.
+4. Every `/_admin/` page and `/` carry the CSP; no page references a script or an external resource; the guides, `/_status` and `/_metrics` stay public.
+5. A cross-site POST to any action is refused, with or without the cookie.
+6. Enabling the UI without TLS produces the warning and the event; with TLS, the cookie is `Secure`.
+7. On the internal instance, the operator's daily routine (find, purge, invalidate, cleanup, read the config) needs neither SSH nor the CLI.
+
+## 11. Internal components (additions)
+
+| Package | Job | Depends on |
+|---|---|---|
+| `config` | the `admin_ui` block, its secret, its validation, its redaction | — |
+| `admin` | the service layer under the API (the API's handlers become wrappers) | as today |
+| `adminui` | the authenticator interface and the password implementation, sessions, the rate limiter, CSRF, the handlers and templates of §5 | `admin`, `dashboard`, `guides`, `config` |
+| `dashboard` | the signed-in variant of `/` (top bar, per-repo links) and the `form-action` switch | `adminui`'s session lookup, through an interface |
+| `server` | mounts `/_admin/` on the main listener; repo listeners answer 404 | `adminui` |
+| `cmd/kissmirror` | wires it; the plain-HTTP warning at start | everything |
+
+## 12. Assumptions
+
+- The network between the operator's browser and the mirror is the trusted network of step 1; TLS on the listener is recommended and available (step-1 §11.1) but not required for this step to ship.
+- One operator at a time is the common case; the session cap of 100 is a bound, not a feature.
+- The later user store replaces the single password behind `Authenticator` without changing the pages.
