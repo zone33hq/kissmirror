@@ -5,6 +5,7 @@ import (
 
 	"github.com/jonhicks/kissmirror/internal/buildinfo"
 	"github.com/jonhicks/kissmirror/internal/format"
+	"github.com/jonhicks/kissmirror/internal/format/apt"
 	"github.com/jonhicks/kissmirror/internal/format/npm"
 	"github.com/jonhicks/kissmirror/internal/format/oci"
 	"github.com/jonhicks/kissmirror/internal/format/pypi"
@@ -25,6 +26,7 @@ func newFormats(deps format.Deps) map[string]format.Format {
 		raw.New(deps),
 		oci.New(deps),
 		npm.New(deps),
+		apt.New(deps),
 	} {
 		out[f.Name()] = f
 	}
