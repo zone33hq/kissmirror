@@ -1,0 +1,116 @@
+package main
+
+import (
+	"bytes"
+	"flag"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/jonhicks/kissmirror/internal/config"
+)
+
+func init() {
+	register("presets", "list the built-in repos and the hosts they reach", runPresets)
+}
+
+// runPresets prints the built-in repo catalogue (defaults first-run spec §3):
+// what the binary ships, and the hosts each entry reaches, which is the list
+// an operator hands to whoever runs the firewall. It reads the embedded
+// catalogue alone: no configuration file, no data directory.
+func runPresets(args []string, stdout, stderr io.Writer) int {
+	const usage = "Usage: kissmirror presets [--format name] [--config file]"
+	fs := flag.NewFlagSet("presets", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	only := fs.String("format", "", "list the entries of this format only")
+	path := fs.String("config", "", "configuration file; adds a column saying which entries it lists")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	entries := config.Catalogue()
+	if *only != "" {
+		if formats := config.CatalogueFormats(); !slices.Contains(formats, *only) {
+			fmt.Fprintf(stderr, "kissmirror: presets: no built-in repo has the format %q; formats: %s\n", *only, strings.Join(formats, ", "))
+			return 2
+		}
+		entries = slices.DeleteFunc(entries, func(e config.CatalogueEntry) bool { return e.Format != *only })
+	}
+	var on func(string) string
+	if *path != "" {
+		// Loaded as `config check` loads it, so that an invalid file is the
+		// same error; the data directory is optional, since nothing here
+		// opens it.
+		cfg, err := config.Load(config.Options{Path: *path, DataOptional: true})
+		if err != nil {
+			fmt.Fprintln(stderr, "kissmirror:", err)
+			return 1
+		}
+		on = func(name string) string {
+			switch {
+			case cfg.Repo(name) != nil:
+				return "yes"
+			case slices.Contains(cfg.Disabled, name):
+				return "off"
+			}
+			return ""
+		}
+	}
+	writePresets(stdout, entries, on)
+	return 0
+}
+
+// writePresets writes the table, grouped by format in catalogue order. An
+// entry with several upstreams takes one line per upstream, the entry's own
+// cells on the first. on, when not nil, fills a first column ON.
+func writePresets(w io.Writer, entries []config.CatalogueEntry, on func(string) string) {
+	var b bytes.Buffer
+	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+	row := func(cells ...string) {
+		if on == nil {
+			cells = cells[1:]
+		}
+		fmt.Fprintln(tw, strings.Join(cells, "\t"))
+	}
+	row("ON", "FORMAT", "REPO", "UPSTREAM", "EGRESS HOSTS", "NOTE")
+	// Grouped by the formats of the entries given, not by CatalogueFormats:
+	// they may be a selection, or entries a test built.
+	var formats []string
+	for _, e := range entries {
+		if !slices.Contains(formats, e.Format) {
+			formats = append(formats, e.Format)
+		}
+	}
+	for _, f := range formats {
+		for _, e := range entries {
+			if e.Format != f {
+				continue
+			}
+			state := ""
+			if on != nil {
+				state = on(e.Name)
+			}
+			for i, u := range e.Upstreams {
+				hosts := strings.Join(u.EgressHosts(), " ")
+				if i == 0 {
+					row(state, e.Format, e.Name, u.URL, hosts, e.Note)
+				} else {
+					row("", "", "", u.URL, hosts, "")
+				}
+			}
+		}
+	}
+	tw.Flush()
+	// tabwriter pads every cell but the last of a line, and a line whose
+	// last cells are empty would end in spaces.
+	for _, line := range strings.SplitAfter(b.String(), "\n") {
+		if line != "" {
+			io.WriteString(w, strings.TrimRight(line, " \n")+"\n")
+		}
+	}
+}

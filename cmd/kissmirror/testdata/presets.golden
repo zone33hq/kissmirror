@@ -1,0 +1,10 @@
+FORMAT  REPO        UPSTREAM                       EGRESS HOSTS                                           NOTE
+pypi    pypi        https://pypi.org/simple/       pypi.org files.pythonhosted.org                        the Python Package Index
+oci     docker      https://registry-1.docker.io/  registry-1.docker.io production.cloudflare.docker.com  Docker Hub; the default repo for bare /v2/ paths
+oci     ghcr        https://ghcr.io/               ghcr.io pkg-containers.githubusercontent.com           GitHub Container Registry
+oci     quay        https://quay.io/               quay.io                                                Red Hat Quay (quay.io)
+oci     gcr         https://gcr.io/                gcr.io storage.googleapis.com                          Google Container Registry (gcr.io)
+oci     mcr         https://mcr.microsoft.com/     mcr.microsoft.com                                      Microsoft Container Registry
+oci     k8s         https://registry.k8s.io/       registry.k8s.io                                        Kubernetes images (registry.k8s.io)
+oci     ecr-public  https://public.ecr.aws/        public.ecr.aws                                         Amazon ECR Public Gallery
+npm     npm         https://registry.npmjs.org/    registry.npmjs.org                                     the public npm registry
