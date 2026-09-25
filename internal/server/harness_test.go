@@ -145,6 +145,10 @@ type rigOptions struct {
 	// business, so the rig passes stubs.
 	Dashboard, Status, Admin http.Handler
 	AdminListen              string
+	// AdminUI is the admin web UI of the step-3 spec, a stub here like the
+	// three above: where it is mounted is the server's business, what it
+	// answers is its package's.
+	AdminUI http.Handler
 	// Configure changes the configuration before the server is built: the
 	// oci tests add repos, aliases, listeners and the default repo there.
 	Configure func(*config.Config)
@@ -263,6 +267,7 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 		Status:      o.Status,
 		Admin:       o.Admin,
 		AdminListen: o.AdminListen,
+		AdminUI:     o.AdminUI,
 		WriteGrace:  o.WriteGrace, WriteRate: o.WriteRate, WriteChunk: o.WriteChunk,
 	})
 	if err != nil {

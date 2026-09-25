@@ -1,6 +1,7 @@
 // Package server is the public listener of spec §11.1: the routing of
 // /<repo>/… to the repo's format, the fixed endpoints (/, /_health,
-// /_metrics, /_guides/), the request log, and the shutdown with a drain. It
+// /_metrics, /_guides/, and /_admin/ when the admin UI of step 3 is on), the
+// request log, and the shutdown with a drain. It
 // also routes /v2/ to the oci repos, resolves path aliases, and runs the
 // listeners oci repos may have of their own (OCI spec §4).
 //
@@ -83,6 +84,13 @@ type Options struct {
 	// loopback is warned about here, at start, where an operator sees it.
 	Admin       http.Handler
 	AdminListen string
+
+	// AdminUI is the admin web UI of the step-3 spec, mounted at /_admin and
+	// under /_admin/ on the main listener only when not nil; repo listeners
+	// answer 404 for it, and the admin socket never carries it (§8). It is
+	// given the request as the browser sent it, path and method included:
+	// the UI answers every method of its own pages.
+	AdminUI http.Handler
 
 	// WriteGrace and WriteRate are the rolling write deadline: a write of n
 	// bytes is given WriteGrace + n/WriteRate. WriteChunk is how much of a
@@ -167,7 +175,7 @@ func New(o Options) (*Server, error) {
 
 	rt := routes{
 		repos: map[string]http.Handler{}, oci: map[string]http.Handler{},
-		registry: o.Registry, dashboard: o.Dashboard, status: o.Status,
+		registry: o.Registry, dashboard: o.Dashboard, status: o.Status, adminUI: o.AdminUI,
 	}
 	for _, repo := range o.Config.Repos {
 		f := o.Formats[repo.Format]
@@ -254,6 +262,9 @@ type routes struct {
 	guides            http.Handler
 	registry          *metrics.Registry
 	dashboard, status http.Handler
+	// adminUI serves /_admin and /_admin/ (step-3 spec §8); nil when no
+	// password is configured, which leaves both a 404.
+	adminUI http.Handler
 }
 
 // router dispatches a request to a repo or to a fixed endpoint. Repo names
@@ -281,6 +292,11 @@ func (s *Server) router(rt routes) http.Handler {
 				rt.status.ServeHTTP(w, r)
 			case rt.guides != nil && (p == strings.TrimSuffix(guides.Path, "/") || strings.HasPrefix(p, guides.Path)):
 				rt.guides.ServeHTTP(w, r)
+			case rt.adminUI != nil && (p == "/_admin" || strings.HasPrefix(p, "/_admin/")):
+				// A reserved path like the others (spec §8.1, step-3 spec
+				// §8): instrument logs it with neither repo nor result, and
+				// no repo counts it.
+				rt.adminUI.ServeHTTP(w, r)
 			default:
 				http.NotFound(w, r)
 			}
