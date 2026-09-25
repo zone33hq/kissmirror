@@ -112,6 +112,9 @@ oci:
 
 All seven are enabled by default (decision of 2026-09-24): a cache fetches only what it is asked for, and the network is trusted. `builtin_repos: false` turns all of them off, as in step 1. `blob_hosts` lists the hosts blob downloads are known to redirect to; it is informational, for the guides' firewall notes, because of §7.2, and the lists above are completed from what the live tier observes when the presets are written.
 
+> Amended by `2026-09-25-kissmirror-defaults-first-run-design.md` (§8): built-in repos are no longer enabled by default. `docker` is in the demo set used when the configuration lists no repos; the other six are catalogue entries a user lists under `repos:`. `builtin_repos` is removed.
+
+
 ### 5.2 Format-specific keys
 
 | Key | Where | Meaning |

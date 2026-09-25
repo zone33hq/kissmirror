@@ -130,6 +130,9 @@ What a client points at:
 
 The built-in repos are enabled by default, like the others; `builtin_repos: false` turns them off with the others. A repo costs nothing until a client uses it. Names are frozen once released.
 
+> Amended by `2026-09-25-kissmirror-defaults-first-run-design.md` (§7, §8): Plan H is drafted after that step. The ten repos are catalogue entries, each with a `note:`, which exist only when listed under `repos:`; `builtin_repos` is removed, and the configuration test of §10 checks that they exist only when listed.
+
+
 Choices behind the table:
 
 - **One repo per host a sources file names.** The guides then rewrite a host and a path and nothing else, and Ubuntu security is not delayed behind the archive's sync.

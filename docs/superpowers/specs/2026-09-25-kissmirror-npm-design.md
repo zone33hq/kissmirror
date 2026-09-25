@@ -90,6 +90,9 @@ repos:
 
 The built-in repo is enabled by default, like `pypi` and the seven registries; `builtin_repos: false` turns it off with the others. The public registry serves its tarballs from its own host, so the preset needs no `file_hosts`.
 
+> Amended by `2026-09-25-kissmirror-defaults-first-run-design.md` (§7, §8): once that step lands (after Plan G), `npm` is a catalogue entry with a `note:`, which exists only when listed under `repos:`. Plan G itself is unchanged.
+
+
 ### 5.2 Format-specific keys
 
 | Key | Where | Meaning |
