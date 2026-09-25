@@ -39,11 +39,45 @@ func setDigest(h http.Header, hex string) {
 	h.Set("ETag", `"sha256:`+hex+`"`)
 }
 
+// under is the URL an object is answered under, which decides what the
+// answer tells the caches in front of the mirror (OCI spec §6.2, §6.3).
+type under bool
+
+const (
+	// ownURL is the object's own URL: a page, a file, a blob, a manifest
+	// by digest. What it names never changes when the object is immutable.
+	ownURL under = false
+	// tagURL is a manifest asked for by tag (manifests/<tag>): the manifest
+	// the tag names today, which may be another one after the next
+	// revalidation.
+	tagURL under = true
+)
+
+// setCaching sets the Cache-Control of an answer from the store or from a
+// fill, and reports whether it set one. An immutable object under its own
+// URL may be kept for a year. A manifest under a tag URL is no-cache: a
+// caching proxy or a CDN in front of the mirror (the guides recommend TLS
+// in front) would otherwise pin the tag for a year while the mirror
+// revalidates it every ttl. It keeps Docker-Content-Digest and its ETag,
+// the digest, so that such a cache revalidates it with If-None-Match and
+// is answered 304 while the tag has not moved.
+func setCaching(h http.Header, k store.Kind, at under) bool {
+	switch {
+	case at == tagURL:
+		h.Set("Cache-Control", "no-cache")
+	case immutable(k):
+		h.Set("Cache-Control", immutableCache)
+	default:
+		return false
+	}
+	return true
+}
+
 // serveObject answers a request from the store (spec §6.7): Range support,
 // the sha256 as ETag, conditional requests honoured. obj is handed to
 // http.ServeContent as it is, an *os.File for the filesystem store, so that
-// the bytes go out through sendfile.
-func (e *Engine) serveObject(w http.ResponseWriter, r *http.Request, id store.ID, obj store.Object, m *store.Meta, res Result) Outcome {
+// the bytes go out through sendfile. at is the URL the request was for.
+func (e *Engine) serveObject(w http.ResponseWriter, r *http.Request, id store.ID, obj store.Object, m *store.Meta, res Result, at under) Outcome {
 	defer obj.Close()
 	h := w.Header()
 	h.Set("Content-Type", contentType(m.ContentType))
@@ -54,10 +88,10 @@ func (e *Engine) serveObject(w http.ResponseWriter, r *http.Request, id store.ID
 	}
 	h.Set(CacheHeader, string(res))
 	var modified time.Time
-	if immutable(m.Kind) {
-		h.Set("Cache-Control", immutableCache)
-	} else if t, err := http.ParseTime(m.LastModified); err == nil {
-		modified = t // raw objects carry the upstream's Last-Modified and no Cache-Control
+	if !setCaching(h, m.Kind, at) {
+		if t, err := http.ParseTime(m.LastModified); err == nil {
+			modified = t // raw objects carry the upstream's Last-Modified and no Cache-Control
+		}
 	}
 	cw := &countingWriter{ResponseWriter: w}
 	http.ServeContent(cw, r, "", modified, obj)
@@ -78,12 +112,12 @@ func (e *Engine) serveObject(w http.ResponseWriter, r *http.Request, id store.ID
 
 // serveHeld answers from the store. ok is false when the object is not
 // there after all.
-func (e *Engine) serveHeld(w http.ResponseWriter, r *http.Request, id store.ID, res Result) (Outcome, bool) {
+func (e *Engine) serveHeld(w http.ResponseWriter, r *http.Request, id store.ID, res Result, at under) (Outcome, bool) {
 	obj, m, err := e.store.Open(r.Context(), id)
 	if err != nil {
 		return Outcome{}, false
 	}
-	return e.serveObject(w, r, id, obj, m, res), true
+	return e.serveObject(w, r, id, obj, m, res, at), true
 }
 
 func contentType(ct string) string {

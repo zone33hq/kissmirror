@@ -35,6 +35,7 @@ type FileRequest struct {
 	negative string      // the negative cache's name for a 404, "" for none
 	narrow   bool        // asked in narrower terms than the object's: a 404 is not remembered
 	platform string      // Meta.Platform of a manifest
+	at       under       // tagURL for a manifest asked for by tag: answered no-cache, not immutable
 }
 
 // ServeFile answers a GET or a HEAD for an immutable file: from the store,
@@ -75,7 +76,7 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 	for round := 0; round < 3; round++ {
 		obj, m, err := e.store.Open(r.Context(), id)
 		if err == nil {
-			return e.serveObject(w, r, id, obj, m, Hit)
+			return e.serveObject(w, r, id, obj, m, Hit, q.at)
 		}
 		if !errors.Is(err, store.ErrNotFound) {
 			e.log.Error("store", "id", id.String(), "err", err)
@@ -107,7 +108,7 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 				ContentType: q.ContentType, FetchedAt: now, CheckedAt: now,
 			}
 			if e.linkBlob(r.Context(), id, m) {
-				if out, ok := e.serveHeld(w, r, id, Hit); ok {
+				if out, ok := e.serveHeld(w, r, id, Hit, q.at); ok {
 					return out
 				}
 				continue
@@ -139,7 +140,7 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 		case status != http.StatusOK:
 			return Fail(w, http.StatusNotFound, NotFound, id.Upstream, "not found upstream")
 		}
-		return e.streamFill(w, r, f, Miss)
+		return e.streamFill(w, r, f, Miss, q.at)
 	}
 	return Fail(w, http.StatusBadGateway, Failed, id.Upstream, "the object could not be fetched")
 }
@@ -177,8 +178,10 @@ func (e *Engine) afterPassthrough(w http.ResponseWriter, out Outcome, status int
 }
 
 // streamFill sends a download, in progress or just over, to one client that
-// holds a reference on it.
-func (e *Engine) streamFill(w http.ResponseWriter, r *http.Request, f *fill, res Result) Outcome {
+// holds a reference on it. at is the URL that client asked for: the fill is
+// shared, and a manifest's fill can answer its tag URL and its digest URL at
+// once, each with its own Cache-Control.
+func (e *Engine) streamFill(w http.ResponseWriter, r *http.Request, f *fill, res Result, at under) Outcome {
 	ctx := r.Context()
 	// Nothing is written before the download has bytes: until then it can
 	// still fail, and this client can still be answered another way.
@@ -206,7 +209,7 @@ func (e *Engine) streamFill(w http.ResponseWriter, r *http.Request, f *fill, res
 		// Below HTTP/1.1 there is neither a length nor chunking to tell a
 		// truncated body from a complete one: the client waits and is served
 		// from the store.
-		return e.serveWhenStored(w, r, f, res)
+		return e.serveWhenStored(w, r, f, res, at)
 	}
 	h := w.Header()
 	h.Set("Content-Type", contentType(firstNonEmpty(upstreamHeader.Get("Content-Type"), f.src.meta.ContentType)))
@@ -216,10 +219,10 @@ func (e *Engine) streamFill(w http.ResponseWriter, r *http.Request, f *fill, res
 	if byDigest(f.src.meta.Kind) && f.src.sha256 != "" {
 		setDigest(h, f.src.sha256)
 	}
-	if immutable(f.src.meta.Kind) {
-		h.Set("Cache-Control", immutableCache)
-	} else if lm := upstreamHeader.Get("Last-Modified"); lm != "" {
-		h.Set("Last-Modified", lm)
+	if !setCaching(h, f.src.meta.Kind, at) {
+		if lm := upstreamHeader.Get("Last-Modified"); lm != "" {
+			h.Set("Last-Modified", lm)
+		}
 	}
 	h.Set(CacheHeader, string(res))
 	cw := &countingWriter{ResponseWriter: w}
@@ -235,7 +238,7 @@ func (e *Engine) streamFill(w http.ResponseWriter, r *http.Request, f *fill, res
 
 // serveWhenStored waits for the end of the download and answers from the
 // store: what a client that cannot detect a truncated body needs.
-func (e *Engine) serveWhenStored(w http.ResponseWriter, r *http.Request, f *fill, res Result) Outcome {
+func (e *Engine) serveWhenStored(w http.ResponseWriter, r *http.Request, f *fill, res Result, at under) Outcome {
 	err := f.waitDone(r.Context())
 	switch {
 	case r.Context().Err() != nil:
@@ -246,7 +249,7 @@ func (e *Engine) serveWhenStored(w http.ResponseWriter, r *http.Request, f *fill
 	case err != nil:
 		return Fail(w, http.StatusBadGateway, Failed, f.id.Upstream, "the upstream failed")
 	}
-	if out, ok := e.serveHeld(w, r, f.id, res); ok {
+	if out, ok := e.serveHeld(w, r, f.id, res, at); ok {
 		return out
 	}
 	// The download is over and nothing was stored: a path that cannot be

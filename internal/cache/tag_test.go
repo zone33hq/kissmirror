@@ -445,3 +445,53 @@ func TestATagWhoseManifestCannotBeFetchedIs502(t *testing.T) {
 		t.Fatalf("%v %v", resp, err)
 	}
 }
+
+// A manifest answered under a tag URL says no-cache, not immutable: the tag
+// moves, and a caching proxy or a CDN in front of the mirror must ask again
+// rather than pin the tag for a year while the mirror revalidates it every
+// ttl (OCI spec §6.2, §6.3). The same manifest under its digest URL keeps the
+// immutable header. Both carry Docker-Content-Digest, on a store hit and on a
+// fill streamed to the client.
+func TestAManifestUnderATagURLIsNotImmutable(t *testing.T) {
+	g := dockerRig(t)
+	g.ups["hub"].serveManifest("library/nginx", "latest", ociIndex, nginxIndex)
+	hex := sum(nginxIndex)
+	g.ups["hub"].serveManifest("library/nginx", "sha256:"+hex, ociIndex, nginxIndex)
+	mid := manifestID("docker", "hub", "library/nginx", hex)
+	tagPath := "/tag/docker/latest?name=library/nginx"
+	digestPath := "/manifest/docker/hub/" + hex + "?name=library/nginx"
+	check := func(what, path, wantCache, wantResult string) {
+		t.Helper()
+		resp, got := g.mustGet(path)
+		if resp.StatusCode != 200 || got != nginxIndex {
+			t.Fatalf("%s: %d %q", what, resp.StatusCode, got)
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != wantCache {
+			t.Errorf("%s: Cache-Control %q, want %q", what, cc, wantCache)
+		}
+		if d := resp.Header.Get("Docker-Content-Digest"); d != "sha256:"+hex {
+			t.Errorf("%s: Docker-Content-Digest %q", what, d)
+		}
+		if res := resp.Header.Get(CacheHeader); res != wantResult {
+			t.Errorf("%s: %s %q, want %q", what, CacheHeader, res, wantResult)
+		}
+		g.settle()
+	}
+	evict := func() {
+		t.Helper()
+		if err := g.eng.Delete(ctx, mid); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The tag's own fill stores the manifest, which is then served from the
+	// store; the second request finds both fresh.
+	check("the tag filled", tagPath, "no-cache", "hit")
+	check("the tag held", tagPath, "no-cache", "hit")
+	check("the digest held", digestPath, immutableCache, "hit")
+	// The manifest evicted under a held tag is filled and streamed.
+	evict()
+	check("the tag's manifest streamed", tagPath, "no-cache", "miss")
+	evict()
+	check("the digest's manifest streamed", digestPath, immutableCache, "miss")
+}

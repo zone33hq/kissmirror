@@ -134,7 +134,7 @@ func (e *Engine) revalidated(w http.ResponseWriter, r *http.Request, q LookupReq
 		obj, held, err := e.store.Open(ctx, id)
 		switch {
 		case err == nil && up.TTL.Fresh(held.CheckedAt, e.now()):
-			return e.serveObject(w, r, id, obj, held, Hit), served
+			return e.serveObject(w, r, id, obj, held, Hit, ownURL), served
 		case err == nil:
 			obj.Close() // the copy is stale: the upstream is asked before it is served
 		case !errors.Is(err, store.ErrNotFound):
@@ -171,13 +171,13 @@ func (e *Engine) revalidated(w http.ResponseWriter, r *http.Request, q LookupReq
 			return Outcome{Status: clientClosedRequest, Upstream: up.Name}, served
 		case err != nil: // step 5: the last known answer wins
 			if held != nil {
-				if out, ok := e.serveHeld(w, r, id, Stale); ok {
+				if out, ok := e.serveHeld(w, r, id, Stale, ownURL); ok {
 					return out, served
 				}
 			}
 			return Outcome{}, e.lastKnown(q, up)
 		case status == http.StatusNotModified:
-			if out, ok := e.serveHeld(w, r, id, Hit); ok {
+			if out, ok := e.serveHeld(w, r, id, Hit, ownURL); ok {
 				return out, served
 			}
 			continue
@@ -190,7 +190,7 @@ func (e *Engine) revalidated(w http.ResponseWriter, r *http.Request, q LookupReq
 			// fill goes on for everybody else.
 			return e.proxied(w, r, q, up, c, held)
 		}
-		return e.streamFill(w, r, f, Miss), served
+		return e.streamFill(w, r, f, Miss, ownURL), served
 	}
 	return Fail(w, http.StatusBadGateway, Failed, up.Name, "the object could not be fetched"), served
 }
@@ -211,7 +211,7 @@ func (e *Engine) proxied(w http.ResponseWriter, r *http.Request, q LookupRequest
 		return Outcome{}, next
 	}
 	if held != nil {
-		if out, ok := e.serveHeld(w, r, id, Stale); ok {
+		if out, ok := e.serveHeld(w, r, id, Stale, ownURL); ok {
 			return out, served
 		}
 	}

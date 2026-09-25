@@ -53,7 +53,10 @@ type ManifestRequest struct {
 // q.Started, and q.Result as its result when the manifest was served, from
 // the store or by a fill. A manifest that was not served (a 404, a 502, a
 // pass-through, a client that left) is what the request ended with, and
-// keeps its own result.
+// keeps its own result. q.Result set also says that the manifest answers a
+// tag URL, which moves: it goes out with Cache-Control no-cache instead of
+// the immutable header of a manifest by digest, and keeps
+// Docker-Content-Digest (OCI spec §6.2, §6.3).
 func (e *Engine) ServeManifest(w http.ResponseWriter, r *http.Request, q ManifestRequest) (out Outcome) {
 	start := time.Now()
 	if q.Result != "" && !q.Started.IsZero() {
@@ -82,6 +85,12 @@ func (e *Engine) ServeManifest(w http.ResponseWriter, r *http.Request, q Manifes
 	if !validPlatform(platform) {
 		platform = "" // unknown is better than a sidecar the store refuses
 	}
+	// A request with a Result is a tag's: the manifest is answered under a
+	// URL that moves, no-cache rather than immutable (setCaching).
+	at := ownURL
+	if q.Result != "" {
+		at = tagURL
+	}
 	return e.serveFile(w, r, FileRequest{
 		Repo: q.Repo, Upstream: q.Upstream, Key: key, Kind: store.KindManifest,
 		Package: q.Name, ContentType: ociManifestType,
@@ -90,6 +99,7 @@ func (e *Engine) ServeManifest(w http.ResponseWriter, r *http.Request, q Manifes
 		negative: key,
 		narrow:   accept != AcceptManifests,
 		platform: platform,
+		at:       at,
 	})
 }
 

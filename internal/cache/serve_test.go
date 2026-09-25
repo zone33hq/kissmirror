@@ -32,7 +32,7 @@ func init() {
 			http.NotFound(w, r)
 			return
 		}
-		out := g.eng.serveObject(w, r, id, obj, m, Hit)
+		out := g.eng.serveObject(w, r, id, obj, m, Hit, ownURL)
 		g.eng.Record(r, "tools", out, time.Millisecond)
 	}
 	testRoutes["/pass/"] = func(g *rig, w http.ResponseWriter, r *http.Request, rest string) {
