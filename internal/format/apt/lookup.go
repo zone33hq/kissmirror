@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -329,8 +331,8 @@ type lookupTable map[string][32]byte
 // stale — a new index is a new key. It is bounded by apt.index_cache,
 // counted as the bytes of the paths and hashes it holds: the process takes
 // two to three times that, for the map's own overhead. An index is read up
-// to the bound and no further (readIndex). Loads of one index by concurrent
-// requests are shared: a large index is parsed once.
+// to the bound and no further, its text too (parseTable). Loads of one
+// index by concurrent requests are shared: a large index is parsed once.
 type lookups struct {
 	mu      sync.Mutex
 	max     int64
@@ -607,26 +609,76 @@ func (h *repoHandler) readIndex(ctx context.Context, up *config.Upstream, hs *he
 	if err != nil {
 		return nil, 0, err
 	}
-	// The parse stops once the table costs more than the whole LRU: such a
-	// table is used by the requests that loaded it and not kept (put), and
-	// what it holds is what the lookup answers from. A file the index lists
-	// past that point is not matched, and proxied as unlisted (§4.4 step 4),
-	// rather than a huge or hostile index being read whole into memory at
-	// every lookup.
+	return parseTable(rd, g.kind, int64(len(v.hex)), h.f.lookups.max)
+}
+
+// parseTable reads the table of an index whose text rd is, starting from
+// cost, within budget. The parse stops once the table costs more than the
+// whole LRU: such a table is used by the requests that loaded it and not
+// kept (put), and what it holds is what the lookup answers from. A file the
+// index lists past that point is not matched, and proxied as unlisted (§4.4
+// step 4), rather than a huge or hostile index being read whole into memory
+// at every lookup.
+//
+// The text is bounded the same way, at indexTextBound(budget) bytes: text
+// that lists nothing costs the table nothing, and an index of garbage that
+// decompresses at a ratio of a thousand would otherwise be decoded to its
+// end. Reaching that bound is the budget reached (§15 row 4.4), not an
+// unreadable index: the files read are used and the table is not kept; the
+// stanza cut there lists nothing.
+func parseTable(rd io.Reader, kind indexKind, cost, budget int64) (lookupTable, int64, error) {
 	files := lookupTable{}
-	cost := int64(len(v.hex))
-	budget := h.f.lookups.max
-	err = parseIndex(rd, g.kind, func(p string, sum [32]byte) bool {
+	text := &boundedText{r: rd, left: indexTextBound(budget)}
+	err := parseIndex(text, kind, func(p string, sum [32]byte) bool {
 		if _, dup := files[p]; !dup {
 			cost += int64(len(p)) + int64(len(sum))
 		}
 		files[p] = sum
 		return cost <= budget
 	})
+	if errors.Is(err, errIndexTextBound) {
+		return files, max(cost, budget+1), nil
+	}
 	if err != nil {
 		return nil, 0, err
 	}
 	return files, cost, nil
+}
+
+// indexTextBound is how much text of an index is read for a table of budget
+// bytes: 16 times it, 1 GiB at the default apt.index_cache, and at least
+// 1 MiB, so that a small budget still reads the first stanzas whole. A
+// stanza of a Packages or Sources index is about ten times the table cost of
+// the files it lists (a Description, Depends, the other hashes), so an index
+// that fits the budget is read whole, and one past it is stopped by the
+// budget first.
+func indexTextBound(budget int64) int64 {
+	if budget > math.MaxInt64/16 {
+		return math.MaxInt64
+	}
+	return max(16*budget, 1<<20)
+}
+
+var errIndexTextBound = errors.New("apt: index text past its bound")
+
+// boundedText reads an index's text up to left bytes, then fails with
+// errIndexTextBound, which parseIndex returns without listing the stanza it
+// was reading.
+type boundedText struct {
+	r    io.Reader
+	left int64
+}
+
+func (b *boundedText) Read(p []byte) (int, error) {
+	if b.left <= 0 {
+		return 0, errIndexTextBound
+	}
+	if int64(len(p)) > b.left {
+		p = p[:b.left]
+	}
+	n, err := b.r.Read(p)
+	b.left -= int64(n)
+	return n, err
 }
 
 // indexURL is where an upstream keeps an index file (§4.3 step 3): its

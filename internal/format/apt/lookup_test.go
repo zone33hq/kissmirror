@@ -1,13 +1,16 @@
 package apt
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 
 	"github.com/jonhicks/kissmirror/internal/cache"
 	"github.com/jonhicks/kissmirror/internal/config"
@@ -382,6 +385,41 @@ func TestAnIndexPastTheBoundIsReadNoFurther(t *testing.T) {
 	}
 	if got := g.eventsWith("could not be read"); len(got) != 0 {
 		t.Errorf("events %q", got)
+	}
+}
+
+// The text of an index is read up to a multiple of apt.index_cache and no
+// further, like the table's own bound (§4.4 step 2, §15 row 4.4): text that
+// never lists a file — a garbage index that decompresses at a high ratio —
+// is not decoded to its end. Reaching that point stops the parse as the
+// budget does: the files read are used and the table is not kept; the stanza
+// cut there lists nothing.
+func TestAnIndexTextPastTheBoundIsReadNoFurther(t *testing.T) {
+	const budget = 1 << 10
+	stanza := "Package: p\nFilename: pool/p_1_all.deb\nSHA256: " + hexA + "\n\n"
+	r := io.MultiReader(
+		strings.NewReader(stanza),
+		&repeated{line: "Description: nothing to list\n", n: 1 << 20}, // 29 MiB, far past the bound
+		strings.NewReader("Filename: pool/q_1_all.deb\nSHA256: "+hexB+"\n\n"),
+		iotest.ErrReader(errors.New("read to the end")))
+	files, cost, err := parseTable(r, packagesIndex, 0, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files["pool/p_1_all.deb"] == ([32]byte{}) {
+		t.Errorf("files %v", files)
+	}
+	if cost <= budget {
+		t.Errorf("cost %d: a table cut short would be kept", cost)
+	}
+	// Garbage alone: read up to the bound and no further, not the 32 MiB
+	// there are.
+	garbage := &repeated{line: "x\n", n: 1 << 24}
+	if _, _, err := parseTable(garbage, packagesIndex, 0, budget); err != nil {
+		t.Fatal(err)
+	}
+	if read := int64(2<<24 - garbage.rest()); read != indexTextBound(budget) {
+		t.Errorf("read %d KiB of garbage", read>>10)
 	}
 }
 
