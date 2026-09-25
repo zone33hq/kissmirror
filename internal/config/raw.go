@@ -20,6 +20,7 @@ type rawConfig struct {
 	Presets        map[string]rawPreset `yaml:"presets"`
 	Repos          map[string]*rawRepo  `yaml:"repos"`
 	OCI            rawOCI               `yaml:"oci"`
+	AdminUI        rawAdminUI           `yaml:"admin_ui"`
 
 	// userDefaultRepo says whether the user's own file sets
 	// oci.default_repo. The built-in value names the built-in docker repo,
@@ -27,6 +28,15 @@ type rawConfig struct {
 	// it never wrote (OCI spec §5.2); a value the user wrote is always
 	// checked. load sets it, from the user's text before the merge.
 	userDefaultRepo bool
+}
+
+// rawAdminUI is the `admin_ui` block of the step-3 spec §4. Only the names
+// of the secret's sources are decoded here; the secret itself is read in
+// resolveAdminUI.
+type rawAdminUI struct {
+	PasswordEnv  string `yaml:"password_env"`
+	PasswordFile string `yaml:"password_file"`
+	SessionHours int    `yaml:"session_hours"`
 }
 
 type rawOCI struct {

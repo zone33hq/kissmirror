@@ -25,16 +25,21 @@ type showDoc struct {
 	Cleanup        Cleanup  `yaml:"cleanup"`
 	// OCI is written even when its default is empty, so that a reload of
 	// Show's own output never falls back to the built-in docker repo.
-	OCI   OCI        `yaml:"oci"`
-	Repos *yaml.Node `yaml:"repos"`
+	OCI OCI `yaml:"oci"`
+	// AdminUI is written even when the UI is off, for the same reason: the
+	// idle limit a reload gets must be this one, not a later default. Its
+	// password is an unexported field, which YAML never sees; only the name
+	// of the file or of the variable is written (step-3 spec §4).
+	AdminUI AdminUI    `yaml:"admin_ui"`
+	Repos   *yaml.Node `yaml:"repos"`
 }
 
 // Show writes the effective configuration as YAML. The output is a valid
 // configuration file that stands on its own: every enabled repo is listed
 // in full and builtin_repos is false, so loading it gives this same
 // configuration whatever the built-in defaults of a later version. Secrets
-// are never written: Auth keeps them in unexported fields, and the proxy URL
-// cannot hold credentials.
+// are never written: Auth and AdminUI keep them in unexported fields, and the
+// proxy URL cannot hold credentials.
 func (c *Config) Show(w io.Writer) error {
 	repos := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	for _, r := range c.Repos {
@@ -54,7 +59,7 @@ func (c *Config) Show(w io.Writer) error {
 		Listen: c.Listen, AdminListen: c.AdminListen, Data: c.Data, TLS: c.TLS,
 		Dashboard: c.Dashboard, ShutdownDrain: c.ShutdownDrain, BuiltinRepos: false,
 		TrustedProxies: c.TrustedProxies,
-		Log:            c.Log, Egress: c.Egress, Cleanup: c.Cleanup, OCI: c.OCI, Repos: repos,
+		Log:            c.Log, Egress: c.Egress, Cleanup: c.Cleanup, OCI: c.OCI, AdminUI: c.AdminUI, Repos: repos,
 	}
 	enc := yaml.NewEncoder(w)
 	enc.SetIndent(2)

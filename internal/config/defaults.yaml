@@ -11,6 +11,10 @@ builtin_repos: true
 trusted_proxies: []
 log: { level: info, format: json, requests: all }
 cleanup: { max_size: 0, unused_days: 90, min_free: 5%, at: "03:00" }
+# The admin web UI (step-3 spec §4) exists only once a password is set with
+# password_file or password_env; session_hours is the idle limit of a
+# signed-in session.
+admin_ui: { session_hours: 12 }
 
 # Upstream presets: what the project tests against. A preset carries the URL
 # and everything learned in testing. Names are frozen once released.

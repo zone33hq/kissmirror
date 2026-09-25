@@ -86,6 +86,9 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 	if cfg.Egress.ProxyAuth, err = resolveProxyAuth(cfg.Egress.Proxy, raw.Egress.ProxyAuth, getenv); err != nil {
 		return nil, err
 	}
+	if cfg.AdminUI, err = resolveAdminUI(raw.AdminUI, getenv); err != nil {
+		return nil, err
+	}
 
 	names := make([]string, 0, len(raw.Repos))
 	for name := range raw.Repos {

@@ -74,6 +74,23 @@ repos:
 	}
 }
 
+// The admin UI's password is a secret like an upstream's: `config show`
+// names where it comes from and never prints it (step-3 spec §4).
+func TestConfigShowNeverPrintsTheAdminPassword(t *testing.T) {
+	pw := filepath.Join(t.TempDir(), "admin-password")
+	if err := os.WriteFile(pw, []byte("s3cret-admin\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := writeConfig(t, "data: /d\nadmin_ui: { password_file: "+pw+" }\n")
+	code, out, errs := runCLI("config", "show", path)
+	if code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	if strings.Contains(out, "s3cret-admin") || !strings.Contains(out, "password_file: "+pw) {
+		t.Fatalf("out:\n%s", out)
+	}
+}
+
 func TestConfigUsage(t *testing.T) {
 	for _, args := range [][]string{{"config"}, {"config", "frob"}, {"config", "show", "a", "b"}, {"config", "show", "--nope"}} {
 		if code, _, _ := runCLI(args...); code != 2 {

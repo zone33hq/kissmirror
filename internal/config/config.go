@@ -35,6 +35,9 @@ type Config struct {
 	Repos          []*Repo // enabled repos only, sorted by name
 	// OCI holds the format-wide settings of the OCI spec §5.2.
 	OCI OCI
+	// AdminUI is the admin web UI of the step-3 spec (§4): off unless a
+	// password is configured.
+	AdminUI AdminUI
 
 	// trusted is TrustedProxies parsed once, at load. It is unexported so
 	// that it can never disagree with the strings above: TrustsProxy reads
@@ -253,3 +256,42 @@ func (a *Auth) Password() string { return a.password }
 
 // Token returns the bearer token, or "" for basic auth.
 func (a *Auth) Token() string { return a.token }
+
+// AdminUI is the `admin_ui` block of the step-3 spec §4. The password is read
+// from a file or an environment variable at load, like an upstream's Auth,
+// and kept in an unexported field so that neither YAML nor fmt ever sees it.
+type AdminUI struct {
+	PasswordEnv  string `yaml:"password_env,omitempty"`
+	PasswordFile string `yaml:"password_file,omitempty"`
+	SessionHours int    `yaml:"session_hours"`
+
+	password string
+}
+
+// Enabled reports whether a password is configured, which is what turns the
+// admin UI on (spec §4).
+func (a AdminUI) Enabled() bool { return a.password != "" }
+
+// Password is the only way to read the secret.
+func (a AdminUI) Password() string { return a.password }
+
+// SetPassword is how the loader stores the secret it read; tests use it too.
+func (a *AdminUI) SetPassword(p string) { a.password = p }
+
+// String and GoString keep the secret out of fmt and slog.
+func (a AdminUI) String() string   { return "admin_ui{" + a.source() + "}" }
+func (a AdminUI) GoString() string { return a.String() }
+
+// LogValue covers slog the way Auth's does: a handler that formats an unknown
+// value itself is given the same sentence as fmt.
+func (a AdminUI) LogValue() slog.Value { return slog.StringValue(a.String()) }
+
+func (a AdminUI) source() string {
+	switch {
+	case a.PasswordFile != "":
+		return "password_file"
+	case a.PasswordEnv != "":
+		return "password_env"
+	}
+	return "off"
+}
