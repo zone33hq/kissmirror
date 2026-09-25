@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/admin"
+	"github.com/jonhicks/kissmirror/internal/adminui"
 	"github.com/jonhicks/kissmirror/internal/buildinfo"
 	"github.com/jonhicks/kissmirror/internal/cache"
 	"github.com/jonhicks/kissmirror/internal/config"
@@ -32,6 +33,13 @@ import (
 // closed (spec §11.1). The drain before it comes from the configuration. It
 // is a variable so that a test can shorten it; nothing else writes it.
 var shutdownGrace = 30 * time.Second
+
+// adminLimiterWait replaces the admin UI's wait after five failed sign-ins
+// (step-3 spec §6) when it is not zero. The integration test shortens it so
+// that it does not wait ten seconds (§10); nothing else writes it, and no flag
+// or environment variable reaches it, so a real run always has the ten
+// seconds.
+var adminLimiterWait time.Duration
 
 func init() {
 	register("serve", "serve the configured repositories", runServe)
@@ -163,17 +171,11 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		Config: cfg, Source: work, Engine: eng, Events: events, Tallies: tallies, Guides: guideReg,
 		IndexReady: ix.Ready, Trusted: cfg.TrustsProxy, Started: time.Now(), Now: time.Now,
 	}
-	statusHandler := dashboard.StatusHandler(deps)
-	// `dashboard: false` replaces the page with the server's one-line text
-	// page; /_status is not a page and stays either way, because it is what
-	// `admin status` and any monitoring read (spec §11.1, §11.3).
-	var pageHandler http.Handler
-	if cfg.Dashboard {
-		pageHandler = dashboard.Handler(deps)
-	}
 
-	adminHandler := admin.Handler(admin.Deps{
-		Config: cfg, Store: st, Index: ix, Engine: eng, Status: statusHandler,
+	// One service under the admin API and the admin UI (step-3 spec §7): a
+	// purge from the browser and a purge from the CLI are the same call.
+	svc := admin.NewService(admin.Deps{
+		Config: cfg, Store: st, Index: ix, Engine: eng,
 		Cleanup: func(ctx context.Context, reason string) (any, error) {
 			rep, err := work.RunCleanup(ctx, reason)
 			if errors.Is(err, workers.ErrIndexNotReady) {
@@ -187,6 +189,42 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		Logger: log,
 	})
 
+	// The admin UI exists only with a password (§4). Without one, neither the
+	// dashboard nor the server hears of it: a non-nil Operator is what makes
+	// the signed-out dashboard offer "Sign in", and step 2's page has no such
+	// link (acceptance criterion 1).
+	var uiHandler http.Handler
+	if cfg.AdminUI.Enabled() {
+		// The UI reads the dashboard's document for the events and the
+		// upstreams' health, built from the same Deps as / and /_status so
+		// that the three always agree. The closure reads deps when a page is
+		// rendered, after the Operator below has been set.
+		ui := adminui.New(adminui.Deps{
+			Config:  cfg,
+			Service: svc,
+			Status:  func() dashboard.StatusDoc { return dashboard.Build(deps) },
+			Guides:  guideReg,
+			Trusted: cfg.TrustsProxy,
+			// The limiter counts failures by the address the request log
+			// writes, `trusted_proxies` honoured (§6).
+			ClientAddr:  func(r *http.Request) string { return server.ClientAddr(r, cfg.TrustsProxy) },
+			Logger:      log,
+			LimiterWait: adminLimiterWait,
+		})
+		deps.Operator = ui
+		uiHandler = ui.Handler()
+	}
+
+	statusHandler := dashboard.StatusHandler(deps)
+	// `dashboard: false` replaces the page with the server's one-line text
+	// page; /_status is not a page and stays either way, because it is what
+	// `admin status` and any monitoring read (spec §11.1, §11.3).
+	var pageHandler http.Handler
+	if cfg.Dashboard {
+		pageHandler = dashboard.Handler(deps)
+	}
+	adminHandler := admin.APIHandler(svc, cfg, statusHandler)
+
 	srv, err := server.New(server.Options{
 		Config: cfg, Engine: eng, Formats: formats, Guides: guideReg,
 		Registry: reg, Logger: log,
@@ -195,6 +233,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		Dashboard: pageHandler,
 		Status:    statusHandler,
 		Admin:     adminHandler,
+		AdminUI:   uiHandler,
 	})
 	if err != nil {
 		return err
@@ -223,6 +262,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		// condition would eventually disagree.
 		events.Add(metrics.Event{Level: "warn", Message: server.AdminNotLoopback})
 	}
+	warnAdminUIOverPlainHTTP(cfg, log, events)
 	if hooks.ready != nil {
 		hooks.ready(srv.Addr(), srv.AdminAddr())
 	}
@@ -268,6 +308,21 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		err = nil
 	}
 	return err
+}
+
+// warnAdminUIOverPlainHTTP logs the warning of step-3 spec §4 and records it
+// as an event, which /_status, the admin UI's events page and the signed-in
+// dashboard show, when the admin UI is enabled on a listener without TLS: the
+// trusted network is then the only protection the password has (§9). The
+// sentence is the dashboard's, which leaves the event off its signed-out
+// page. With TLS, or without the UI, it does nothing. The log line names
+// neither the password nor its file.
+func warnAdminUIOverPlainHTTP(cfg *config.Config, log *slog.Logger, events *metrics.Events) {
+	if !cfg.AdminUI.Enabled() || cfg.TLS.Enabled() {
+		return
+	}
+	log.Warn(dashboard.AdminUIPlainHTTP)
+	events.Add(metrics.Event{Level: "warn", Message: dashboard.AdminUIPlainHTTP})
 }
 
 // writable probes the store the way /_health promises: a temporary file that
