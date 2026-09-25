@@ -265,6 +265,25 @@ func TestTheLineToAddNamesTheDefaultRepo(t *testing.T) {
 	}
 }
 
+// With no repo active (repos: {}), the page still lists the built-in repos
+// with the line to add (defaults first-run spec §5.3): it is where a user who
+// emptied the list finds how to turn one on.
+func TestTheListIsShownWithNoRepoActive(t *testing.T) {
+	deps, src := testDeps(t)
+	deps.Catalogue = catalogue()
+	deps.Config.Repos = nil
+	src.snap.Repos = nil
+	avail := availableBlock(render(t, deps).Body.String())
+	if !strings.Contains(avail, "<summary>4 more built-in repos available</summary>") {
+		t.Fatalf("no repo active: the list of built-in repos:\n%s", avail)
+	}
+	for _, want := range []string{"<code>  pypi:</code>", "<code>  docker:</code>", "<code>  ghcr:</code>", "<code>  quay:</code>"} {
+		if !strings.Contains(avail, want) {
+			t.Errorf("no repo active: the list lacks %q:\n%s", want, avail)
+		}
+	}
+}
+
 func TestOneMoreBuiltinRepo(t *testing.T) {
 	deps, _ := testDeps(t)
 	deps.Catalogue = catalogue()[:2]
