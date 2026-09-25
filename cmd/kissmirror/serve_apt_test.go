@@ -2,12 +2,16 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/metrics"
 )
 
 // An apt repo is served by the binary (apt spec §4): a file beside the
@@ -73,24 +77,97 @@ repos:
 	}
 }
 
-// client-config prints the apt guides like any other format's.
+// client-config prints the apt guides like any other format's, for the
+// configuration it reads: listed alone, debian's guide leaves the security
+// line on Debian's servers and says which repo to list to mirror it; listed
+// with debian-security, the guide sends that line to the mirror too.
 func TestClientConfigAPT(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "kissmirror.yaml")
-	body := fmt.Sprintf(`listen: "127.0.0.1:8080"
-data: %q
-repos:
-  debian:
-`, t.TempDir())
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
+	for _, c := range []struct {
+		name, repos string
+		want, never []string
+	}{
+		{"debian alone", "  debian:\n",
+			[]string{"http://127.0.0.1:8080/debian", "/etc/apt/sources.list.d/debian.sources",
+				"# Security updates stay on Debian's own servers: add debian-security: under repos: to mirror them."},
+			[]string{"http://127.0.0.1:8080/debian-security"}},
+		{"debian with its security", "  debian:\n  debian-security:\n",
+			[]string{"http://127.0.0.1:8080/debian", "http://127.0.0.1:8080/debian-security", "/etc/apt/sources.list.d/debian.sources"},
+			[]string{"under repos: to mirror"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "kissmirror.yaml")
+			body := fmt.Sprintf("listen: \"127.0.0.1:8080\"\ndata: %q\nrepos:\n%s", t.TempDir(), c.repos)
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code, out, errs := runCLI("client-config", "debian", "--env", "debian", "--config", path)
+			if code != 0 {
+				t.Fatalf("code %d, stderr %q", code, errs)
+			}
+			for _, want := range c.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("the guide does not contain %q:\n%s", want, out)
+				}
+			}
+			for _, never := range c.never {
+				if strings.Contains(out, never) {
+					t.Errorf("the guide contains %q:\n%s", never, out)
+				}
+			}
+		})
 	}
-	code, out, errs := runCLI("client-config", "debian", "--env", "debian", "--config", path)
-	if code != 0 {
-		t.Fatalf("code %d, stderr %q", code, errs)
+}
+
+// A distribution's archive listed without a companion starts, with one
+// warning line and one event per missing companion (apt spec §9.1): its
+// guide leaves that line on the upstream, which the operator should learn
+// at start rather than from a machine that never took a security update
+// from the mirror. Listed with them, or a third party's repo, says nothing.
+func TestWarnAPTWithoutCompanions(t *testing.T) {
+	apt := func(name, preset string) *config.Repo {
+		return &config.Repo{Name: name, Format: config.FormatAPT, Upstreams: []*config.Upstream{{Name: preset, Preset: preset}}}
 	}
-	for _, want := range []string{"http://127.0.0.1:8080/debian", "http://127.0.0.1:8080/debian-security", "/etc/apt/sources.list.d/debian.sources"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("the guide does not contain %q:\n%s", want, out)
-		}
+	deb, debSec := apt("debian", "deb.debian.org"), apt("debian-security", "deb.debian.org-security")
+	ubu, ubuSec, ubuPorts := apt("ubuntu", "archive.ubuntu.com"), apt("ubuntu-security", "security.ubuntu.com"), apt("ubuntu-ports", "ports.ubuntu.com")
+	for _, tc := range []struct {
+		name   string
+		repos  []*config.Repo
+		warned [][2]string // repo and sentence, in order
+	}{
+		{"debian alone", []*config.Repo{deb}, [][2]string{
+			{"debian", "the debian repo is listed without debian-security: its guide sends security updates straight to the upstream"}}},
+		{"debian with its security", []*config.Repo{deb, debSec}, nil},
+		{"ubuntu alone", []*config.Repo{ubu}, [][2]string{
+			{"ubuntu", "the ubuntu repo is listed without ubuntu-security: its guide sends security updates straight to the upstream"},
+			{"ubuntu", "the ubuntu repo is listed without ubuntu-ports: its guide sends arm64 and the other ports straight to the upstream"}}},
+		{"ubuntu with both", []*config.Repo{ubu, ubuSec, ubuPorts}, nil},
+		{"a third party", []*config.Repo{apt("docker-ce", "download.docker.com")}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logged syncBuffer
+			events := metrics.NewEvents()
+			warnAPTWithoutCompanions(&config.Config{Repos: tc.repos}, slog.New(slog.NewJSONHandler(&logged, nil)), events)
+			if len(tc.warned) == 0 {
+				if logged.String() != "" || len(events.Recent()) != 0 {
+					t.Fatalf("warned: log %q, events %+v", logged.String(), events.Recent())
+				}
+				return
+			}
+			lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
+			got := events.Recent()
+			if len(lines) != len(tc.warned) || len(got) != len(tc.warned) {
+				t.Fatalf("%d log lines and %d events, want %d: %s", len(lines), len(got), len(tc.warned), logged.String())
+			}
+			for i, w := range tc.warned {
+				if !strings.Contains(lines[i], `"level":"WARN"`) || !strings.Contains(lines[i], w[1]) ||
+					!strings.Contains(lines[i], `"repo":"`+w[0]+`"`) {
+					t.Errorf("log line %d: %s", i, lines[i])
+				}
+				// Recent is newest first.
+				if ev := got[len(got)-1-i]; ev.Level != "warn" || ev.Repo != w[0] || ev.Message != w[1] {
+					t.Errorf("event %d: %+v", i, ev)
+				}
+			}
+		})
 	}
 }

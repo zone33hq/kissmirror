@@ -162,6 +162,20 @@ type view struct {
 	// rewritten to (§5.1: one repo per host a sources file names).
 	Debian, Ubuntu distro
 
+	// DebianHas and UbuntuHas say which of the companions the configuration
+	// lists. They exist only when listed (defaults spec §8), so the sed
+	// leaves the line of a companion that is not on its upstream, where
+	// security updates and the other architectures still come from, rather
+	// than point apt at a repo that answers 404. DebianNotes and UbuntuNotes
+	// are the one-line comments a snippet puts above its command for each,
+	// saying which repo to list; DebianRepos and UbuntuRepos name the repos
+	// the sed does rewrite to, and DebianURLs and UbuntuURLs their URLs, for
+	// the prose.
+	DebianHas, UbuntuHas     companions
+	DebianNotes, UbuntuNotes []string
+	DebianRepos, UbuntuRepos string
+	DebianURLs, UbuntuURLs   string
+
 	// DebianSed and UbuntuSed are the sed expressions that rewrite the
 	// distribution's hosts to the mirror, one "-e '...'" per line, for a
 	// command run as it is; DebianSedBuild and UbuntuSedBuild are the same
@@ -198,6 +212,35 @@ func distroRepos(repo *config.Repo, def string, presets ...string) distro {
 	return distro{Main: base, Security: base + "-security", Ports: base + "-ports"}
 }
 
+// debianPresets and ubuntuPresets are the presets of each distribution's
+// repos, the first its archive's (§5.1).
+var (
+	debianPresets = []string{"deb.debian.org", "deb.debian.org-security"}
+	ubuntuPresets = []string{"archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com"}
+)
+
+// companions says which of a distribution's companion repos are listed.
+type companions struct{ Security, Ports bool }
+
+// The notes a snippet carries for a companion that is not listed, one
+// comment line each: what stays on the upstream, and the repo to list.
+const (
+	debianSecurityNote = "Security updates stay on Debian's own servers: add %s: under repos: to mirror them."
+	ubuntuSecurityNote = "Security updates stay on security.ubuntu.com: add %s: under repos: to mirror them."
+	ubuntuPortsNote    = "arm64 and the other ports stay on ports.ubuntu.com: add %s: under repos: to mirror them."
+)
+
+// listed reports whether the configuration has the apt repo name. Without a
+// configuration to look in (d.Lookup nil) every repo counts as listed, and
+// the guide is the one of a catalogue that has them all.
+func listed(d guides.Data, name string) bool {
+	if d.Lookup == nil {
+		return true
+	}
+	r := d.Lookup(name)
+	return r != nil && r.Format == config.FormatAPT
+}
+
 func newView(d guides.Data) (view, error) {
 	if d.Repo == nil {
 		return view{}, errors.New("apt: the guide has no repo")
@@ -205,9 +248,22 @@ func newView(d guides.Data) (view, error) {
 	host := strings.TrimSuffix(d.Host, "/")
 	v := view{
 		Host: host, Repo: d.Repo.Name, Mirror: host + "/" + d.Repo.Name, Insecure: d.Insecure,
-		Debian: distroRepos(d.Repo, "debian", "deb.debian.org", "deb.debian.org-security"),
-		Ubuntu: distroRepos(d.Repo, "ubuntu", "archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com"),
+		Debian: distroRepos(d.Repo, "debian", debianPresets...),
+		Ubuntu: distroRepos(d.Repo, "ubuntu", ubuntuPresets...),
 	}
+	v.DebianHas = companions{Security: listed(d, v.Debian.Security)}
+	v.UbuntuHas = companions{Security: listed(d, v.Ubuntu.Security), Ports: listed(d, v.Ubuntu.Ports)}
+	if !v.DebianHas.Security {
+		v.DebianNotes = append(v.DebianNotes, fmt.Sprintf(debianSecurityNote, v.Debian.Security))
+	}
+	if !v.UbuntuHas.Security {
+		v.UbuntuNotes = append(v.UbuntuNotes, fmt.Sprintf(ubuntuSecurityNote, v.Ubuntu.Security))
+	}
+	if !v.UbuntuHas.Ports {
+		v.UbuntuNotes = append(v.UbuntuNotes, fmt.Sprintf(ubuntuPortsNote, v.Ubuntu.Ports))
+	}
+	v.DebianRepos, v.DebianURLs = prose(host, v.Debian.mirrored(v.DebianHas))
+	v.UbuntuRepos, v.UbuntuURLs = prose(host, v.Ubuntu.mirrored(v.UbuntuHas))
 	v.DebianSed = sedArgs(debianRewrites(v), "'", host, "  ")
 	v.UbuntuSed = sedArgs(ubuntuRewrites(v), "'", host, "  ")
 	v.DebianSedBuild = sedArgs(debianRewrites(v), `"`, "${APT_MIRROR}", "        ")
@@ -229,22 +285,63 @@ type rewrite struct {
 // debianRewrites are Debian's archive and its security archive, under the
 // names Debian's images and installer write: deb.debian.org, and
 // security.debian.org for the security archive before Debian 12.
+//
+// The security archive is rewritten only when its repo is listed: the
+// main archive's expression never matches its URL, so the line then stays
+// as it is.
 func debianRewrites(v view) []rewrite {
-	return []rewrite{
-		{`https?://(deb|security)\.debian\.org/debian-security/?([[:space:]]|$)`, v.Debian.Security, 2},
-		{`https?://deb\.debian\.org/debian/?([[:space:]]|$)`, v.Debian.Main, 1},
+	var out []rewrite
+	if v.DebianHas.Security {
+		out = append(out, rewrite{`https?://(deb|security)\.debian\.org/debian-security/?([[:space:]]|$)`, v.Debian.Security, 2})
 	}
+	return append(out, rewrite{`https?://deb\.debian\.org/debian/?([[:space:]]|$)`, v.Debian.Main, 1})
 }
 
 // ubuntuRewrites are Ubuntu's archive (with its country mirrors), its
 // security archive, and the ports archive of every other architecture,
 // which serves security too.
+//
+// The security and ports archives are rewritten only when their repos are
+// listed, as Debian's security archive is.
 func ubuntuRewrites(v view) []rewrite {
-	return []rewrite{
-		{`https?://([a-z]+\.)?archive\.ubuntu\.com/ubuntu/?([[:space:]]|$)`, v.Ubuntu.Main, 2},
-		{`https?://security\.ubuntu\.com/ubuntu/?([[:space:]]|$)`, v.Ubuntu.Security, 1},
-		{`https?://ports\.ubuntu\.com/ubuntu-ports/?([[:space:]]|$)`, v.Ubuntu.Ports, 1},
+	out := []rewrite{{`https?://([a-z]+\.)?archive\.ubuntu\.com/ubuntu/?([[:space:]]|$)`, v.Ubuntu.Main, 2}}
+	if v.UbuntuHas.Security {
+		out = append(out, rewrite{`https?://security\.ubuntu\.com/ubuntu/?([[:space:]]|$)`, v.Ubuntu.Security, 1})
 	}
+	if v.UbuntuHas.Ports {
+		out = append(out, rewrite{`https?://ports\.ubuntu\.com/ubuntu-ports/?([[:space:]]|$)`, v.Ubuntu.Ports, 1})
+	}
+	return out
+}
+
+// mirrored is the distribution's repos the sed rewrites to: its archive,
+// and each companion that is listed. Debian has no ports repo, and its
+// companions never say it is listed.
+func (d distro) mirrored(has companions) []string {
+	out := []string{d.Main}
+	if has.Security {
+		out = append(out, d.Security)
+	}
+	if has.Ports {
+		out = append(out, d.Ports)
+	}
+	return out
+}
+
+// prose names repos as a sentence does, "a", "a and b" or "a, b and c",
+// and their URLs under host as alternatives, "h/a, h/b or h/c".
+func prose(host string, repos []string) (names, urls string) {
+	join := func(words []string, conj string) string {
+		if len(words) < 2 {
+			return strings.Join(words, "")
+		}
+		return strings.Join(words[:len(words)-1], ", ") + " " + conj + " " + words[len(words)-1]
+	}
+	us := make([]string, len(repos))
+	for i, r := range repos {
+		us[i] = host + "/" + r
+	}
+	return join(repos, "and"), join(us, "or")
 }
 
 // sedArgs writes the "-e" arguments of the rewrites, one per line with a
@@ -265,4 +362,47 @@ func sedArgs(rs []rewrite, quote, mirror, indent string) string {
 		fmt.Fprintf(&b, "-e %ss#%s#%s/%s\\%d#%s", quote, from, mirror, r.repo, r.n, quote)
 	}
 	return b.String()
+}
+
+// Unlisted is a companion of a distribution's archive repo that the
+// configuration does not list: Carries is what its line of a sources file
+// brings, which the repo's guide leaves on the upstream.
+type Unlisted struct{ Repo, Companion, Carries string }
+
+// UnlistedCompanions is every companion missing from cfg, for each repo on
+// a distribution's archive (deb.debian.org, archive.ubuntu.com), in the
+// configuration's order: what serve warns about at start (apt spec §9.1),
+// so that an operator who listed `debian:` alone learns that its guide
+// sends security updates straight to Debian. It asks the view the guides
+// are rendered from, so that the warning and the guide's note never
+// disagree. A companion listed alone, or a third party's repo, has none to
+// miss.
+func UnlistedCompanions(cfg *config.Config) []Unlisted {
+	var out []Unlisted
+	for _, repo := range cfg.Repos {
+		if repo.Format != config.FormatAPT {
+			continue
+		}
+		onArchive := func(preset string) bool {
+			return slices.ContainsFunc(repo.Upstreams, func(u *config.Upstream) bool { return u.Preset == preset })
+		}
+		debian, ubuntu := onArchive(debianPresets[0]), onArchive(ubuntuPresets[0])
+		if !debian && !ubuntu {
+			continue
+		}
+		v, err := newView(guides.Data{Repo: repo, Lookup: cfg.Repo})
+		if err != nil {
+			continue
+		}
+		if debian && !v.DebianHas.Security {
+			out = append(out, Unlisted{repo.Name, v.Debian.Security, "security updates"})
+		}
+		if ubuntu && !v.UbuntuHas.Security {
+			out = append(out, Unlisted{repo.Name, v.Ubuntu.Security, "security updates"})
+		}
+		if ubuntu && !v.UbuntuHas.Ports {
+			out = append(out, Unlisted{repo.Name, v.Ubuntu.Ports, "arm64 and the other ports"})
+		}
+	}
+	return out
 }

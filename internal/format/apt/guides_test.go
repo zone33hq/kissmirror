@@ -398,3 +398,167 @@ func TestHTTPSPitfallNamesASecondListener(t *testing.T) {
 		t.Errorf("the https pitfall does not say what serving http as well takes:\n%s", p)
 	}
 }
+
+// listing is the Lookup of a configuration that lists the named apt repos.
+func listing(names ...string) func(string) *config.Repo {
+	return func(name string) *config.Repo {
+		if slices.Contains(names, name) {
+			return aptRepo(name, "", "http://x/")
+		}
+		return nil
+	}
+}
+
+// The companions of a distribution's archive exist only when listed
+// (defaults spec §8): a guide rewrites a system's security and ports lines
+// to them only then. Otherwise the line stays on its upstream, so that
+// security updates and the other architectures still arrive, and a comment
+// above the command says which repo to list to mirror them (apt spec §9.1).
+// Listed, the guide is as it always was.
+func TestGuidesOnlyNameListedCompanions(t *testing.T) {
+	const m = "http://mirror.example:8080"
+	const debianFile = "deb http://deb.debian.org/debian trixie main\ndeb http://security.debian.org/debian-security trixie-security main\n"
+	const ubuntuFile = "deb http://archive.ubuntu.com/ubuntu/ noble main\ndeb http://security.ubuntu.com/ubuntu/ noble-security main\ndeb http://ports.ubuntu.com/ubuntu-ports/ noble main\n"
+	debSec := "deb http://security.debian.org/debian-security trixie-security main"
+	ubuSec := "deb http://security.ubuntu.com/ubuntu/ noble-security main"
+	ubuPorts := "deb http://ports.ubuntu.com/ubuntu-ports/ noble main"
+	for _, c := range []struct {
+		name       string
+		repo       string   // the repo the guide is rendered for
+		listed     []string // the configuration's repos
+		env        string
+		file, want string
+		notes      []string // the repos each comment says to list
+	}{
+		{"debian alone", "debian", []string{"debian"}, "debian", debianFile,
+			"deb " + m + "/debian trixie main\n" + debSec + "\n", []string{"debian-security"}},
+		{"debian with its security", "debian", []string{"debian", "debian-security"}, "debian", debianFile,
+			"deb " + m + "/debian trixie main\ndeb " + m + "/debian-security trixie-security main\n", nil},
+		{"ubuntu alone", "ubuntu", []string{"ubuntu"}, "ubuntu", ubuntuFile,
+			"deb " + m + "/ubuntu noble main\n" + ubuSec + "\n" + ubuPorts + "\n", []string{"ubuntu-security", "ubuntu-ports"}},
+		{"ubuntu with its security", "ubuntu", []string{"ubuntu", "ubuntu-security"}, "ubuntu", ubuntuFile,
+			"deb " + m + "/ubuntu noble main\ndeb " + m + "/ubuntu-security noble-security main\n" + ubuPorts + "\n", []string{"ubuntu-ports"}},
+		{"ubuntu with its ports", "ubuntu", []string{"ubuntu", "ubuntu-ports"}, "ubuntu", ubuntuFile,
+			"deb " + m + "/ubuntu noble main\n" + ubuSec + "\ndeb " + m + "/ubuntu-ports noble main\n", []string{"ubuntu-security"}},
+		{"ubuntu with both", "ubuntu", []string{"ubuntu", "ubuntu-security", "ubuntu-ports"}, "ubuntu", ubuntuFile,
+			"deb " + m + "/ubuntu noble main\ndeb " + m + "/ubuntu-security noble-security main\ndeb " + m + "/ubuntu-ports noble main\n", nil},
+		{"the ports repo's own guide", "ubuntu-ports", []string{"ubuntu-ports"}, "ubuntu", ubuntuFile,
+			"deb " + m + "/ubuntu noble main\n" + ubuSec + "\ndeb " + m + "/ubuntu-ports noble main\n", []string{"ubuntu-security"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := guides.DataForHost(m, aptRepo(c.repo, "", "http://x/"), "")
+			d.Lookup = listing(c.listed...)
+			snips := renderAll(t, d)
+			for _, id := range []string{c.env + ".sources", "sources.list." + c.env, "dockerfile." + c.env} {
+				env := c.env
+				if strings.HasPrefix(id, "dockerfile.") {
+					env = "dockerfile"
+				}
+				body := snips[env][id]
+				if got := applySed(t, body, c.file); got != c.want {
+					t.Errorf("%s:\n%s\nwant\n%s", id, got, c.want)
+				}
+				for _, repo := range []string{c.env + "-security", c.env + "-ports"} {
+					note := "add " + repo + ": under repos: to mirror"
+					want := slices.Contains(c.notes, repo)
+					var line string
+					for _, l := range strings.Split(body, "\n") {
+						if strings.Contains(l, note) {
+							line = l
+						}
+					}
+					if (line != "") != want {
+						t.Errorf("%s: a comment naming %s: %v, want %v:\n%s", id, repo, line != "", want, body)
+					}
+					if line != "" && !strings.HasPrefix(line, "# ") {
+						t.Errorf("%s: the note is not a comment line: %q", id, line)
+					}
+				}
+			}
+			// The prose promises the mirror only for what the sed rewrites.
+			g, err := guideFor(c.env).Render(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prose := g.Purpose + "\n" + g.Check + "\n" + strings.Join(g.Pitfalls, "\n")
+			for _, repo := range []string{c.env + "-security", c.env + "-ports"} {
+				if slices.Contains(c.notes, repo) && strings.Contains(prose, "through "+repo) {
+					t.Errorf("the prose sends traffic through %s, which is not listed:\n%s", repo, prose)
+				}
+				if slices.Contains(c.notes, repo) && strings.Contains(prose, m+"/"+repo) {
+					t.Errorf("the prose names %s/%s, which is not listed:\n%s", m, repo, prose)
+				}
+			}
+		})
+	}
+}
+
+// guideFor is the template of one environment.
+func guideFor(env string) guides.Template {
+	for _, tpl := range Templates() {
+		if tpl.Env() == env {
+			return tpl
+		}
+	}
+	panic("no guide " + env)
+}
+
+// A configuration that lists every companion renders the guides exactly as
+// one rendered without a configuration: listing them is the guide of old.
+func TestGuidesWithEveryCompanionListed(t *testing.T) {
+	for _, name := range []string{"debian", "ubuntu", "docker-ce"} {
+		d := guides.DataForHost("http://m:8080", aptRepo(name, "", "http://x/"), "")
+		want := renderAll(t, d)
+		d.Lookup = listing("debian", "debian-security", "ubuntu", "ubuntu-security", "ubuntu-ports", "docker-ce")
+		for env, snips := range renderAll(t, d) {
+			for id, body := range snips {
+				if body != want[env][id] {
+					t.Errorf("%s/%s for %s differs:\n%s\nwant\n%s", env, id, name, body, want[env][id])
+				}
+			}
+		}
+	}
+}
+
+// A companion is missing for the repo on a distribution's archive when the
+// configuration does not list it (defaults spec §8): serve warns about each
+// (apt spec §9.1). The companions' names follow the archive repo's, and a
+// companion listed alone, or a third party's repo, has none to miss.
+func TestUnlistedCompanions(t *testing.T) {
+	cfg := func(repos ...*config.Repo) *config.Config { return &config.Config{Repos: repos} }
+	deb := aptRepo("debian", "deb.debian.org", "https://deb.debian.org/debian/")
+	debSec := aptRepo("debian-security", "deb.debian.org-security", "https://deb.debian.org/debian-security/")
+	ubu := aptRepo("ubuntu", "archive.ubuntu.com", "http://archive.ubuntu.com/ubuntu/")
+	ubuSec := aptRepo("ubuntu-security", "security.ubuntu.com", "http://security.ubuntu.com/ubuntu/")
+	ubuPorts := aptRepo("ubuntu-ports", "ports.ubuntu.com", "http://ports.ubuntu.com/ubuntu-ports/")
+	mine := aptRepo("corp-debian", "deb.debian.org", "https://deb.debian.org/debian/")
+	docker := aptRepo("docker-ce", "download.docker.com", "https://download.docker.com/linux/")
+	for _, c := range []struct {
+		name string
+		cfg  *config.Config
+		want []string // repo>companion
+	}{
+		{"debian alone", cfg(deb), []string{"debian>debian-security"}},
+		{"debian with its security", cfg(deb, debSec), nil},
+		{"ubuntu alone", cfg(ubu), []string{"ubuntu>ubuntu-security", "ubuntu>ubuntu-ports"}},
+		{"ubuntu with its security", cfg(ubu, ubuSec), []string{"ubuntu>ubuntu-ports"}},
+		{"ubuntu with both", cfg(ubu, ubuSec, ubuPorts), nil},
+		{"a companion alone", cfg(debSec, ubuPorts), nil},
+		{"a repo named otherwise", cfg(mine, debSec), []string{"corp-debian>corp-debian-security"}},
+		{"a third party", cfg(docker), nil},
+		{"none", cfg(), nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var got []string
+			for _, u := range UnlistedCompanions(c.cfg) {
+				got = append(got, u.Repo+">"+u.Companion)
+				if u.Carries == "" {
+					t.Errorf("%+v says nothing of what the companion carries", u)
+				}
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}

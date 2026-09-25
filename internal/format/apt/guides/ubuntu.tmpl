@@ -1,9 +1,12 @@
 {{define "purpose"}}
-Point an Ubuntu system at this instance: the archive through {{.Ubuntu.Main}}, security updates through {{.Ubuntu.Security}}, and every architecture other than amd64 and i386 through {{.Ubuntu.Ports}}. Only the host and the path change, so the suites, the components and the keys stay what the system had.
+Point an Ubuntu system at this instance: the archive through {{.Ubuntu.Main}}, security updates {{if .UbuntuHas.Security}}through {{.Ubuntu.Security}}{{else}}still from security.ubuntu.com until {{.Ubuntu.Security}} is listed under `repos:`{{end}}, and every architecture other than amd64 and i386 {{if .UbuntuHas.Ports}}through {{.Ubuntu.Ports}}{{else}}still from ports.ubuntu.com until {{.Ubuntu.Ports}} is listed{{end}}. Only the host and the path change, so the suites, the components and the keys stay what the system had.
 {{end}}
 
 {{define "snippet:ubuntu.sources"}}
 # Ubuntu 24.04 and later, as root: the deb822 file of the image or the installer.
+{{- range .UbuntuNotes}}
+# {{.}}
+{{- end}}
 sed -i -E \
   {{.UbuntuSed}} \
   /etc/apt/sources.list.d/ubuntu.sources
@@ -12,6 +15,9 @@ apt-get update
 
 {{define "snippet:sources.list.ubuntu"}}
 # Ubuntu 22.04 and earlier, as root: the one-line form.
+{{- range .UbuntuNotes}}
+# {{.}}
+{{- end}}
 sed -i -E \
   {{.UbuntuSed}} \
   /etc/apt/sources.list
@@ -28,11 +34,11 @@ apt-cache policy | grep -E '(archive|security|ports)\.ubuntu\.com' || echo "ever
 {{end}}
 
 {{define "check"}}
-Every `Get:` and `Hit:` line of `apt-get update` names {{.Host}}/{{.Ubuntu.Main}}, {{.Host}}/{{.Ubuntu.Security}} or {{.Host}}/{{.Ubuntu.Ports}}, and `curl -fsI {{.Host}}/{{.Ubuntu.Main}}/dists/<codename>/InRelease` answers with an `X-KissMirror-Cache` header. Install a package on two machines: the dashboard at {{.Host}}/ counts a miss for the first and a hit for the second.
+Every `Get:` and `Hit:` line of `apt-get update` names {{.UbuntuURLs}}{{if not (and .UbuntuHas.Security .UbuntuHas.Ports)}}, but for the archives the rewrite leaves on Ubuntu's own servers{{end}}, and `curl -fsI {{.Host}}/{{.Ubuntu.Main}}/dists/<codename>/InRelease` answers with an `X-KissMirror-Cache` header. Install a package on two machines: the dashboard at {{.Host}}/ counts a miss for the first and a hit for the second.
 {{end}}
 
 {{define "pitfalls"}}
-The rewrite sends the archive to {{.Ubuntu.Main}}, security updates to {{.Ubuntu.Security}} and the ports archive to {{.Ubuntu.Ports}}: with repos named otherwise on this instance, change the names in the sed before running it.
-The Ubuntu archive and its security archive serve amd64 and i386 only: an arm64 system's sources name ports.ubuntu.com, which the same sed sends to {{.Ubuntu.Ports}}, security included.
+The rewrite sends the archive to {{.Ubuntu.Main}}{{if .UbuntuHas.Security}}, security updates to {{.Ubuntu.Security}}{{end}}{{if .UbuntuHas.Ports}}, the ports archive to {{.Ubuntu.Ports}}{{end}}: with repos named otherwise on this instance, change the names in the sed before running it.
+The Ubuntu archive and its security archive serve amd64 and i386 only: an arm64 system's sources name ports.ubuntu.com, {{if .UbuntuHas.Ports}}which the same sed sends to {{.Ubuntu.Ports}}, security included{{else}}which the sed leaves there until {{.Ubuntu.Ports}} is listed under `repos:`{{end}}.
 {{template "pitfalls:common" .}}
 {{end}}

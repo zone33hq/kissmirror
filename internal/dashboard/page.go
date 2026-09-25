@@ -400,7 +400,7 @@ func guideFor(d Deps, repo, host string) (*pageGuide, []pageLink) {
 		return nil, nil
 	}
 	env := envs[0]
-	g, err := d.Guides.Render(cfgRepo.Format, env, guides.DataForHost(host, cfgRepo, d.Config.OCI.DefaultRepo))
+	g, err := d.Guides.Render(cfgRepo.Format, env, guides.DataForConfig(host, cfgRepo, d.Config))
 	if err != nil {
 		// A broken template must not take the page with it; the guides
 		// endpoint reports it in its own way.

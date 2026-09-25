@@ -166,7 +166,7 @@ func TestLiveAPT(t *testing.T) {
 
 	for _, c := range aptCases() {
 		t.Run(c.name, func(t *testing.T) {
-			snip, err := reg.Snippet(c.env, c.snippet, guides.DataForHost(in.host, cfg.Repo(c.repo), ""))
+			snip, err := reg.Snippet(c.env, c.snippet, guides.DataForConfig(in.host, cfg.Repo(c.repo), cfg))
 			if err != nil {
 				t.Fatal(err)
 			}
