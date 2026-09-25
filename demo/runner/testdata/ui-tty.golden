@@ -1,0 +1,35 @@
+KissMirror demo — dashboard: http://localhost:8080/
+Quick run: the small workloads.
+preflight: KissMirror dev answers, 3 formats served, 3 workloads
+
+Act 1  cold cache
+  ✓ oci   1m42s
+  ✓ pypi    58s (retried)
+  ✓ raw      2s
+  done in 1m42s
+disconnected KissMirror from the internet
+
+Act 3  internet cut
+  oci failed; the end of its log (out/logs/cut-oci.log):
+    | #5 ERROR: failed to resolve source metadata
+    | error: exit code 1
+a note while jobs run goes above them
+  ✗ oci      3s
+  ✓ pypi     6s
+  ✓ raw      2s
+  done in 6s
+reconnected KissMirror to the internet
+
+            cold     warm      cut   from internet
+  oci      1m42s        —        —   612 MB
+  pypi      58s*        —        —   187 MB
+  raw        21s        —        —    71 MB
+  total    1m44s        —        —   870 MB
+  hits
+  * passed on its retry, after a failure in act 1
+  Docker Hub pulls used: 6 in act 1
+  Layers shared between registries: 48 MB stored once
+  Every build pulls its base image and any other image it copies from through the oci repos:
+  those bytes count in the oci row.
+
+  npm · apt · rpm · apk · maven — coming next

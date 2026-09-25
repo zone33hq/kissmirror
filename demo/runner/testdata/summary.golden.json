@@ -1,0 +1,202 @@
+{
+  "version": 1,
+  "mode": "full",
+  "kissmirror_version": "v0.3.0",
+  "started_at": "2026-09-25T14:03:11Z",
+  "complete": true,
+  "acts": [
+    {
+      "name": "cold",
+      "seconds": 104.1,
+      "rows": [
+        {
+          "workload": "oci",
+          "format": "oci",
+          "ok": true,
+          "retried": false,
+          "seconds": 102.4,
+          "upstream_bytes": 612000000,
+          "requests": 64,
+          "results": {
+            "denied": 0,
+            "error": 0,
+            "hit": 4,
+            "miss": 60,
+            "notfound": 0,
+            "passthrough": 0,
+            "stale": 0
+          }
+        },
+        {
+          "workload": "pypi",
+          "format": "pypi",
+          "ok": true,
+          "retried": true,
+          "seconds": 58.2,
+          "upstream_bytes": 187000000,
+          "requests": 212,
+          "results": {
+            "denied": 0,
+            "error": 0,
+            "hit": 0,
+            "miss": 212,
+            "notfound": 0,
+            "passthrough": 0,
+            "stale": 0
+          }
+        },
+        {
+          "workload": "raw",
+          "format": "raw",
+          "ok": true,
+          "retried": false,
+          "seconds": 21,
+          "upstream_bytes": 71000000,
+          "requests": 1,
+          "results": {
+            "denied": 0,
+            "error": 0,
+            "hit": 0,
+            "miss": 1,
+            "notfound": 0,
+            "passthrough": 0,
+            "stale": 0
+          }
+        }
+      ],
+      "dockerhub_pulls": 6,
+      "dedup_saved_bytes": 48000000
+    },
+    {
+      "name": "warm",
+      "seconds": 9.4,
+      "rows": [
+        {
+          "workload": "oci",
+          "format": "oci",
+          "ok": true,
+          "retried": false,
+          "seconds": 9.1,
+          "upstream_bytes": 0,
+          "requests": 64,
+          "results": {
+            "denied": 0,
+            "error": 0,
+            "hit": 64,
+            "miss": 0,
+            "notfound": 0,
+            "passthrough": 0,
+            "stale": 0
+          }
+        },
+        {
+          "workload": "pypi",
+          "format": "pypi",
+          "ok": true,
+          "retried": false,
+          "seconds": 6.4,
+          "upstream_bytes": 0,
+          "requests": 212,
+          "results": {
+            "denied": 0,
+            "error": 0,
+            "hit": 212,
+            "miss": 0,
+            "notfound": 0,
+            "passthrough": 0,
+            "stale": 0
+          }
+        },
+        {
+          "workload": "raw",
+          "format": "raw",
+          "ok": true,
+          "retried": false,
+          "seconds": 1.6,
+          "upstream_bytes": 0,
+          "requests": 1,
+          "results": {
+            "denied": 0,
+            "error": 0,
+            "hit": 1,
+            "miss": 0,
+            "notfound": 0,
+            "passthrough": 0,
+            "stale": 0
+          }
+        }
+      ],
+      "dockerhub_pulls": 0,
+      "dedup_saved_bytes": 48000000
+    },
+    {
+      "name": "cut",
+      "seconds": 9.6,
+      "rows": [
+        {
+          "workload": "oci",
+          "format": "oci",
+          "ok": true,
+          "retried": false,
+          "seconds": 9.3,
+          "upstream_bytes": 0,
+          "requests": 64,
+          "results": {
+            "denied": 0,
+            "error": 0,
+            "hit": 58,
+            "miss": 0,
+            "notfound": 0,
+            "passthrough": 0,
+            "stale": 6
+          }
+        },
+        {
+          "workload": "pypi",
+          "format": "pypi",
+          "ok": true,
+          "retried": false,
+          "seconds": 6.2,
+          "upstream_bytes": 0,
+          "requests": 212,
+          "results": {
+            "denied": 0,
+            "error": 0,
+            "hit": 207,
+            "miss": 0,
+            "notfound": 0,
+            "passthrough": 0,
+            "stale": 5
+          }
+        },
+        {
+          "workload": "raw",
+          "format": "raw",
+          "ok": true,
+          "retried": false,
+          "seconds": 2.4,
+          "upstream_bytes": 0,
+          "requests": 1,
+          "results": {
+            "denied": 0,
+            "error": 0,
+            "hit": 0,
+            "miss": 0,
+            "notfound": 0,
+            "passthrough": 0,
+            "stale": 1
+          }
+        }
+      ],
+      "dockerhub_pulls": 0,
+      "dedup_saved_bytes": 48000000
+    }
+  ],
+  "coming": [
+    "npm",
+    "apt",
+    "rpm",
+    "apk",
+    "maven"
+  ]
+}

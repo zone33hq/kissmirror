@@ -1,0 +1,13 @@
+  Run stopped early: act 2: raw failed
+
+            cold     warm      cut   from internet
+  oci      1m42s       9s        —   612 MB →    0 B
+  pypi      58s*       6s        —   187 MB →    0 B
+  raw        21s     ✗ 2s        —    71 MB → 1.2 kB
+  total    1m44s       9s        —   870 MB → 1.2 kB
+  hits               99 %
+  * passed on its retry, after a failure in act 1
+  Docker Hub pulls used: 6 in act 1, 0 after
+  Layers shared between registries: 48 MB stored once
+  Every build pulls its base image and any other image it copies from through the oci repos:
+  those bytes count in the oci row.
