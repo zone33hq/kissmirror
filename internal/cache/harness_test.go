@@ -30,9 +30,11 @@ import (
 var ctx = context.Background()
 
 // fakeUpstream is a scriptable upstream: a handler per path, a count of the
-// requests each path received, and a switch that makes everything fail.
+// requests each path received, a switch that makes everything fail, and a
+// network that can be cut.
 type fakeUpstream struct {
 	*httptest.Server
+	net      *cuttable
 	conns    atomic.Int32 // TCP connections accepted
 	mu       sync.Mutex
 	handlers map[string]http.HandlerFunc
@@ -41,11 +43,12 @@ type fakeUpstream struct {
 	down     bool
 }
 
-func newUpstream(t *testing.T) *fakeUpstream { return newFakeUpstream(t, false) }
+func newUpstream(t *testing.T) *fakeUpstream { return newFakeUpstream(t, upstreamSpec{}) }
 
-// newFakeUpstream is newUpstream, over TLS when tls is set: the certificate is
-// the one every httptest TLS server shares, which the rig's egress trusts.
-func newFakeUpstream(t *testing.T, tls bool) *fakeUpstream {
+// newFakeUpstream is newUpstream, over TLS when s.tls is set, and speaking
+// HTTP/2 when s.h2 is also set: the certificate is the one every httptest TLS
+// server shares, which the rig's egress trusts.
+func newFakeUpstream(t *testing.T, s upstreamSpec) *fakeUpstream {
 	u := &fakeUpstream{handlers: map[string]http.HandlerFunc{}, hits: map[string]int{}}
 	u.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u.mu.Lock()
@@ -67,13 +70,94 @@ func newFakeUpstream(t *testing.T, tls bool) *fakeUpstream {
 			u.conns.Add(1)
 		}
 	}
-	if tls {
+	u.net = newCuttable(u.Listener)
+	u.Listener = u.net
+	if s.tls {
+		u.EnableHTTP2 = s.h2
 		u.StartTLS()
 	} else {
 		u.Start()
 	}
 	t.Cleanup(u.Close)
+	// Registered after u.Close, so run before it: what the cut holds is let
+	// go first.
+	t.Cleanup(u.net.release)
 	return u
+}
+
+// cut cuts the upstream's network (see cuttable).
+func (u *fakeUpstream) cut() { u.net.cut() }
+
+// cuttable is a listener whose network can be cut the way a partition or a
+// `docker network disconnect` cuts it: the connections already open stay
+// open but carry nothing more in either direction — a read gets no byte, a
+// write never leaves — and a new connection fails at once. Nothing is closed,
+// so no FIN or RST tells the client: exactly what a pooled connection sees
+// when the route to its peer disappears.
+type cuttable struct {
+	net.Listener
+	cutOnce, releaseOnce sync.Once
+	cutC                 chan struct{} // closed by cut
+	released             chan struct{} // closed at the end of the test, to let everything go
+}
+
+func newCuttable(l net.Listener) *cuttable {
+	return &cuttable{Listener: l, cutC: make(chan struct{}), released: make(chan struct{})}
+}
+
+func (l *cuttable) cut()     { l.cutOnce.Do(func() { close(l.cutC) }) }
+func (l *cuttable) release() { l.releaseOnce.Do(func() { close(l.released) }) }
+
+func (l *cuttable) isCut() bool {
+	select {
+	case <-l.cutC:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l *cuttable) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if l.isCut() {
+			// A dial after the cut fails at once, as ENETUNREACH does: the
+			// connection is dropped before a byte is exchanged.
+			c.Close()
+			continue
+		}
+		return &cuttableConn{Conn: c, l: l}, nil
+	}
+}
+
+type cuttableConn struct {
+	net.Conn
+	l *cuttable
+}
+
+// Read blocks for good once the network is cut. A read already waiting when
+// the cut comes returns what the kernel had, and that is thrown away: a byte
+// the client sent after the cut never reached the server.
+func (c *cuttableConn) Read(p []byte) (int, error) {
+	if !c.l.isCut() {
+		n, err := c.Conn.Read(p)
+		if !c.l.isCut() {
+			return n, err
+		}
+	}
+	<-c.l.released
+	return 0, net.ErrClosed
+}
+
+func (c *cuttableConn) Write(p []byte) (int, error) {
+	if c.l.isCut() {
+		<-c.l.released
+		return 0, net.ErrClosed
+	}
+	return c.Conn.Write(p)
 }
 
 // notFoundWithAPage answers a path with the kind of 5 KiB error page a
@@ -179,6 +263,7 @@ type upstreamSpec struct {
 	name  string
 	names []string
 	tls   bool // served over https, with a certificate the rig trusts
+	h2    bool // and over HTTP/2, which needs tls
 }
 
 // repoSpec declares one repo of a rig and its upstreams. Upstream names are
@@ -220,7 +305,7 @@ func newRigOf(t *testing.T, repos ...repoSpec) *rig {
 	for _, rs := range repos {
 		repo := &config.Repo{Name: rs.name, Format: config.FormatRaw}
 		for _, s := range rs.ups {
-			u := newFakeUpstream(t, s.tls)
+			u := newFakeUpstream(t, s)
 			if s.tls && egress.CAFile == "" {
 				egress.CAFile = filepath.Join(dir, "ca.pem")
 				pemCert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: u.Certificate().Raw})

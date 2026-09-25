@@ -230,6 +230,46 @@ func TestStaleAndBreaker(t *testing.T) {
 	}
 }
 
+// P1, found by the demo's Act 3: the network dies under a pooled HTTP/2
+// connection, and a held object that must be revalidated is asked for. The
+// revalidation used to go down the dead connection and wait the whole header
+// timeout, 30 s, before the stale answer (and once per attempt of the page).
+// The client's health check finds the connection dead within 20 s of its
+// last frame (upstream.pingAfter + pingTimeout, 5 s + 15 s), the retries dial
+// and fail at once, and the stale answer follows; the request after it
+// dials, fails at once, and is answered stale well under a second. The test
+// runs on the real durations, which it is about: it takes up to 20 s.
+func TestACutNetworkIsAnsweredStaleWithoutWaitingTheHeaderTimeout(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up", tls: true, h2: true})
+	up := g.ups["up"]
+	up.serve("/a.tar.gz", "held copy")
+	g.prime("/raw/a.tar.gz", rawID("up", "a.tar.gz"))
+	if r := up.lastRequest(); r.ProtoMajor != 2 {
+		t.Fatalf("the fill went over %s, want HTTP/2", r.Proto)
+	}
+	g.advance(2 * time.Hour)
+	up.cut()
+
+	start := time.Now()
+	resp, body := g.mustGet("/raw/a.tar.gz")
+	if body != "held copy" || resp.Header.Get(CacheHeader) != "stale" {
+		t.Fatalf("the held copy is served stale: %q %s", body, resp.Header.Get(CacheHeader))
+	}
+	// 20 s, and room for a loaded machine; the header timeout alone is 30 s.
+	if took := time.Since(start); took > 25*time.Second {
+		t.Fatalf("the stale answer came after %s", took)
+	}
+
+	start = time.Now()
+	resp, body = g.mustGet("/raw/a.tar.gz")
+	if body != "held copy" || resp.Header.Get(CacheHeader) != "stale" {
+		t.Fatalf("the held copy is served stale: %q %s", body, resp.Header.Get(CacheHeader))
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("the second stale answer came after %s", took)
+	}
+}
+
 // An open breaker must not queue for a download slot: the answer is known
 // before the queue, and a held copy is served at once even while every slot
 // is taken by a long download.

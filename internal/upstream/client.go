@@ -31,6 +31,48 @@ const (
 	idleTimeout    = 60 * time.Second
 )
 
+// The health check of a pooled HTTP/2 connection. A connection that has
+// received no frame for pingAfter is sent a PING, and closed if the answer
+// does not come within pingTimeout; the requests waiting on it fail then.
+//
+// Without it, a connection whose network is gone — a partition, a container
+// cut from its egress network — stays in the pool, open, because nothing ever
+// tells the client: no FIN, no RST. The next request goes down it, and waits
+// the whole response header timeout (30 s), once per attempt of a page (about
+// 91 s with its retries), while a new connection would have failed at once.
+// With it, a dead connection is found within pingAfter + pingTimeout of its
+// last frame (20 s), which is the bound on the first request that needs the
+// upstream after the cut: a page with its retries takes about 21 s, since the
+// retries dial afresh and fail at once, and so does every request after it,
+// until the breaker opens. A connection that has been idle, and dead, for
+// longer than that is found by the same PINGs before any request arrives.
+//
+// The PING tests the connection, not the upstream's patience: it is answered
+// by the peer's HTTP/2 layer whatever its handlers are doing, so a slow
+// upstream — a token realm that thinks, a repository manager that takes 20 s
+// to its headers, a body that trickles — keeps answering it, and the timeouts
+// of spec §7.1 still decide about those. A PING is only sent on a connection
+// that has been silent for pingAfter, one every 5 s at most: nothing a server
+// counts as abuse.
+//
+// pingTimeout is not a round trip's worth. The answer to a PING travels
+// behind the DATA frames already queued on the connection, up to its flow
+// control window, so on a slow link a large body's data can hold it for
+// seconds while the connection is perfectly alive; and a PING that times out
+// closes the connection with every stream on it, each a failure for the
+// breaker. 15 s is Go's own default for PingTimeout, of the order gRPC's
+// keepalive uses, and still far below the 91 s it replaces. Vars, so that
+// tests can shorten them.
+//
+// HTTP/1.1 has no equivalent: there, a request on a dead pooled connection
+// waits the header timeout. What bounds the damage is that a failure closes
+// the other idle connections (send), so that it is waited once, not once per
+// connection of the pool.
+var (
+	pingAfter   = 5 * time.Second
+	pingTimeout = 15 * time.Second
+)
+
 // failureEventEvery bounds how often the failures of one upstream reach the
 // event ring: an upstream that is down must not push everything else out of
 // the dashboard (spec §11.3).
@@ -127,6 +169,7 @@ func New(repo string, up *config.Upstream, egress config.Egress, o Options) (*Cl
 		MaxIdleConnsPerHost:   up.MaxDownloads,
 		IdleConnTimeout:       90 * time.Second,
 		ForceAttemptHTTP2:     true,
+		HTTP2:                 &http.HTTP2Config{SendPingTimeout: pingAfter, PingTimeout: pingTimeout},
 	}
 	if egress.CAFile != "" {
 		pool, err := caPool(egress.CAFile)
@@ -475,6 +518,16 @@ func (c *Client) send(ctx context.Context, method, rawurl string, header http.He
 		c.observe(took)
 		c.count("error", true, err)
 		c.breaker.Report(Failure)
+		// The idle connections of a failing upstream are suspect: when the
+		// network is gone they are all dead, and each would make a request
+		// wait the header timeout before anyone knows. They are closed, and
+		// the next request dials, which fails at once or finds the upstream
+		// back. A request in flight on another connection is not touched.
+		// Until the next request starts, an HTTP/1.1 connection that turns
+		// idle is closed too (the transport's rule after
+		// CloseIdleConnections), so a healthy upstream that failed once pays
+		// a new handshake for each of those, not just one.
+		c.http.CloseIdleConnections()
 		return nil, err
 	}
 	c.observe(took)

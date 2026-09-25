@@ -321,6 +321,7 @@ One `http.Client` per upstream.
 
 - Proxy from `egress.proxy` and `egress.no_proxy`, else from the environment. `egress.ca_file` is added to the system roots.
 - Timeouts: connect 10 s, TLS handshake 10 s, response headers 30 s, body idle 60 s. No overall limit on a body.
+- A pooled HTTP/2 connection that has received nothing for 5 s is sent a PING; if no answer comes within 15 s it is closed and the requests waiting on it fail. A dead connection, one whose route disappeared with no FIN or RST, is therefore found within 20 s instead of costing the 30 s header timeout on every attempt. A slow upstream still answers PINGs, so the timeouts above still decide about it; 15 s (Go's own default) leaves room for a PING's answer queued behind a large body on a slow link, where a shorter wait would close a healthy connection and fail every download on it. After a transport error the upstream's idle connections are closed, so that the next request dials again instead of waiting on another dead connection. Known limits: HTTP/1.1 has no ping, so a request on a dead pooled HTTP/1.1 connection waits the header timeout, once; a partition that drops packets silently makes new dials wait the connect timeout until the breaker opens. *(Amended 2026-09-25 after the demo's first live run, where a cut network held a page's stale answer for 91 s.)*
 - Page requests are retried twice on transport errors and on 502, 503 and 504, after 200 ms and 1 s. Fills are not retried.
 - `User-Agent: kissmirror/<version>`.
 - Basic or bearer credentials from `auth`. Up to 10 redirects are followed; Go drops the `Authorization` header when a redirect changes host, so credentials do not leak to storage back ends.
@@ -573,7 +574,7 @@ The `Store` interface is written for a second backend: `Commit` takes ownership 
 
 1. With no configuration file, pip, uv and poetry install a real project of 50 or more dependencies, one large wheel included. A second run downloads no file from the upstream.
 2. Fifty concurrent requests for one uncached file cause exactly one upstream download, and all succeed.
-3. With the upstream unreachable, warm installs succeed; once the breaker is open, requests answer in under a second.
+3. With the upstream unreachable, warm installs succeed. When the network dies under a pooled HTTP/2 connection, the first request that must revalidate answers `stale` within 20 s (about 21 s for a page with its retries); the requests after it, and every request once the breaker is open, answer in under a second.
 4. A pinned name never reaches another upstream, including while its own upstream is down.
 5. After `kill -9` during downloads, no partial file is ever served.
 6. After deleting `index.sqlite`, the service is unaffected and the index comes back.
