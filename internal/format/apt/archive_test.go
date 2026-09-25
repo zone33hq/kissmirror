@@ -61,11 +61,14 @@ func compress(text, ext string) string {
 
 // xzBlock is one block of an xz stream: the dictionary size code its LZMA2
 // filter declares, its LZMA2 data with the end marker, and the text that
-// data decodes to (for the check and the index).
+// data decodes to (for the check and the index). deltas is how many delta
+// filters (distance 1, which change nothing in the data they are given
+// here) come before the LZMA2 filter, at most three.
 type xzBlock struct {
 	dictCode byte
 	data     []byte
 	text     string
+	deltas   int
 }
 
 // storedBlock holds a text as uncompressed LZMA2 chunks of at most 64 KiB,
@@ -119,7 +122,15 @@ func xzFile(check byte, blocks ...xzBlock) []byte {
 	index := []byte{0}
 	index = binary.AppendUvarint(index, uint64(len(blocks)))
 	for _, b := range blocks {
-		header := []byte{2, 0, 0x21, 1, b.dictCode, 0, 0, 0}
+		header := []byte{0, byte(b.deltas)}
+		for range b.deltas {
+			header = append(header, 0x03, 1, 0)
+		}
+		header = append(header, 0x21, 1, b.dictCode)
+		for (len(header)+4)%4 != 0 {
+			header = append(header, 0)
+		}
+		header[0] = byte((len(header)+4)/4 - 1)
 		header = append(header, le32(crc32.ChecksumIEEE(header))...)
 		sum := xzCheck(check, b.text)
 		index = binary.AppendUvarint(index, uint64(len(header)+len(b.data)+len(sum)))
@@ -143,6 +154,20 @@ func xzStream(texts []string, dictCodes []byte) []byte {
 	blocks := make([]xzBlock, len(texts))
 	for i, text := range texts {
 		blocks[i] = storedBlock(text, dictCodes[i])
+	}
+	return xzFile(xzCheckNone, blocks...)
+}
+
+// deltaBlocks is one stream of k empty blocks, each with three delta filters
+// before its LZMA2 (the re-review's probe): 26 bytes a block, its index
+// entry included, that decode to nothing, while the decoder keeps a delta
+// filter's state for each filter of each block for as long as the stream
+// lasts.
+func deltaBlocks(k int) []byte {
+	blocks := make([]xzBlock, k)
+	for i := range blocks {
+		blocks[i] = storedBlock("", 0)
+		blocks[i].deltas = 3
 	}
 	return xzFile(xzCheckNone, blocks...)
 }

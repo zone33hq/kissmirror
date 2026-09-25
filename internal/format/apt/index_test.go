@@ -412,8 +412,44 @@ func TestDecompressAllocatesOneDictionaryPerReader(t *testing.T) {
 	}
 }
 
+// Compressed bytes that decode to nothing are refused once they outrun the
+// text by maxIndexOverhead: xz blocks of delta filters around an empty LZMA2,
+// whose filter states the decoder keeps for the whole stream (the
+// re-review's probe: 100 000 blocks, 2.4 MB, held 91 MB and decoded to no
+// text without an error), and gzip members of no text, which cost only time.
+func TestDecompressRefusesCompressedBytesThatOutrunTheText(t *testing.T) {
+	emptyGz := compress("", ".gz")
+	for name, c := range map[string]struct {
+		b   []byte
+		ext string
+	}{
+		"xz delta blocks":    {deltaBlocks(400_000), ".xz"},
+		"gzip empty members": {[]byte(strings.Repeat(emptyGz, 400_000)), ".gz"},
+	} {
+		var err error
+		n := allocated(func() {
+			var rd io.Reader
+			if rd, err = decompress(bytes.NewReader(c.b), c.ext); err == nil {
+				_, err = io.Copy(io.Discard, rd)
+			}
+		})
+		if n > 64<<20 {
+			t.Errorf("%s: %d bytes allocated %d MiB", name, len(c.b), n>>20)
+		}
+		if err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	// Delta blocks within the overhead, then a text: read as xz reads them.
+	b := append(deltaBlocks(1000), compress(packagesText, ".xz")...)
+	if got, err := readXZ(b); err != nil || got != packagesText {
+		t.Errorf("a few delta blocks: %d bytes, %v", len(got), err)
+	}
+}
+
 // FuzzDecompressXZ: whatever the bytes, decompressing them returns without
-// panicking. Each input's text is read up to 1 MiB.
+// panicking, and allocates no more than a dictionary at the ceiling and what
+// maxIndexOverhead lets through. Each input's text is read up to 1 MiB.
 func FuzzDecompressXZ(f *testing.F) {
 	f.Add(unhex(xzHello))
 	f.Add(xzFile(xzCheckCRC32, xzBlock{dictCode: 0, data: unhex(lzma2Hello), text: strings.Repeat("hello ", 50)}))
@@ -421,12 +457,18 @@ func FuzzDecompressXZ(f *testing.F) {
 	f.Add([]byte(compress(packagesText, ".xz")))
 	f.Add(desyncedXZ())
 	f.Add(xzStream([]string{"x"}, []byte{40}))
+	f.Add(deltaBlocks(100))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		rd, err := decompress(bytes.NewReader(b), ".xz")
-		if err != nil {
-			return
+		n := allocated(func() {
+			rd, err := decompress(bytes.NewReader(b), ".xz")
+			if err != nil {
+				return
+			}
+			io.Copy(io.Discard, io.LimitReader(rd, 1<<20))
+		})
+		if n > maxXZDict+64<<20 {
+			t.Fatalf("%d bytes of xz allocated %d MiB", len(b), n>>20)
 		}
-		io.Copy(io.Discard, io.LimitReader(rd, 1<<20))
 	})
 }
 

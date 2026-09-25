@@ -60,20 +60,98 @@ func splitCompression(p string) (base, ext string) {
 // not exactly what it decodes, so no bytes hide inside a chunk. Streams
 // concatenated, stream padding and every check (none, CRC32, CRC64, SHA256)
 // are read as xz does.
+//
+// A compressed index, xz or gz, is also read under an overhead guard: once
+// the compressed bytes read outrun the text produced by maxIndexOverhead,
+// the read fails with errIndexOverhead and the index is unreadable (skipped,
+// with an event). Past the dictionary, what an xz reader holds grows with
+// the blocks it reads — one filter state per BCJ or delta filter of every
+// block, kept until the stream ends — and a block that decodes to nothing
+// costs a few bytes; the guard stops that, and the time spent on empty
+// blocks or gzip members, within the first MiB of such an index.
 func decompress(r io.Reader, ext string) (io.Reader, error) {
+	g := &overheadGuard{}
+	g.in.g, g.in.r = g, r
 	switch ext {
 	case ".xz":
-		rd, err := xz.NewReader(r, maxXZDict)
+		rd, err := xz.NewReader(&g.in, maxXZDict)
 		if err != nil {
 			return nil, fmt.Errorf("apt: cannot read an xz index: %w", err)
 		}
-		return rd, nil
+		g.text = rd
+		return g, nil
 	case ".gz":
-		return gzip.NewReader(r)
+		rd, err := gzip.NewReader(&g.in)
+		if err != nil {
+			return nil, err
+		}
+		g.text = rd
+		return g, nil
 	case "":
 		return r, nil
 	}
 	return nil, fmt.Errorf("apt: cannot read an index compressed as %q", ext)
+}
+
+// maxIndexOverhead is how far the compressed bytes of an index may outrun
+// its text. A real Packages, Sources or Contents index always expands
+// several-fold (Debian's Packages.xz is a sixth of its text), so the guard
+// never trips on a genuine archive; even a text stored uncompressed costs
+// only a few bytes per 64 KiB. An index of blocks or members that decode to
+// nothing fails within this many bytes: xz blocks of three delta filters
+// around an empty LZMA2 cost about 36 bytes of decoder state per byte read
+// (48 MiB allocated, garbage included), once per load at most.
+const maxIndexOverhead = 1 << 20
+
+// maxTextRead is the most text one read of a compressed index asks the
+// decoder for. The text is counted when a read returns, so what the decoder
+// consumes during a read is not yet matched by its text; bounding a read
+// keeps that lag to maxTextRead and the decoder's input buffer (8 KiB for
+// xz, 4 KiB for gzip), well inside maxIndexOverhead even for a stored text.
+const maxTextRead = 64 << 10
+
+var errIndexOverhead = errors.New("apt: an index whose compressed bytes outrun its text")
+
+// overheadGuard is the text of a compressed index read under
+// maxIndexOverhead: in is what the decoder reads the compressed bytes
+// through, and text the decoder.
+type overheadGuard struct {
+	text      io.Reader
+	in        guardedInput
+	read, out int64 // compressed bytes read, text bytes produced
+	tripped   bool
+}
+
+// guardedInput is the compressed input of an index, which refuses to read
+// further once the bytes read outrun the text by maxIndexOverhead.
+type guardedInput struct {
+	g *overheadGuard
+	r io.Reader
+}
+
+func (in *guardedInput) Read(p []byte) (int, error) {
+	g := in.g
+	if g.read > g.out+maxIndexOverhead {
+		g.tripped = true
+		return 0, errIndexOverhead
+	}
+	n, err := in.r.Read(p)
+	g.read += int64(n)
+	return n, err
+}
+
+func (g *overheadGuard) Read(p []byte) (int, error) {
+	if len(p) > maxTextRead {
+		p = p[:maxTextRead]
+	}
+	n, err := g.text.Read(p)
+	g.out += int64(n)
+	// Whatever the decoder makes of its input's refusal, the index is
+	// refused.
+	if g.tripped {
+		return n, errIndexOverhead
+	}
+	return n, err
 }
 
 // maxLine is the longest line the index parser reads whole. The fields it

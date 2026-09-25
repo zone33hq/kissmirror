@@ -354,14 +354,19 @@ func TestLowDiskProxiesPackageFiles(t *testing.T) {
 }
 
 // An index that does not parse is skipped as a candidate, with an event;
-// its bytes are still served, since they passed the hash check (§4.4).
+// its bytes are still served, since they passed the hash check (§4.4). So is
+// one whose compressed bytes outrun its text (maxIndexOverhead).
 func TestAnIndexThatDoesNotParseIsSkipped(t *testing.T) {
+	// A Packages.xz that is not xz, which the InRelease names all the same.
+	t.Run("not xz", func(t *testing.T) { testAnUnreadableIndex(t, "not xz at all") })
+	t.Run("empty delta blocks", func(t *testing.T) { testAnUnreadableIndex(t, string(deltaBlocks(100_000))) })
+}
+
+func testAnUnreadableIndex(t *testing.T, bad string) {
 	g := newRig(t, rigOptions{})
 	s := g1()
 	s.only = []string{".xz"}
 	files := s.files()
-	// A Packages.xz that is not xz, which the InRelease names all the same.
-	bad := "not xz at all"
 	rel := "main/binary-amd64/Packages.xz"
 	files[indexPath(rel)] = bad
 	files[indexPath("main/binary-amd64/by-hash/SHA256/"+sum(bad))] = bad
