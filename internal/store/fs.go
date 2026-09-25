@@ -13,10 +13,20 @@ import (
 )
 
 const (
-	// FormatVersion is the version of the data directory layout.
-	FormatVersion = 1
-	formatFile    = "kissmirror.json"
-	lockName      = ".lock"
+	// FormatVersion is the version of the data directory layout. Version 2
+	// adds the blobs/sha256/<hex> tree and the blob reference sidecars of
+	// OCI spec §6.1. A step-1 binary (version 1) would classify those
+	// sidecars as objects with no object and remove them in its reconcile,
+	// and it neither walks, counts nor cleans blobs/, so the marker is
+	// raised to make it refuse a step-2 directory with its "not supported"
+	// message instead of damaging it slowly. A version-1 directory is
+	// upgraded at open (see checkFormat).
+	FormatVersion = 2
+	// formatStep1 is the version of a step-1 data directory, whose layout
+	// is a subset of this one's.
+	formatStep1 = 1
+	formatFile  = "kissmirror.json"
+	lockName    = ".lock"
 )
 
 // FSOptions tunes OpenFS.
@@ -141,6 +151,14 @@ func (s *FS) cleanTmp() error {
 // writes one for a new directory. A directory without a format file is
 // adopted only when it holds nothing but the lock and the lost+found of a
 // freshly formatted volume: anything else is somebody's data.
+//
+// A step-1 directory (format 1) is adopted as it is, because its layout is
+// a subset of format 2's (spec §4.1, OCI spec §6.1), and its marker is
+// rewritten to 2 before anything else is written, so that a step-1 binary
+// refuses the directory from then on. A rollback to step 1 therefore needs
+// the marker put back to 1 by hand; step 1's reconcile then removes every
+// blob reference sidecar after its grace hour, and leaves blobs/ on disk,
+// unwalked, uncounted and never cleaned, until a step-2 binary reconciles it.
 func (s *FS) checkFormat() error {
 	path := filepath.Join(s.root, formatFile)
 	b, err := os.ReadFile(path)
@@ -159,6 +177,9 @@ func (s *FS) checkFormat() error {
 	}
 	if err := json.Unmarshal(b, &doc); err != nil {
 		return fmt.Errorf("store: %s: %w", path, err)
+	}
+	if doc.Format == formatStep1 {
+		return s.writeFormat(path)
 	}
 	if doc.Format != FormatVersion {
 		return fmt.Errorf("store: %s: data directory format %d is not supported by this version (want %d)", path, doc.Format, FormatVersion)
