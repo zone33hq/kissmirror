@@ -68,6 +68,52 @@ presets:
     url: https://registry.npmjs.org/
     services: true
     ttl: 10m
+  # apt archives (apt spec §5.1): one preset per host a sources file names.
+  # ttl is the freshness of InRelease and of the files beside the archive;
+  # everything InRelease names is content-addressed. None of these hosts
+  # redirects package downloads, so none has file_hosts. Ubuntu's archives
+  # are plain HTTP: their mirror rotation serves HTTPS unevenly, and
+  # integrity rests on the signed InRelease, as it does for apt itself.
+  deb.debian.org:
+    format: apt
+    url: https://deb.debian.org/debian/
+    ttl: 5m
+  deb.debian.org-security:
+    format: apt
+    url: https://deb.debian.org/debian-security/
+    ttl: 5m
+  archive.ubuntu.com:
+    format: apt
+    url: http://archive.ubuntu.com/ubuntu/
+    ttl: 5m
+  security.ubuntu.com:
+    format: apt
+    url: http://security.ubuntu.com/ubuntu/
+    ttl: 5m
+  ports.ubuntu.com:
+    format: apt
+    url: http://ports.ubuntu.com/ubuntu-ports/
+    ttl: 5m
+  download.docker.com:
+    format: apt
+    url: https://download.docker.com/linux/
+    ttl: 5m
+  packages.microsoft.com:
+    format: apt
+    url: https://packages.microsoft.com/
+    ttl: 5m
+  apt.postgresql.org:
+    format: apt
+    url: https://apt.postgresql.org/pub/repos/apt/
+    ttl: 5m
+  deb.nodesource.com:
+    format: apt
+    url: https://deb.nodesource.com/
+    ttl: 5m
+  ppa.launchpadcontent.net:
+    format: apt
+    url: https://ppa.launchpadcontent.net/
+    ttl: 5m
 
 # Built-in repos, enabled by default. Names are frozen once released, because
 # they appear in client URLs.
@@ -113,3 +159,11 @@ repos:
 # registry-mirrors sends (OCI spec §4.1, rule 2).
 oci:
   default_repo: docker
+
+# The memory kept for the Packages and Sources indexes a package lookup has
+# parsed (apt spec §4.4, §5.2), counted as the bytes of their entries, a
+# path and a hash each: about 400 000 entries. The process takes two to three
+# times that. An index larger than the whole of it is read up to it only, and
+# the files it lists past that point are proxied, not cached.
+apt:
+  index_cache: 64MiB

@@ -23,6 +23,10 @@ type showDoc struct {
 	Log            Log      `yaml:"log"`
 	Egress         Egress   `yaml:"egress"`
 	Cleanup        Cleanup  `yaml:"cleanup"`
+	// APT is written always, like OCI and AdminUI below and for the same
+	// reason: a reload of Show's own output keeps this index cache, not a
+	// later default (apt spec §5.2).
+	APT APT `yaml:"apt"`
 	// OCI is written even when its default is empty, so that a reload of
 	// Show's own output never falls back to the built-in docker repo.
 	OCI OCI `yaml:"oci"`
@@ -65,6 +69,7 @@ func (c *Config) Show(w io.Writer) error {
 		Dashboard: c.Dashboard, ShutdownDrain: c.ShutdownDrain, BuiltinRepos: false,
 		TrustedProxies: c.TrustedProxies,
 		Log:            c.Log, Egress: c.Egress, Cleanup: c.Cleanup, OCI: c.OCI, AdminUI: c.AdminUI, Repos: repos,
+		APT: c.APT,
 	}
 	enc := yaml.NewEncoder(w)
 	enc.SetIndent(2)
