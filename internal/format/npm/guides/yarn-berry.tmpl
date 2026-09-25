@@ -1,0 +1,25 @@
+{{define "purpose"}}
+{{template "pinned" .}}Point Yarn 2 and later at {{.Registry}} as its registry server, so that every install goes through the cache.
+{{end}}
+
+{{define "snippet:yarnrc.yml"}}
+# .yarnrc.yml next to package.json
+npmRegistryServer: "{{.Registry}}"
+{{- if .Insecure}}
+unsafeHttpWhitelist:
+  - "{{.Hostname}}"
+{{- end}}
+{{end}}
+
+{{define "check"}}
+`yarn config get npmRegistryServer` prints the registry in force.
+`curl -sI {{.Registry}}lodash | grep -i x-kissmirror-cache` shows `hit`, `miss` or
+`stale` for the document KissMirror just answered with.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "common-pitfalls" .}}
+Yarn 2 and later record no registry URL in `yarn.lock` for a package of the configured registry, only its version and checksum: the same lockfile installs through this mirror and outside the network alike.
+Do not set `npmScopes` for a scope this repo serves: a scope with a registry of its own goes there directly, around the mirror.
+{{if .Insecure}}Yarn refuses a registry over plain HTTP unless its host is in `unsafeHttpWhitelist`, by name, without the port. Put the instance behind TLS before it carries anything that matters.{{else}}If this instance uses a private certificate authority, point Yarn at it with `caFilePath` in `.yarnrc.yml`, or every install fails at the first request.{{end}}
+{{end}}

@@ -1,0 +1,22 @@
+{{define "purpose"}}
+{{template "pinned" .}}Point bun at {{.Registry}} as its registry, so that every install goes through the cache.
+{{end}}
+
+{{define "snippet:bunfig.toml"}}
+# bunfig.toml next to package.json, or ~/.bunfig.toml
+[install]
+registry = "{{.Registry}}"
+{{end}}
+
+{{define "check"}}
+`bun install --verbose` names every URL it downloads from.
+`curl -sI {{.Registry}}lodash | grep -i x-kissmirror-cache` shows `hit`, `miss` or
+`stale` for the document KissMirror just answered with.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "common-pitfalls" .}}
+bun records every tarball's URL in `bun.lock`: a lockfile generated behind the mirror names {{.HostPort}}, and installs elsewhere only after that host is replaced.
+Do not add an `[install.scopes]` entry for a scope this repo serves: a scope with a registry of its own goes there directly, around the mirror.
+{{if .Insecure}}This instance is served over plain HTTP. Put it behind TLS before it carries anything that matters.{{else}}If this instance uses a private certificate authority, give bun the CA with `NODE_EXTRA_CA_CERTS=/path/ca.pem`, or every install fails at the first request.{{end}}
+{{end}}

@@ -31,6 +31,11 @@ type Deps struct {
 	Logger *slog.Logger
 	Events *metrics.Events
 	Now    func() time.Time
+	// Trusted says whose X-Forwarded-Proto and X-Forwarded-Host are believed
+	// when a format writes an absolute URL for the client, as npm's tarball
+	// URLs are (npm spec §4.3): config.Config.TrustsProxy, the rule of the
+	// guides (spec §11.5). nil trusts nobody.
+	Trusted guides.Trusted
 }
 
 // Format is one repository format.

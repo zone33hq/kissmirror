@@ -1,0 +1,10 @@
+{{define "pinned"}}{{if .Pinned}}This repo pins some scopes or names to an internal registry, so KissMirror must be the only registry configured: a pinned name is then never asked from the public one. {{end}}{{end}}
+
+{{define "common-pitfalls"}}
+A `package-lock.json` records every tarball's URL. npm replaces `registry.npmjs.org` in those URLs by its configured registry when it installs (`replace-registry-host`, default `npmjs`), so a lockfile committed from outside the network installs through {{.Registry}} unchanged. The other way round is not automatic: a `package-lock.json` generated behind the mirror names {{.HostPort}}, and npm outside the network installs it only after a search-and-replace of `{{.Registry}}` by `https://registry.npmjs.org/`; `--replace-registry-host` keeps the `/{{.Repo}}/` of the path, which the public registry does not have.
+A `@myco:registry=` line is unnecessary, and a second registry beside this one reopens what the pins close: {{if .Pinned}}this repo already sends each pinned scope to its own registry{{else}}when a scope needs an internal registry, the operator pins it in this repo's configuration (`names: ["@myco/*"]`){{end}}, and every client keeps one registry setting.
+`npm audit` and `npm search` are forwarded to the upstream that has `services: true` in the configuration, the public registry by default. Without one they answer 404: installs are unaffected, and audit reports the endpoint as unavailable.
+`npm install` and `npm ci` run `npm audit` by default and send the lockfile's package names and versions to the services upstream. The mirror strips the names pinned to other upstreams before forwarding; `audit=false` in `.npmrc` (or `--no-audit`) keeps the whole list inside.
+{{end}}
+
+{{define "insecure-pitfall"}}{{if .Insecure}}This instance is served over plain HTTP. Put it behind TLS before it carries anything that matters.{{else}}If this instance uses a private certificate authority, that CA must be in the client's trust store (`NODE_EXTRA_CA_CERTS=/path/ca.pem` for npm, yarn and pnpm), or every install fails at the first request.{{end}}{{end}}

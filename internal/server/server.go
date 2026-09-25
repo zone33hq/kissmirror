@@ -303,8 +303,10 @@ func (s *Server) router(rt routes) http.Handler {
 		default:
 			if a, ok := rt.alias(p); ok {
 				// The alias stands for /<repo>, exactly (OCI spec §4.4). The
-				// path the client used stays in the context for the log.
-				r = a.rewrite(r)
+				// path the client used stays in the context for the log, and
+				// the alias goes with the request, for a format that writes
+				// absolute URLs back to the client (npm spec §4.3).
+				r = format.WithPrefix(a.rewrite(r), a.prefix)
 				p = r.URL.Path
 			}
 			name, _, _ := strings.Cut(strings.TrimPrefix(p, "/"), "/")
