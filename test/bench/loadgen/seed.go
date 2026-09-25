@@ -68,18 +68,23 @@ func seedCmd(args []string, stdout, stderr io.Writer) error {
 	var (
 		tree        = fs.String("tree", "bench-tree", "directory the generated files live in")
 		listen      = fs.String("listen", ":9080", "address the raw upstream is served on (the mirror's bench repo points here)")
-		mirror      = fs.String("mirror", "", "base URL of the mirror's raw repo, e.g. http://host:8080/bench/ (empty: generate and serve only)")
+		mirror      = fs.String("mirror", "", "base URL of the mirror's raw repo, e.g. http://host:8080/bench/; with --format oci the mirror itself, e.g. http://host:8080 (empty: generate and serve only)")
 		smallN      = fs.Int("small", 10000, "number of small files (spec §13.1's metadata mix)")
 		smallSize   = fs.String("small-size", "4KiB", "size of a small file")
 		largeN      = fs.Int("large", 8, "number of large files")
 		largeSize   = fs.String("large-size", "512MiB", "size of a large file")
 		seed        = fs.Uint64("seed", 1, "seed of the generator; the same seed gives the same tree")
 		concurrency = fs.Int("concurrency", 16, "parallel fills while the cache is being filled")
-		sampleN     = fs.Int("verify-sample", 8, "files re-requested after the fill to prove they are hits")
+		sampleN     = fs.Int("verify-sample", 8, "files (oci: pulls) re-requested after the fill to prove they are hits")
 		timeout     = fs.Duration("request-timeout", 10*time.Minute, "deadline of one fill request (a large file crosses the link twice)")
 		insecure    = fs.Bool("insecure", false, "accept the mirror's certificate without verifying it (the self-signed HTTPS leg)")
 		keep        = fs.Bool("keep", false, "keep serving the upstream after the fill, until SIGINT")
 		out         = fs.String("out", "", "write the seed report as JSON to this file")
+		format      = fs.String("format", formatRaw, "raw (a tree of files and a file server) or oci (generated images and a registry)")
+		profile     = fs.String("profile", "profiles/oci.json", "oci: the image shapes to generate (a file, else the copy built into loadgen)")
+		copies      = fs.Int("copies", 1, "oci: copies of every image of the profile, each with digests of its own")
+		prefix      = fs.String("prefix", "", "oci: the repo's segment in /v2/<prefix>/<image>; empty for the mirror's default OCI repo")
+		platform    = fs.String("platform", "all", "oci: the platform the fill pulls, or all")
 	)
 	if err := fs.Parse(args); err != nil {
 		// -h prints the flags and is not a failure; anything else has already
@@ -88,6 +93,17 @@ func seedCmd(args []string, stdout, stderr io.Writer) error {
 			return nil
 		}
 		return errFlags
+	}
+	switch *format {
+	case formatRaw:
+	case formatOCI:
+		return seedOCI(ociSeedOptions{
+			Tree: *tree, Listen: *listen, Mirror: *mirror, Prefix: *prefix, Profile: *profile, Platform: *platform,
+			Seed: *seed, Copies: *copies, Concurrency: *concurrency, Sample: *sampleN, Timeout: *timeout,
+			Insecure: *insecure, Keep: *keep, Out: *out,
+		}, stdout)
+	default:
+		return fmt.Errorf("loadgen: --format %q is not raw or oci", *format)
 	}
 	small, err := parseSize(*smallSize)
 	if err != nil {

@@ -99,10 +99,13 @@ loadgen:
 # instance for 30 seconds, printing its table. The figure that is published per
 # release comes from bench-cloud — a laptop is not the reference node of HA
 # design §8, and this target records nothing.
+# SCENARIO=oci benches container images instead of files (bench OCI spec §6):
+# seed, a cold pull storm, then warm pulls, on the small profile.
 BENCH_DURATION ?= 30s
 BENCH_CLIENTS ?= 50
+SCENARIO ?= raw
 bench: build loadgen
-	DURATION=$(BENCH_DURATION) CLIENTS=$(BENCH_CLIENTS) test/bench/local.sh
+	SCENARIO=$(SCENARIO) DURATION=$(BENCH_DURATION) CLIENTS=$(BENCH_CLIENTS) test/bench/local.sh
 
 # The Scaleway benchmark (bench/scaleway/README.md). bench-cloud is the
 # ephemeral run: it creates the two machines, measures, reports and destroys

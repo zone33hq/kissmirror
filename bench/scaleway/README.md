@@ -41,6 +41,26 @@ leg), `RECORD=1` (also write `bench/results/<version>-<date>.md`), `CLIENTS`
 `LARGE_SIZE` (512MiB), `MIX` (90:10), `CONCURRENCY` (32, the fill's
 parallelism).
 
+`SCENARIO=oci` benches container images instead of files (bench OCI spec §6):
+the server's `bench` repo is an oci repo and the default OCI repo, the client
+seeds `COPIES` (1) copies of the images shaped by `PROFILE`
+(`profiles/oci.json`, about 3.9 GB, built into loadgen), and `bench` first
+pull-storms a cold round (`COLD_CLIENTS`, 20; `COLD_SHAPE`, storm or spread) on
+the HTTP listener, then measures warm pulls on each leg with `CLIENTS` (50 for
+oci) and `DURATION` (600s for oci: the heavy image must be able to finish pulls
+within a leg). A leg warns when the transfers cut at the deadline hold more
+than a tenth of its blob bytes, because the blob latencies and pulls/s leave
+them out. With the defaults that takes a leg below about 3.5 Gbit/s, such as
+an HTTPS leg bound by TLS. Such a warning then describes that leg's
+pulls/s and latencies, not its pull-equivalents/s, which counts every byte. The round is by default the next one the client's tree has not
+had, so a second `bench` on the same machines is cold again; `ROUND` forces one.
+Each round adds about 3.9 GB on both machines. The cold phase fails when a blob
+was fetched from the registry more than once, or when the round was already
+cached; `bench` still runs the legs and writes the report, then exits non-zero.
+`SCENARIO` must be the same for `provision` (which writes the server's
+configuration) and for `seed` and `bench`. `RECORD=1` writes
+`bench/results/<version>-<date>-oci.md`.
+
 The three ports — 8080 (HTTP), 8443 (HTTPS) and 9080 (the seed tree) — are
 **not** tunables. They are constants in `variables.tf`, which the security
 groups and the Terraform side come from, and in `run.sh`, which writes the

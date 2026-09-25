@@ -26,6 +26,19 @@
 // the cloud bench (seed once, bench per configuration) and because a seed that
 // stayed alive would let a revalidation reach the upstream in the middle of a
 // measurement. The bench repo's ttl is a year for the same reason.
+//
+// With --format oci (bench OCI spec) the same phases drive container images:
+// seed generates images shaped by a profile of real ones, serves them as a
+// registry and pulls every one through the mirror; run pulls the warm images
+// as a runtime does; and a third phase, cold, serves the registry again and
+// pull-storms a round of images the mirror has never seen, failing when any
+// blob was fetched from the registry more than once:
+//
+//	loadgen seed --format oci --tree DIR --listen :9080 --mirror http://host:8080
+//	loadgen cold --tree DIR --listen :9080 --mirror http://host:8080 --clients 20
+//	loadgen run  --format oci --tree DIR --mirror http://host:8080 --clients 50 --duration 60s
+//
+// Each phase owns its upstream's lifetime: nothing serves while run measures.
 package main
 
 import (
@@ -43,9 +56,11 @@ const usage = `loadgen — the KissMirror benchmark client (spec §13.1)
 
 Usage:
   loadgen seed [flags]   generate the tree, serve it as a raw upstream, fill the cache
-  loadgen run  [flags]   N clients for D seconds against the filled cache
+                         (--format oci: generate images, serve them as a registry, pull them all)
+  loadgen cold [flags]   oci: serve the registry, pull-storm a round of images the mirror never saw
+  loadgen run  [flags]   N clients for D seconds against the filled cache (--format oci: image pulls)
 
-Run "loadgen seed -h" or "loadgen run -h" for the flags of a phase.`
+Run "loadgen seed -h", "loadgen cold -h" or "loadgen run -h" for the flags of a phase.`
 
 func main() {
 	err := dispatch(os.Args[1:], os.Stdout, os.Stderr)
@@ -70,10 +85,12 @@ func dispatch(args []string, stdout, stderr io.Writer) error {
 		return seedCmd(args[1:], stdout, stderr)
 	case "run":
 		return runCmd(args[1:], stdout, stderr)
+	case "cold":
+		return coldCmd(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprintln(stdout, usage)
 		return nil
 	}
 	fmt.Fprintln(stderr, usage)
-	return fmt.Errorf("loadgen: %q is not a phase (seed, run)", args[0])
+	return fmt.Errorf("loadgen: %q is not a phase (seed, cold, run)", args[0])
 }

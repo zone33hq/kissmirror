@@ -16,7 +16,7 @@ func runCmd(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
-		mirror   = fs.String("mirror", "", "base URL of the mirror's raw repo, e.g. http://host:8080/bench/")
+		mirror   = fs.String("mirror", "", "base URL of the mirror's raw repo, e.g. http://host:8080/bench/; with --format oci the mirror itself, e.g. http://host:8080")
 		tree     = fs.String("tree", "bench-tree", "directory the seed phase generated (where its manifest is)")
 		manifest = fs.String("manifest", "", "manifest to replay; the default is <tree>/manifest.json")
 		clients  = fs.Int("clients", 200, "concurrent clients, one keep-alive connection each (HA design §8: at least 200)")
@@ -29,6 +29,9 @@ func runCmd(args []string, stdout, stderr io.Writer) error {
 		metrics  = fs.String("metrics", "", "the mirror's metrics endpoint; the default is <mirror host>/_metrics")
 		noScrape = fs.Bool("no-metrics", false, "do not scrape /_metrics around the run")
 		out      = fs.String("out", "", "write the results as JSON to this file")
+		format   = fs.String("format", formatRaw, "raw (files) or oci (image pulls of the warm set)")
+		prefix   = fs.String("prefix", "", "oci: the repo's segment in /v2/<prefix>/<image>; empty for the mirror's default OCI repo")
+		platform = fs.String("platform", "linux/amd64", "oci: the platform every pull asks for, or any (one of the image's, at random)")
 	)
 	if err := fs.Parse(args); err != nil {
 		// -h prints the flags and is not a failure; anything else has already
@@ -43,6 +46,22 @@ func runCmd(args []string, stdout, stderr io.Writer) error {
 	}
 	if *clients < 1 {
 		return fmt.Errorf("loadgen: --clients must be at least 1")
+	}
+	switch *format {
+	case formatRaw:
+	case formatOCI:
+		mixSet := false
+		fs.Visit(func(f *flag.Flag) { mixSet = mixSet || f.Name == "mix" })
+		if mixSet {
+			return fmt.Errorf("loadgen: --mix does not apply to --format oci: a pull is its own mix of manifests and blobs")
+		}
+		return runOCICmd(ociRunFlags{
+			Mirror: *mirror, Tree: *tree, Manifest: *manifest, Prefix: *prefix, Platform: *platform,
+			Clients: *clients, Duration: *duration, Seed: *seed, Timeout: *timeout, Insecure: *insecure,
+			Label: *label, Metrics: *metrics, Scrape: !*noScrape, Out: *out,
+		}, stdout)
+	default:
+		return fmt.Errorf("loadgen: --format %q is not raw or oci", *format)
 	}
 	m, err := parseMix(*mixFlag)
 	if err != nil {

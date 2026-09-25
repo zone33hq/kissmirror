@@ -1,0 +1,83 @@
+{
+  "v": 1,
+  "images": [
+    {
+      "name": "alpine",
+      "source": "docker.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc, recorded 2026-09-25",
+      "platforms": [
+        {
+          "platform": "linux/amd64",
+          "config": 612,
+          "layers": [
+            3630321
+          ]
+        },
+        {
+          "platform": "linux/arm64",
+          "config": 628,
+          "layers": [
+            4092319
+          ]
+        }
+      ]
+    },
+    {
+      "name": "nginx",
+      "source": "docker.io/library/nginx:1.27@sha256:6784fb0834aa7dbbe12e3d7471e69c290df3e6ba810dc38b34ae33d3c1c05f7d, recorded 2026-09-25",
+      "platforms": [
+        {
+          "platform": "linux/amd64",
+          "config": 8584,
+          "layers": [
+            28230129,
+            44151007,
+            628,
+            956,
+            405,
+            1211,
+            1399
+          ]
+        },
+        {
+          "platform": "linux/arm64",
+          "config": 8599,
+          "layers": [
+            28077675,
+            40754280,
+            628,
+            955,
+            404,
+            1210,
+            1398
+          ]
+        }
+      ]
+    },
+    {
+      "name": "python-slim",
+      "source": "docker.io/library/python:3.12-slim@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9, recorded 2026-09-25",
+      "platforms": [
+        {
+          "platform": "linux/amd64",
+          "config": 5652,
+          "layers": [
+            29830418,
+            1294121,
+            12116303,
+            249
+          ]
+        },
+        {
+          "platform": "linux/arm64",
+          "config": 5679,
+          "layers": [
+            30189691,
+            1275313,
+            12052713,
+            249
+          ]
+        }
+      ]
+    }
+  ]
+}

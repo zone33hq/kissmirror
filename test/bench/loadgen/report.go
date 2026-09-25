@@ -41,9 +41,16 @@ type results struct {
 	StartedAt time.Time `json:"started_at"`
 	Seconds   float64   `json:"seconds"`
 	Clients   int       `json:"clients"`
-	Mix       mix       `json:"mix"`
-	Small     classSpec `json:"small"`
-	Large     classSpec `json:"large"`
+	Mix       mix       `json:"mix,omitzero"`
+	Small     classSpec `json:"small,omitzero"`
+	Large     classSpec `json:"large,omitzero"`
+
+	// Format is raw or oci, so that results of two scenarios are never
+	// compared by mistake: raw's classes are small and large, oci's manifest
+	// and blob. OCI holds what only an oci run has, the profile's name
+	// among it; a raw result has none of it.
+	Format string         `json:"format"`
+	OCI    *ociRunResults `json:"oci,omitempty"`
 
 	Classes map[string]*classResult `json:"classes"`
 	Total   *classResult            `json:"total"`
@@ -60,7 +67,7 @@ type results struct {
 // assemble folds the per-client counters into the report.
 func assemble(o loadOptions, stats []*clientStats, start time.Time, elapsed time.Duration, before, after snapshot) *results {
 	res := &results{
-		V: resultsVersion, Phase: "run", Label: o.Label, Mirror: o.Mirror,
+		V: resultsVersion, Phase: "run", Format: formatRaw, Label: o.Label, Mirror: o.Mirror,
 		StartedAt: start.UTC(), Seconds: elapsed.Seconds(), Clients: o.Clients, Mix: o.Mix,
 		Small: o.Manifest.Small, Large: o.Manifest.Large,
 		Classes: map[string]*classResult{},
@@ -99,14 +106,20 @@ func assemble(o loadOptions, stats []*clientStats, start time.Time, elapsed time
 			}
 		}
 	}
+	res.addMetrics(before, after)
+	return res
+}
+
+// addMetrics records the mirror's counters over the window, when both
+// scrapes answered.
+func (r *results) addMetrics(before, after snapshot) {
 	if len(before) > 0 && len(after) > 0 {
-		res.MetricsDelta = delta(before, after, followed)
-		res.MetricsTotals = map[string]float64{}
+		r.MetricsDelta = delta(before, after, followed)
+		r.MetricsTotals = map[string]float64{}
 		for _, f := range followed {
-			res.MetricsTotals[f] = total(res.MetricsDelta, f)
+			r.MetricsTotals[f] = total(r.MetricsDelta, f)
 		}
 	}
-	return res
 }
 
 func fillRates(c *classResult, h *hist, seconds float64) {
@@ -125,6 +138,9 @@ func fillRates(c *classResult, h *hist, seconds float64) {
 // embeds. It is Markdown rather than a table drawn with box characters
 // because it is pasted into bench/results/<version>-<date>.md as it is.
 func (r *results) Markdown() string {
+	if r.Format == formatOCI {
+		return r.ociMarkdown()
+	}
 	var b strings.Builder
 	title := "## KissMirror load generator"
 	if r.Label != "" {
@@ -150,15 +166,23 @@ func (r *results) Markdown() string {
 			"had read are counted, so the throughput is bytes over the run's duration exactly.\n\n", r.Total.Cut)
 	}
 
+	r.mirrorCounters(&b)
+	r.errorSamples(&b)
+	return b.String()
+}
+
+// mirrorCounters is the part of the report that sets the mirror's counters
+// beside the clients' figures.
+func (r *results) mirrorCounters(b *strings.Builder) {
 	if len(r.MetricsTotals) > 0 {
-		fmt.Fprintln(&b, "The mirror's own counters over the same window (spec §11.4):")
-		fmt.Fprintln(&b)
-		fmt.Fprintln(&b, "| series | delta |")
-		fmt.Fprintln(&b, "|---|---:|")
+		fmt.Fprintln(b, "The mirror's own counters over the same window (spec §11.4):")
+		fmt.Fprintln(b)
+		fmt.Fprintln(b, "| series | delta |")
+		fmt.Fprintln(b, "|---|---:|")
 		for _, s := range r.MetricsDelta {
-			fmt.Fprintf(&b, "| `%s` | %.0f |\n", s.Series, s.Value)
+			fmt.Fprintf(b, "| `%s` | %.0f |\n", s.Series, s.Value)
 		}
-		fmt.Fprintln(&b)
+		fmt.Fprintln(b)
 		req := r.MetricsTotals["kissmirror_client_requests_total"]
 		bytes := r.MetricsTotals["kissmirror_client_response_bytes_total"]
 		note := ""
@@ -166,20 +190,22 @@ func (r *results) Markdown() string {
 			note = fmt.Sprintf(" — the mirror counts a request when it answers, so the %d transfers "+
 				"the deadline cut are its and not the clients'", r.Total.Cut)
 		}
-		fmt.Fprintf(&b, "- mirror requests %.0f vs client requests %d (%+.0f)%s\n",
+		fmt.Fprintf(b, "- mirror requests %.0f vs client requests %d (%+.0f)%s\n",
 			req, r.Total.Requests, req-float64(r.Total.Requests), note)
-		fmt.Fprintf(&b, "- mirror bytes %s vs client bytes %s (%+.0f B)\n\n", human(bytes), human(float64(r.Total.Bytes)), bytes-float64(r.Total.Bytes))
+		fmt.Fprintf(b, "- mirror bytes %s vs client bytes %s (%+.0f B)\n\n", human(bytes), human(float64(r.Total.Bytes)), bytes-float64(r.Total.Bytes))
 	}
+}
 
+// errorSamples lists the first errors verbatim.
+func (r *results) errorSamples(b *strings.Builder) {
 	if len(r.ErrorSamples) > 0 {
-		fmt.Fprintln(&b, "Errors (first few, verbatim):")
-		fmt.Fprintln(&b)
+		fmt.Fprintln(b, "Errors (first few, verbatim):")
+		fmt.Fprintln(b)
 		for _, s := range r.ErrorSamples {
-			fmt.Fprintf(&b, "- `%s`\n", s)
+			fmt.Fprintf(b, "- `%s`\n", s)
 		}
-		fmt.Fprintln(&b)
+		fmt.Fprintln(b)
 	}
-	return b.String()
 }
 
 // figureMeaning is what a reader of the table must know to read it: each class
