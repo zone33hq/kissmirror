@@ -203,6 +203,47 @@ func (c *countingTop) TopPackages(repo string, n int) ([]index.NameHits, error) 
 	return c.Index.TopPackages(repo, n)
 }
 
+// LastUsed is the latest read of any object of the repo, as the index has it:
+// the dashboard folds a repo nobody has read for a week (defaults first-run
+// spec §5.2).
+// It follows the other figures: zero while the index knows nothing, carried
+// over by a pass whose query failed.
+func TestRefreshAggregatesCarriesTheLastUse(t *testing.T) {
+	g := newRig(t)
+	a := g.put("tools", "up", "a.txt", 100)
+	g.put("tools", "up", "b.txt", 200)
+	g.index(base)
+	g.touch(a, base.Add(3*time.Hour))
+	failing := &failingAggregates{Index: g.ix}
+	g.deps.Index = failing
+	w := g.start()
+	if err := w.RefreshAggregates(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := FiguresOf(w.Snapshot(), "tools").LastUsed; !got.Equal(base.Add(3 * time.Hour)) {
+		t.Errorf("last used = %v, want the latest read, %v", got, base.Add(3*time.Hour))
+	}
+
+	failing.fail.Store(true)
+	if err := w.RefreshAggregates(ctx); err == nil {
+		t.Fatal("a pass that could not read the index must say so")
+	}
+	if got := FiguresOf(w.Snapshot(), "tools").LastUsed; !got.Equal(base.Add(3 * time.Hour)) {
+		t.Errorf("last used = %v after a failed query, want the last one known", got)
+	}
+
+	failing.fail.Store(false)
+	if err := g.ix.Index.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.RefreshAggregates(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := FiguresOf(w.Snapshot(), "tools").LastUsed; !got.IsZero() {
+		t.Errorf("last used = %v while the index rebuilds, want zero: it is not known", got)
+	}
+}
+
 // failingAggregates is an index that is ready and whose full scan fails: a
 // busy SQLite, or one closing under a shutdown.
 type failingAggregates struct {
