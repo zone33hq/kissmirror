@@ -200,3 +200,35 @@ func TestTheDockerfileLooksLikeARealOne(t *testing.T) {
 		t.Errorf("the final stage:\n%s", df)
 	}
 }
+
+// TestTheDockerGuideNamedRepoShowsItsRegistry checks that the check block
+// names the repo's own registry URL, not a hardcoded /npm/ path.
+func TestTheDockerGuideNamedRepoShowsItsRegistry(t *testing.T) {
+	// Create a repo with a name other than "npm" (e.g., "js")
+	repo := &config.Repo{Name: "js", Format: config.FormatNPM, Upstreams: []*config.Upstream{
+		{Name: "registry.npmjs.org", URL: "https://registry.npmjs.org/", Services: true},
+	}}
+	d := guides.DataForHost("https://m.example", repo, "")
+
+	// Render the docker guide
+	dockerGuide := &guideTemplate{spec: specs[5], tmpl: nil}
+	for _, spec := range specs {
+		if spec.env == "docker" {
+			dockerGuide = newGuideTemplate(spec)
+			break
+		}
+	}
+	guide, err := dockerGuide.Render(d)
+	if err != nil {
+		t.Fatalf("render docker guide: %v", err)
+	}
+
+	// The check text should contain the repo's own registry URL
+	check := guide.Check
+	if !strings.Contains(check, "m.example/js/") {
+		t.Errorf("check does not mention the repo's registry m.example/js/:\n%s", check)
+	}
+	if strings.Contains(check, "/npm/") {
+		t.Errorf("check should not mention /npm/ for a js repo:\n%s", check)
+	}
+}

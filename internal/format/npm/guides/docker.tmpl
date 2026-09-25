@@ -26,7 +26,7 @@ CMD ["node", "server.js"]
 `docker history <image>` and `docker inspect <image>` show what shipped: neither
 should mention {{.HostPort}}. To see where the install went, build with
 `docker build --no-cache --progress=plain` and look at `npm ci --loglevel=http`:
-every URL it fetches starts with {{.Host}}/npm/. A faster second build proves
+every URL it fetches starts with {{.Registry}}. A faster second build proves
 nothing about the mirror: Docker's layer cache skips the install step when the
 lockfile has not changed.
 {{end}}
