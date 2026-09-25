@@ -78,6 +78,7 @@ contrib/grafana/kissmirror.json                      (replaced) Task 2
 internal/cache/harness_test.go                       (replaced) Task 3
 internal/cache/oci_test.go                           Task 3
 internal/cache/tag_test.go                           Task 3
+internal/cache/serve_test.go                         (replaced) Task 3
 internal/cache/engine.go                             (replaced) Task 3
 internal/cache/file.go                               (replaced) Task 3
 internal/cache/fill.go                               (replaced) Task 3
@@ -576,12 +577,12 @@ func TestTokensAndCredentialsNeverLeak(t *testing.T) {
 	}
 	body(t, resp)
 
-	ts.set(func(ts *tokenServer) { ts.status = http.StatusForbidden })
+	ts.set(func(ts *tokenServer) { ts.status = http.StatusInternalServerError })
 	_, ferr := c.Fetch(ctx, http.MethodGet, reg.URL+"/v2/library/redis/manifests/latest", nil)
 	if ferr == nil {
-		t.Fatal("a realm that refuses must fail the request")
+		t.Fatal("a realm that fails must fail the request")
 	}
-	if !strings.HasPrefix(ferr.Error(), "upstream docker/hub: ") || !strings.Contains(ferr.Error(), "403") {
+	if !strings.HasPrefix(ferr.Error(), "upstream docker/hub: ") || !strings.Contains(ferr.Error(), "500") {
 		t.Errorf("error: %v", ferr)
 	}
 	last, _ := c.LastError()
@@ -595,6 +596,102 @@ func TestTokensAndCredentialsNeverLeak(t *testing.T) {
 				t.Errorf("%q leaked into %q", secret, s)
 			}
 		}
+	}
+}
+
+// A realm that refuses the scope (ghcr.io answers 403 for an unknown or
+// private repository, a realm without credentials 401) is the registry's
+// "not found", which appears nowhere else: the request is answered with the
+// registry's own challenge, a 401 with its WWW-Authenticate and no body, so
+// that the tag lookup maps it to not found (OCI spec §7.1, §15). It is
+// neither retried by Page, nor a failure of the upstream: no last error, no
+// event, no upstream error in the tallies. No token was issued, so none is
+// held.
+func TestARealmThatRefusesTheScopeAnswersWithTheChallenge(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			ts := newTokenServer(t, "tok-1")
+			ts.set(func(ts *tokenServer) { ts.status = status })
+			reg := newRegistry(t, ts.URL+"/token", "tok-1")
+			d := newDeps()
+			c, _ := clockedClient(t, d, reg.URL, nil, config.Egress{})
+			url := reg.URL + "/v2/owner/typo/manifests/latest"
+
+			resp, err := c.Fetch(ctx, http.MethodGet, url, nil)
+			if err != nil {
+				t.Fatalf("Fetch = %v, want the challenge as the answer", err)
+			}
+			if b := body(t, resp); resp.StatusCode != http.StatusUnauthorized || b != "" {
+				t.Errorf("status %d, body %q, want the 401 and no body", resp.StatusCode, b)
+			}
+			if ch, ok := parseChallenge(resp.Header); !ok || ch.scope != "repository:owner/typo:pull" {
+				t.Errorf("the answer carries %q, want the registry's challenge", resp.Header.Values("WWW-Authenticate"))
+			}
+			if cl := resp.Header.Get("Content-Length"); cl != "" {
+				t.Errorf("Content-Length %q on an answer without a body", cl)
+			}
+
+			page, err := c.Page(ctx, url, nil)
+			if err != nil || page.Status != http.StatusUnauthorized || page.Header.Get("WWW-Authenticate") == "" {
+				t.Fatalf("Page = %+v, %v, want the 401 with its challenge", page, err)
+			}
+			if n, m := len(reg.authorizations()), len(ts.requests()); n != 2 || m != 2 {
+				t.Errorf("%d registry and %d realm requests, want one each per request: no retry", n, m)
+			}
+			if msg, _ := c.LastError(); msg != "" {
+				t.Errorf("last error %q: a refused scope is not a failure", msg)
+			}
+			if ev := d.events.Recent(); len(ev) != 0 {
+				t.Errorf("events %+v", ev)
+			}
+			if tl := d.tallies.Snapshot()["docker"]; tl.UpstreamErrors != 0 || tl.UpstreamRequests != 4 {
+				t.Errorf("tallies %+v, want 4 requests and no error", tl)
+			}
+		})
+	}
+}
+
+// With credentials, a realm's 401 is the realm refusing them (Docker Hub's
+// auth.docker.io answers 401 to a wrong password): a misconfiguration that
+// stays an upstream failure, so that a wrong password never turns every image
+// into a silent 404 (OCI spec §7.1). A 403 is still the scope refused, and a
+// realm that fails with a 5xx is an upstream failure as before.
+func TestARealmRefusalWithCredentialsAndARealmFailure(t *testing.T) {
+	auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "wrong"})
+	for _, tc := range []struct {
+		status int
+		auth   *config.Auth
+		failed bool
+	}{
+		{http.StatusUnauthorized, auth, true},
+		{http.StatusForbidden, auth, false},
+		{http.StatusInternalServerError, nil, true},
+		{http.StatusServiceUnavailable, auth, true},
+	} {
+		t.Run(fmt.Sprintf("%d/auth=%v", tc.status, tc.auth != nil), func(t *testing.T) {
+			ts := newTokenServer(t, "tok-1")
+			ts.set(func(ts *tokenServer) { ts.status = tc.status })
+			reg := newRegistry(t, ts.URL+"/token", "tok-1")
+			c, _ := clockedClient(t, newDeps(), reg.URL, tc.auth, config.Egress{})
+			resp, err := c.Fetch(ctx, http.MethodGet, reg.URL+"/v2/myco/app/manifests/latest", nil)
+			if !tc.failed {
+				if err != nil || resp.StatusCode != http.StatusUnauthorized {
+					t.Fatalf("%v %v, want the challenge", resp, err)
+				}
+				body(t, resp)
+				return
+			}
+			if err == nil {
+				body(t, resp)
+				t.Fatalf("status %d, want an upstream failure", resp.StatusCode)
+			}
+			if !strings.HasPrefix(err.Error(), "upstream docker/hub: ") || !strings.Contains(err.Error(), fmt.Sprint(tc.status)) {
+				t.Errorf("error %v", err)
+			}
+			if msg, _ := c.LastError(); msg == "" {
+				t.Error("a realm failure is the upstream's last error")
+			}
+		})
 	}
 }
 
@@ -1573,7 +1670,11 @@ func (c *Client) checkURL(rawurl string) error {
 // URL names goes with the first attempt, so that a registry challenges once
 // per scope and not once per request. A second 401 is the upstream's answer
 // and is returned as it is; so is a 401 that names no realm, which is the
-// Basic auth of step 1.
+// Basic auth of step 1. A realm that refuses the scope (a 403, or a 401 to a
+// request without credentials) leaves the first 401 as the answer, without
+// its body (refusedAnswer), rather than an error: for ghcr.io that refusal is
+// the only "not found" there is, and the tag lookup must see a status to
+// read it as one (OCI spec §7.1).
 func (c *Client) do(ctx context.Context, method, rawurl string, header http.Header, identity bool) (*http.Response, error) {
 	if err := c.checkURL(rawurl); err != nil {
 		return nil, err
@@ -1599,6 +1700,12 @@ func (c *Client) do(ctx context.Context, method, rawurl string, header http.Head
 		c.tokens.forget(ch.scope, bearer)
 	}
 	token, err := c.token(ctx, ch)
+	var refused *realmRefusedError
+	if errors.As(err, &refused) {
+		// The realm refused the scope: the challenge is the registry's
+		// answer, as a second 401 would be, and is not retried.
+		return refusedAnswer(resp), nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -2160,6 +2267,44 @@ func (c *Client) token(ctx context.Context, ch challenge) (string, error) {
 	}
 }
 
+// realmRefusedError is a token realm refusing the scope of a challenge: the
+// registry's way of saying that it has no such image for this client. ghcr.io
+// answers 403 from its realm for an unknown or private repository, and that
+// refusal appears nowhere else. do turns it into the registry's own
+// challenge, which the tag lookup reads as "not found" (OCI spec §7.1, §15).
+// Its message names the realm's host and its status, never the token or the
+// query of the token request.
+type realmRefusedError struct{ err error }
+
+func (e *realmRefusedError) Error() string { return e.err.Error() }
+
+// refusedAnswer is what a request is answered when the realm refused the
+// scope of its challenge: the registry's challenge itself, its 401 status
+// and its headers (WWW-Authenticate among them), with no body. The body of
+// the challenge was drained for the retry that did not happen, so its
+// length and its encoding no longer describe anything and are dropped: a
+// pass-through relays those headers to a client.
+func refusedAnswer(challenged *http.Response) *http.Response {
+	h := challenged.Header.Clone()
+	h.Del("Content-Length")
+	h.Del("Content-Encoding")
+	return &http.Response{
+		Status: challenged.Status, StatusCode: challenged.StatusCode,
+		Proto: challenged.Proto, ProtoMajor: challenged.ProtoMajor, ProtoMinor: challenged.ProtoMinor,
+		Header: h, Body: http.NoBody, ContentLength: 0, Request: challenged.Request,
+	}
+}
+
+// refusedScope reports whether a realm's answer refuses the scope rather
+// than failing (OCI spec §7.1): a 403 always, a 401 only when no credentials
+// went with the request. A 401 to credentials is the realm refusing them
+// (Docker Hub's realm answers 401 to a wrong password): a misconfiguration
+// that must show as the upstream failure it is, never as every image of the
+// upstream being gone, as for the Basic registry of step 1.
+func refusedScope(status int, sentCredentials bool) bool {
+	return status == http.StatusForbidden || (status == http.StatusUnauthorized && !sentCredentials)
+}
+
 // fetchToken asks the realm for a token (the token protocol of the Docker
 // registry, which every public registry follows). The realm's host is
 // neither the upstream's nor a file host, and it is allowed all the same:
@@ -2167,7 +2312,9 @@ func (c *Client) token(ctx context.Context, ch challenge) (string, error) {
 // request, which is how an account raises Docker Hub's pull limit; an https
 // upstream never sends them to a plain http realm. Neither the credentials,
 // nor the token, nor the query of the request (the scope names an image)
-// reach an error, a log line or an event.
+// reach an error, a log line or an event. A realm that refuses the scope
+// (refusedScope) is a *realmRefusedError, which is not a failure of the
+// upstream; any other answer than a 200 is one.
 func (c *Client) fetchToken(ctx context.Context, ch challenge) (string, time.Duration, error) {
 	u, err := url.Parse(ch.realm)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -2195,8 +2342,10 @@ func (c *Client) fetchToken(ctx context.Context, ch challenge) (string, time.Dur
 		return "", 0, fmt.Errorf("upstream %s/%s: token request: %w", c.Repo, c.Upstream.Name, err)
 	}
 	req.Header.Set("User-Agent", "kissmirror/"+buildinfo.Version)
+	sentCredentials := false
 	if a := c.Upstream.Auth; a != nil && a.Password() != "" {
 		req.SetBasicAuth(a.Username, a.Password())
+		sentCredentials = true
 	}
 	start := time.Now()
 	resp, err := c.http.Do(req)
@@ -2217,6 +2366,12 @@ func (c *Client) fetchToken(ctx context.Context, ch challenge) (string, time.Dur
 	if resp.StatusCode != http.StatusOK {
 		Drain(resp.Body)
 		err := fmt.Errorf("upstream %s/%s: the token realm %s answered %d", c.Repo, c.Upstream.Name, u.Host, resp.StatusCode)
+		if refusedScope(resp.StatusCode, sentCredentials) {
+			// An answer about the image, not a failure of the upstream:
+			// counted as a request, neither remembered nor announced.
+			c.count(codeClass(resp.StatusCode), false, nil)
+			return "", 0, &realmRefusedError{err: err}
+		}
 		c.count(codeClass(resp.StatusCode), true, err)
 		return "", 0, err
 	}
@@ -3406,7 +3561,7 @@ func TestOpenFSCreatesTheLayout(t *testing.T) {
 		}
 	}
 	b, err := os.ReadFile(filepath.Join(s.Root(), "kissmirror.json"))
-	if err != nil || string(b) != "{\"format\": 1}\n" {
+	if err != nil || string(b) != "{\"format\": 2}\n" {
 		t.Fatalf("format file: %q, %v", b, err)
 	}
 	if _, err := os.Stat(filepath.Join(s.Root(), ".lock")); err != nil {
@@ -3416,13 +3571,48 @@ func TestOpenFSCreatesTheLayout(t *testing.T) {
 
 func TestOpenFSRejectsAnotherFormat(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "kissmirror.json"), []byte(`{"format": 2}`), 0o644)
-	if _, err := OpenFS(dir, FSOptions{AllowCaseInsensitive: true}); err == nil {
-		t.Fatal("want an error")
+	os.WriteFile(filepath.Join(dir, "kissmirror.json"), []byte(`{"format": 3}`), 0o644)
+	_, err := OpenFS(dir, FSOptions{AllowCaseInsensitive: true})
+	if err == nil || !strings.Contains(err.Error(), "data directory format 3 is not supported") {
+		t.Fatalf("got %v, want the newer-format refusal", err)
+	}
+	// The refused marker is left as it was.
+	if b, _ := os.ReadFile(filepath.Join(dir, "kissmirror.json")); string(b) != `{"format": 3}` {
+		t.Fatalf("the refused marker was rewritten: %q", b)
 	}
 	// The failed open must have released the lock.
-	os.WriteFile(filepath.Join(dir, "kissmirror.json"), []byte(`{"format": 1}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "kissmirror.json"), []byte(`{"format": 2}`), 0o644)
 	s, err := OpenFS(dir, FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+}
+
+// A step-1 data directory (format 1) is adopted and its marker rewritten
+// to 2 at open (OCI spec §6.1), so that a step-1 binary started on it
+// afterwards refuses it rather than reconciling the blob references away.
+// The objects it holds are kept.
+func TestOpenFSUpgradesAFormatOneDirectory(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(dir, "kissmirror.json"), []byte(`{"format": 1}`), 0o644))
+	kept := filepath.Join(dir, "objects", "pypi", "pypi.org", "files", "a", "a-1.whl")
+	must(t, os.MkdirAll(filepath.Dir(kept), 0o755))
+	must(t, os.WriteFile(kept, []byte("wheel"), 0o644))
+	s, err := OpenFS(dir, FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	b, err := os.ReadFile(filepath.Join(dir, "kissmirror.json"))
+	if err != nil || string(b) != "{\"format\": 2}\n" {
+		t.Fatalf("format file: %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(kept); err != nil || string(b) != "wheel" {
+		t.Fatalf("a step-1 object was touched: %q, %v", b, err)
+	}
+	// And the upgraded directory opens again as it is.
+	s, err = OpenFS(dir, FSOptions{AllowCaseInsensitive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3510,7 +3700,7 @@ func TestOpenFSTreatsAnEmptyFormatFileAsMissing(t *testing.T) {
 	}
 	s.Close()
 	b, err := os.ReadFile(filepath.Join(dir, formatFile))
-	if err != nil || string(b) != "{\"format\": 1}\n" {
+	if err != nil || string(b) != "{\"format\": 2}\n" {
 		t.Fatalf("format file: %q, %v", b, err)
 	}
 }
@@ -7386,10 +7576,20 @@ import (
 )
 
 const (
-	// FormatVersion is the version of the data directory layout.
-	FormatVersion = 1
-	formatFile    = "kissmirror.json"
-	lockName      = ".lock"
+	// FormatVersion is the version of the data directory layout. Version 2
+	// adds the blobs/sha256/<hex> tree and the blob reference sidecars of
+	// OCI spec §6.1. A step-1 binary (version 1) would classify those
+	// sidecars as objects with no object and remove them in its reconcile,
+	// and it neither walks, counts nor cleans blobs/, so the marker is
+	// raised to make it refuse a step-2 directory with its "not supported"
+	// message instead of damaging it slowly. A version-1 directory is
+	// upgraded at open (see checkFormat).
+	FormatVersion = 2
+	// formatStep1 is the version of a step-1 data directory, whose layout
+	// is a subset of this one's.
+	formatStep1 = 1
+	formatFile  = "kissmirror.json"
+	lockName    = ".lock"
 )
 
 // FSOptions tunes OpenFS.
@@ -7514,6 +7714,14 @@ func (s *FS) cleanTmp() error {
 // writes one for a new directory. A directory without a format file is
 // adopted only when it holds nothing but the lock and the lost+found of a
 // freshly formatted volume: anything else is somebody's data.
+//
+// A step-1 directory (format 1) is adopted as it is, because its layout is
+// a subset of format 2's (spec §4.1, OCI spec §6.1), and its marker is
+// rewritten to 2 before anything else is written, so that a step-1 binary
+// refuses the directory from then on. A rollback to step 1 therefore needs
+// the marker put back to 1 by hand; step 1's reconcile then removes every
+// blob reference sidecar after its grace hour, and leaves blobs/ on disk,
+// unwalked, uncounted and never cleaned, until a step-2 binary reconciles it.
 func (s *FS) checkFormat() error {
 	path := filepath.Join(s.root, formatFile)
 	b, err := os.ReadFile(path)
@@ -7532,6 +7740,9 @@ func (s *FS) checkFormat() error {
 	}
 	if err := json.Unmarshal(b, &doc); err != nil {
 		return fmt.Errorf("store: %s: %w", path, err)
+	}
+	if doc.Format == formatStep1 {
+		return s.writeFormat(path)
 	}
 	if doc.Format != FormatVersion {
 		return fmt.Errorf("store: %s: data directory format %d is not supported by this version (want %d)", path, doc.Format, FormatVersion)
@@ -12760,6 +12971,7 @@ Two rules the drafting added to step 1's engine because the spec demanded them a
 - Test: `internal/cache/harness_test.go`
 - Test: `internal/cache/oci_test.go`
 - Test: `internal/cache/tag_test.go`
+- Test: `internal/cache/serve_test.go`
 
 **Interfaces:**
 - Consumes: Task 2's store (`LinkBlob`, the blob commit), Task 1's `FetchBlob` and `RateLimit`; Plan B's `Engine`, `FileRequest`, `LookupRequest`, `Outcome`, `Result`.
@@ -14400,6 +14612,67 @@ func TestARegistryThatRefusesTheImageMeansNotFound(t *testing.T) {
 	}
 }
 
+// A token realm that refuses the scope is the only place where some
+// registries say "not found": ghcr.io's realm answers 403 for an unknown or
+// private repository, and the registry is never asked with a token (OCI spec
+// §7.1, §15). That refusal is a 404 recorded as not found, remembered as a
+// negative entry, asked of the next candidate when there is one; it is
+// neither retried nor an upstream failure.
+func TestARealmThatRefusesTheScopeMeansNotFound(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			g := newRigOf(t,
+				repoSpec{name: "ghcr", ups: []upstreamSpec{{name: "gh"}}},
+				repoSpec{name: "docker", ups: []upstreamSpec{{name: "first"}, {name: "second"}}})
+			rec := g.record()
+			for _, name := range []string{"gh", "first"} {
+				u := g.ups[name]
+				u.handle("/token", func(w http.ResponseWriter, r *http.Request) {
+					http.Error(w, `{"errors":[{"code":"DENIED","message":"requested access to the resource is denied"}]}`, status)
+				})
+				for _, image := range []string{"owner/typo", "myco/app"} {
+					u.handle(manifestPath(image, "latest"), func(w http.ResponseWriter, r *http.Request) {
+						w.Header().Set("WWW-Authenticate", `Bearer realm="`+u.URL+`/token",service="registry.test",scope="repository:`+image+`:pull"`)
+						http.Error(w, `{"errors":[{"code":"UNAUTHORIZED"}]}`, http.StatusUnauthorized)
+					})
+				}
+			}
+			g.ups["second"].serveManifest("myco/app", "latest", ociIndex, nginxIndex)
+
+			// One candidate: a 404, not found, remembered.
+			path := manifestPath("owner/typo", "latest")
+			for i := 0; i < 2; i++ {
+				resp, _, err := g.get("/tag/ghcr/latest?name=owner/typo")
+				if err != nil || resp.StatusCode != http.StatusNotFound || resp.Header.Get(CacheHeader) != "notfound" {
+					t.Fatalf("request %d: %v %v, want a 404 not found", i, resp, err)
+				}
+				if o, _ := rec.last(t); o.Result != NotFound {
+					t.Errorf("request %d recorded %q, want %q", i, o.Result, NotFound)
+				}
+				g.settle()
+			}
+			if n, m := g.ups["gh"].hitsOf(path), g.ups["gh"].hitsOf("/token"); n != 1 || m != 1 {
+				t.Errorf("the registry was asked %d times and its realm %d, want once each: no retry, then the negative entry", n, m)
+			}
+			if c := g.countsOf("ghcr", 2); c.UpstreamErrors != 0 {
+				t.Errorf("tallies %+v: a refused scope is not an upstream failure", c)
+			}
+			for _, ev := range g.events.Recent() {
+				t.Errorf("event %+v", ev)
+			}
+
+			// Two candidates: the second one answers.
+			info, err := g.resolveTag("docker", "myco/app", "latest")
+			if err != nil || info.Upstream.Name != "second" {
+				t.Fatalf("%+v %v, want the second candidate's tag", info, err)
+			}
+			if n := g.ups["first"].hitsOf(manifestPath("myco/app", "latest")); n != 1 {
+				t.Errorf("the first registry was asked %d times, want once", n)
+			}
+		})
+	}
+}
+
 // A 401 without a Bearer challenge is the Basic authentication of step 1
 // refusing the configured credentials: a misconfiguration, not an answer
 // about the image. It stays an upstream failure, so that it shows as one.
@@ -14520,6 +14793,412 @@ func TestATagWhoseManifestCannotBeFetchedIs502(t *testing.T) {
 	resp, _, err := g.getOnce("/tag/docker/latest?name=library/nginx")
 	if err != nil || resp.StatusCode != http.StatusBadGateway || resp.Header.Get(CacheHeader) != "error" {
 		t.Fatalf("%v %v", resp, err)
+	}
+}
+
+// A manifest answered under a tag URL says no-cache, not immutable: the tag
+// moves, and a caching proxy or a CDN in front of the mirror must ask again
+// rather than pin the tag for a year while the mirror revalidates it every
+// ttl (OCI spec §6.2, §6.3). The same manifest under its digest URL keeps the
+// immutable header. Both carry Docker-Content-Digest, on a store hit and on a
+// fill streamed to the client.
+func TestAManifestUnderATagURLIsNotImmutable(t *testing.T) {
+	g := dockerRig(t)
+	g.ups["hub"].serveManifest("library/nginx", "latest", ociIndex, nginxIndex)
+	hex := sum(nginxIndex)
+	g.ups["hub"].serveManifest("library/nginx", "sha256:"+hex, ociIndex, nginxIndex)
+	mid := manifestID("docker", "hub", "library/nginx", hex)
+	tagPath := "/tag/docker/latest?name=library/nginx"
+	digestPath := "/manifest/docker/hub/" + hex + "?name=library/nginx"
+	check := func(what, path, wantCache, wantResult string) {
+		t.Helper()
+		resp, got := g.mustGet(path)
+		if resp.StatusCode != 200 || got != nginxIndex {
+			t.Fatalf("%s: %d %q", what, resp.StatusCode, got)
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != wantCache {
+			t.Errorf("%s: Cache-Control %q, want %q", what, cc, wantCache)
+		}
+		if d := resp.Header.Get("Docker-Content-Digest"); d != "sha256:"+hex {
+			t.Errorf("%s: Docker-Content-Digest %q", what, d)
+		}
+		if res := resp.Header.Get(CacheHeader); res != wantResult {
+			t.Errorf("%s: %s %q, want %q", what, CacheHeader, res, wantResult)
+		}
+		g.settle()
+	}
+	evict := func() {
+		t.Helper()
+		if err := g.eng.Delete(ctx, mid); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The tag's own fill stores the manifest, which is then served from the
+	// store; the second request finds both fresh.
+	check("the tag filled", tagPath, "no-cache", "hit")
+	check("the tag held", tagPath, "no-cache", "hit")
+	check("the digest held", digestPath, immutableCache, "hit")
+	// The manifest evicted under a held tag is filled and streamed.
+	evict()
+	check("the tag's manifest streamed", tagPath, "no-cache", "miss")
+	evict()
+	check("the digest's manifest streamed", digestPath, immutableCache, "miss")
+}
+```
+
+Replace `internal/cache/serve_test.go`:
+
+```go
+package cache
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// /object/<upstream>/<key> serves what the store holds, as a hit;
+// /pass/<upstream>/<path> proxies the upstream without caching.
+func init() {
+	testRoutes["/object/"] = func(g *rig, w http.ResponseWriter, r *http.Request, rest string) {
+		upName, key, _ := strings.Cut(rest, "/")
+		id := rawID(upName, key)
+		obj, m, err := g.st.Open(r.Context(), id)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		out := g.eng.serveObject(w, r, id, obj, m, Hit, ownURL)
+		g.eng.Record(r, "tools", out, time.Millisecond)
+	}
+	testRoutes["/pass/"] = func(g *rig, w http.ResponseWriter, r *http.Request, rest string) {
+		upName, path, _ := strings.Cut(rest, "/")
+		up := g.upstream(upName)
+		out, status := g.eng.passthrough(w, r, g.eng.client("tools", up), up.URL+path)
+		if out.Result == "" {
+			http.Error(w, "upstream status", 500+status%100)
+			return
+		}
+		g.eng.Record(r, "tools", out, time.Millisecond)
+	}
+}
+
+// commit stores an object through the engine, as a fill would.
+func (g *rig) commit(id store.ID, kind store.Kind, body string, m store.Meta) {
+	g.t.Helper()
+	tmp, err := g.st.TempFile()
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	io.WriteString(tmp, body)
+	s := sha256.Sum256([]byte(body))
+	m.Kind, m.Size, m.SHA256, m.URL = kind, int64(len(body)), hex.EncodeToString(s[:]), "https://up.example/"+id.Key
+	m.FetchedAt, m.CheckedAt = g.clock.now(), g.clock.now()
+	if err := g.eng.commit(ctx, id, tmp, &m); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func TestNewRequiresItsParts(t *testing.T) {
+	if _, err := New(Options{}); err == nil {
+		t.Fatal("want an error")
+	}
+}
+
+func TestServeObject(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	g.commit(rawID("up", "files/pkg/pkg-1.0.whl"), store.KindFile, "0123456789", store.Meta{Name: "pkg"})
+	g.commit(rawID("up", "dist/tool.tar.gz"), store.KindRaw, "raw bytes", store.Meta{ContentType: "application/gzip", LastModified: "Wed, 29 May 2024 15:37:47 GMT"})
+	if row, ok, _ := g.ix.Get("tools", "up", "dist/tool.tar.gz"); !ok || row.Size != 9 {
+		t.Fatalf("a commit through the engine is indexed: %+v %v", row, ok)
+	}
+
+	resp, body := g.mustGet("/object/up/files/pkg/pkg-1.0.whl")
+	etag := `"` + sum("0123456789") + `"`
+	if body != "0123456789" || resp.Header.Get("ETag") != etag || resp.Header.Get("Cache-Control") != immutableCache ||
+		resp.Header.Get("Content-Type") != octetStream || resp.Header.Get(CacheHeader) != "hit" || resp.Header.Get("Last-Modified") != "" {
+		t.Fatalf("an immutable file: %q %v", body, resp.Header)
+	}
+	resp, body = g.mustGet("/object/up/dist/tool.tar.gz")
+	if body != "raw bytes" || resp.Header.Get("Content-Type") != "application/gzip" || resp.Header.Get("Cache-Control") != "" ||
+		resp.Header.Get("Last-Modified") != "Wed, 29 May 2024 15:37:47 GMT" {
+		t.Fatalf("a raw file carries the upstream's Last-Modified and no Cache-Control: %v", resp.Header)
+	}
+
+	resp, body = g.mustGet("/object/up/files/pkg/pkg-1.0.whl", "Range", "bytes=2-5")
+	if resp.StatusCode != http.StatusPartialContent || body != "2345" {
+		t.Fatalf("range: %d %q", resp.StatusCode, body)
+	}
+	resp, body = g.mustGet("/object/up/files/pkg/pkg-1.0.whl", "If-None-Match", etag)
+	if resp.StatusCode != http.StatusNotModified || body != "" {
+		t.Fatalf("conditional: %d %q", resp.StatusCode, body)
+	}
+	resp, _, _ = g.do(http.MethodHead, "/object/up/files/pkg/pkg-1.0.whl")
+	if resp.StatusCode != 200 || resp.ContentLength != 10 {
+		t.Fatalf("HEAD: %d, length %d", resp.StatusCode, resp.ContentLength)
+	}
+
+	// Bytes are what was sent: 10 + 9 for the two full bodies, 4 for the
+	// range, nothing for the 304 and the HEAD.
+	want := metrics.Counts{ClientRequests: 5, Hits: 5, BytesFromCache: 23}
+	if got := g.counts(5); got != want {
+		t.Errorf("tallies %+v, want %+v", got, want)
+	}
+	stamps := map[string]int64{}
+	for _, a := range g.eng.Stamps().Drain() {
+		stamps[a.Key] = a.Hits
+	}
+	if stamps["files/pkg/pkg-1.0.whl"] != 4 || stamps["dist/tool.tar.gz"] != 1 {
+		t.Errorf("every served object records an access stamp: %v", stamps)
+	}
+}
+
+// The hit path must keep sendfile: the response writer is handed the
+// *os.File itself (behind the LimitedReader of net/http), never a reader
+// wrapped around it.
+func TestServeObjectKeepsSendfile(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	g.commit(rawID("up", "big.bin"), store.KindRaw, strings.Repeat("x", 1<<16), store.Meta{})
+	spy := &readerFromRecorder{ResponseRecorder: httptest.NewRecorder()}
+	g.route(spy, httptest.NewRequest(http.MethodGet, "/object/up/big.bin", nil))
+	src := spy.source
+	if lr, ok := src.(*io.LimitedReader); ok {
+		src = lr.R
+	}
+	if _, ok := src.(*os.File); !ok {
+		t.Fatalf("the response writer was given a %T, not the file: sendfile is lost", spy.source)
+	}
+	if spy.Body.Len() != 1<<16 {
+		t.Errorf("body of %d bytes", spy.Body.Len())
+	}
+}
+
+func TestPassthrough(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	g.ups["up"].serve("/f.bin", "0123456789")
+
+	resp, body := g.mustGet("/pass/up/f.bin", "Range", "bytes=2-4", "Cookie", "session=secret")
+	if resp.StatusCode != http.StatusPartialContent || body != "234" || resp.Header.Get("Content-Range") != "bytes 2-4/10" ||
+		resp.Header.Get(CacheHeader) != "passthrough" || resp.Header.Get("ETag") == "" {
+		t.Fatalf("%d %q %v", resp.StatusCode, body, resp.Header)
+	}
+	sent := g.ups["up"].lastRequest().Header
+	if sent.Get("Range") != "bytes=2-4" || sent.Get("Cookie") != "" {
+		t.Errorf("only the range and the validators of the client go upstream: %v", sent)
+	}
+	resp, _, _ = g.do(http.MethodHead, "/pass/up/f.bin")
+	if resp.StatusCode != 200 || resp.ContentLength != 10 || g.ups["up"].lastRequest().Method != http.MethodHead {
+		t.Fatalf("HEAD: %d, length %d", resp.StatusCode, resp.ContentLength)
+	}
+	if g.held(rawID("up", "f.bin")) {
+		t.Error("a pass-through caches nothing")
+	}
+	want := metrics.Counts{ClientRequests: 2, Passthrough: 2, BytesFromUpstream: 3, UpstreamRequests: 2, BytesFetched: 3}
+	if got := g.counts(2); got != want {
+		t.Errorf("tallies %+v, want %+v", got, want)
+	}
+
+	// Without a body to relay, the caller gets the upstream's status and
+	// decides: nothing was written.
+	if resp, _ := g.mustGet("/pass/up/absent"); resp.StatusCode != 504 {
+		t.Errorf("a 404 upstream is handed to the caller: %d", resp.StatusCode)
+	}
+	g.ups["up"].setDown(true)
+	if resp, _ := g.mustGet("/pass/up/f.bin"); resp.StatusCode != 500 {
+		t.Errorf("a 5xx upstream is handed to the caller: %d", resp.StatusCode)
+	}
+}
+
+func TestRecordFeedsTheMetrics(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	g.eng.Record(req, "tools", Outcome{Result: Hit, Status: 200, Bytes: 7}, 20*time.Millisecond)
+	g.eng.Record(req, "tools", Outcome{Result: Miss, Status: 200, Bytes: 5}, time.Second)
+	g.eng.Record(req, "tools", Outcome{Result: Refused, Status: 403}, time.Millisecond)
+	// A request that was not answered at all: only the request is counted,
+	// and the histogram gets the "none" label, so the hit ratio is untouched.
+	g.eng.Record(req, "tools", Outcome{Status: clientClosedRequest}, time.Millisecond)
+	g.eng.Record(req, "absent-repo", Outcome{Result: Hit, Status: 200, Bytes: 99}, time.Millisecond)
+	var b strings.Builder
+	g.reg.WriteText(&b)
+	for _, want := range []string{
+		`kissmirror_client_requests_total{repo="tools",format="raw",result="hit"} 1`,
+		`kissmirror_client_requests_total{repo="tools",format="raw",result="denied"} 1`,
+		`kissmirror_client_response_bytes_total{repo="tools",source="cache"} 7`,
+		`kissmirror_client_response_bytes_total{repo="tools",source="upstream"} 5`,
+		`kissmirror_client_request_duration_seconds_count{repo="tools",result="miss"} 1`,
+		`kissmirror_client_request_duration_seconds_count{repo="tools",result="none"} 1`,
+		"kissmirror_negative_cache_entries 0",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("the metrics lack %s", want)
+		}
+	}
+	if strings.Contains(b.String(), "absent-repo") {
+		t.Error("a repo that is not configured is ignored")
+	}
+	if c := g.tallies.Snapshot()["tools"]; c.ClientRequests != 4 || c.Hits != 1 {
+		t.Errorf("tallies %+v", c)
+	}
+}
+
+// Every configured repo and upstream has its series before its first
+// request, so that a dashboard draws them from the start.
+func TestTheSeriesExistFromTheStart(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "first"}, upstreamSpec{name: "second"})
+	var b strings.Builder
+	g.reg.WriteText(&b)
+	for _, want := range []string{
+		`kissmirror_downloads_in_flight{repo="tools"} 0`,
+		`kissmirror_upstream_breaker_open{repo="tools",upstream="first"} 0`,
+		`kissmirror_upstream_breaker_open{repo="tools",upstream="second"} 0`,
+		`kissmirror_client_requests_total{repo="tools",format="raw",result="hit"} 0`,
+		`kissmirror_client_requests_total{repo="tools",format="raw",result="error"} 0`,
+		`kissmirror_client_response_bytes_total{repo="tools",source="cache"} 0`,
+		`kissmirror_client_response_bytes_total{repo="tools",source="upstream"} 0`,
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("the metrics lack %s\n%s", want, b.String())
+		}
+	}
+}
+
+// Every answered request goes through one hook, aborted transfers included:
+// it is where Plan C's request log hangs.
+func TestOnRequestSeesEveryRequest(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	var mu sync.Mutex
+	var seen []string
+	g.eng.onRequest = func(r *http.Request, repo string, o Outcome, took time.Duration) {
+		mu.Lock()
+		seen = append(seen, fmt.Sprintf("%s %s %s %d", r.Method, repo, o.Result, o.Status))
+		mu.Unlock()
+	}
+	g.commit(rawID("up", "a.bin"), store.KindRaw, "bytes", store.Meta{})
+	g.mustGet("/object/up/a.bin")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 1 || seen[0] != "GET tools hit 200" {
+		t.Fatalf("hook saw %v", seen)
+	}
+}
+
+// Delete and Invalidate are how cleanup, purge and invalidate change the
+// store: under the object's lock, with the index kept in step.
+func TestDeleteAndInvalidateAnObject(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	id := rawID("up", "a.tar.gz")
+	g.commit(id, store.KindRaw, "bytes", store.Meta{})
+
+	if err := g.eng.Invalidate(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := g.st.Stat(ctx, id); err != nil || !m.CheckedAt.IsZero() {
+		t.Fatalf("an invalidated object stays, with a zero checked_at: %+v, %v", m, err)
+	}
+	if err := g.eng.Delete(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := g.ix.Get("tools", "up", "a.tar.gz"); ok || g.held(id) {
+		t.Fatal("Delete removes the object and its row")
+	}
+	if err := g.eng.Delete(ctx, id); err != nil {
+		t.Errorf("deleting twice: %v", err)
+	}
+	if err := g.eng.Invalidate(ctx, id); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Invalidate of nothing: %v", err)
+	}
+}
+
+// A hit whose copy to the client fails halfway must be recorded as aborted,
+// so that the connection is dropped. http.ServeContent returns nothing, so
+// without this the answer reads as a 200 with a short body and the connection
+// is kept alive: the next response on it looks like the rest of this one.
+func TestAHitThatCouldNotBeDeliveredIsAborted(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	// Far more than any socket buffer holds, so that the write really fails
+	// once the client is gone.
+	body := strings.Repeat("0123456789abcdef", 4<<16) // 4 MiB
+	id := rawID("up", "files/pkg/big.whl")
+	g.ups["up"].serve("/files/big.whl", body)
+	path := "/file/up/big.whl?sha256=" + sum(body)
+
+	// The hook is set before anything is served: assigning it later would
+	// race with a request in flight.
+	outcomes := make(chan Outcome, 8)
+	g.eng.onRequest = func(_ *http.Request, _ string, o Outcome, _ time.Duration) { outcomes <- o }
+	g.prime(path, id)
+	if o := <-outcomes; o.Result != Miss {
+		t.Fatalf("the first fetch was %+v, want the miss that fills the cache", o)
+	}
+
+	// A client that reads a little of the file and goes away.
+	u, _ := url.Parse(g.front.URL)
+	conn, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", path, u.Host)
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(resp.Body, make([]byte, 1024)); err != nil {
+		t.Fatalf("the first bytes must reach the client: %v", err)
+	}
+	conn.Close()
+
+	var cut Outcome
+	select {
+	case cut = <-outcomes:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the cut hit was never recorded")
+	}
+	if !cut.Aborted() {
+		t.Errorf("a hit the client never received whole was recorded as %+v", cut)
+	}
+	if cut.Result != Hit || cut.Status != http.StatusOK {
+		t.Errorf("recorded %+v", cut)
+	}
+	if cut.Bytes >= int64(len(body)) {
+		t.Errorf("recorded %d bytes of %d: the transfer was not cut", cut.Bytes, len(body))
+	}
+
+	// What was delivered whole is not aborted: a full read, a HEAD, and a
+	// range that sent exactly what it promised.
+	if resp, got := g.mustGet(path); resp.StatusCode != http.StatusOK || got != body {
+		t.Fatalf("status %d, %d bytes", resp.StatusCode, len(got))
+	}
+	if o := <-outcomes; o.Aborted() || o.Bytes != int64(len(body)) {
+		t.Errorf("a full read was recorded as %+v", o)
+	}
+	if _, _, err := g.do(http.MethodHead, path); err != nil {
+		t.Fatal(err)
+	}
+	if o := <-outcomes; o.Aborted() || o.Bytes != 0 {
+		t.Errorf("a HEAD sends no body and is complete, recorded as %+v", o)
+	}
+	if resp, got := g.mustGet(path, "Range", "bytes=0-99"); resp.StatusCode != http.StatusPartialContent || len(got) != 100 {
+		t.Fatalf("range: status %d, %d bytes", resp.StatusCode, len(got))
+	}
+	if o := <-outcomes; o.Aborted() || o.Bytes != 100 {
+		t.Errorf("a range delivered whole was recorded as %+v", o)
 	}
 }
 ```
@@ -14973,6 +15652,7 @@ type FileRequest struct {
 	negative string      // the negative cache's name for a 404, "" for none
 	narrow   bool        // asked in narrower terms than the object's: a 404 is not remembered
 	platform string      // Meta.Platform of a manifest
+	at       under       // tagURL for a manifest asked for by tag: answered no-cache, not immutable
 }
 
 // ServeFile answers a GET or a HEAD for an immutable file: from the store,
@@ -15013,7 +15693,7 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 	for round := 0; round < 3; round++ {
 		obj, m, err := e.store.Open(r.Context(), id)
 		if err == nil {
-			return e.serveObject(w, r, id, obj, m, Hit)
+			return e.serveObject(w, r, id, obj, m, Hit, q.at)
 		}
 		if !errors.Is(err, store.ErrNotFound) {
 			e.log.Error("store", "id", id.String(), "err", err)
@@ -15045,7 +15725,7 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 				ContentType: q.ContentType, FetchedAt: now, CheckedAt: now,
 			}
 			if e.linkBlob(r.Context(), id, m) {
-				if out, ok := e.serveHeld(w, r, id, Hit); ok {
+				if out, ok := e.serveHeld(w, r, id, Hit, q.at); ok {
 					return out
 				}
 				continue
@@ -15077,7 +15757,7 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 		case status != http.StatusOK:
 			return Fail(w, http.StatusNotFound, NotFound, id.Upstream, "not found upstream")
 		}
-		return e.streamFill(w, r, f, Miss)
+		return e.streamFill(w, r, f, Miss, q.at)
 	}
 	return Fail(w, http.StatusBadGateway, Failed, id.Upstream, "the object could not be fetched")
 }
@@ -15115,8 +15795,10 @@ func (e *Engine) afterPassthrough(w http.ResponseWriter, out Outcome, status int
 }
 
 // streamFill sends a download, in progress or just over, to one client that
-// holds a reference on it.
-func (e *Engine) streamFill(w http.ResponseWriter, r *http.Request, f *fill, res Result) Outcome {
+// holds a reference on it. at is the URL that client asked for: the fill is
+// shared, and a manifest's fill can answer its tag URL and its digest URL at
+// once, each with its own Cache-Control.
+func (e *Engine) streamFill(w http.ResponseWriter, r *http.Request, f *fill, res Result, at under) Outcome {
 	ctx := r.Context()
 	// Nothing is written before the download has bytes: until then it can
 	// still fail, and this client can still be answered another way.
@@ -15144,7 +15826,7 @@ func (e *Engine) streamFill(w http.ResponseWriter, r *http.Request, f *fill, res
 		// Below HTTP/1.1 there is neither a length nor chunking to tell a
 		// truncated body from a complete one: the client waits and is served
 		// from the store.
-		return e.serveWhenStored(w, r, f, res)
+		return e.serveWhenStored(w, r, f, res, at)
 	}
 	h := w.Header()
 	h.Set("Content-Type", contentType(firstNonEmpty(upstreamHeader.Get("Content-Type"), f.src.meta.ContentType)))
@@ -15154,10 +15836,10 @@ func (e *Engine) streamFill(w http.ResponseWriter, r *http.Request, f *fill, res
 	if byDigest(f.src.meta.Kind) && f.src.sha256 != "" {
 		setDigest(h, f.src.sha256)
 	}
-	if immutable(f.src.meta.Kind) {
-		h.Set("Cache-Control", immutableCache)
-	} else if lm := upstreamHeader.Get("Last-Modified"); lm != "" {
-		h.Set("Last-Modified", lm)
+	if !setCaching(h, f.src.meta.Kind, at) {
+		if lm := upstreamHeader.Get("Last-Modified"); lm != "" {
+			h.Set("Last-Modified", lm)
+		}
 	}
 	h.Set(CacheHeader, string(res))
 	cw := &countingWriter{ResponseWriter: w}
@@ -15173,7 +15855,7 @@ func (e *Engine) streamFill(w http.ResponseWriter, r *http.Request, f *fill, res
 
 // serveWhenStored waits for the end of the download and answers from the
 // store: what a client that cannot detect a truncated body needs.
-func (e *Engine) serveWhenStored(w http.ResponseWriter, r *http.Request, f *fill, res Result) Outcome {
+func (e *Engine) serveWhenStored(w http.ResponseWriter, r *http.Request, f *fill, res Result, at under) Outcome {
 	err := f.waitDone(r.Context())
 	switch {
 	case r.Context().Err() != nil:
@@ -15184,7 +15866,7 @@ func (e *Engine) serveWhenStored(w http.ResponseWriter, r *http.Request, f *fill
 	case err != nil:
 		return Fail(w, http.StatusBadGateway, Failed, f.id.Upstream, "the upstream failed")
 	}
-	if out, ok := e.serveHeld(w, r, f.id, res); ok {
+	if out, ok := e.serveHeld(w, r, f.id, res, at); ok {
 		return out
 	}
 	// The download is over and nothing was stored: a path that cannot be
@@ -16019,7 +16701,7 @@ func (e *Engine) revalidated(w http.ResponseWriter, r *http.Request, q LookupReq
 		obj, held, err := e.store.Open(ctx, id)
 		switch {
 		case err == nil && up.TTL.Fresh(held.CheckedAt, e.now()):
-			return e.serveObject(w, r, id, obj, held, Hit), served
+			return e.serveObject(w, r, id, obj, held, Hit, ownURL), served
 		case err == nil:
 			obj.Close() // the copy is stale: the upstream is asked before it is served
 		case !errors.Is(err, store.ErrNotFound):
@@ -16056,13 +16738,13 @@ func (e *Engine) revalidated(w http.ResponseWriter, r *http.Request, q LookupReq
 			return Outcome{Status: clientClosedRequest, Upstream: up.Name}, served
 		case err != nil: // step 5: the last known answer wins
 			if held != nil {
-				if out, ok := e.serveHeld(w, r, id, Stale); ok {
+				if out, ok := e.serveHeld(w, r, id, Stale, ownURL); ok {
 					return out, served
 				}
 			}
 			return Outcome{}, e.lastKnown(q, up)
 		case status == http.StatusNotModified:
-			if out, ok := e.serveHeld(w, r, id, Hit); ok {
+			if out, ok := e.serveHeld(w, r, id, Hit, ownURL); ok {
 				return out, served
 			}
 			continue
@@ -16075,7 +16757,7 @@ func (e *Engine) revalidated(w http.ResponseWriter, r *http.Request, q LookupReq
 			// fill goes on for everybody else.
 			return e.proxied(w, r, q, up, c, held)
 		}
-		return e.streamFill(w, r, f, Miss), served
+		return e.streamFill(w, r, f, Miss, ownURL), served
 	}
 	return Fail(w, http.StatusBadGateway, Failed, up.Name, "the object could not be fetched"), served
 }
@@ -16096,7 +16778,7 @@ func (e *Engine) proxied(w http.ResponseWriter, r *http.Request, q LookupRequest
 		return Outcome{}, next
 	}
 	if held != nil {
-		if out, ok := e.serveHeld(w, r, id, Stale); ok {
+		if out, ok := e.serveHeld(w, r, id, Stale, ownURL); ok {
 			return out, served
 		}
 	}
@@ -16238,11 +16920,45 @@ func setDigest(h http.Header, hex string) {
 	h.Set("ETag", `"sha256:`+hex+`"`)
 }
 
+// under is the URL an object is answered under, which decides what the
+// answer tells the caches in front of the mirror (OCI spec §6.2, §6.3).
+type under bool
+
+const (
+	// ownURL is the object's own URL: a page, a file, a blob, a manifest
+	// by digest. What it names never changes when the object is immutable.
+	ownURL under = false
+	// tagURL is a manifest asked for by tag (manifests/<tag>): the manifest
+	// the tag names today, which may be another one after the next
+	// revalidation.
+	tagURL under = true
+)
+
+// setCaching sets the Cache-Control of an answer from the store or from a
+// fill, and reports whether it set one. An immutable object under its own
+// URL may be kept for a year. A manifest under a tag URL is no-cache: a
+// caching proxy or a CDN in front of the mirror (the guides recommend TLS
+// in front) would otherwise pin the tag for a year while the mirror
+// revalidates it every ttl. It keeps Docker-Content-Digest and its ETag,
+// the digest, so that such a cache revalidates it with If-None-Match and
+// is answered 304 while the tag has not moved.
+func setCaching(h http.Header, k store.Kind, at under) bool {
+	switch {
+	case at == tagURL:
+		h.Set("Cache-Control", "no-cache")
+	case immutable(k):
+		h.Set("Cache-Control", immutableCache)
+	default:
+		return false
+	}
+	return true
+}
+
 // serveObject answers a request from the store (spec §6.7): Range support,
 // the sha256 as ETag, conditional requests honoured. obj is handed to
 // http.ServeContent as it is, an *os.File for the filesystem store, so that
-// the bytes go out through sendfile.
-func (e *Engine) serveObject(w http.ResponseWriter, r *http.Request, id store.ID, obj store.Object, m *store.Meta, res Result) Outcome {
+// the bytes go out through sendfile. at is the URL the request was for.
+func (e *Engine) serveObject(w http.ResponseWriter, r *http.Request, id store.ID, obj store.Object, m *store.Meta, res Result, at under) Outcome {
 	defer obj.Close()
 	h := w.Header()
 	h.Set("Content-Type", contentType(m.ContentType))
@@ -16253,10 +16969,10 @@ func (e *Engine) serveObject(w http.ResponseWriter, r *http.Request, id store.ID
 	}
 	h.Set(CacheHeader, string(res))
 	var modified time.Time
-	if immutable(m.Kind) {
-		h.Set("Cache-Control", immutableCache)
-	} else if t, err := http.ParseTime(m.LastModified); err == nil {
-		modified = t // raw objects carry the upstream's Last-Modified and no Cache-Control
+	if !setCaching(h, m.Kind, at) {
+		if t, err := http.ParseTime(m.LastModified); err == nil {
+			modified = t // raw objects carry the upstream's Last-Modified and no Cache-Control
+		}
 	}
 	cw := &countingWriter{ResponseWriter: w}
 	http.ServeContent(cw, r, "", modified, obj)
@@ -16277,12 +16993,12 @@ func (e *Engine) serveObject(w http.ResponseWriter, r *http.Request, id store.ID
 
 // serveHeld answers from the store. ok is false when the object is not
 // there after all.
-func (e *Engine) serveHeld(w http.ResponseWriter, r *http.Request, id store.ID, res Result) (Outcome, bool) {
+func (e *Engine) serveHeld(w http.ResponseWriter, r *http.Request, id store.ID, res Result, at under) (Outcome, bool) {
 	obj, m, err := e.store.Open(r.Context(), id)
 	if err != nil {
 		return Outcome{}, false
 	}
-	return e.serveObject(w, r, id, obj, m, res), true
+	return e.serveObject(w, r, id, obj, m, res, at), true
 }
 
 func contentType(ct string) string {
@@ -16509,7 +17225,10 @@ type ManifestRequest struct {
 // q.Started, and q.Result as its result when the manifest was served, from
 // the store or by a fill. A manifest that was not served (a 404, a 502, a
 // pass-through, a client that left) is what the request ended with, and
-// keeps its own result.
+// keeps its own result. q.Result set also says that the manifest answers a
+// tag URL, which moves: it goes out with Cache-Control no-cache instead of
+// the immutable header of a manifest by digest, and keeps
+// Docker-Content-Digest (OCI spec §6.2, §6.3).
 func (e *Engine) ServeManifest(w http.ResponseWriter, r *http.Request, q ManifestRequest) (out Outcome) {
 	start := time.Now()
 	if q.Result != "" && !q.Started.IsZero() {
@@ -16538,6 +17257,12 @@ func (e *Engine) ServeManifest(w http.ResponseWriter, r *http.Request, q Manifes
 	if !validPlatform(platform) {
 		platform = "" // unknown is better than a sidecar the store refuses
 	}
+	// A request with a Result is a tag's: the manifest is answered under a
+	// URL that moves, no-cache rather than immutable (setCaching).
+	at := ownURL
+	if q.Result != "" {
+		at = tagURL
+	}
 	return e.serveFile(w, r, FileRequest{
 		Repo: q.Repo, Upstream: q.Upstream, Key: key, Kind: store.KindManifest,
 		Package: q.Name, ContentType: ociManifestType,
@@ -16546,6 +17271,7 @@ func (e *Engine) ServeManifest(w http.ResponseWriter, r *http.Request, q Manifes
 		negative: key,
 		narrow:   accept != AcceptManifests,
 		platform: platform,
+		at:       at,
 	})
 }
 
@@ -16897,7 +17623,7 @@ Expected: `gofmt` prints nothing, `vet` is silent, PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add internal/cache internal/cache/engine.go internal/cache/file.go internal/cache/fill.go internal/cache/flight.go internal/cache/harness_test.go internal/cache/lookup.go internal/cache/passthrough.go internal/cache/serve.go internal/cache/status.go
+git add internal/cache internal/cache/engine.go internal/cache/file.go internal/cache/fill.go internal/cache/flight.go internal/cache/harness_test.go internal/cache/lookup.go internal/cache/passthrough.go internal/cache/serve.go internal/cache/serve_test.go internal/cache/status.go
 git commit -m "feat(cache): ServeBlob and ServeManifest as ServeFile with the digest as the hash and a content-addressed commit, LinkBlob before any download, ResolveTag as the page lookup with HEAD revalidation on Docker-Content-Digest and a manifest-then-tag commit, the last byte withheld until the hash is verified, digest headers, Accept forwarded through the pass-through"
 ```
 
@@ -35380,5 +36106,5 @@ Plan F and later: npm, apt, RPM, apk, Maven, each with its guides and rows; the 
 |---|---|
 | F and after (more formats) | `format.WithPrefix`/`Prefix` for any format that needs the client's own path; `cache.ServeBlob`/`ServeManifest`/`ResolveTag` as the model for a format whose objects are named by digest (npm tarballs by integrity, apt by-hash); `store.LinkBlob` for any content that several repos share; the per-repo `listen` for any format whose clients need a host root; `aliases` for every Nexus shape; the fixture registry's mode switches (Bearer, Basic, redirect, rate limit, slow, cut) as the pattern for the next fixtures; the `privileged` row and the second fixture in the matrix harness. |
 | Amendments after the drafting and the review (already in the code above, and written into spec §15) | The drafting's rulings: sha256 only; the last-reference check is the store's bounded directory read; `LinkBlob` (the brief's Store interface could not express "refill a reference without downloading"); the sidecar's kind, not the key, decides the blobs-tree mapping; the distribution spec's name grammar; BuildKit's mirror path without `/v2`; containerd's plain HTTP by an `http://` host line; buildx `--buildkitd-config`; token life 300 s; a negative cache for manifests, none for blobs; every fill with an expected hash withholds its last byte until verified. The review's (Fable, with a live probe against Docker Hub, ghcr.io and public.ecr.aws) findings, all fixed in one wave: **Critical**, the built-in repo name `docker` collided with Docker Hub's `docker/` namespace under rule 1 so that `docker/dockerfile` bypassed the mirror (the default repo is now exempt from rule 1); **Important**, Docker Hub answers 401 for an unknown image and the tag lookup made it a 502 (a 401 with a Bearer challenge, or a 403, is now not found; a Basic refusal stays an upstream error), `LinkBlob` with an unknown size blessed a truncated blob (the size now comes from a sibling reference, an orphan is hashed), tag requests logged the manifest's result and duration (`ManifestRequest.Result`/`Started`), the rate-limit figures never reached `/_status` or the page (three fields and a line per upstream), the tag key `tags/<name>/<tag>` collided with longer image names (`tags/<name>/-/<tag>`, `manifests/<name>/-/sha256/<hex>`, and a fuzz target that no key nests another); **Minor**, a manifest 404 obtained with a client's own Accept was remembered for everyone (now only with the fixed list), `builtin_repos: false` with a repo of one's own named a key the operator never wrote, a blob HEAD on a miss followed the wrong redirect rule (`FetchBlob` takes HEAD), the token request inherited the blob redirect rule, the containerd guide claimed 2.0 reads `certs.d` by default, one em-dash. Two decisions the review asked for and the integrator took: the exemption rather than a rename (no frozen name changes; the named form for the default repo, which no client needs, goes away; a Docker Hub namespace named like a non-default repo is unreachable through the main listener and the guides say so), and the separator key layout. Also from the fix list: aliases are refused on oci repos at validation; the guides know the default repo (`Data.DefaultRepo`, the bare form everywhere for it); the Grafana coverage shim is gone. |
-| Amendments after the execution (already in the code above) | The plan was executed task by task with a review after each; the code blocks above are the repository after every fix. Task 1's review found that `checkRedirect` anchored its credential-keeping host check to the upstream's host, so a token realm (a different host, `auth.docker.io` for Docker Hub) that redirects on itself lost its own Basic credentials and the token fetch failed 401 (fail-safe, no leak), and the test meant to catch it passed only because both fixtures shared the loopback address; the fix anchors the check to the request's own first hop (`via[0]`), which is the upstream for ordinary fetches and the realm for token fetches, and the realm tests use distinct hostnames through a test-only dialer; one stricter side effect: an https realm redirecting to plain http drops credentials even when the upstream itself is plain http. The per-task reviews also asked for the three-pass race gate the Global Constraints name, which the green steps' `-count=1` did not run: the controller ran it on store, workers, cache and server. |
+| Amendments after the execution (already in the code above) | The plan was executed task by task with a review after each; the code blocks above are the repository after every fix. Task 1's review found that `checkRedirect` anchored its credential-keeping host check to the upstream's host, so a token realm (a different host, `auth.docker.io` for Docker Hub) that redirects on itself lost its own Basic credentials and the token fetch failed 401 (fail-safe, no leak), and the test meant to catch it passed only because both fixtures shared the loopback address; the fix anchors the check to the request's own first hop (`via[0]`), which is the upstream for ordinary fetches and the realm for token fetches, and the realm tests use distinct hostnames through a test-only dialer; one stricter side effect: an https realm redirecting to plain http drops credentials even when the upstream itself is plain http. The per-task reviews also asked for the three-pass race gate the Global Constraints name, which the green steps' `-count=1` did not run: the controller ran it on store, workers, cache and server. The final whole-branch review (with a live probe) found three Important defects, fixed in one wave: a manifest answered under a tag URL carried the immutable `Cache-Control`, so a proxy in front would have pinned `:latest` for a year (now `no-cache` under a tag URL, immutable under the digest URL; `serveObject`, `serveHeld` and `streamFill` take an `ownURL` argument); a token realm that refuses the scope (ghcr.io answers 403 at its token endpoint for an unknown or private image) became a retried 502 with no negative entry (now the refusal is handed to the lookup as the registry's own 401 challenge and means not found; a realm 401 to credentials that were sent, a realm 5xx and a transport failure stay upstream errors, so a wrong password never becomes silent 404s); and the data directory marker stayed at format 1, so a step-1 binary would have accepted a step-2 directory and reconciled its blob references away (now format 2, a format-1 directory upgraded at open, a newer marker refused). |
 | Deferred minors (the review's and the lanes' polish list, none blocking) | A manifest or blob by digest is asked from the origin upstream else the first candidate, with no fall-through on 404 (spec §15 says so; the pins are the model); `TopPackages` counts files, so an oci repo shows platforms and dedup and no "most downloaded" list; error bodies are plain text, not the distribution JSON envelope (dockerd, containerd and podman all print a plain body); the `X-KissMirror-Cache` header of a tag request carries the manifest's result while the log carries the tag's; a blob of the right size with wrong bytes and a sibling that describes it is served until purged (`index verify` is where a full hash belongs); a bad orphan is downloaded around until reconcile removes it; orphan hashing holds a digest stripe for one read; the cold scope costs two upstream requests (the 401 challenge counts as `4xx`); token requests bypass the breaker; `Delete` of a raw object whose key looks like a blob key takes the stripe; the tags-list body keeps the upstream's `name` spelling while `Link` is rewritten; the `/v2/` probe answers 200 unconditionally; a cut upstream body yields no response at all; a platform on an existing manifest is never rewritten; `FuzzKeysNeverNest` copies the key layout because `tagKey`/`manifestKey` are unexported; no dashboard test covers `DefaultRepo`; the privileged rows reach the instance through `host.docker.internal`, which plain Linux Docker does not resolve inside the buildx row's nested builder (an OS gate for CI); the containerd row drives `ctr`, not `nerdctl`; registry 1 of the fixture is always in Bearer mode with CDN redirects; `ratelimit_remaining` is a pointer so that a spent budget shows 0; the page stamps "seen" in RFC 3339; the cleanup deleted-bytes counter can count one layer twice when a purge and cleanup remove its two references at the same moment. |
