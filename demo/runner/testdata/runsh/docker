@@ -1,0 +1,41 @@
+#!/bin/sh
+# A fake docker CLI for run.sh's own test (runsh_test.go puts this directory
+# first on PATH). It appends every call to $FAKE_LOG and answers each call
+# run.sh makes with success and no output, except two.
+#
+# `docker compose … run …` is compose and the runner at once, as run.sh sees
+# them: the runner's container exists only after $FAKE_CREATE_DELAY seconds
+# (what compose takes to create it), then runs for $FAKE_RUNNER_SECONDS and
+# exits with $FAKE_RUNNER_EXIT. Like the runner, it answers a SIGINT with 130
+# and a SIGTERM with 143, and logs "runner got INT" or "runner got TERM"; a
+# signal that arrives before the container exists goes to compose, which
+# logs "compose got INT" and exits at once, as compose -T does.
+#
+# `docker kill --signal SIG kissmirror-demo-runner` fails, as the daemon's
+# "No such container" does, until the container exists; then it signals it.
+echo "docker $*" >> "$FAKE_LOG"
+
+state="$FAKE_LOG.runner"
+case "$*" in
+kill\ *)
+	[ -e "$state" ] || { echo "Error response from daemon: No such container: $4" >&2; exit 1; }
+	kill -s "$3" "$(cat "$state")"
+	exit 0
+	;;
+compose\ *\ run\ *)
+	created=""
+	trap 'if [ -n "$created" ]; then echo "runner got INT" >> "$FAKE_LOG"; else echo "compose got INT" >> "$FAKE_LOG"; fi; rm -f "$state"; exit 130' INT
+	trap 'if [ -n "$created" ]; then echo "runner got TERM" >> "$FAKE_LOG"; else echo "compose got TERM" >> "$FAKE_LOG"; fi; rm -f "$state"; exit 143' TERM
+	# Short sleeps: a shell runs its traps between commands only.
+	n=0
+	while [ "$n" -lt "$((${FAKE_CREATE_DELAY:-0} * 10))" ]; do sleep 0.1; n=$((n + 1)); done
+	echo $$ > "$state"
+	created=1
+	echo "runner started" >> "$FAKE_LOG"
+	n=0
+	while [ "$n" -lt "$((${FAKE_RUNNER_SECONDS:-0} * 10))" ]; do sleep 0.1; n=$((n + 1)); done
+	rm -f "$state"
+	exit "${FAKE_RUNNER_EXIT:-0}"
+	;;
+esac
+exit 0

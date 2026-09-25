@@ -1,0 +1,9 @@
+# The generic-file row: the Go toolchain from the golang raw repo.
+format: raw
+title: "Go 1.26.8 toolchain (checked against its sha256)"
+full:
+  args:
+    MIRROR: "{{.Mirror}}"
+quick:
+  args:
+    MIRROR: "{{.Mirror}}"

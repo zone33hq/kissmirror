@@ -1,0 +1,39 @@
+#!/bin/sh
+# A fake buildctl for the runner's tests. It appends every call to $FAKE_LOG.
+# The act a build belongs to is the number of `docker start` calls logged so
+# far (the runner starts BuildKit once per act): 1 cold, 2 warm, 3 cut.
+#   FAKE_BUILD_FAIL       "act:workload ..." builds that always fail
+#   FAKE_BUILD_FAIL_ONCE  "act:workload ..." builds whose first attempt fails
+#   FAKE_BUILD_FAIL_MSG   what that first attempt prints (default: a plain error)
+#   FAKE_BUILD_SLEEP      seconds each build takes
+#   FAKE_FAIL             contains "workers": buildkitd never answers
+echo "buildctl $*" >> "$FAKE_LOG"
+
+case "$*" in
+*"debug workers"*)
+	case " $FAKE_FAIL " in *" workers "*) echo "connection refused" >&2; exit 1 ;; esac
+	exit 0
+	;;
+esac
+
+name=""
+for a in "$@"; do
+	case "$a" in context=*) name=$(basename "${a#context=}") ;; esac
+done
+act=$(grep -c '^docker start' "$FAKE_LOG")
+case "$act" in 1) act=cold ;; 2) act=warm ;; 3) act=cut ;; esac
+
+[ -z "${FAKE_BUILD_SLEEP:-}" ] || sleep "$FAKE_BUILD_SLEEP"
+echo "#1 building $name in act $act"
+for f in $FAKE_BUILD_FAIL; do
+	[ "$f" = "$act:$name" ] && { echo "ERROR: $name failed on purpose" >&2; exit 1; }
+done
+for f in $FAKE_BUILD_FAIL_ONCE; do
+	marker="$FAKE_LOG.$act-$name.failed"
+	if [ "$f" = "$act:$name" ] && [ ! -e "$marker" ]; then
+		: > "$marker"
+		echo "${FAKE_BUILD_FAIL_MSG:-ERROR: $name failed once on purpose}" >&2
+		exit 1
+	fi
+done
+echo "#1 DONE"

@@ -1,0 +1,17 @@
+# The Python row: large wheels, and two clients sharing one cache.
+format: pypi
+title: "numpy pandas scipy pyarrow (pip + uv)"
+full:
+  args:
+    REQUIREMENTS: requirements.txt
+    IMPORTS: "numpy, pandas, scipy, pyarrow"
+    WITH_UV: "1"
+    INDEX: "{{.Mirror}}/pypi/simple/"
+    MIRROR_HOST: "{{.MirrorHost}}"
+quick:
+  args:
+    REQUIREMENTS: requirements-quick.txt
+    IMPORTS: requests
+    WITH_UV: ""
+    INDEX: "{{.Mirror}}/pypi/simple/"
+    MIRROR_HOST: "{{.MirrorHost}}"

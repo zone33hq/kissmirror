@@ -1,0 +1,54 @@
+#!/bin/sh
+# A fake docker CLI for the runner's tests (harness_test.go puts this directory
+# first on PATH). It appends every call to $FAKE_LOG and answers what the
+# runner asks. $FAKE_FAIL lists, space-separated, the calls that fail, by
+# their first two words joined with a dash: version, network-disconnect,
+# network-connect, stop, start, run, exec-kissmirror-demo.
+# $FAKE_STOP_SLEEP makes `docker stop` take that many seconds.
+#
+# It keeps the one piece of state the runner can get wrong: whether
+# KissMirror is on the egress network. Connecting a connected container
+# fails as the real daemon does ("already exists").
+echo "docker $*" >> "$FAKE_LOG"
+
+key="$1-$2"
+for f in $FAKE_FAIL; do
+	case "$f" in
+	"$1" | "$key")
+		echo "fake docker: $* failed on purpose" >&2
+		exit 1
+		;;
+	esac
+done
+
+cut="$FAKE_LOG.disconnected"
+case "$1" in
+version) echo "29.0.0-fake" ;;
+stop) [ -z "${FAKE_STOP_SLEEP:-}" ] || exec sleep "$FAKE_STOP_SLEEP" ;;
+logs) echo "fake kissmirror: open /data/index: permission denied" ;;
+network)
+	case "$2" in
+	disconnect) : > "$cut" ;;
+	connect)
+		if [ ! -e "$cut" ]; then
+			echo "Error response from daemon: endpoint with name $4 already exists in network $3" >&2
+			exit 1
+		fi
+		rm -f "$cut"
+		;;
+	esac
+	;;
+inspect)
+	case "$*" in
+	*State.Running*)
+		for n in $FAKE_NOT_RUNNING; do
+			[ "$n" = "$4" ] && { echo false; exit 0; }
+		done
+		echo true
+		;;
+	*Config.Image*) echo "moby/buildkit:fake" ;;
+	esac
+	;;
+exec) echo "0 objects will be revalidated on their next request; their bytes are kept" ;;
+esac
+exit 0

@@ -1,0 +1,12 @@
+# The container-image row: several registries through one mirror, and the
+# same image from two of them stored once.
+format: oci
+title: "python, uv, busybox, crane from four registries"
+full:
+  args:
+    EXTRAS: extras-full
+    MIRROR_HOST: "{{.MirrorHost}}"
+quick:
+  args:
+    EXTRAS: extras-quick
+    MIRROR_HOST: "{{.MirrorHost}}"

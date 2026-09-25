@@ -1,0 +1,9 @@
+# Pinned, the whole resolution included, so that the three acts install the
+# same files (resolved for Python 3.13 on 2026-09-25). Every one of them has a
+# wheel for linux amd64 and arm64: nothing is compiled.
+numpy==2.5.3
+pandas==3.0.6
+scipy==1.18.1
+pyarrow==25.0.1
+python-dateutil==2.9.0.post0
+six==1.17.0
