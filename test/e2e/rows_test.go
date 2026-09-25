@@ -55,6 +55,11 @@ type vars struct {
 	NPMApp, NPMLib, NPMCore, NPMUtil string
 	NPMAppVersion                    string
 	PackageJSON, Lockfile            string
+
+	// The apt rows': the fixture archive's public key, ASCII-armored (a
+	// build row puts it in its context), where the prelude of a run row
+	// puts it, and the row's repo as a client names it.
+	APTKey, APTKeyFile, Mirror string
 }
 
 func (in *instance) varsFor(r *Row) vars {
@@ -80,6 +85,10 @@ func (in *instance) varsFor(r *Row) vars {
 		v.NPMApp, v.NPMLib, v.NPMCore, v.NPMUtil = n.App, n.Lib, n.Core, n.Util
 		v.NPMAppVersion = reg.Package(n.App).Latest().Version
 		v.PackageJSON, v.Lockfile = reg.PackageJSON(r.Family), reg.Lockfile(r.Family)
+		return v
+	}
+	if r.Format == "apt" {
+		v.APTKey, v.APTKeyFile, v.Mirror = string(fixture.APTKey()), aptKeyFile, host+"/"+r.Repo
 		return v
 	}
 	if r.Format == "oci" {
@@ -135,12 +144,15 @@ func (in *instance) snippets(t *testing.T, r *Row) map[string]guides.Snippet {
 }
 
 // repoFor is the repo a snippet of a row is rendered for: the one of its
-// format, or for an oci row the one it names.
+// format, for an oci row the one it names, for an apt row its own.
 func (in *instance) repoFor(t *testing.T, r *Row, snippet string) *config.Repo {
 	t.Helper()
 	repo := in.repo[r.Format]
-	if r.Format == "oci" {
+	switch r.Format {
+	case "oci":
 		repo = in.byName[r.snippetRepo(snippet)]
+	case "apt":
+		repo = in.byName[r.Repo]
 	}
 	if repo == nil {
 		t.Fatalf("row %s: no repo for snippet %q in the configuration", r.ID, snippet)
@@ -185,6 +197,9 @@ func (in *instance) prelude(t *testing.T, r *Row, v vars, snips map[string]guide
 		if r.Lockfile {
 			heredoc(&b, workDir+"/package-lock.json", v.Lockfile)
 		}
+	}
+	if r.Format == "apt" {
+		aptPrelude(&b)
 	}
 	for s, where := range r.Place {
 		if _, ok := snips[s]; !ok {

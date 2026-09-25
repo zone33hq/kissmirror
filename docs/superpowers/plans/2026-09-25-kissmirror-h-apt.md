@@ -4,19 +4,21 @@
 
 **Goal:** Step 5 of KissMirror: `apt-get update`, `install`, `source` and `build-dep` on Debian and Ubuntu, in CI jobs and Dockerfiles, go through the mirror to the distribution archives and to the Docker, Microsoft, PostgreSQL, NodeSource and Launchpad PPA repositories; a package file is fetched once and served from disk after; a client never sees an index file that disagrees with the `InRelease` it was served, so an archive push never produces "Hash Sum mismatch" behind the mirror.
 
-**Architecture:** A new format, `internal/format/apt`, sorts every path into five classes (release, index, package, other, listing). `InRelease` and `Release` are revalidated pages that the format parses into an in-memory registry of each suite's hash table, keeping the last two generations; every other file under `dists/<suite>/` is served as the immutable, sha256-verified object that table names (`…/by-hash/SHA256/<hex>`), so a plain path and its by-hash name are one stored object. A package file is verified against the sha256 of a `Packages` or `Sources` index the mirror holds, found through a bounded LRU of parsed indexes; a file no held index lists is proxied, never stored. Two read-only engine entry points make this possible: `Engine.OpenFile` (a verified fill whose bytes the format can read) and `Engine.Held` (one stat, no side effect). Configuration gains `format: apt`, ten presets and `apt.index_cache`; guides cover eight environments; a committed, signed fixture archive drives nineteen matrix rows, and a live case installs through all ten repos.
+**Architecture:** A new format, `internal/format/apt`, sorts every path into five classes (release, index, package, other, listing). `InRelease` and `Release` are revalidated pages that the format parses into an in-memory registry of each suite's hash table, keeping the last two generations; every other file under `dists/<suite>/` is served as the immutable, sha256-verified object that table names (`…/by-hash/SHA256/<hex>`), so a plain path and its by-hash name are one stored object. A package file is verified against the sha256 of a `Packages` or `Sources` index the mirror holds, found through a bounded LRU of parsed indexes; a file no held index lists is proxied, never stored. Two read-only engine entry points make this possible: `Engine.OpenFile` (a verified fill whose bytes the format can read) and `Engine.Held` (one stat, no side effect). Configuration gains `format: apt`, ten presets and `apt.index_cache`; guides cover eight environments; a committed, signed fixture archive drives seventeen matrix rows, and a live case installs through all ten repos.
 
-**Tech Stack:** Go 1.26; one new dependency, `github.com/ulikunitz/xz` v0.5.17 (pure Go; apt fetches `Packages.xz` first and the standard library has no xz decoder); `gopkg.in/yaml.v3` and `modernc.org/sqlite` as before. The fixture archive is built by `gen.sh` with `dpkg-deb`, `dpkg-scanpackages`, `dpkg-scansources`, `apt-ftparchive` and `gpg` in a pinned Debian container; its output is committed.
+**Tech Stack:** Go 1.26; **no new module dependency**: xz decoding (apt fetches `Packages.xz` first, and the standard library has no xz decoder) is `internal/xz`, a vendored copy of `github.com/xi2/xz` (public domain, a port of XZ Embedded) with a two-line patch; `gopkg.in/yaml.v3` and `modernc.org/sqlite` as before. The fixture archive is built by `gen.sh` with `dpkg-deb`, `dpkg-scanpackages`, `dpkg-scansources`, `apt-ftparchive` and `gpg` in a pinned Debian container; its output is committed.
 
 **Spec:** `docs/superpowers/specs/2026-09-25-kissmirror-apt-design.md`, with its §15 (the amendments made by the drafting and the review, authoritative where the sections above it differ). It extends the step-1 spec (store, engine, upstream client, guides §11.7, matrix §13.1) and the OCI spec (aliases §4.4), and is amended by `2026-09-25-kissmirror-defaults-first-run-design.md` (§7, §8: the ten repos are catalogue entries).
 
-**Base and landing (read first):** the plan is drafted and verified task by task against main at `0a28283`. It lands **after** Plan G (npm) and after the defaults-first-run step, in that order. Before execution, the controller rebases the draft onto that main, re-runs the verifier and re-assembles this document; the section "Rebase onto Plan G and the defaults step" in the footer lists every line that changes. Do not execute this plan against a main that does not contain both.
+**Base and landing:** drafted against `0a28283`, re-verified against `16c2be3`, executed on the branch `worktree-plan-h-apt`, then rebased onto `7985ec3` (main with Plan G, npm) and verified again task by task against it: the blocks below are the rebased code. By the user's decision of 2026-09-25 it merges before the defaults-first-run step, which adds the ten apt catalogue entries (the footer gives them).
 
 **How this plan was made:** as Plans B to G: the code was written and tested first in a scratch copy, by three drafting agents in parallel (the engine and the configuration; the format; the signed fixture archive), merged, integrated by a fourth against the real apt clients of the matrix and the ten live repos, reviewed whole with a live probe against deb.debian.org, archive.ubuntu.com and download.docker.com, fixed in one wave, re-reviewed on the fixes and fixed once more, verified task by task on a clean checkout (each task's tests fail before its code and pass after; the end state equals the draft), race-run on macOS and on Linux as root and as uid 1000, and only then assembled: every code block below is a tested file, byte for byte, and the fixture archive is one base64 block of the tested files.
 
+**How it was executed:** subagent-driven on the branch `worktree-plan-h-apt` from `16c2be3`: Haiku implementers transcribed each task byte for byte, Sonnet and Opus reviewers gated each task, and an Opus final review probed the binary live against deb.debian.org, archive.ubuntu.com, security.ubuntu.com and packages.microsoft.com. The task reviews found plan defects that the drafting had missed, all in the handling of crafted input and in the lookup's cost; they were fixed on the branch (Task 3 in four rounds, Task 5 in one, then one final wave), and this document was re-assembled from the branch afterwards, so its blocks are the executed code. The footer lists every ruling.
+
 ## Global Constraints
 
-- Go `1.26`. Module path `github.com/jonhicks/kissmirror`. **One new dependency**, `github.com/ulikunitz/xz v0.5.17`, added in Task 3; nothing else.
+- Go `1.26`. Module path `github.com/jonhicks/kissmirror`. **No new module dependency**: `go.mod` and `go.sum` stay as they are. xz is decoded by `internal/xz` (Task 3), the upstream `github.com/xi2/xz` at `v0.0.0-20171230120015-48954b6210f8` copied as it is except five files; it is updated by hand, never by `go get`.
 - The binary builds with `CGO_ENABLED=0`; only the race-detector test run sets `CGO_ENABLED=1`. `gofmt -l .` prints nothing; `go vet` is silent with and without `-tags e2e,live,crash,bench`.
 - Tests pass on macOS and on Linux. A task that touches `internal/cache` or `internal/format/apt` is run three times under `-race` before it is committed. **No sleep as synchronisation in tests** (fake clocks, `eventually`).
 - **The consistency rule** (apt spec §2, §4.3, §15): an index file is always served as the object whose sha256 the suite's release file names, looked up in the registry of the release file the format last served or read (the last two generations for by-hash names); `Engine.Page` only when the registry has nothing for the suite. Never serve an index on a timer.
@@ -33,8 +35,8 @@
 
 - **A bare directory URL** (`/debian/pool/main/z/zsh`, `/docker-ce/debian/dists`) typed into a browser or hit by a crawler must be a pass-through listing, never a stored object: stored, it sits at the parent key of the whole archive and every later fill fails. Pinned by `TestDirectoriesAreListings` and the listing rows of `TestClassify` (Task 5, Task 3).
 - **An archive push between a client's `InRelease` and its index requests**, by plain path or by SHA256 or SHA512 by-hash name, and after the mirror's own copy went stale: the client gets the bytes its release file named. Pinned by `TestAClientGetsTheIndexItsInReleaseNamed` and `TestByHashNamesOfThePreviousGeneration` (Task 5); the `apt-push` row covers the push between two containers (Task 7).
-- **A client whose lists did not come through the mirror** (an image with baked lists, or the first install after a restart): its packages are proxied, nothing unverified is stored, and one event per repo says so, not one per file. Pinned by `TestAnUnlistedFileIsProxiedNotStored` (Task 5).
-- **A huge or hostile index** from a configured host: parsing stops at the `apt.index_cache` budget and the table is not kept; the parsers survive fuzzing. Pinned by `TestAnIndexPastTheBoundIsReadNoFurther`, `TestParseIndexStopsWhenAskedTo`, `FuzzParseIndex`, `FuzzParseInRelease` (Tasks 3 and 5).
+- **A client whose lists did not come through the mirror** (an image with baked lists, the first install after a restart, or random names from anyone): its packages are proxied, nothing unverified is stored, no index that no client was served is fetched for the lookup, a repeated unlisted path does no lookup work until a suite changes, and one event per repo says so. Pinned by `TestAnUnlistedFileIsProxiedNotStored` and the final review's lookup tests (Task 5).
+- **A huge or hostile index** from a configured host, including over the plain-HTTP Ubuntu upstreams: parsing stops at the `apt.index_cache` budget; a `Sources` stanza keeps at most 256 files; decompressed text is capped at 16 × the budget; an index whose compressed bytes run more than 1 MiB ahead of its text is unreadable; an xz dictionary above 64 MiB is refused before it is allocated, and xz filter state is reused per block. Pinned by `TestAnIndexPastTheBoundIsReadNoFurther`, `TestParseSourcesBoundsTheFilesOfAStanza`, `TestDecompressRefusesAHugeXZDictionary`, `TestDecompressRefusesADesyncedXZChunk`, `TestDecompressAllocatesOneDictionaryPerReader`, `TestDecompressRefusesCompressedBytesThatOutrunTheText`, `TestDecompressReusesFilterStatesPerBlock` and the fuzzers (Tasks 3 and 5).
 - **The guides' `sed` on real sources files**: `debian` must not swallow `debian-security`, Ubuntu country mirrors and ports are rewritten, and the restore line gives back the original files. Pinned by the rewrite tables of `guides_test.go` (Task 4) and by every distribution row of the matrix, which runs the snippet verbatim (Task 7).
 
 ---
@@ -60,8 +62,11 @@ internal/format/apt/archive_test.go                      Task 3
 internal/format/apt/paths_test.go                        Task 3
 internal/format/apt/release_test.go                      Task 3
 internal/format/apt/index_test.go                        Task 3
-go.mod                                                   (replaced) Task 3
-go.sum                                                   (replaced) Task 3
+internal/xz/README.md                                    Task 3
+internal/xz/dec_stream.go                                Task 3
+internal/xz/doc.go                                       Task 3
+internal/xz/example_test.go                              Task 3
+internal/xz/reader_test.go                               Task 3
 internal/format/apt/paths.go                             Task 3
 internal/format/apt/release.go                           Task 3
 internal/format/apt/index.go                             Task 3
@@ -146,7 +151,8 @@ import (
 var indexID = store.ID{Repo: "tools", Upstream: "up", Key: "files/pkg/Packages.xz"}
 
 // openRequest is the FileRequest of an apt index held at /files/Packages.xz
-// upstream, verified against want ("" for no check). resolved counts the
+// upstream, verified against want, written as Resolve writes it
+// ("sha256:<hex>", or "" for no check; npm spec §4.4). resolved counts the
 // calls to Resolve.
 func openRequest(g *rig, want string, resolved *atomic.Int32) FileRequest {
 	up := g.upstream("up")
@@ -189,21 +195,21 @@ func TestOpenFileMissThenHit(t *testing.T) {
 	g.ups["up"].serve("/files/Packages.xz", body)
 	var resolved atomic.Int32
 
-	obj, m, err := g.eng.OpenFile(ctx, openRequest(g, sum(body), &resolved))
+	obj, m, err := g.eng.OpenFile(ctx, openRequest(g, "sha256:"+sum(body), &resolved))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := readAll(t, obj); got != body {
 		t.Fatalf("the object reads %d bytes, want %d", len(got), len(body))
 	}
-	if m.SHA256 != sum(body) || m.Size != int64(len(body)) || m.Kind != store.KindFile || m.Name != "pkg" {
+	if m.SHA256 != sum(body) || m.Verified != "sha256" || m.Size != int64(len(body)) || m.Kind != store.KindFile || m.Name != "pkg" {
 		t.Errorf("meta %+v", m)
 	}
 	if !g.held(indexID) {
 		t.Fatal("the fill must be committed")
 	}
 
-	obj, _, err = g.eng.OpenFile(ctx, openRequest(g, sum(body), &resolved))
+	obj, _, err = g.eng.OpenFile(ctx, openRequest(g, "sha256:"+sum(body), &resolved))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +289,7 @@ func TestOpenFileJoinsAServeFile(t *testing.T) {
 func TestOpenFileHashMismatch(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
 	g.ups["up"].serve("/files/Packages.xz", "not what InRelease named")
-	obj, _, err := g.eng.OpenFile(ctx, openRequest(g, sum("what InRelease named"), new(atomic.Int32)))
+	obj, _, err := g.eng.OpenFile(ctx, openRequest(g, "sha256:"+sum("what InRelease named"), new(atomic.Int32)))
 	if err == nil {
 		obj.Close()
 		t.Fatal("a hash mismatch must fail the open")
@@ -296,6 +302,29 @@ func TestOpenFileHashMismatch(t *testing.T) {
 	}
 	if n := g.eng.m.hashMismatch.Value("tools", "up"); n != 1 {
 		t.Errorf("a mismatch is counted: %v", n)
+	}
+}
+
+// A hash that does not read, such as a bare hex with no algorithm, fetches
+// nothing, as in serveFile: bytes nothing could check are never stored
+// (npm spec §4.4).
+func TestOpenFileUnreadableHash(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	body := "Package: km-hello\n"
+	g.ups["up"].serve("/files/Packages.xz", body)
+	obj, _, err := g.eng.OpenFile(ctx, openRequest(g, sum(body), new(atomic.Int32)))
+	if err == nil {
+		obj.Close()
+		t.Fatal("a hash that does not read must fail the open")
+	}
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrDenied) || errors.Is(err, ErrUnavailable) {
+		t.Errorf("err %v: an unreadable hash is a failure", err)
+	}
+	if n := g.ups["up"].hitsOf("/files/Packages.xz"); n != 0 {
+		t.Errorf("%d downloads, want none", n)
+	}
+	if g.held(indexID) {
+		t.Error("nothing may enter the store")
 	}
 }
 
@@ -364,7 +393,7 @@ func TestOpenFileCannotHold(t *testing.T) {
 			g := newRig(t, upstreamSpec{name: "up"})
 			g.ups["up"].serve("/files/Packages.xz", body)
 			setup(g)
-			obj, _, err := g.eng.OpenFile(ctx, openRequest(g, sum(body), new(atomic.Int32)))
+			obj, _, err := g.eng.OpenFile(ctx, openRequest(g, "sha256:"+sum(body), new(atomic.Int32)))
 			if !errors.Is(err, ErrUnavailable) {
 				if obj != nil {
 					obj.Close()
@@ -417,7 +446,7 @@ func TestHeld(t *testing.T) {
 	if n := g.ups["up"].hitsOf("/files/Packages.xz"); n != 0 {
 		t.Errorf("Held asked the upstream %d times", n)
 	}
-	obj, _, err := g.eng.OpenFile(ctx, openRequest(g, sum(body), new(atomic.Int32)))
+	obj, _, err := g.eng.OpenFile(ctx, openRequest(g, "sha256:"+sum(body), new(atomic.Int32)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +505,8 @@ var ErrUnavailable = errors.New("cache: cannot hold the file now")
 // or 410), ErrDenied (the deny list or the pin check, as ServeFile checks
 // them), ErrUnavailable (the file cannot be held now), the caller's context
 // error, and any other error for an upstream or store failure: a hash
-// mismatch is one of those, and it stores nothing.
+// mismatch is one of those, and it stores nothing, and so is a hash from
+// Resolve that does not read as "<algo>:<hex>", which fetches nothing.
 //
 // It answers no client, so nothing is counted as a request here; the
 // object's access stamp is recorded, since an index that lookups read is an
@@ -499,7 +529,8 @@ func (e *Engine) OpenFile(ctx context.Context, q FileRequest) (store.Object, *st
 	if c == nil {
 		return nil, nil, fmt.Errorf("cache: unknown upstream %s of %s", q.Upstream.Name, q.Repo.Name)
 	}
-	var rawurl, want string
+	var rawurl string
+	var want expected
 	resolved := false
 	// A second round only happens when an object appeared, or vanished,
 	// between two looks at the store, as in serveFile.
@@ -513,7 +544,15 @@ func (e *Engine) OpenFile(ctx context.Context, q FileRequest) (store.Object, *st
 			return nil, nil, err
 		}
 		if !resolved {
-			if rawurl, want, err = q.Resolve(ctx); err != nil {
+			var hash string
+			if rawurl, hash, err = q.Resolve(ctx); err != nil {
+				return nil, nil, err
+			}
+			// The hash is read as serveFile reads it (npm spec §4.4): one
+			// that does not read fetches nothing, since nothing could check
+			// the bytes.
+			if want, err = parseHash(hash); err != nil {
+				e.log.Warn("file not fetched", "id", id.String(), "err", err)
 				return nil, nil, err
 			}
 			resolved = true
@@ -522,7 +561,7 @@ func (e *Engine) OpenFile(ctx context.Context, q FileRequest) (store.Object, *st
 			return nil, nil, fmt.Errorf("%w: %s", ErrUnavailable, id.Key)
 		}
 		src := source{
-			client: c, url: rawurl, sha256: want,
+			client: c, url: rawurl, want: want,
 			meta: store.Meta{Kind: q.Kind, Name: q.Package, ContentType: q.ContentType},
 		}
 		f, err := e.startFill(id, src)
@@ -733,8 +772,8 @@ func TestAPTValidation(t *testing.T) {
 		{"apt preset on raw", "data: /d\nrepos: { tools: { format: raw, upstreams: [ { preset: deb.debian.org } ] } }\n", "is for format"},
 		{"library_prefix on apt", apt(`{ name: a, url: "https://x/", library_prefix: true }`), "library_prefix only applies to oci repos"},
 		{"listen on apt", "data: /d\nrepos: { corp: { format: apt, listen: \":8082\", upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", "repos.corp.listen: only an oci repo"},
-		{"file_hosts on raw", "data: /d\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\", file_hosts: [y] } ] } }\n", "file_hosts only applies to pypi and apt repos"},
-		{"unknown format", "data: /d\nrepos: { tools: { format: maven, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi", "raw", "oci" or "apt", not "maven"`},
+		{"file_hosts on raw", "data: /d\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\", file_hosts: [y] } ] } }\n", "file_hosts only applies to pypi, npm and apt repos"},
+		{"unknown format", "data: /d\nrepos: { tools: { format: maven, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi", "raw", "oci", "npm" or "apt", not "maven"`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -816,8 +855,8 @@ func TestValidationFailures(t *testing.T) {
 		{"presets in a user file", "data: /d\npresets: { x: { format: raw, url: \"https://x/\" } }\n", "presets cannot be defined"},
 		{"bad repo name", "data: /d\nrepos: { Bad_Name: { format: raw, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", "repos.Bad_Name: invalid repo name"},
 		{"empty repo", "data: /d\nrepos: { tools: ~ }\n", "repos.tools: empty definition"},
-		{"no format", "data: /d\nrepos: { tools: { upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi", "raw", "oci" or "apt"`},
-		{"unknown format", "data: /d\nrepos: { tools: { format: maven, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi", "raw", "oci" or "apt"`},
+		{"no format", "data: /d\nrepos: { tools: { upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi", "raw", "oci", "npm" or "apt"`},
+		{"unknown format", "data: /d\nrepos: { tools: { format: maven, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi", "raw", "oci", "npm" or "apt"`},
 		{"no upstreams", "data: /d\nrepos: { tools: { format: raw } }\n", "at least one upstream"},
 		{"empty deny glob", "data: /d\nrepos: { tools: { format: raw, deny: [\"\"], upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", "empty pattern"},
 		{"unknown preset", raw(`{ preset: nope }`), `unknown preset "nope"`},
@@ -1013,8 +1052,8 @@ func TestBuiltinOCIRepos(t *testing.T) {
 			t.Errorf("%s: ttl %v, not_found_ttl %v, max_downloads %d", name, up.TTL, up.NotFoundTTL, up.MaxDownloads)
 		}
 	}
-	if len(cfg.Repos) != len(want)+1 {
-		t.Errorf("repos: %d, want the seven oci repos and pypi", len(cfg.Repos))
+	if len(cfg.Repos) != len(want)+2 {
+		t.Errorf("repos: %d, want the seven oci repos, pypi and npm", len(cfg.Repos))
 	}
 	if cfg.OCI.DefaultRepo != "docker" {
 		t.Errorf("oci.default_repo = %q, want docker", cfg.OCI.DefaultRepo)
@@ -1125,7 +1164,7 @@ func TestOCIValidationFailures(t *testing.T) {
 		{"library_prefix on raw", "data: /d\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\", library_prefix: true } ] } }\n", "library_prefix only applies to oci repos"},
 		{"library_prefix on pypi", "data: /d\nrepos: { pypi: { upstreams: [ { preset: pypi.org, library_prefix: true } ] } }\n", "library_prefix only applies to oci repos"},
 		{"blob_hosts on raw", "data: /d\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\", blob_hosts: [cdn] } ] } }\n", "blob_hosts only applies to oci repos"},
-		{"file_hosts on oci", "data: /d\nrepos: { docker: { upstreams: [ { preset: docker.io, file_hosts: [cdn] } ] } }\n", "file_hosts only applies to pypi and apt repos"},
+		{"file_hosts on oci", "data: /d\nrepos: { docker: { upstreams: [ { preset: docker.io, file_hosts: [cdn] } ] } }\n", "file_hosts only applies to pypi, npm and apt repos"},
 		{"forever on oci", "data: /d\nrepos: { docker: { upstreams: [ { preset: docker.io, ttl: forever } ] } }\n", `"forever" is only allowed for raw`},
 		{"oci preset on pypi", "data: /d\nrepos: { pypi: { upstreams: [ { preset: docker.io } ] } }\n", "is for format"},
 		// aliases (§4.4)
@@ -1281,6 +1320,7 @@ const (
 	FormatPyPI = "pypi"
 	FormatRaw  = "raw"
 	FormatOCI  = "oci"
+	FormatNPM  = "npm"
 	FormatAPT  = "apt"
 )
 
@@ -1446,8 +1486,9 @@ type Repo struct {
 	UnusedDays int      `yaml:"unused_days"`
 	Deny       []string `yaml:"deny,omitempty"`
 	// Aliases are URL prefixes routed to this repo as if they were /<name>
-	// (OCI spec §4.4: Nexus-shaped paths). Each starts with "/". Only a pypi
-	// or raw repo has one: an oci repo has no /<name> path to stand for.
+	// (OCI spec §4.4: Nexus-shaped paths). Each starts with "/". A repo of
+	// any format but oci may have them: an oci repo has no /<name> path to
+	// stand for.
 	Aliases []string `yaml:"aliases,omitempty"`
 	// Listen is an oci repo's own listener (OCI spec §4.4: Nexus's connector
 	// port), on which bare /v2/<name> is always this repo. Empty: none.
@@ -1483,6 +1524,11 @@ type Upstream struct {
 	// BlobHosts (oci) lists the hosts blob downloads are known to redirect
 	// to. Informational (OCI spec §7.2): blob redirects follow any HTTPS host.
 	BlobHosts []string `yaml:"blob_hosts,omitempty"`
+	// Services (npm) marks the upstream that audit and search requests are
+	// forwarded to (npm spec §4.5, §5.2): the first upstream with it set. The
+	// public registry's preset sets it; a private registry does not, so that a
+	// lockfile's package list is not sent where it does not belong.
+	Services bool `yaml:"services,omitempty"`
 }
 
 // Auth holds where a credential comes from and, unexported, its value. YAML
@@ -1690,6 +1736,7 @@ type rawPreset struct {
 	MaxDownloads  *int      `yaml:"max_downloads"`
 	LibraryPrefix *bool     `yaml:"library_prefix"`
 	BlobHosts     []string  `yaml:"blob_hosts"`
+	Services      *bool     `yaml:"services"`
 }
 
 type rawRepo struct {
@@ -1717,6 +1764,10 @@ type rawUpstream struct {
 	// preset's, as file_hosts does.
 	LibraryPrefix *bool    `yaml:"library_prefix"`
 	BlobHosts     []string `yaml:"blob_hosts"`
+	// Services (npm) is a pointer for the same reason as LibraryPrefix: an
+	// upstream on the registry.npmjs.org preset can keep its lockfiles'
+	// package lists to itself with an explicit false (npm spec §5.2).
+	Services *bool `yaml:"services"`
 }
 
 type rawAuth struct {
@@ -1756,14 +1807,19 @@ const (
 	defaultMaxDownloads = 32
 )
 
-// defaultTTL is the freshness of pages (pypi), files (raw) or tags (oci)
-// when neither the upstream entry nor its preset sets one (spec §5.3, OCI
-// spec §5.2). An oci tag gets the same 30 seconds as a pypi page, for the
-// same reason: a CI job pulls what the previous job has just pushed.
+// defaultTTL is the freshness of pages (pypi), files (raw), tags (oci) or
+// documents (npm) when neither the upstream entry nor its preset sets one
+// (spec §5.3, OCI spec §5.2, npm spec §5.2). An oci tag gets the same 30
+// seconds as a pypi page, for the same reason: a CI job pulls what the
+// previous job has just pushed. An npm document gets the public registry's
+// 10 minutes on every upstream: a private registry's documents are no
+// fresher a thing to ask for, and the not-found default is the same 10
+// minutes for every format (defaultNotFoundTTL).
 var defaultTTL = map[string]TTL{
 	FormatPyPI: {D: 30 * time.Second},
 	FormatRaw:  {D: 24 * time.Hour},
 	FormatOCI:  {D: 30 * time.Second},
+	FormatNPM:  {D: 10 * time.Minute},
 	// apt revalidates only its release files (InRelease) and the files
 	// beside the archive; everything under InRelease is content-addressed
 	// (apt spec §5.2).
@@ -1931,8 +1987,8 @@ func resolveProxyAuth(proxy string, ra *rawAuth, getenv func(string) (string, bo
 
 func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Repo, error) {
 	where := "repos." + name
-	if rr.Format != FormatPyPI && rr.Format != FormatRaw && rr.Format != FormatOCI && rr.Format != FormatAPT {
-		return nil, fmt.Errorf("%s: format must be %q, %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, FormatAPT, rr.Format)
+	if !slices.Contains([]string{FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT}, rr.Format) {
+		return nil, fmt.Errorf("%s: format must be %q, %q, %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, rr.Format)
 	}
 	if len(rr.Upstreams) == 0 {
 		return nil, fmt.Errorf("%s: at least one upstream is required", where)
@@ -1979,7 +2035,7 @@ func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]ra
 
 func resolveUpstream(where string, ru *rawUpstream, format string, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Upstream, error) {
 	u := &Upstream{Preset: ru.Preset, Name: ru.Name, URL: ru.URL, Names: ru.Names, FileHosts: ru.FileHosts, BlobHosts: ru.BlobHosts}
-	ttl, notFound, maxDownloads, libraryPrefix := ru.TTL, ru.NotFoundTTL, ru.MaxDownloads, ru.LibraryPrefix
+	ttl, notFound, maxDownloads, libraryPrefix, services := ru.TTL, ru.NotFoundTTL, ru.MaxDownloads, ru.LibraryPrefix, ru.Services
 	if ru.Preset != "" {
 		p, ok := presets[ru.Preset]
 		if !ok {
@@ -2012,6 +2068,9 @@ func resolveUpstream(where string, ru *rawUpstream, format string, presets map[s
 		if u.BlobHosts == nil {
 			u.BlobHosts = p.BlobHosts
 		}
+		if services == nil {
+			services = p.Services
+		}
 	}
 	if u.Name == "" {
 		return nil, fmt.Errorf("%s: name is required (or use a preset)", where)
@@ -2043,18 +2102,27 @@ func resolveUpstream(where string, ru *rawUpstream, format string, presets map[s
 	if u.MaxDownloads < 1 {
 		return nil, fmt.Errorf("%s: max_downloads must be at least 1", where)
 	}
-	if len(u.FileHosts) > 0 && format != FormatPyPI && format != FormatAPT {
-		return nil, fmt.Errorf("%s: file_hosts only applies to pypi and apt repos", where)
+	// An npm document names its tarballs by absolute URL, like a pypi page,
+	// and a private registry may serve them from another host (npm spec
+	// §5.2); a private apt archive may send its package files from another
+	// host too (apt spec §5.2). The egress fence needs the list for all.
+	if len(u.FileHosts) > 0 && format != FormatPyPI && format != FormatNPM && format != FormatAPT {
+		return nil, fmt.Errorf("%s: file_hosts only applies to pypi, npm and apt repos", where)
 	}
 	// Only true is refused elsewhere: Show writes library_prefix and
-	// blob_hosts for oci upstreams alone, and a false or an empty list says
-	// nothing a pypi or raw upstream could misread (OCI spec §5.2).
+	// blob_hosts for oci upstreams alone, services for npm upstreams alone,
+	// and a false or an empty list says nothing an upstream of another
+	// format could misread (OCI spec §5.2, npm spec §5.2).
 	u.LibraryPrefix = libraryPrefix != nil && *libraryPrefix
 	if u.LibraryPrefix && format != FormatOCI {
 		return nil, fmt.Errorf("%s: library_prefix only applies to oci repos", where)
 	}
 	if len(u.BlobHosts) > 0 && format != FormatOCI {
 		return nil, fmt.Errorf("%s: blob_hosts only applies to oci repos", where)
+	}
+	u.Services = services != nil && *services
+	if u.Services && format != FormatNPM {
+		return nil, fmt.Errorf("%s: services only applies to npm repos", where)
 	}
 	if err := checkGlobs(where+".names", u.Names); err != nil {
 		return nil, err
@@ -2207,8 +2275,13 @@ func (c *Config) Show(w io.Writer) error {
 		if err := value.Encode(r); err != nil {
 			return err
 		}
-		if r.Format == FormatOCI {
+		switch r.Format {
+		case FormatOCI:
 			if err := showOCIUpstreams(&value, r.Upstreams); err != nil {
+				return err
+			}
+		case FormatNPM:
+			if err := showNPMUpstreams(&value, r.Upstreams); err != nil {
 				return err
 			}
 		}
@@ -2259,6 +2332,30 @@ func showOCIUpstreams(repo *yaml.Node, ups []*Upstream) error {
 			hosts.Content = append(hosts.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: h})
 		}
 		node.Content = append(node.Content, scalarKey("library_prefix"), &prefix, scalarKey("blob_hosts"), hosts)
+	}
+	return nil
+}
+
+// showNPMUpstreams writes services on every upstream of an npm repo, false
+// included, for the reason showOCIUpstreams gives: the Upstream field omits a
+// false, so that no other format carries the key, and an explicit false on
+// the registry.npmjs.org preset would come back true from a reload of Show's
+// output (npm spec §5.2).
+func showNPMUpstreams(repo *yaml.Node, ups []*Upstream) error {
+	list := mapGet(repo, "upstreams")
+	if list == nil || len(list.Content) != len(ups) {
+		return errors.New("config: show: the upstreams of an npm repo did not encode as a list")
+	}
+	for i, up := range ups {
+		node := list.Content[i]
+		// Removed and written again, so that the key is in the same place
+		// on every npm upstream whether it was true or false.
+		mapDelete(node, "services")
+		var services yaml.Node
+		if err := services.Encode(up.Services); err != nil {
+			return err
+		}
+		node.Content = append(node.Content, scalarKey("services"), &services)
 	}
 	return nil
 }
@@ -2330,6 +2427,15 @@ presets:
     format: oci
     url: https://public.ecr.aws/
     blob_hosts: []
+  # The public npm registry (npm spec §5.1). It serves its tarballs from its
+  # own host, so it needs no file_hosts. services sends audit and search here
+  # (§4.5): the package list of a lockfile goes to the public registry, which
+  # is where npm itself would send it.
+  registry.npmjs.org:
+    format: npm
+    url: https://registry.npmjs.org/
+    services: true
+    ttl: 10m
   # apt archives (apt spec §5.1): one preset per host a sources file names.
   # ttl is the freshness of InRelease and of the files beside the archive;
   # everything InRelease names is content-addressed. None of these hosts
@@ -2412,6 +2518,10 @@ repos:
     format: oci
     upstreams:
       - preset: public.ecr.aws
+  npm:
+    format: npm
+    upstreams:
+      - preset: registry.npmjs.org
 
 # The oci repo that owns bare /v2/<name>, which is what dockerd's
 # registry-mirrors sends (OCI spec §4.1, rule 2).
@@ -2463,6 +2573,11 @@ type Deps struct {
 	Logger *slog.Logger
 	Events *metrics.Events
 	Now    func() time.Time
+	// Trusted says whose X-Forwarded-Proto and X-Forwarded-Host are believed
+	// when a format writes an absolute URL for the client, as npm's tarball
+	// URLs are (npm spec §4.3): config.Config.TrustsProxy, the rule of the
+	// guides (spec §11.5). nil trusts nobody.
+	Trusted guides.Trusted
 	// Config is the resolved configuration, for the format-wide settings
 	// a format reads at start (apt.index_cache); nil in client-config.
 	Config *config.Config
@@ -2519,13 +2634,18 @@ git commit -m "feat(config): format apt, its ten presets, apt.index_cache, names
 
 ---
 
-### Task 3: Format apt: path classes and the parsers
+### Task 3: Format apt: path classes, the parsers and the vendored xz decoder
 
-The pure parts of the format, with no engine in sight. `classify` sorts a path into release, index, package, other or listing and splits it into root, suite and the path relative to `dists/<suite>/` (apt spec §4.1 as amended in §15: bare directories are listings; a `.tar.*` under a suite is an index unless it is under Docker's `dists/<suite>/pool/`). `parseInRelease` strips the clearsign framing and dash-escaping without verifying anything and reads `SHA256`, `SHA512`, `Acquire-By-Hash`, `Valid-Until`, `Suite` and `Codename`; `parseRelease` is the same without the framing. `parseIndex` streams `Packages` and `Sources` stanzas from xz, gz or plain input into (path, sha256) pairs and stops when its callback says so, which is how the `apt.index_cache` budget bounds a hostile index. `engineHash` is the one place the sha256 is handed to the engine, so Plan G's `"<algo>:<hex>"` contract is a one-line change. The xz decoder is the plan's one new dependency.
+The pure parts of the format, with no engine in sight. `classify` sorts a path into release, index, package, other or listing and splits it into root, suite and the path relative to `dists/<suite>/` (apt spec §4.1 as amended in §15: bare directories are listings; a `.tar.*` under a suite is an index unless it is under Docker's `dists/<suite>/pool/`). `parseInRelease` strips the clearsign framing and dash-escaping without verifying anything and reads `SHA256`, `SHA512`, `Acquire-By-Hash`, `Valid-Until`, `Suite` and `Codename`; `parseRelease` is the same without the framing. `parseIndex` streams `Packages` and `Sources` stanzas from xz, gz or plain input into (path, sha256) pairs and stops when its callback says so, which is how the `apt.index_cache` budget bounds a hostile index. `engineHash` is the one place the sha256 is handed to the engine, so Plan G's `"<algo>:<hex>"` contract is a one-line change.
+
+The mirror parses indexes before any client has checked a signature, and three of the presets are plain HTTP, so the parser is bounded against a crafted file (apt spec §15): lines of 64 KiB, at most 256 files per `Sources` stanza, and a compressed-versus-text guard (an index whose compressed bytes run more than 1 MiB ahead of its text is unreadable), for xz and gz alike. xz is decoded by `internal/xz`, a vendored copy of `github.com/xi2/xz` (public domain, a port of XZ Embedded): it refuses a dictionary above the 64 MiB ceiling before allocating it, keeps one dictionary per reader and enforces every chunk's declared size. The vendored copy carries one two-line patch, in `decBlockHeader`, so that the filter states are reused from block to block instead of accumulating for the whole stream. Two other decoders were tried during execution and failed against crafted files (the footer's rulings).
 
 **Files:**
-- Replace: `go.mod`
-- Replace: `go.sum`
+- Replace: `internal/xz/README.md`
+- Replace: `internal/xz/dec_stream.go`
+- Replace: `internal/xz/doc.go`
+- Replace: `internal/xz/example_test.go`
+- Replace: `internal/xz/reader_test.go`
 - Create: `internal/format/apt/paths.go`
 - Create: `internal/format/apt/release.go`
 - Create: `internal/format/apt/index.go`
@@ -2535,7 +2655,7 @@ The pure parts of the format, with no engine in sight. `classify` sorts a path i
 - Test: `internal/format/apt/index_test.go`
 
 **Interfaces:**
-- Consumes: `store.ValidateKey`; `github.com/ulikunitz/xz`.
+- Consumes: `store.ValidateKey`; `internal/xz` (`xz.NewReader(r io.Reader, dictMax uint32)`), vendored in this task.
 - Produces (unexported, used by Tasks 4 and 5): `classify(p string) location` with `location{path, class, root, suite, rel}` and the classes `classRelease`, `classIndex`, `classPackage`, `classOther`, `classListing`; `isPackageFile`, `isBinaryPackage`, `packageArch`, `byHash(rel) (dir, algo, hex, ok)`, `indexKey(root, suite, dir, hex)`, `dirOf`, `lastSegment`, `escapePath`, `engineHash(hex)`, `contentType(location)`, `compressionType(name)`; `parseInRelease`, `parseRelease` → `*releaseFile{Suite, Codename string; AcquireByHash bool; ValidUntil time.Time; SHA256 map[string]fileHash; SHA512 map[string]string}`; `parseIndex(r, kind, add func(p string, sum [32]byte) bool) error`, `decompress(r, ext)`, `splitCompression(p)`, `readableCompressions`. Test helpers `clearsign` and `compress` in `archive_test.go`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -2548,13 +2668,15 @@ package apt
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/binary"
+	"hash/crc32"
+	"hash/crc64"
 	"io"
 	"strings"
-
-	"github.com/ulikunitz/xz"
 )
 
-// The two helpers that build archive files in memory: the parsers' tests and
+// The helpers that build archive files in memory: the parsers' tests and
 // the format's fake upstream both use them.
 
 // clearsign wraps a text the way gpg --clearsign does, with a fake
@@ -2583,16 +2705,136 @@ func compress(text, ext string) string {
 		io.WriteString(w, text)
 		w.Close()
 	case ".xz":
-		w, err := xz.NewWriter(&b)
-		if err != nil {
-			panic(err)
+		// One block, the 8 MiB dictionary of Debian's indexes (code 22), a
+		// CRC64 like xz's default; an empty text is a stream of no blocks,
+		// as xz writes it.
+		if text == "" {
+			return string(xzFile(xzCheckCRC64))
 		}
-		io.WriteString(w, text)
-		w.Close()
+		return string(xzFile(xzCheckCRC64, storedBlock(text, 22)))
 	default:
 		return text
 	}
 	return b.String()
+}
+
+// The xz files of the tests are built by hand (the xz file format, 1.2.1),
+// so that no xz writer is a dependency of the module and so that a header
+// can say what no writer would. An LZMA2 stream of uncompressed chunks is
+// valid xz; real compressed chunks come from fixtures made with the xz
+// command.
+
+// xzBlock is one block of an xz stream: the dictionary size code its LZMA2
+// filter declares, its LZMA2 data with the end marker, and the text that
+// data decodes to (for the check and the index). deltas is how many delta
+// filters (distance 1, which change nothing in the data they are given
+// here) come before the LZMA2 filter, at most three.
+type xzBlock struct {
+	dictCode byte
+	data     []byte
+	text     string
+	deltas   int
+}
+
+// storedBlock holds a text as uncompressed LZMA2 chunks of at most 64 KiB,
+// the first of which resets the dictionary.
+func storedBlock(text string, dictCode byte) xzBlock {
+	var data []byte
+	control := byte(1)
+	for rest := text; len(rest) > 0; control = 2 {
+		n := min(len(rest), 1<<16)
+		data = append(data, control, byte((n-1)>>8), byte(n-1))
+		data = append(data, rest[:n]...)
+		rest = rest[n:]
+	}
+	return xzBlock{dictCode: dictCode, data: append(data, 0), text: text}
+}
+
+// The check IDs of the stream flags.
+const (
+	xzCheckNone   = 0
+	xzCheckCRC32  = 1
+	xzCheckCRC64  = 4
+	xzCheckSHA256 = 10
+)
+
+// xzCheck is a block's check of its text.
+func xzCheck(id byte, text string) []byte {
+	switch id {
+	case xzCheckCRC32:
+		return binary.LittleEndian.AppendUint32(nil, crc32.ChecksumIEEE([]byte(text)))
+	case xzCheckCRC64:
+		return binary.LittleEndian.AppendUint64(nil, crc64.Checksum([]byte(text), crc64.MakeTable(crc64.ECMA)))
+	case xzCheckSHA256:
+		s := sha256.Sum256([]byte(text))
+		return s[:]
+	}
+	return nil
+}
+
+// xzFile builds one xz stream of the blocks given, each checked with check.
+func xzFile(check byte, blocks ...xzBlock) []byte {
+	le32 := func(v uint32) []byte { return binary.LittleEndian.AppendUint32(nil, v) }
+	pad := func(b []byte) []byte {
+		for len(b)%4 != 0 {
+			b = append(b, 0)
+		}
+		return b
+	}
+	flags := []byte{0, check}
+	out := append([]byte("\xfd7zXZ\x00"), flags...)
+	out = append(out, le32(crc32.ChecksumIEEE(flags))...)
+	index := []byte{0}
+	index = binary.AppendUvarint(index, uint64(len(blocks)))
+	for _, b := range blocks {
+		header := []byte{0, byte(b.deltas)}
+		for range b.deltas {
+			header = append(header, 0x03, 1, 0)
+		}
+		header = append(header, 0x21, 1, b.dictCode)
+		for (len(header)+4)%4 != 0 {
+			header = append(header, 0)
+		}
+		header[0] = byte((len(header)+4)/4 - 1)
+		header = append(header, le32(crc32.ChecksumIEEE(header))...)
+		sum := xzCheck(check, b.text)
+		index = binary.AppendUvarint(index, uint64(len(header)+len(b.data)+len(sum)))
+		index = binary.AppendUvarint(index, uint64(len(b.text)))
+		out = append(out, header...)
+		out = append(out, pad(append([]byte(nil), b.data...))...)
+		out = append(out, sum...)
+	}
+	index = pad(index)
+	index = append(index, le32(crc32.ChecksumIEEE(index))...)
+	out = append(out, index...)
+	back := append(le32(uint32(len(index)/4-1)), flags...)
+	out = append(out, le32(crc32.ChecksumIEEE(back))...)
+	out = append(out, back...)
+	return append(out, "YZ"...)
+}
+
+// xzStream is one stream of one stored block per text, each declaring the
+// dictionary size code given; no check.
+func xzStream(texts []string, dictCodes []byte) []byte {
+	blocks := make([]xzBlock, len(texts))
+	for i, text := range texts {
+		blocks[i] = storedBlock(text, dictCodes[i])
+	}
+	return xzFile(xzCheckNone, blocks...)
+}
+
+// deltaBlocks is one stream of k empty blocks, each with three delta filters
+// before its LZMA2 (the re-review's probe): 26 bytes a block, its index
+// entry included, that decode to nothing (upstream xi2/xz kept a delta
+// filter's state for each filter of each block for as long as the stream
+// lasted; internal/xz reuses them).
+func deltaBlocks(k int) []byte {
+	blocks := make([]xzBlock, k)
+	for i := range blocks {
+		blocks[i] = storedBlock("", 0)
+		blocks[i].deltas = 3
+	}
+	return xzFile(xzCheckNone, blocks...)
 }
 ```
 
@@ -2974,9 +3216,14 @@ Create `internal/format/apt/index_test.go`:
 package apt
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"hash/crc32"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -3101,8 +3348,12 @@ func TestDecompressRefusesWhatItCannotRead(t *testing.T) {
 			t.Errorf("%s: no error", ext)
 		}
 	}
-	if _, err := decompress(strings.NewReader("not xz"), ".xz"); err == nil {
-		t.Error("bad xz: no error")
+	if _, err := decompress(strings.NewReader("not xz"), ".xz"); err == nil || !strings.HasPrefix(err.Error(), "apt: ") {
+		t.Errorf("bad xz: %v", err)
+	}
+	// A header the decoder refuses is the package's error, as xz's is.
+	if _, err := decompress(strings.NewReader("not gzip at all"), ".gz"); err == nil || !strings.HasPrefix(err.Error(), "apt: ") {
+		t.Errorf("bad gzip header: %v", err)
 	}
 	rd, err := decompress(strings.NewReader("not gzip at all"), ".gz")
 	if err == nil {
@@ -3126,8 +3377,363 @@ func TestSplitCompression(t *testing.T) {
 	}
 }
 
-// FuzzParseIndex: whatever the text, the parser returns without panicking,
-// and every file it lists has a path that can be a key.
+// allocated returns the bytes the process allocates while fn runs: garbage
+// included, so a buffer that grows and is dropped counts too.
+func allocated(fn func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	fn()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// repeated reads a line n times without holding more than it.
+type repeated struct {
+	line string
+	n    int
+	off  int
+}
+
+// rest is how many bytes are left to read.
+func (r *repeated) rest() int { return r.n*len(r.line) - r.off }
+
+func (r *repeated) Read(p []byte) (int, error) {
+	k := 0
+	for k < len(p) && r.n > 0 {
+		c := copy(p[k:], r.line[r.off:])
+		k += c
+		if r.off += c; r.off == len(r.line) {
+			r.off = 0
+			r.n--
+		}
+	}
+	if k == 0 {
+		return 0, io.EOF
+	}
+	return k, nil
+}
+
+// A Sources stanza lists its files one continuation line each: a stanza of a
+// million lines (what a small Sources.xz decompresses to) costs the parser a
+// bounded number of files, not a million strings held until the blank line.
+func TestParseSourcesBoundsTheFilesOfAStanza(t *testing.T) {
+	const lines = 1_000_000
+	var got map[string]string
+	n := allocated(func() {
+		r := io.MultiReader(
+			strings.NewReader("Package: km-many\nDirectory: pool/main/k/km-many\nChecksums-Sha256:\n"),
+			&repeated{line: " " + hexA + " 10 km-many_1.dsc\n", n: lines},
+			strings.NewReader("\n"))
+		got = map[string]string{}
+		err := parseIndex(r, sourcesIndex, func(p string, s [32]byte) bool { got[p] = hex.EncodeToString(s[:]); return true })
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	if len(got) != 1 || got["pool/main/k/km-many/km-many_1.dsc"] != hexA {
+		t.Errorf("listed %v", got)
+	}
+	if n > 16<<20 {
+		t.Errorf("a stanza of %d lines allocated %d MiB", lines, n>>20)
+	}
+
+	// Past maxStanzaFiles the lines of a stanza are ignored; a name longer
+	// than a key segment is never a file.
+	var b strings.Builder
+	b.WriteString("Directory: pool/d\nChecksums-Sha256:\n")
+	fmt.Fprintf(&b, " %s 1 %s\n", hexB, strings.Repeat("n", store.MaxSegment+1))
+	for i := range maxStanzaFiles + 10 {
+		fmt.Fprintf(&b, " %s 1 f%d\n", hexA, i)
+	}
+	got = parsed(t, b.String(), "", sourcesIndex)
+	if len(got) != maxStanzaFiles || got["pool/d/f0"] != hexA || got[fmt.Sprintf("pool/d/f%d", maxStanzaFiles-1)] != hexA {
+		t.Errorf("listed %d files", len(got))
+	}
+}
+
+// readXZ decompresses an index the way the lookup does.
+func readXZ(b []byte) (string, error) {
+	rd, err := decompress(bytes.NewReader(b), ".xz")
+	if err != nil {
+		return "", err
+	}
+	out, err := io.ReadAll(rd)
+	return string(out), err
+}
+
+// lzma2Hello is "hello " 50 times as raw LZMA2 from the xz command, one
+// compressed chunk and the end marker:
+//
+//	printf 'hello %.0s' $(seq 50) | xz --format=raw --lzma2=dict=4KiB -c | xxd -p
+const lzma2Hello = "e0012b000e5d00341949ee8de95fc1f0b21594000000"
+
+// xzHello is the same text as a whole xz file from the xz command: three
+// blocks of compressed chunks, each checked with SHA256:
+//
+//	printf 'hello %.0s' $(seq 50) | xz -c --check=sha256 --block-size=100 --lzma2=dict=4KiB | xxd -p
+const xzHello = "fd377a585a00000ae1fb0ca102c0146421010000f374a306e00063000c5d00341949ee8de959a6c72f000000d8edc0c9aced054e60670a78ab2afde937fd66e3076ef78fbb41027cc08eadf002c0146421010000f374a306e00063000c5d0037880906942300413f53000000d3bd6bcd573e444f2be12ad6e02ee0fa4c56948fba3fa6557f3280b099ab766d02c0146421010000f374a306e00063000c5d003661b840683335eebb000000002de174d0ec90a260ba95618eee48d7616d4e50758e96459bc99fa12d1379f370000340644064406490cf4c59b6e9df1c02000000000a595a"
+
+func unhex(s string) []byte {
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// Every xz file the archives publish reads back: one block or many, stored
+// or compressed chunks, each check, streams concatenated with padding,
+// dictionaries up to the ceiling.
+func TestDecompressReadsXZ(t *testing.T) {
+	text := strings.Repeat(packagesText+"\n\n", 400) // past one 64 KiB chunk
+	blocks := func(size int, code byte) []xzBlock {
+		var bs []xzBlock
+		for rest := text; len(rest) > 0; {
+			n := min(len(rest), size)
+			bs = append(bs, storedBlock(rest[:n], code))
+			rest = rest[n:]
+		}
+		return bs
+	}
+	hello := strings.Repeat("hello ", 50)
+	cases := map[string]struct {
+		b    []byte
+		text string
+	}{
+		"xz command":  {unhex(xzHello), hello},
+		"compressed":  {xzFile(xzCheckCRC32, xzBlock{dictCode: 0, data: unhex(lzma2Hello), text: hello}), hello},
+		"64 MiB dict": {xzFile(xzCheckCRC64, storedBlock(text, 28)), text},
+		"empty":       {xzFile(xzCheckCRC64), ""},
+	}
+	for name, check := range map[string]byte{"no check": xzCheckNone, "crc32": xzCheckCRC32, "crc64": xzCheckCRC64, "sha256": xzCheckSHA256} {
+		cases[name] = struct {
+			b    []byte
+			text string
+		}{xzFile(check, blocks(len(text), 22)...), text}
+		cases[name+", blocks"] = struct {
+			b    []byte
+			text string
+		}{xzFile(check, blocks(3000, 22)...), text}
+	}
+	for name, c := range cases {
+		if got, err := readXZ(c.b); err != nil || got != c.text {
+			t.Errorf("%s: %d bytes, %v", name, len(got), err)
+		}
+		// The same stream twice, with stream padding between them.
+		two := append(append(append([]byte(nil), c.b...), 0, 0, 0, 0), c.b...)
+		if got, err := readXZ(two); err != nil || got != c.text+c.text {
+			t.Errorf("%s, two streams: %d bytes, %v", name, len(got), err)
+		}
+	}
+	if got, err := readXZ(xzStream([]string{"a", "b", "c"}, []byte{0, 12, 28})); err != nil || got != "abc" {
+		t.Errorf("hand-built: %q, %v", got, err)
+	}
+}
+
+// The dictionary an xz block asks for is allocated whole before a byte is
+// decoded: a stream of a few hundred bytes may ask for 4 GiB. Past maxXZDict
+// (code 28, 64 MiB; code 29 is 96 MiB) the stream is refused before the
+// block is decoded, in the first block or any later one.
+func TestDecompressRefusesAHugeXZDictionary(t *testing.T) {
+	good := xzStream([]string{"ok"}, []byte{0})
+	for name, b := range map[string][]byte{
+		"first block":  xzStream([]string{"x"}, []byte{36}), // 1 GiB
+		"later block":  xzStream([]string{"x", "y"}, []byte{0, 36}),
+		"later stream": append(append([]byte(nil), good...), xzStream([]string{"x"}, []byte{40})...), // 4 GiB - 1
+		"past ceiling": xzStream([]string{"x"}, []byte{29}),
+		"not a size":   xzStream([]string{"x"}, []byte{41}),
+	} {
+		var err error
+		if n := allocated(func() { _, err = readXZ(b) }); n > 32<<20 {
+			t.Errorf("%s: allocated %d MiB", name, n>>20)
+		}
+		if err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+// desyncedXZ is a stream whose one LZMA2 chunk declares more compressed
+// bytes than its data takes: a decoder that stops at the uncompressed size
+// without checking the compressed size was consumed reads the rest of the
+// declared bytes as the end of the block's data, block padding and a second
+// block, whose header asks for a 1 GiB dictionary; a reader of the framing
+// alone skips them all as the chunk's payload (the re-review's proof of
+// concept against the framing guard of round 1).
+func desyncedXZ() []byte {
+	le32 := func(v uint32) []byte { return binary.LittleEndian.AppendUint32(nil, v) }
+	l2 := unhex(lzma2Hello)
+	packed := int(l2[3])<<8 | int(l2[4]) + 1
+	body := l2[6 : 6+packed]
+	flags := []byte{0, 0}
+	out := append([]byte("\xfd7zXZ\x00"), flags...)
+	out = append(out, le32(crc32.ChecksumIEEE(flags))...)
+	blockHeader := func(code byte) []byte {
+		h := []byte{2, 0, 0x21, 1, code, 0, 0, 0}
+		return append(h, le32(crc32.ChecksumIEEE(h))...)
+	}
+	out = append(out, blockHeader(0)...)
+	// What the chunk's declared size hides: the end marker, block padding,
+	// a block asking for 1 GiB and its data.
+	hidden := []byte{0}
+	for (6+packed+len(hidden))%4 != 0 {
+		hidden = append(hidden, 0)
+	}
+	hidden = append(hidden, blockHeader(36)...)
+	hidden = append(hidden, 1, 0, 0, 'x', 0, 0, 0, 0)
+	chunk := append([]byte(nil), l2[:6]...)
+	p := packed + len(hidden) - 1
+	chunk[3], chunk[4] = byte(p>>8), byte(p)
+	out = append(out, chunk...)
+	out = append(out, body...)
+	out = append(out, hidden...)
+	// Past the declared bytes: the end marker, padding, an empty index and
+	// a footer's worth of zeros.
+	out = append(out, 0)
+	for n := 6 + packed + len(hidden) + 1; n%4 != 0; n++ {
+		out = append(out, 0)
+	}
+	out = append(out, 0, 0)
+	return append(out, make([]byte, 2+4+12)...)
+}
+
+// A chunk that declares more compressed bytes than it takes is refused,
+// and nothing it hides is decoded: no dictionary past the first.
+func TestDecompressRefusesADesyncedXZChunk(t *testing.T) {
+	var err error
+	if n := allocated(func() { _, err = readXZ(desyncedXZ()) }); n > 32<<20 {
+		t.Errorf("allocated %d MiB", n>>20)
+	}
+	if err == nil {
+		t.Error("no error")
+	}
+}
+
+// A reader allocates one dictionary, not one per block: 200 one-byte blocks
+// that each declare 64 MiB, a stream of a few KiB, read in one allocation
+// of the dictionary at most (the re-review's second proof of concept: a
+// dictionary per block allocated 12 808 MiB).
+func TestDecompressAllocatesOneDictionaryPerReader(t *testing.T) {
+	const k = 200
+	texts := make([]string, k)
+	codes := make([]byte, k)
+	for i := range texts {
+		texts[i], codes[i] = "x", 28
+	}
+	b := xzStream(texts, codes)
+	var got string
+	var err error
+	if n := allocated(func() { got, err = readXZ(b) }); n > maxXZDict+32<<20 {
+		t.Errorf("%d bytes of xz allocated %d MiB", len(b), n>>20)
+	}
+	if err != nil || got != strings.Repeat("x", k) {
+		t.Errorf("%d bytes, %v", len(got), err)
+	}
+}
+
+// Compressed bytes that decode to nothing are refused once they outrun the
+// text by maxIndexOverhead: xz blocks of delta filters around an empty LZMA2
+// (the re-review's probe: 100 000 blocks, 2.4 MB, held 91 MB and decoded to
+// no text without an error, when upstream xi2/xz kept every block's filter
+// states), and gzip members of no text, which cost only time.
+func TestDecompressRefusesCompressedBytesThatOutrunTheText(t *testing.T) {
+	emptyGz := compress("", ".gz")
+	for name, c := range map[string]struct {
+		b   []byte
+		ext string
+	}{
+		"xz delta blocks":    {deltaBlocks(400_000), ".xz"},
+		"gzip empty members": {[]byte(strings.Repeat(emptyGz, 400_000)), ".gz"},
+	} {
+		var err error
+		n := allocated(func() {
+			var rd io.Reader
+			if rd, err = decompress(bytes.NewReader(c.b), c.ext); err == nil {
+				_, err = io.Copy(io.Discard, rd)
+			}
+		})
+		if n > 64<<20 {
+			t.Errorf("%s: %d bytes allocated %d MiB", name, len(c.b), n>>20)
+		}
+		if err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	// Delta blocks within the overhead, then a text: read as xz reads them.
+	b := append(deltaBlocks(1000), compress(packagesText, ".xz")...)
+	if got, err := readXZ(b); err != nil || got != packagesText {
+		t.Errorf("a few delta blocks: %d bytes, %v", len(got), err)
+	}
+}
+
+// lzma2A200 is "a" 200 times as raw LZMA2 from the xz command, one
+// compressed chunk and the end marker:
+//
+//	printf 'a%.0s' $(seq 200) | xz --format=raw -c | xxd -p
+const lzma2A200 = "e000c700065d0030ef6600000000"
+
+// A reader holds one filter state per filter of a block, reused from block
+// to block, not one per filter of every block read: 50 000 blocks of three
+// delta filters, each carrying 200 bytes of text (so the overhead guard
+// never trips), held 42 MiB and allocated 55 MiB until the reader was
+// dropped when every block's delta states were kept (upstream xi2/xz; the
+// re-review's third probe: 170 MiB live for 200 000 blocks); now about
+// 40 KiB held and 9 MiB allocated, the closures of each block's chain.
+func TestDecompressReusesFilterStatesPerBlock(t *testing.T) {
+	const k = 50_000
+	text := strings.Repeat("a", 200)
+	blocks := make([]xzBlock, k)
+	for i := range blocks {
+		blocks[i] = xzBlock{dictCode: 0, data: unhex(lzma2A200), text: text, deltas: 3}
+	}
+	b := xzFile(xzCheckNone, blocks...)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	rd, err := decompress(bytes.NewReader(b), ".xz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := io.Copy(io.Discard, rd)
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	runtime.KeepAlive(rd)
+	if err != nil || n != int64(k*len(text)) {
+		t.Fatalf("%d bytes, %v", n, err)
+	}
+	if held := int64(after.HeapAlloc) - int64(before.HeapAlloc); held > 4<<20 {
+		t.Errorf("%d bytes of xz in %d blocks held %d MiB", len(b), k, held>>20)
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 24<<20 {
+		t.Errorf("%d bytes of xz in %d blocks allocated %d MiB", len(b), k, alloc>>20)
+	}
+}
+
+// FuzzDecompressXZ: whatever the bytes, decompressing them returns without
+// panicking, and allocates no more than a dictionary at the ceiling and what
+// maxIndexOverhead lets through. Each input's text is read up to 1 MiB.
+func FuzzDecompressXZ(f *testing.F) {
+	f.Add(unhex(xzHello))
+	f.Add(xzFile(xzCheckCRC32, xzBlock{dictCode: 0, data: unhex(lzma2Hello), text: strings.Repeat("hello ", 50)}))
+	f.Add(xzFile(xzCheckSHA256, storedBlock("a", 0), storedBlock("bc", 1)))
+	f.Add([]byte(compress(packagesText, ".xz")))
+	f.Add(desyncedXZ())
+	f.Add(xzStream([]string{"x"}, []byte{40}))
+	f.Add(deltaBlocks(100))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		n := allocated(func() {
+			rd, err := decompress(bytes.NewReader(b), ".xz")
+			if err != nil {
+				return
+			}
+			io.Copy(io.Discard, io.LimitReader(rd, 1<<20))
+		})
+		if n > maxXZDict+64<<20 {
+			t.Fatalf("%d bytes of xz allocated %d MiB", len(b), n>>20)
+		}
+	})
+}
+
 // A parse whose add says stop reads no further: the lookup's budget
 // (apt.index_cache) bounds what a huge index costs, not only what is kept.
 func TestParseIndexStopsWhenAskedTo(t *testing.T) {
@@ -3144,6 +3750,8 @@ func TestParseIndexStopsWhenAskedTo(t *testing.T) {
 	}
 }
 
+// FuzzParseIndex: whatever the text, the parser returns without panicking,
+// and every file it lists has a path that can be a key.
 func FuzzParseIndex(f *testing.F) {
 	f.Add(packagesText, false)
 	f.Add(sourcesText, true)
@@ -3171,95 +3779,1880 @@ func FuzzParseIndex(f *testing.F) {
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `go test -count=1 ./internal/format/apt/`
-Expected: setup failure: `no required module provides package github.com/ulikunitz/xz` (the tests build xz inputs; `go.mod` gains the module in the implementation step).
+Expected: build failure: `undefined: indexKind`, `undefined: decompress`.
 
 - [ ] **Step 3: Write the implementation**
 
-Replace `go.mod`:
+Vendor the decoder: copy the upstream module into `internal/xz` (public domain; every file but the five below stays byte-identical to upstream):
 
+```bash
+d=$(cd "$(mktemp -d)" && go mod init tmp >/dev/null 2>&1 && go mod download -json github.com/xi2/xz@v0.0.0-20171230120015-48954b6210f8 | sed -n 's/^[[:space:]]*"Dir": "\(.*\)",$/\1/p')
+mkdir -p internal/xz && cp -R "$d"/. internal/xz/ && chmod -R u+w,go-w internal/xz && find internal/xz -type f -exec chmod 644 {} +
 ```
-module github.com/jonhicks/kissmirror
 
-go 1.26
+Then replace the five files that carry the patch, the gofmt heading marks, the import paths and the vendoring note:
 
-require (
-	github.com/ulikunitz/xz v0.5.17
-	gopkg.in/yaml.v3 v3.0.1
-	modernc.org/sqlite v1.59.0
+Replace `internal/xz/README.md`:
+
+````
+# Vendored: github.com/xi2/xz
+
+This directory is github.com/xi2/xz at commit 48954b6210f8 (module version
+v0.0.0-20171230120015-48954b6210f8, its last commit, 2017-12-30), copied from
+the Go module cache into KissMirror as package internal/xz so that the apt
+format can read xz indexes with one patch and no external dependency. Its
+licence is unchanged: public domain (see LICENSE, kept verbatim, and AUTHORS).
+
+Differences from upstream, all of them:
+
+1. The patch, dec_stream.go, decBlockHeader: before the filter chain is
+   built, `s.bcjsUsed` and `s.deltasUsed` are set to 0, so a Block reuses
+   the BCJ and delta filter states of the previous Block (each is fully
+   reset by xzDecBCJReset / xzDecDeltaReset before use) instead of
+   allocating new ones that the decoder kept until the Stream ended. Upstream,
+   a Stream of many small Blocks with delta or BCJ filters made the reader
+   hold about 850 bytes per Block (three delta filters) for as long as it
+   lived; with the patch it holds one set of filter states.
+
+   ```diff
+   @@ -620,6 +620,13 @@
+    		props uint32
+    	}{id: idLZMA2, props: props}
+    	/*
+   +	 * KissMirror patch: the previous Block's filters are done with, so
+   +	 * this Block reuses their states (each is reset below) instead of
+   +	 * allocating and keeping new ones until the Stream ends.
+   +	 */
+   +	s.bcjsUsed = 0
+   +	s.deltasUsed = 0
+   +	/*
+    	 * Process the filter list and create s.chain, going from last
+    	 * filter (LZMA2) to first filter
+   ```
+
+2. gofmt: doc.go's section headings ("Usage", "Implementation", "Speed",
+   "Thanks", "Bug reports") gain the "# " that current gofmt gives doc
+   comment headings. No other file changed under gofmt.
+
+3. The tests (example_test.go, reader_test.go) import
+   github.com/jonhicks/kissmirror/internal/xz instead of github.com/xi2/xz.
+   They and testdata/ are kept as upstream has them: they run offline in
+   about two seconds.
+
+4. This section was added above the upstream README, which follows
+   unchanged.
+
+---
+
+# Xz
+
+Package xz implements XZ decompression natively in Go.
+
+Documentation at <https://godoc.org/github.com/xi2/xz>.
+
+Download and install with `go get github.com/xi2/xz`.
+
+If you need compression as well as decompression, you might want to
+look at <https://github.com/ulikunitz/xz>.
+````
+
+Replace `internal/xz/dec_stream.go`:
+
+```go
+/*
+ * .xz Stream decoder
+ *
+ * Author: Lasse Collin <lasse.collin@tukaani.org>
+ *
+ * Translation to Go: Michael Cross <https://github.com/xi2>
+ *
+ * This file has been put into the public domain.
+ * You can do whatever you want with this file.
+ */
+
+package xz
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"hash"
+	"hash/crc32"
+	"hash/crc64"
 )
 
-require (
-	github.com/dustin/go-humanize v1.0.1 // indirect
-	github.com/google/uuid v1.6.0 // indirect
-	github.com/mattn/go-isatty v0.0.24 // indirect
-	github.com/ncruces/go-strftime v1.0.0 // indirect
-	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
-	golang.org/x/sys v0.47.0 // indirect
-	modernc.org/libc v1.75.7 // indirect
-	modernc.org/mathutil v1.7.1 // indirect
-	modernc.org/memory v1.12.1 // indirect
+/* from linux/lib/xz/xz_stream.h **************************************/
+
+/*
+ * See the .xz file format specification at
+ * http://tukaani.org/xz/xz-file-format.txt
+ * to understand the container format.
+ */
+const (
+	streamHeaderSize = 12
+	headerMagic      = "\xfd7zXZ\x00"
+	footerMagic      = "YZ"
 )
+
+/*
+ * Variable-length integer can hold a 63-bit unsigned integer or a special
+ * value indicating that the value is unknown.
+ */
+type vliType uint64
+
+const (
+	vliUnknown vliType = ^vliType(0)
+	/* Maximum encoded size of a VLI */
+	vliBytesMax = 8 * 8 / 7 // (Sizeof(vliType) * 8 / 7)
+)
+
+/* from linux/lib/xz/xz_dec_stream.c **********************************/
+
+/* Hash used to validate the Index field */
+type xzDecHash struct {
+	unpadded     vliType
+	uncompressed vliType
+	sha256       hash.Hash
+}
+
+// type of xzDec.sequence
+type xzDecSeq int
+
+const (
+	seqStreamHeader xzDecSeq = iota
+	seqBlockStart
+	seqBlockHeader
+	seqBlockUncompress
+	seqBlockPadding
+	seqBlockCheck
+	seqIndex
+	seqIndexPadding
+	seqIndexCRC32
+	seqStreamFooter
+)
+
+// type of xzDec.index.sequence
+type xzDecIndexSeq int
+
+const (
+	seqIndexCount xzDecIndexSeq = iota
+	seqIndexUnpadded
+	seqIndexUncompressed
+)
+
+/**
+ * xzDec - Opaque type to hold the XZ decoder state
+ */
+type xzDec struct {
+	/* Position in decMain */
+	sequence xzDecSeq
+	/* Position in variable-length integers and Check fields */
+	pos int
+	/* Variable-length integer decoded by decVLI */
+	vli vliType
+	/* Saved inPos and outPos */
+	inStart  int
+	outStart int
+	/* CRC32 checksum hash used in Index */
+	crc32 hash.Hash
+	/* Hashes used in Blocks */
+	checkCRC32  hash.Hash
+	checkCRC64  hash.Hash
+	checkSHA256 hash.Hash
+	/* for checkTypes CRC32/CRC64/SHA256, check is one of the above 3 hashes */
+	check hash.Hash
+	/* Embedded stream header struct containing CheckType */
+	*Header
+	/*
+	 * True if the next call to xzDecRun is allowed to return
+	 * xzBufError.
+	 */
+	allowBufError bool
+	/* Information stored in Block Header */
+	blockHeader struct {
+		/*
+		 * Value stored in the Compressed Size field, or
+		 * vliUnknown if Compressed Size is not present.
+		 */
+		compressed vliType
+		/*
+		 * Value stored in the Uncompressed Size field, or
+		 * vliUnknown if Uncompressed Size is not present.
+		 */
+		uncompressed vliType
+		/* Size of the Block Header field */
+		size int
+	}
+	/* Information collected when decoding Blocks */
+	block struct {
+		/* Observed compressed size of the current Block */
+		compressed vliType
+		/* Observed uncompressed size of the current Block */
+		uncompressed vliType
+		/* Number of Blocks decoded so far */
+		count vliType
+		/*
+		 * Hash calculated from the Block sizes. This is used to
+		 * validate the Index field.
+		 */
+		hash xzDecHash
+	}
+	/* Variables needed when verifying the Index field */
+	index struct {
+		/* Position in decIndex */
+		sequence xzDecIndexSeq
+		/* Size of the Index in bytes */
+		size vliType
+		/* Number of Records (matches block.count in valid files) */
+		count vliType
+		/*
+		 * Hash calculated from the Records (matches block.hash in
+		 * valid files).
+		 */
+		hash xzDecHash
+	}
+	/*
+	 * Temporary buffer needed to hold Stream Header, Block Header,
+	 * and Stream Footer. The Block Header is the biggest (1 KiB)
+	 * so we reserve space according to that. bufArray has to be aligned
+	 * to a multiple of four bytes; the variables before it
+	 * should guarantee this.
+	 */
+	temp struct {
+		pos      int
+		buf      []byte // slice buf will be backed by bufArray
+		bufArray [1024]byte
+	}
+	// chain is the function (or to be more precise, closure) which
+	// does the decompression and will call into the lzma2 and other
+	// filter code as needed. It is constructed by decBlockHeader
+	chain func(b *xzBuf) xzRet
+	// lzma2 holds the state of the last filter (which must be LZMA2)
+	lzma2 *xzDecLZMA2
+	// pointers to allocated BCJ/Delta filters
+	bcjs   []*xzDecBCJ
+	deltas []*xzDecDelta
+	// number of currently in use BCJ/Delta filters from the above
+	bcjsUsed   int
+	deltasUsed int
+}
+
+/* Sizes of the Check field with different Check IDs */
+var checkSizes = [...]byte{
+	0,
+	4, 4, 4,
+	8, 8, 8,
+	16, 16, 16,
+	32, 32, 32,
+	64, 64, 64,
+}
+
+/*
+ * Fill s.temp by copying data starting from b.in[b.inPos]. Caller
+ * must have set s.temp.pos to indicate how much data we are supposed
+ * to copy into s.temp.buf. Return true once s.temp.pos has reached
+ * len(s.temp.buf).
+ */
+func fillTemp(s *xzDec, b *xzBuf) bool {
+	copySize := len(b.in) - b.inPos
+	tempRemaining := len(s.temp.buf) - s.temp.pos
+	if copySize > tempRemaining {
+		copySize = tempRemaining
+	}
+	copy(s.temp.buf[s.temp.pos:], b.in[b.inPos:])
+	b.inPos += copySize
+	s.temp.pos += copySize
+	if s.temp.pos == len(s.temp.buf) {
+		s.temp.pos = 0
+		return true
+	}
+	return false
+}
+
+/* Decode a variable-length integer (little-endian base-128 encoding) */
+func decVLI(s *xzDec, in []byte, inPos *int) xzRet {
+	var byte byte
+	if s.pos == 0 {
+		s.vli = 0
+	}
+	for *inPos < len(in) {
+		byte = in[*inPos]
+		*inPos++
+		s.vli |= vliType(byte&0x7f) << uint(s.pos)
+		if byte&0x80 == 0 {
+			/* Don't allow non-minimal encodings. */
+			if byte == 0 && s.pos != 0 {
+				return xzDataError
+			}
+			s.pos = 0
+			return xzStreamEnd
+		}
+		s.pos += 7
+		if s.pos == 7*vliBytesMax {
+			return xzDataError
+		}
+	}
+	return xzOK
+}
+
+/*
+ * Decode the Compressed Data field from a Block. Update and validate
+ * the observed compressed and uncompressed sizes of the Block so that
+ * they don't exceed the values possibly stored in the Block Header
+ * (validation assumes that no integer overflow occurs, since vliType
+ * is uint64). Update s.check if presence of the CRC32/CRC64/SHA256
+ * field was indicated in Stream Header.
+ *
+ * Once the decoding is finished, validate that the observed sizes match
+ * the sizes possibly stored in the Block Header. Update the hash and
+ * Block count, which are later used to validate the Index field.
+ */
+func decBlock(s *xzDec, b *xzBuf) xzRet {
+	var ret xzRet
+	s.inStart = b.inPos
+	s.outStart = b.outPos
+	ret = s.chain(b)
+	s.block.compressed += vliType(b.inPos - s.inStart)
+	s.block.uncompressed += vliType(b.outPos - s.outStart)
+	/*
+	 * There is no need to separately check for vliUnknown since
+	 * the observed sizes are always smaller than vliUnknown.
+	 */
+	if s.block.compressed > s.blockHeader.compressed ||
+		s.block.uncompressed > s.blockHeader.uncompressed {
+		return xzDataError
+	}
+	switch s.CheckType {
+	case CheckCRC32, CheckCRC64, CheckSHA256:
+		_, _ = s.check.Write(b.out[s.outStart:b.outPos])
+	}
+	if ret == xzStreamEnd {
+		if s.blockHeader.compressed != vliUnknown &&
+			s.blockHeader.compressed != s.block.compressed {
+			return xzDataError
+		}
+		if s.blockHeader.uncompressed != vliUnknown &&
+			s.blockHeader.uncompressed != s.block.uncompressed {
+			return xzDataError
+		}
+		s.block.hash.unpadded +=
+			vliType(s.blockHeader.size) + s.block.compressed
+		s.block.hash.unpadded += vliType(checkSizes[s.CheckType])
+		s.block.hash.uncompressed += s.block.uncompressed
+		var buf [2 * 8]byte // 2*Sizeof(vliType)
+		putLE64(uint64(s.block.hash.unpadded), buf[:])
+		putLE64(uint64(s.block.hash.uncompressed), buf[8:])
+		_, _ = s.block.hash.sha256.Write(buf[:])
+		s.block.count++
+	}
+	return ret
+}
+
+/* Update the Index size and the CRC32 hash. */
+func indexUpdate(s *xzDec, b *xzBuf) {
+	inUsed := b.inPos - s.inStart
+	s.index.size += vliType(inUsed)
+	_, _ = s.crc32.Write(b.in[s.inStart : s.inStart+inUsed])
+}
+
+/*
+ * Decode the Number of Records, Unpadded Size, and Uncompressed Size
+ * fields from the Index field. That is, Index Padding and CRC32 are not
+ * decoded by this function.
+ *
+ * This can return xzOK (more input needed), xzStreamEnd (everything
+ * successfully decoded), or xzDataError (input is corrupt).
+ */
+func decIndex(s *xzDec, b *xzBuf) xzRet {
+	var ret xzRet
+	for {
+		ret = decVLI(s, b.in, &b.inPos)
+		if ret != xzStreamEnd {
+			indexUpdate(s, b)
+			return ret
+		}
+		switch s.index.sequence {
+		case seqIndexCount:
+			s.index.count = s.vli
+			/*
+			 * Validate that the Number of Records field
+			 * indicates the same number of Records as
+			 * there were Blocks in the Stream.
+			 */
+			if s.index.count != s.block.count {
+				return xzDataError
+			}
+			s.index.sequence = seqIndexUnpadded
+		case seqIndexUnpadded:
+			s.index.hash.unpadded += s.vli
+			s.index.sequence = seqIndexUncompressed
+		case seqIndexUncompressed:
+			s.index.hash.uncompressed += s.vli
+			var buf [2 * 8]byte // 2*Sizeof(vliType)
+			putLE64(uint64(s.index.hash.unpadded), buf[:])
+			putLE64(uint64(s.index.hash.uncompressed), buf[8:])
+			_, _ = s.index.hash.sha256.Write(buf[:])
+			s.index.count--
+			s.index.sequence = seqIndexUnpadded
+		}
+		if !(s.index.count > 0) {
+			break
+		}
+	}
+	return xzStreamEnd
+}
+
+/*
+ * Validate that the next 4 bytes match s.crc32.Sum(nil). s.pos must
+ * be zero when starting to validate the first byte.
+ */
+func crcValidate(s *xzDec, b *xzBuf) xzRet {
+	sum := s.crc32.Sum(nil)
+	// CRC32 - reverse slice
+	sum[0], sum[1], sum[2], sum[3] = sum[3], sum[2], sum[1], sum[0]
+	for {
+		if b.inPos == len(b.in) {
+			return xzOK
+		}
+		if sum[s.pos] != b.in[b.inPos] {
+			return xzDataError
+		}
+		b.inPos++
+		s.pos++
+		if !(s.pos < 4) {
+			break
+		}
+	}
+	s.crc32.Reset()
+	s.pos = 0
+	return xzStreamEnd
+}
+
+/*
+ * Validate that the next 4/8/32 bytes match s.check.Sum(nil). s.pos
+ * must be zero when starting to validate the first byte.
+ */
+func checkValidate(s *xzDec, b *xzBuf) xzRet {
+	sum := s.check.Sum(nil)
+	if s.CheckType == CheckCRC32 || s.CheckType == CheckCRC64 {
+		// CRC32/64 - reverse slice
+		for i, j := 0, len(sum)-1; i < j; i, j = i+1, j-1 {
+			sum[i], sum[j] = sum[j], sum[i]
+		}
+	}
+	for {
+		if b.inPos == len(b.in) {
+			return xzOK
+		}
+		if sum[s.pos] != b.in[b.inPos] {
+			return xzDataError
+		}
+		b.inPos++
+		s.pos++
+		if !(s.pos < len(sum)) {
+			break
+		}
+	}
+	s.check.Reset()
+	s.pos = 0
+	return xzStreamEnd
+}
+
+/*
+ * Skip over the Check field when the Check ID is not supported.
+ * Returns true once the whole Check field has been skipped over.
+ */
+func checkSkip(s *xzDec, b *xzBuf) bool {
+	for s.pos < int(checkSizes[s.CheckType]) {
+		if b.inPos == len(b.in) {
+			return false
+		}
+		b.inPos++
+		s.pos++
+	}
+	s.pos = 0
+	return true
+}
+
+/* polynomial table used in decStreamHeader below */
+var xzCRC64Table = crc64.MakeTable(crc64.ECMA)
+
+/* Decode the Stream Header field (the first 12 bytes of the .xz Stream). */
+func decStreamHeader(s *xzDec) xzRet {
+	if string(s.temp.buf[:len(headerMagic)]) != headerMagic {
+		return xzFormatError
+	}
+	if crc32.ChecksumIEEE(s.temp.buf[len(headerMagic):len(headerMagic)+2]) !=
+		getLE32(s.temp.buf[len(headerMagic)+2:]) {
+		return xzDataError
+	}
+	if s.temp.buf[len(headerMagic)] != 0 {
+		return xzOptionsError
+	}
+	/*
+	 * Of integrity checks, we support none (Check ID = 0),
+	 * CRC32 (Check ID = 1), CRC64 (Check ID = 4) and SHA256 (Check ID = 10)
+	 * However, we will accept other check types too, but then the check
+	 * won't be verified and a warning (xzUnsupportedCheck) will be given.
+	 */
+	s.CheckType = CheckID(s.temp.buf[len(headerMagic)+1])
+	if s.CheckType > checkMax {
+		return xzOptionsError
+	}
+	switch s.CheckType {
+	case CheckNone:
+		// CheckNone: no action needed
+	case CheckCRC32:
+		if s.checkCRC32 == nil {
+			s.checkCRC32 = crc32.NewIEEE()
+		} else {
+			s.checkCRC32.Reset()
+		}
+		s.check = s.checkCRC32
+	case CheckCRC64:
+		if s.checkCRC64 == nil {
+			s.checkCRC64 = crc64.New(xzCRC64Table)
+		} else {
+			s.checkCRC64.Reset()
+		}
+		s.check = s.checkCRC64
+	case CheckSHA256:
+		if s.checkSHA256 == nil {
+			s.checkSHA256 = sha256.New()
+		} else {
+			s.checkSHA256.Reset()
+		}
+		s.check = s.checkSHA256
+	default:
+		return xzUnsupportedCheck
+	}
+	return xzOK
+}
+
+/* Decode the Stream Footer field (the last 12 bytes of the .xz Stream) */
+func decStreamFooter(s *xzDec) xzRet {
+	if string(s.temp.buf[10:10+len(footerMagic)]) != footerMagic {
+		return xzDataError
+	}
+	if crc32.ChecksumIEEE(s.temp.buf[4:10]) != getLE32(s.temp.buf) {
+		return xzDataError
+	}
+	/*
+	 * Validate Backward Size. Note that we never added the size of the
+	 * Index CRC32 field to s->index.size, thus we use s->index.size / 4
+	 * instead of s->index.size / 4 - 1.
+	 */
+	if s.index.size>>2 != vliType(getLE32(s.temp.buf[4:])) {
+		return xzDataError
+	}
+	if s.temp.buf[8] != 0 || CheckID(s.temp.buf[9]) != s.CheckType {
+		return xzDataError
+	}
+	/*
+	 * Use xzStreamEnd instead of xzOK to be more convenient
+	 * for the caller.
+	 */
+	return xzStreamEnd
+}
+
+/* Decode the Block Header and initialize the filter chain. */
+func decBlockHeader(s *xzDec) xzRet {
+	var ret xzRet
+	/*
+	 * Validate the CRC32. We know that the temp buffer is at least
+	 * eight bytes so this is safe.
+	 */
+	crc := getLE32(s.temp.buf[len(s.temp.buf)-4:])
+	s.temp.buf = s.temp.buf[:len(s.temp.buf)-4]
+	if crc32.ChecksumIEEE(s.temp.buf) != crc {
+		return xzDataError
+	}
+	s.temp.pos = 2
+	/*
+	 * Catch unsupported Block Flags.
+	 */
+	if s.temp.buf[1]&0x3C != 0 {
+		return xzOptionsError
+	}
+	/* Compressed Size */
+	if s.temp.buf[1]&0x40 != 0 {
+		if decVLI(s, s.temp.buf, &s.temp.pos) != xzStreamEnd {
+			return xzDataError
+		}
+		if s.vli >= 1<<63-8 {
+			// the whole block must stay smaller than 2^63 bytes
+			// the block header cannot be smaller than 8 bytes
+			return xzDataError
+		}
+		if s.vli == 0 {
+			// compressed size must be non-zero
+			return xzDataError
+		}
+		s.blockHeader.compressed = s.vli
+	} else {
+		s.blockHeader.compressed = vliUnknown
+	}
+	/* Uncompressed Size */
+	if s.temp.buf[1]&0x80 != 0 {
+		if decVLI(s, s.temp.buf, &s.temp.pos) != xzStreamEnd {
+			return xzDataError
+		}
+		s.blockHeader.uncompressed = s.vli
+	} else {
+		s.blockHeader.uncompressed = vliUnknown
+	}
+	// get total number of filters (1-4)
+	filterTotal := int(s.temp.buf[1]&0x03) + 1
+	// slice to hold decoded filters
+	filterList := make([]struct {
+		id    xzFilterID
+		props uint32
+	}, filterTotal)
+	// decode the non-last filters which cannot be LZMA2
+	for i := 0; i < filterTotal-1; i++ {
+		/* Valid Filter Flags always take at least two bytes. */
+		if len(s.temp.buf)-s.temp.pos < 2 {
+			return xzDataError
+		}
+		s.temp.pos += 2
+		switch id := xzFilterID(s.temp.buf[s.temp.pos-2]); id {
+		case idDelta:
+			// delta filter
+			if s.temp.buf[s.temp.pos-1] != 0x01 {
+				return xzOptionsError
+			}
+			/* Filter Properties contains distance - 1 */
+			if len(s.temp.buf)-s.temp.pos < 1 {
+				return xzDataError
+			}
+			props := uint32(s.temp.buf[s.temp.pos])
+			s.temp.pos++
+			filterList[i] = struct {
+				id    xzFilterID
+				props uint32
+			}{id: id, props: props}
+		case idBCJX86, idBCJPowerPC, idBCJIA64,
+			idBCJARM, idBCJARMThumb, idBCJSPARC:
+			// bcj filter
+			var props uint32
+			switch s.temp.buf[s.temp.pos-1] {
+			case 0x00:
+				props = 0
+			case 0x04:
+				if len(s.temp.buf)-s.temp.pos < 4 {
+					return xzDataError
+				}
+				props = getLE32(s.temp.buf[s.temp.pos:])
+				s.temp.pos += 4
+			default:
+				return xzOptionsError
+			}
+			filterList[i] = struct {
+				id    xzFilterID
+				props uint32
+			}{id: id, props: props}
+		default:
+			return xzOptionsError
+		}
+	}
+	/*
+	 * decode the last filter which must be LZMA2
+	 */
+	if len(s.temp.buf)-s.temp.pos < 2 {
+		return xzDataError
+	}
+	/* Filter ID = LZMA2 */
+	if xzFilterID(s.temp.buf[s.temp.pos]) != idLZMA2 {
+		return xzOptionsError
+	}
+	s.temp.pos++
+	/* Size of Properties = 1-byte Filter Properties */
+	if s.temp.buf[s.temp.pos] != 0x01 {
+		return xzOptionsError
+	}
+	s.temp.pos++
+	/* Filter Properties contains LZMA2 dictionary size. */
+	if len(s.temp.buf)-s.temp.pos < 1 {
+		return xzDataError
+	}
+	props := uint32(s.temp.buf[s.temp.pos])
+	s.temp.pos++
+	filterList[filterTotal-1] = struct {
+		id    xzFilterID
+		props uint32
+	}{id: idLZMA2, props: props}
+	/*
+	 * KissMirror patch: the previous Block's filters are done with, so
+	 * this Block reuses their states (each is reset below) instead of
+	 * allocating and keeping new ones until the Stream ends.
+	 */
+	s.bcjsUsed = 0
+	s.deltasUsed = 0
+	/*
+	 * Process the filter list and create s.chain, going from last
+	 * filter (LZMA2) to first filter
+	 *
+	 * First, LZMA2.
+	 */
+	ret = xzDecLZMA2Reset(s.lzma2, byte(filterList[filterTotal-1].props))
+	if ret != xzOK {
+		return ret
+	}
+	s.chain = func(b *xzBuf) xzRet {
+		return xzDecLZMA2Run(s.lzma2, b)
+	}
+	/*
+	 * Now the non-last filters
+	 */
+	for i := filterTotal - 2; i >= 0; i-- {
+		switch id := filterList[i].id; id {
+		case idDelta:
+			// delta filter
+			var delta *xzDecDelta
+			if s.deltasUsed < len(s.deltas) {
+				delta = s.deltas[s.deltasUsed]
+			} else {
+				delta = xzDecDeltaCreate()
+				s.deltas = append(s.deltas, delta)
+			}
+			s.deltasUsed++
+			ret = xzDecDeltaReset(delta, int(filterList[i].props)+1)
+			if ret != xzOK {
+				return ret
+			}
+			chain := s.chain
+			s.chain = func(b *xzBuf) xzRet {
+				return xzDecDeltaRun(delta, b, chain)
+			}
+		case idBCJX86, idBCJPowerPC, idBCJIA64,
+			idBCJARM, idBCJARMThumb, idBCJSPARC:
+			// bcj filter
+			var bcj *xzDecBCJ
+			if s.bcjsUsed < len(s.bcjs) {
+				bcj = s.bcjs[s.bcjsUsed]
+			} else {
+				bcj = xzDecBCJCreate()
+				s.bcjs = append(s.bcjs, bcj)
+			}
+			s.bcjsUsed++
+			ret = xzDecBCJReset(bcj, id, int(filterList[i].props))
+			if ret != xzOK {
+				return ret
+			}
+			chain := s.chain
+			s.chain = func(b *xzBuf) xzRet {
+				return xzDecBCJRun(bcj, b, chain)
+			}
+		}
+	}
+	/* The rest must be Header Padding. */
+	for s.temp.pos < len(s.temp.buf) {
+		if s.temp.buf[s.temp.pos] != 0x00 {
+			return xzOptionsError
+		}
+		s.temp.pos++
+	}
+	s.temp.pos = 0
+	s.block.compressed = 0
+	s.block.uncompressed = 0
+	return xzOK
+}
+
+func decMain(s *xzDec, b *xzBuf) xzRet {
+	var ret xzRet
+	/*
+	 * Store the start position for the case when we are in the middle
+	 * of the Index field.
+	 */
+	s.inStart = b.inPos
+	for {
+		switch s.sequence {
+		case seqStreamHeader:
+			/*
+			 * Stream Header is copied to s.temp, and then
+			 * decoded from there. This way if the caller
+			 * gives us only little input at a time, we can
+			 * still keep the Stream Header decoding code
+			 * simple. Similar approach is used in many places
+			 * in this file.
+			 */
+			if !fillTemp(s, b) {
+				return xzOK
+			}
+			/*
+			 * If decStreamHeader returns
+			 * xzUnsupportedCheck, it is still possible
+			 * to continue decoding. Thus, update s.sequence
+			 * before calling decStreamHeader.
+			 */
+			s.sequence = seqBlockStart
+			ret = decStreamHeader(s)
+			if ret != xzOK {
+				return ret
+			}
+			fallthrough
+		case seqBlockStart:
+			/* We need one byte of input to continue. */
+			if b.inPos == len(b.in) {
+				return xzOK
+			}
+			/* See if this is the beginning of the Index field. */
+			if b.in[b.inPos] == 0 {
+				s.inStart = b.inPos
+				b.inPos++
+				s.sequence = seqIndex
+				break
+			}
+			/*
+			 * Calculate the size of the Block Header and
+			 * prepare to decode it.
+			 */
+			s.blockHeader.size = (int(b.in[b.inPos]) + 1) * 4
+			s.temp.buf = s.temp.bufArray[:s.blockHeader.size]
+			s.temp.pos = 0
+			s.sequence = seqBlockHeader
+			fallthrough
+		case seqBlockHeader:
+			if !fillTemp(s, b) {
+				return xzOK
+			}
+			ret = decBlockHeader(s)
+			if ret != xzOK {
+				return ret
+			}
+			s.sequence = seqBlockUncompress
+			fallthrough
+		case seqBlockUncompress:
+			ret = decBlock(s, b)
+			if ret != xzStreamEnd {
+				return ret
+			}
+			s.sequence = seqBlockPadding
+			fallthrough
+		case seqBlockPadding:
+			/*
+			 * Size of Compressed Data + Block Padding
+			 * must be a multiple of four. We don't need
+			 * s->block.compressed for anything else
+			 * anymore, so we use it here to test the size
+			 * of the Block Padding field.
+			 */
+			for s.block.compressed&3 != 0 {
+				if b.inPos == len(b.in) {
+					return xzOK
+				}
+				if b.in[b.inPos] != 0 {
+					return xzDataError
+				}
+				b.inPos++
+				s.block.compressed++
+			}
+			s.sequence = seqBlockCheck
+			fallthrough
+		case seqBlockCheck:
+			switch s.CheckType {
+			case CheckCRC32, CheckCRC64, CheckSHA256:
+				ret = checkValidate(s, b)
+				if ret != xzStreamEnd {
+					return ret
+				}
+			default:
+				if !checkSkip(s, b) {
+					return xzOK
+				}
+			}
+			s.sequence = seqBlockStart
+		case seqIndex:
+			ret = decIndex(s, b)
+			if ret != xzStreamEnd {
+				return ret
+			}
+			s.sequence = seqIndexPadding
+			fallthrough
+		case seqIndexPadding:
+			for (s.index.size+vliType(b.inPos-s.inStart))&3 != 0 {
+				if b.inPos == len(b.in) {
+					indexUpdate(s, b)
+					return xzOK
+				}
+				if b.in[b.inPos] != 0 {
+					return xzDataError
+				}
+				b.inPos++
+			}
+			/* Finish the CRC32 value and Index size. */
+			indexUpdate(s, b)
+			/* Compare the hashes to validate the Index field. */
+			if !bytes.Equal(
+				s.block.hash.sha256.Sum(nil), s.index.hash.sha256.Sum(nil)) {
+				return xzDataError
+			}
+			s.sequence = seqIndexCRC32
+			fallthrough
+		case seqIndexCRC32:
+			ret = crcValidate(s, b)
+			if ret != xzStreamEnd {
+				return ret
+			}
+			s.temp.buf = s.temp.bufArray[:streamHeaderSize]
+			s.sequence = seqStreamFooter
+			fallthrough
+		case seqStreamFooter:
+			if !fillTemp(s, b) {
+				return xzOK
+			}
+			return decStreamFooter(s)
+		}
+	}
+	/* Never reached */
+}
+
+/**
+ * xzDecRun - Run the XZ decoder
+ * @s:         Decoder state allocated using xzDecInit
+ * @b:         Input and output buffers
+ *
+ * See xzRet for details of return values.
+ *
+ * xzDecRun is a wrapper for decMain to handle some special cases.
+ *
+ * We must return xzBufError when it seems clear that we are not
+ * going to make any progress anymore. This is to prevent the caller
+ * from calling us infinitely when the input file is truncated or
+ * otherwise corrupt. Since zlib-style API allows that the caller
+ * fills the input buffer only when the decoder doesn't produce any
+ * new output, we have to be careful to avoid returning xzBufError
+ * too easily: xzBufError is returned only after the second
+ * consecutive call to xzDecRun that makes no progress.
+ */
+func xzDecRun(s *xzDec, b *xzBuf) xzRet {
+	inStart := b.inPos
+	outStart := b.outPos
+	ret := decMain(s, b)
+	if ret == xzOK && inStart == b.inPos && outStart == b.outPos {
+		if s.allowBufError {
+			ret = xzBufError
+		}
+		s.allowBufError = true
+	} else {
+		s.allowBufError = false
+	}
+	return ret
+}
+
+/**
+ * xzDecInit - Allocate and initialize a XZ decoder state
+ * @dictMax:    Maximum size of the LZMA2 dictionary (history buffer) for
+ *              decoding. LZMA2 dictionary is always 2^n bytes
+ *              or 2^n + 2^(n-1) bytes (the latter sizes are less common
+ *              in practice), so other values for dictMax don't make sense.
+ *
+ * dictMax specifies the maximum allowed dictionary size that xzDecRun
+ * may allocate once it has parsed the dictionary size from the stream
+ * headers. This way excessive allocations can be avoided while still
+ * limiting the maximum memory usage to a sane value to prevent running the
+ * system out of memory when decompressing streams from untrusted sources.
+ *
+ * xzDecInit returns a pointer to an xzDec, which is ready to be used with
+ * xzDecRun.
+ */
+func xzDecInit(dictMax uint32, header *Header) *xzDec {
+	s := new(xzDec)
+	s.crc32 = crc32.NewIEEE()
+	s.Header = header
+	s.block.hash.sha256 = sha256.New()
+	s.index.hash.sha256 = sha256.New()
+	s.lzma2 = xzDecLZMA2Create(dictMax)
+	xzDecReset(s)
+	return s
+}
+
+/**
+ * xzDecReset - Reset an already allocated decoder state
+ * @s:          Decoder state allocated using xzDecInit
+ *
+ * This function can be used to reset the decoder state without
+ * reallocating memory with xzDecInit.
+ */
+func xzDecReset(s *xzDec) {
+	s.sequence = seqStreamHeader
+	s.allowBufError = false
+	s.pos = 0
+	s.crc32.Reset()
+	s.check = nil
+	s.CheckType = checkUnset
+	s.block.compressed = 0
+	s.block.uncompressed = 0
+	s.block.count = 0
+	s.block.hash.unpadded = 0
+	s.block.hash.uncompressed = 0
+	s.block.hash.sha256.Reset()
+	s.index.sequence = seqIndexCount
+	s.index.size = 0
+	s.index.count = 0
+	s.index.hash.unpadded = 0
+	s.index.hash.uncompressed = 0
+	s.index.hash.sha256.Reset()
+	s.temp.pos = 0
+	s.temp.buf = s.temp.bufArray[:streamHeaderSize]
+	s.chain = nil
+	s.bcjsUsed = 0
+	s.deltasUsed = 0
+}
 ```
 
-Replace `go.sum`:
+Replace `internal/xz/doc.go`:
 
+```go
+// Package xz implements XZ decompression natively in Go.
+//
+// # Usage
+//
+// For ease of use, this package is designed to have a similar API to
+// compress/gzip. See the examples for further details.
+//
+// # Implementation
+//
+// This package is a translation from C to Go of XZ Embedded
+// (http://tukaani.org/xz/embedded.html) with enhancements made so as
+// to implement all mandatory and optional parts of the XZ file format
+// specification v1.0.4. It supports all filters and block check
+// types, supports multiple streams, and performs index verification
+// using SHA-256 as recommended by the specification.
+//
+// # Speed
+//
+// On the author's Intel Ivybridge i5, decompression speed is about
+// half that of the standard XZ Utils (tested with a recent linux
+// kernel tarball).
+//
+// # Thanks
+//
+// Thanks are due to Lasse Collin and Igor Pavlov, the authors of XZ
+// Embedded, on whose code package xz is based. It would not exist
+// without their decision to allow others to modify and reuse their
+// code.
+//
+// # Bug reports
+//
+// For bug reports relating to this package please contact the author
+// through https://github.com/xi2/xz/issues, and not the authors of XZ
+// Embedded.
+package xz
 ```
-github.com/dustin/go-humanize v1.0.1 h1:GzkhY7T5VNhEkwH0PVJgjz+fX1rhBrR7pRT3mDkpeCY=
-github.com/dustin/go-humanize v1.0.1/go.mod h1:Mu1zIs6XwVuF/gI1OepvI0qD18qycQx+mFykh5fBlto=
-github.com/google/pprof v0.0.0-20260802141513-ef3492d7dac3 h1:LMLX+LgTNWpfvCBdFebv6EsYotImrt/Ppc5cXIriCSo=
-github.com/google/pprof v0.0.0-20260802141513-ef3492d7dac3/go.mod h1:jl5iWTm0/hd5PjEYEOuwAJ57L/CibdZfrqZ5XA5GrCk=
-github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
-github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
-github.com/hashicorp/golang-lru/v2 v2.0.7 h1:a+bsQ5rvGLjzHuww6tVxozPZFVghXaHOwFs4luLUK2k=
-github.com/hashicorp/golang-lru/v2 v2.0.7/go.mod h1:QeFd9opnmA6QUJc5vARoKUSoFhyfM2/ZepoAG6RGpeM=
-github.com/mattn/go-isatty v0.0.24 h1:tGZZoVgT/KiqK1c8ocVLeDS8BSWMRd47J3Lbz7vsReI=
-github.com/mattn/go-isatty v0.0.24/go.mod h1:nMCL3Zebbrt45jsMDgnfIwz6ydEQApk5oEI3HqDio6A=
-github.com/ncruces/go-strftime v1.0.0 h1:HMFp8mLCTPp341M/ZnA4qaf7ZlsbTc+miZjCLOFAw7w=
-github.com/ncruces/go-strftime v1.0.0/go.mod h1:Fwc5htZGVVkseilnfgOVb9mKy6w1naJmn9CehxcKcls=
-github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=
-github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=
-github.com/ulikunitz/xz v0.5.17 h1:flR0y/x1hgM8EGV1AW3Xll6T413G0glV8UfBwR617V4=
-github.com/ulikunitz/xz v0.5.17/go.mod h1:H9Rt/W6/Qj27PGauhQc6nfCDy7vHpzsOThBSaYDoEhw=
-golang.org/x/mod v0.38.0 h1:MECBjubtXD7yj4HrhIUcywNaGeNVUdfVnxmPajOk4yk=
-golang.org/x/mod v0.38.0/go.mod h1:V6Xz0pq8TQ3dGqVQ1FVHuelZpAL0uNhSkk9ogYP3c40=
-golang.org/x/sync v0.22.0 h1:SZjpbeLmrCk4xhRSZFNZW5gFUeCeFgjekvI/+gfScek=
-golang.org/x/sync v0.22.0/go.mod h1:9xrNwdLfx4jkKbNva9FpL6vEN7evnE43NNNJQ2LF3+0=
-golang.org/x/sys v0.47.0 h1:o7XGOvZQCADBQQ4Y7VNq2dRWQR7JmOUW8Kxx4ZsNgWs=
-golang.org/x/sys v0.47.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=
-golang.org/x/tools v0.48.0 h1:3+hClM1aLL5mjMKm5ovokw9epgRXPuu2tILgismM6RE=
-golang.org/x/tools v0.48.0/go.mod h1:08xX0orndb/F7jJxGDicx061tyd5pcMto75YMAXr6lk=
-gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405 h1:yhCVgyC4o1eVCa2tZl7eS0r+SDo693bJlVdllGtEeKM=
-gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405/go.mod h1:Co6ibVJAznAaIkqp8huTwlJQCZ016jof/cbN4VW5Yz0=
-gopkg.in/yaml.v3 v3.0.1 h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=
-gopkg.in/yaml.v3 v3.0.1/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
-modernc.org/cc/v4 v4.29.2 h1:h6+9ciCnPKutf4I03CvheAvDLX7+IHlqR6Iy6J+cgd8=
-modernc.org/cc/v4 v4.29.2/go.mod h1:OnovgIhbbMXMu1aISnJ0wvVD1KnW+cAUJkIrAWh+kVI=
-modernc.org/ccgo/v4 v4.35.0 h1:F+TUsmw09QxLzmi3aeYYGxjAXarmZaKgj3mKQHNaA8w=
-modernc.org/ccgo/v4 v4.35.0/go.mod h1:qrVGs9S3Sr2Ztcg9ve+kTAYMp5a3YvWjo+SoN06kJ5I=
-modernc.org/fileutil v1.4.0 h1:j6ZzNTftVS054gi281TyLjHPp6CPHr2KCxEXjEbD6SM=
-modernc.org/fileutil v1.4.0/go.mod h1:EqdKFDxiByqxLk8ozOxObDSfcVOv/54xDs/DUHdvCUU=
-modernc.org/gc/v2 v2.6.5 h1:nyqdV8q46KvTpZlsw66kWqwXRHdjIlJOhG6kxiV/9xI=
-modernc.org/gc/v2 v2.6.5/go.mod h1:YgIahr1ypgfe7chRuJi2gD7DBQiKSLMPgBQe9oIiito=
-modernc.org/gc/v3 v3.1.5 h1:21ldfPfRYE31Tb7B3mwAK8gy1AxP4+dKjrOQPfqakoc=
-modernc.org/gc/v3 v3.1.5/go.mod h1:HFK/6AGESC7Ex+EZJhJ2Gni6cTaYpSMmU/cT9RmlfYY=
-modernc.org/goabi0 v0.2.0 h1:HvEowk7LxcPd0eq6mVOAEMai46V+i7Jrj13t4AzuNks=
-modernc.org/goabi0 v0.2.0/go.mod h1:CEFRnnJhKvWT1c1JTI3Avm+tgOWbkOu5oPA8eH8LnMI=
-modernc.org/libc v1.75.7 h1:o3DTP9/0p9pKmY2WCKQaySW6wIiZhNM7wc2lUoyhfew=
-modernc.org/libc v1.75.7/go.mod h1:bO5o2ztHxBb2rjz0PgdHN0sSMw57CgxGFLZ3Qd/QpVQ=
-modernc.org/mathutil v1.7.1 h1:GCZVGXdaN8gTqB1Mf/usp1Y/hSqgI2vAGGP4jZMCxOU=
-modernc.org/mathutil v1.7.1/go.mod h1:4p5IwJITfppl0G4sUEDtCr4DthTaT47/N3aT6MhfgJg=
-modernc.org/memory v1.12.1 h1:nFMiWrpStgZczNl6XI9GnIk/rWhYIyHGUaR04pGbp9g=
-modernc.org/memory v1.12.1/go.mod h1:/JP4VbVC+K5sU2wZi9bHoq2MAkCnrt2r98UGeSK7Mjw=
-modernc.org/opt v0.2.0 h1:tGyef5ApycA7FSEOMraay9SaTk5zmbx7Tu+cJs4QKZg=
-modernc.org/opt v0.2.0/go.mod h1:03fq9lsNfvkYSfxrfUhZCWPk1lm4cq4N+Bh//bEtgns=
-modernc.org/sortutil v1.2.1 h1:+xyoGf15mM3NMlPDnFqrteY07klSFxLElE2PVuWIJ7w=
-modernc.org/sortutil v1.2.1/go.mod h1:7ZI3a3REbai7gzCLcotuw9AC4VZVpYMjDzETGsSMqJE=
-modernc.org/sqlite v1.59.0 h1:X1es1GpqBlS/5T+vbM4HLUdaa8OtQx468DF2vrx+38A=
-modernc.org/sqlite v1.59.0/go.mod h1:+paeT2A3iPRHkQDwG7oA6Tk0zQd5woMEI8q7orfry8k=
-modernc.org/strutil v1.2.1 h1:UneZBkQA+DX2Rp35KcM69cSsNES9ly8mQWD71HKlOA0=
-modernc.org/strutil v1.2.1/go.mod h1:EHkiggD70koQxjVdSBM3JKM7k6L0FbGE5eymy9i3B9A=
-modernc.org/token v1.1.0 h1:Xl7Ap9dKaEs5kLoOQeQmPWevfnk/DM5qcLcYlA8ys6Y=
-modernc.org/token v1.1.0/go.mod h1:UGzOrNV1mAFSEB63lOFHIpNRUVMvYTc6yu1SMY/XTDM=
+
+Replace `internal/xz/example_test.go`:
+
+```go
+/*
+ * Package xz examples
+ *
+ * Author: Michael Cross <https://github.com/xi2>
+ *
+ * This file has been put into the public domain.
+ * You can do whatever you want with this file.
+ */
+
+package xz_test
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"io/ioutil"
+	"log"
+	"os"
+	"path/filepath"
+
+	"github.com/jonhicks/kissmirror/internal/xz"
+)
+
+func ExampleNewReader() {
+	// load some XZ data into memory
+	data, err := ioutil.ReadFile(
+		filepath.Join("testdata", "xz-utils", "good-1-check-sha256.xz"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	// create an xz.Reader to decompress the data
+	r, err := xz.NewReader(bytes.NewReader(data), 0)
+	if err != nil {
+		log.Fatal(err)
+	}
+	// write the decompressed data to os.Stdout
+	_, err = io.Copy(os.Stdout, r)
+	if err != nil {
+		log.Fatal(err)
+	}
+	// Output:
+	// Hello
+	// World!
+}
+
+func ExampleReader_Multistream() {
+	// load some XZ data into memory
+	data, err := ioutil.ReadFile(
+		filepath.Join("testdata", "xz-utils", "good-1-check-sha256.xz"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	// create a MultiReader that will read the data twice
+	mr := io.MultiReader(bytes.NewReader(data), bytes.NewReader(data))
+	// create an xz.Reader from the MultiReader
+	r, err := xz.NewReader(mr, 0)
+	if err != nil {
+		log.Fatal(err)
+	}
+	// set Multistream mode to false
+	r.Multistream(false)
+	// decompress the first stream
+	_, err = io.Copy(os.Stdout, r)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("Read first stream")
+	// reset the XZ reader so it is ready to read the second stream
+	err = r.Reset(nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	// set Multistream mode to false again
+	r.Multistream(false)
+	// decompress the second stream
+	_, err = io.Copy(os.Stdout, r)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("Read second stream")
+	// reset the XZ reader so it is ready to read further streams
+	err = r.Reset(nil)
+	// confirm that the second stream was the last one
+	if err == io.EOF {
+		fmt.Println("No more streams")
+	}
+	// Output:
+	// Hello
+	// World!
+	// Read first stream
+	// Hello
+	// World!
+	// Read second stream
+	// No more streams
+}
+```
+
+Replace `internal/xz/reader_test.go`:
+
+```go
+/*
+ * Package xz tests
+ *
+ * Author: Michael Cross <https://github.com/xi2>
+ *
+ * This file has been put into the public domain.
+ * You can do whatever you want with this file.
+ */
+
+package xz_test
+
+import (
+	"bytes"
+	"crypto/md5"
+	"fmt"
+	"io"
+	"io/ioutil"
+	"os"
+	"path/filepath"
+	"testing"
+	"testing/iotest"
+
+	"github.com/jonhicks/kissmirror/internal/xz"
+)
+
+type testFile struct {
+	file   string
+	md5sum string
+	err    error
+}
+
+// Note that the md5sums below were generated with XZ Utils and
+// XZ Embedded, not with this package.
+
+var badFiles = []testFile{
+	{
+		file:   "bad-0-backward_size.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-0cat-alone.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrFormat,
+	},
+	{
+		file:   "bad-0cat-header_magic.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrFormat,
+	},
+	{
+		file:   "bad-0catpad-empty.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-0-empty-truncated.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrBuf,
+	},
+	{
+		file:   "bad-0-footer_magic.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-0-header_magic.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrFormat,
+	},
+	{
+		file:   "bad-0-nonempty_index.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-0pad-empty.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-block_header-1.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-block_header-2.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-block_header-3.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-block_header-4.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-block_header-5.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-block_header-6.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-check-crc32.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-check-crc64.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-check-sha256.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-lzma2-1.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-lzma2-2.xz",
+		md5sum: "211dbb3d39f3c244585397f6d3c09be3",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-lzma2-3.xz",
+		md5sum: "211dbb3d39f3c244585397f6d3c09be3",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-lzma2-4.xz",
+		md5sum: "6492b8d167aee3ca222d07a49d24015a",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-lzma2-5.xz",
+		md5sum: "6492b8d167aee3ca222d07a49d24015a",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-lzma2-6.xz",
+		md5sum: "09f7e02f1290be211da707a266f153b3",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-lzma2-7.xz",
+		md5sum: "c214a5e586cb3f0673cc6138f7de25ab",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-lzma2-8.xz",
+		md5sum: "211dbb3d39f3c244585397f6d3c09be3",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-stream_flags-1.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-stream_flags-2.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-stream_flags-3.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-vli-1.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-1-vli-2.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-2-compressed_data_padding.xz",
+		md5sum: "09f7e02f1290be211da707a266f153b3",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-2-index-1.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-2-index-2.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-2-index-3.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-2-index-4.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "bad-2-index-5.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    xz.ErrData,
+	},
+}
+
+var goodFiles = []testFile{
+	{
+		file:   "good-0cat-empty.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    nil,
+	},
+	{
+		file:   "good-0catpad-empty.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    nil,
+	},
+	{
+		file:   "good-0-empty.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    nil,
+	},
+	{
+		file:   "good-0pad-empty.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    nil,
+	},
+	{
+		file:   "good-1-3delta-lzma2.xz",
+		md5sum: "c214a5e586cb3f0673cc6138f7de25ab",
+		err:    nil,
+	},
+	{
+		file:   "good-1-block_header-1.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    nil,
+	},
+	{
+		file:   "good-1-block_header-2.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    nil,
+	},
+	{
+		file:   "good-1-block_header-3.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    nil,
+	},
+	{
+		file:   "good-1-check-crc32.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    nil,
+	},
+	{
+		file:   "good-1-check-crc64.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    nil,
+	},
+	{
+		file:   "good-1-check-none.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    nil,
+	},
+	{
+		file:   "good-1-check-sha256.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    nil,
+	},
+	{
+		file:   "good-1-delta-lzma2.tiff.xz",
+		md5sum: "c692be6d1987989af5eeafc329085ad2",
+		err:    nil,
+	},
+	{
+		file:   "good-1-lzma2-1.xz",
+		md5sum: "c214a5e586cb3f0673cc6138f7de25ab",
+		err:    nil,
+	},
+	{
+		file:   "good-1-lzma2-2.xz",
+		md5sum: "c214a5e586cb3f0673cc6138f7de25ab",
+		err:    nil,
+	},
+	{
+		file:   "good-1-lzma2-3.xz",
+		md5sum: "c214a5e586cb3f0673cc6138f7de25ab",
+		err:    nil,
+	},
+	{
+		file:   "good-1-lzma2-4.xz",
+		md5sum: "c214a5e586cb3f0673cc6138f7de25ab",
+		err:    nil,
+	},
+	{
+		file:   "good-1-lzma2-5.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    nil,
+	},
+	{
+		file:   "good-1-sparc-lzma2.xz",
+		md5sum: "835f2865f1d7c7ad2c7de0d5fd07faef",
+		err:    nil,
+	},
+	{
+		file:   "good-1-x86-lzma2.xz",
+		md5sum: "ce212d6a1cfe73d8395a2b42f94c2419",
+		err:    nil,
+	},
+	{
+		file:   "good-2-lzma2.xz",
+		md5sum: "fbf68a8e34b2ded53bba54e68794b4fe",
+		err:    nil,
+	},
+}
+
+var unsupportedFiles = []testFile{
+	{
+		file:   "unsupported-block_header.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrOptions,
+	},
+	{
+		file:   "unsupported-check.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrUnsupportedCheck,
+	},
+	{
+		file:   "unsupported-filter_flags-1.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrOptions,
+	},
+	{
+		file:   "unsupported-filter_flags-2.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrOptions,
+	},
+	{
+		file:   "unsupported-filter_flags-3.xz",
+		md5sum: "d41d8cd98f00b204e9800998ecf8427e",
+		err:    xz.ErrOptions,
+	},
+}
+
+var otherFiles = []testFile{
+	{
+		file:   "good-1-x86-lzma2-offset-2048.xz",
+		md5sum: "ce212d6a1cfe73d8395a2b42f94c2419",
+		err:    nil,
+	},
+	{
+		file:   "good-2-lzma2-corrupt.xz",
+		md5sum: "d9c5223e7e6e305e6c1c6ed73789df88",
+		err:    xz.ErrData,
+	},
+	{
+		file:   "words.xz",
+		md5sum: "00e28a90cb4a975fdaa3b375d3124a66",
+		err:    nil,
+	},
+	{
+		file:   "random-1mb.xz",
+		md5sum: "3f04b090e5d26a1cbeea53c21ebcad03",
+		err:    nil,
+	},
+	{
+		file:   "zeros-100mb.xz",
+		md5sum: "0f86d7c5a6180cf9584c1d21144d85b0",
+		err:    nil,
+	},
+}
+
+func openTestFile(file string) (*os.File, error) {
+	f, err := os.Open(filepath.Join("testdata", "xz-utils", file))
+	if err == nil {
+		return f, nil
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	f, err = os.Open(filepath.Join("testdata", "other", file))
+	if err == nil {
+		return f, nil
+	}
+	return nil, err
+}
+
+func readTestFile(file string) ([]byte, error) {
+	b, err := ioutil.ReadFile(filepath.Join("testdata", "xz-utils", file))
+	if err == nil {
+		return b, nil
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	b, err = ioutil.ReadFile(filepath.Join("testdata", "other", file))
+	if err == nil {
+		return b, nil
+	}
+	return nil, err
+}
+
+// testFileData returns the data (md5sum and err) associated with the
+// named testFile
+func testFileData(file string) (md5sum string, err error) {
+	fileList := badFiles
+	fileList = append(fileList, goodFiles...)
+	fileList = append(fileList, unsupportedFiles...)
+	fileList = append(fileList, otherFiles...)
+	for _, f := range fileList {
+		if f.file == file {
+			return f.md5sum, f.err
+		}
+	}
+	return "", nil
+}
+
+// testFileList tests the decoding of a list of files against their
+// expected error and md5sum.
+func testFileList(t *testing.T, files []testFile, reuseReader bool) {
+	var r *xz.Reader
+	var err error
+	if reuseReader {
+		r, err = xz.NewReader(nil, 0)
+	}
+	for _, f := range files {
+		func() {
+			var fr *os.File
+			fr, err = openTestFile(f.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fr.Close()
+			hash := md5.New()
+			switch reuseReader {
+			case true:
+				err = r.Reset(fr)
+			case false:
+				r, err = xz.NewReader(fr, 0)
+			}
+			if err == nil {
+				_, err = io.Copy(hash, r)
+			}
+			if err != f.err {
+				t.Fatalf("%s: wanted error: %v, got: %v\n", f.file, f.err, err)
+			}
+			md5sum := fmt.Sprintf("%x", hash.Sum(nil))
+			if f.md5sum != md5sum {
+				t.Fatalf(
+					"%s: wanted md5: %v, got: %v\n", f.file, f.md5sum, md5sum)
+			}
+		}()
+	}
+}
+
+// testFileListByteReads tests the decoding of a list of files against
+// their expected error and md5sum. It uses a one byte input buffer
+// and one byte output buffer for each run of the decoder.
+func testFileListByteReads(t *testing.T, files []testFile) {
+	for _, f := range files {
+		func() {
+			fr, err := openTestFile(f.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fr.Close()
+			hash := md5.New()
+			obr := iotest.OneByteReader(fr)
+			r, err := xz.NewReader(obr, 0)
+			if err == nil {
+				b := make([]byte, 1)
+				var n int
+				for err == nil {
+					n, err = r.Read(b)
+					if n == 1 {
+						_, _ = hash.Write(b)
+					}
+				}
+				if err == io.EOF {
+					err = nil
+				}
+			}
+			if err != f.err {
+				t.Fatalf("%s: wanted error: %v, got: %v\n", f.file, f.err, err)
+			}
+			md5sum := fmt.Sprintf("%x", hash.Sum(nil))
+			if f.md5sum != md5sum {
+				t.Fatalf(
+					"%s: wanted md5: %v, got: %v\n", f.file, f.md5sum, md5sum)
+			}
+		}()
+	}
+}
+
+func TestBadFiles(t *testing.T) {
+	testFileList(t, badFiles, false)
+}
+
+func TestGoodFiles(t *testing.T) {
+	testFileList(t, goodFiles, false)
+}
+
+func TestUnsupportedFiles(t *testing.T) {
+	testFileList(t, unsupportedFiles, false)
+}
+
+func TestOtherFiles(t *testing.T) {
+	testFileList(t, otherFiles, false)
+}
+
+func TestMemlimit(t *testing.T) {
+	data, err := readTestFile("words.xz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := xz.NewReader(bytes.NewReader(data), 1<<25)
+	if err == nil {
+		b := new(bytes.Buffer)
+		_, err = io.Copy(b, r)
+	}
+	if err != xz.ErrMemlimit {
+		t.Fatalf("wanted error: %v, got: %v\n", xz.ErrMemlimit, err)
+	}
+}
+
+// test to ensure that decoder errors are not returned prematurely
+// the test file returns 6 decoded bytes before corruption occurs
+func TestPrematureError(t *testing.T) {
+	data, err := readTestFile("good-2-lzma2-corrupt.xz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := xz.NewReader(bytes.NewReader(data), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 2)
+	n, err := r.Read(b)
+	if n != 2 || err != nil {
+		t.Fatalf("Read returned: (%d,%v), expected: (2,%v)\n", n, err, nil)
+	}
+	n, err = r.Read(b)
+	if n != 2 || err != nil {
+		t.Fatalf("Read returned: (%d,%v), expected: (2,%v)\n", n, err, nil)
+	}
+	n, err = r.Read(b)
+	if n != 2 || err != xz.ErrData {
+		t.Fatalf("Read returned: (%d,%v), expected: (2,%v)\n",
+			n, err, xz.ErrData)
+	}
+}
+
+func TestMultipleBadReads(t *testing.T) {
+	data, err := readTestFile("good-2-lzma2-corrupt.xz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := xz.NewReader(bytes.NewReader(data), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 100)
+	n, err := r.Read(b)
+	if n != 6 || err != xz.ErrData {
+		t.Fatalf("Read returned: (%d,%v), expected: (6,%v)\n",
+			n, err, xz.ErrData)
+	}
+	n, err = r.Read(b)
+	if n != 0 || err != xz.ErrData {
+		t.Fatalf("Read returned: (%d,%v), expected: (0,%v)\n",
+			n, err, xz.ErrData)
+	}
+	n, err = r.Read(b)
+	if n != 0 || err != xz.ErrData {
+		t.Fatalf("Read returned: (%d,%v), expected: (0,%v)\n",
+			n, err, xz.ErrData)
+	}
+}
+
+// TestByteReads decodes the test files with a one byte input buffer
+// and one byte output buffer. This should exercise the stream decoder
+// and filter code nicely by testing most of the xzOK exits paths.
+func TestByteReads(t *testing.T) {
+	fileList := badFiles
+	fileList = append(fileList, goodFiles...)
+	fileList = append(fileList, unsupportedFiles...)
+	fileList = append(fileList, otherFiles...)
+	fileListSmall := []testFile{}
+	for _, f := range fileList {
+		if f.file != "zeros-100mb.xz" {
+			fileListSmall = append(fileListSmall, f)
+		}
+	}
+	testFileListByteReads(t, fileListSmall)
+}
+
+func TestMultistream(t *testing.T) {
+	files := []string{
+		"good-1-x86-lzma2-offset-2048.xz",
+		"random-1mb.xz",
+		"words.xz",
+		"good-1-x86-lzma2-offset-2048.xz",
+		"random-1mb.xz",
+		"words.xz",
+	}
+	var readers []io.Reader
+	for _, f := range files {
+		data, err := readTestFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readers = append(readers, bytes.NewReader(data))
+	}
+	mr := io.MultiReader(readers...)
+	r, err := xz.NewReader(mr, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range files {
+		r.Multistream(false)
+		hash := md5.New()
+		_, err = io.Copy(hash, r)
+		if err != nil {
+			t.Fatalf("%s: wanted copy error: %v, got: %v\n", f, nil, err)
+		}
+		md5sum := fmt.Sprintf("%x", hash.Sum(nil))
+		wantedMD5, _ := testFileData(f)
+		if wantedMD5 != md5sum {
+			t.Fatalf(
+				"%s: wanted md5: %v, got: %v\n", f, wantedMD5, md5sum)
+		}
+		err = r.Reset(nil)
+		var wantedErr error
+		switch {
+		case i < len(files)-1:
+			wantedErr = nil
+		case i == len(files)-1:
+			wantedErr = io.EOF
+		}
+		if wantedErr != err {
+			t.Fatalf("%s: wanted reset error: %v, got: %v\n",
+				f, wantedErr, err)
+		}
+	}
+}
+
+// TestReuseReader decodes the test files reusing the same Reader for
+// all files instead of allocating a new Reader for each file.
+func TestReuseReader(t *testing.T) {
+	fileList := badFiles
+	fileList = append(fileList, goodFiles...)
+	fileList = append(fileList, unsupportedFiles...)
+	fileList = append(fileList, otherFiles...)
+	testFileList(t, fileList, true)
+}
+
+// TestReuseReaderPartialReads repeatedly tests decoding a file with a
+// reused Reader that has been used immediately before to partially
+// decode a file. The amount of partial decoding before the full
+// decode is varied on each loop iteration.
+func TestReuseReaderPartialReads(t *testing.T) {
+	data, err := readTestFile("words.xz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	z, err := xz.NewReader(nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i <= 80000; i += 10000 {
+		err = z.Reset(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := make([]byte, i)
+		_, err = io.ReadFull(z, b)
+		if err != nil {
+			t.Fatalf("io.ReadFull: wanted error: %v, got: %v\n", nil, err)
+		}
+		err = z.Reset(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash := md5.New()
+		_, err = io.Copy(hash, z)
+		if err != nil {
+			t.Fatalf("io.Copy: wanted error: %v, got: %v\n", nil, err)
+		}
+		md5sum := fmt.Sprintf("%x", hash.Sum(nil))
+		wantedMD5, _ := testFileData("words.xz")
+		if wantedMD5 != md5sum {
+			t.Fatalf(
+				"hash.Sum: wanted md5: %v, got: %v\n", wantedMD5, md5sum)
+		}
+	}
+}
 ```
 
 Create `internal/format/apt/paths.go`:
@@ -3491,10 +5884,10 @@ func isLowerHex(s string) bool {
 	return true
 }
 
-// engineHash is the sha256 as the engine's Resolve takes it: bare lowercase
-// hex today. It is the one place that says so (brief §C): the npm step makes
-// Resolve take "<algo>:<hex>", and the rebase changes this line only.
-func engineHash(hex string) string { return hex }
+// engineHash is the sha256 as the engine's Resolve takes it: "<algo>:<hex>",
+// the algorithm named, the hex in lower case (npm spec §4.4). It is the one
+// place that says so (brief §C).
+func engineHash(hex string) string { return "sha256:" + hex }
 
 // Content types, used when the upstream sends none (brief §C).
 const (
@@ -3784,7 +6177,7 @@ import (
 	"strings"
 
 	"github.com/jonhicks/kissmirror/internal/store"
-	"github.com/ulikunitz/xz"
+	"github.com/jonhicks/kissmirror/internal/xz"
 )
 
 // indexKind says which index a file is, and so which fields name its files.
@@ -3802,9 +6195,9 @@ const (
 
 // The compressions an index is read through, in the order the lookup
 // prefers them when none is held (apt spec §4.4 step 2: the smallest first).
-// Only what the standard library and the one allowed dependency decode is
-// here: an archive that publishes nothing else (bz2, lzma or zstd only) has
-// its indexes skipped as candidates, and its package files proxied.
+// Only what the standard library and internal/xz decode is here: an
+// archive that publishes nothing else (bz2, lzma or zstd only) has its
+// indexes skipped as candidates, and its package files proxied.
 var readableCompressions = []string{".xz", ".gz", ""}
 
 // splitCompression splits an index path into the index it names and the
@@ -3820,16 +6213,111 @@ func splitCompression(p string) (base, ext string) {
 }
 
 // decompress returns a reader of an index's text, by its compression.
+//
+// An xz index is read by internal/xz (github.com/xi2/xz, a port of XZ
+// Embedded, vendored and patched), under a dictionary ceiling of maxXZDict:
+// a block whose LZMA2 filter declares more fails the read that brings its
+// header, before anything is allocated for it, in any block of any stream,
+// and the index is unreadable (§4.4 step 2: skipped, with an event). The
+// reader keeps one dictionary for all the blocks and streams of a file,
+// grown only when a block asks for a larger one, so a file of many small
+// blocks costs one dictionary, not one per block; and it refuses an LZMA2
+// chunk whose declared compressed size is not exactly what it decodes, so
+// no bytes hide inside a chunk. Streams concatenated, stream padding and
+// every check (none, CRC32, CRC64, SHA256) are read as xz does.
+//
+// A compressed index, xz or gz, is also read under an overhead guard: once
+// the compressed bytes read outrun the text produced by maxIndexOverhead,
+// the read fails with errIndexOverhead and the index is unreadable (skipped,
+// with an event). Past the dictionary, an xz reader holds one filter state
+// per BCJ or delta filter of a block, reused by the next block (the patch
+// to xi2/xz: upstream kept those of every block until the stream ended),
+// so what it holds does not grow with the blocks; a block that decodes to
+// nothing still costs time and a few bytes of garbage, which the guard
+// stops, like empty gzip members, within the first MiB of such an index.
 func decompress(r io.Reader, ext string) (io.Reader, error) {
+	g := &overheadGuard{}
+	g.in.g, g.in.r = g, r
 	switch ext {
 	case ".xz":
-		return xz.NewReader(bufio.NewReader(r))
+		rd, err := xz.NewReader(&g.in, maxXZDict)
+		if err != nil {
+			return nil, fmt.Errorf("apt: cannot read an xz index: %w", err)
+		}
+		g.text = rd
+		return g, nil
 	case ".gz":
-		return gzip.NewReader(r)
+		rd, err := gzip.NewReader(&g.in)
+		if err != nil {
+			return nil, fmt.Errorf("apt: cannot read a gzip index: %w", err)
+		}
+		g.text = rd
+		return g, nil
 	case "":
 		return r, nil
 	}
 	return nil, fmt.Errorf("apt: cannot read an index compressed as %q", ext)
+}
+
+// maxIndexOverhead is how far the compressed bytes of an index may outrun
+// its text. A real Packages, Sources or Contents index always expands
+// several-fold (Debian's Packages.xz is a sixth of its text), so the guard
+// never trips on a genuine archive; even a text stored uncompressed costs
+// only a few bytes per 64 KiB. An index of blocks or members that decode to
+// nothing fails within this many bytes: xz blocks of three delta filters
+// around an empty LZMA2 cost about 7 bytes of garbage per byte read (7 MiB
+// allocated, none of it held), once per load at most.
+const maxIndexOverhead = 1 << 20
+
+// maxTextRead is the most text one read of a compressed index asks the
+// decoder for. The text is counted when a read returns, so what the decoder
+// consumes during a read is not yet matched by its text; bounding a read
+// keeps that lag to maxTextRead and the decoder's input buffer (8 KiB for
+// xz, 4 KiB for gzip), well inside maxIndexOverhead even for a stored text.
+const maxTextRead = 64 << 10
+
+var errIndexOverhead = errors.New("apt: an index whose compressed bytes outrun its text")
+
+// overheadGuard is the text of a compressed index read under
+// maxIndexOverhead: in is what the decoder reads the compressed bytes
+// through, and text the decoder.
+type overheadGuard struct {
+	text      io.Reader
+	in        guardedInput
+	read, out int64 // compressed bytes read, text bytes produced
+	tripped   bool
+}
+
+// guardedInput is the compressed input of an index, which refuses to read
+// further once the bytes read outrun the text by maxIndexOverhead.
+type guardedInput struct {
+	g *overheadGuard
+	r io.Reader
+}
+
+func (in *guardedInput) Read(p []byte) (int, error) {
+	g := in.g
+	if g.read > g.out+maxIndexOverhead {
+		g.tripped = true
+		return 0, errIndexOverhead
+	}
+	n, err := in.r.Read(p)
+	g.read += int64(n)
+	return n, err
+}
+
+func (g *overheadGuard) Read(p []byte) (int, error) {
+	if len(p) > maxTextRead {
+		p = p[:maxTextRead]
+	}
+	n, err := g.text.Read(p)
+	g.out += int64(n)
+	// Whatever the decoder makes of its input's refusal, the index is
+	// refused.
+	if g.tripped {
+		return n, errIndexOverhead
+	}
+	return n, err
 }
 
 // maxLine is the longest line the index parser reads whole. The fields it
@@ -3892,20 +6380,37 @@ func readLine(br *bufio.Reader) ([]byte, error) {
 	return line, err
 }
 
+// maxStanzaFiles is the most files one Sources stanza lists to the parser;
+// the Checksums-Sha256 lines past it are ignored. A source package has a
+// handful of files (a .dsc, an orig tarball or a few, a debian tarball or
+// diff, their signatures); without a bound, one stanza of a million lines —
+// a small Sources.xz — would be held whole until its blank line, which the
+// lookup's budget cannot stop since nothing reaches add before it.
+const maxStanzaFiles = 256
+
 // stanza collects the fields of one paragraph that name its files.
 type stanza struct {
 	field     string // the lowercase name of the field being read
 	filename  string
 	sha256    string
 	directory string
-	checksums []string // the continuation lines of Checksums-Sha256
+	files     []sourceFile // from Checksums-Sha256, at most maxStanzaFiles
+}
+
+// sourceFile is one Checksums-Sha256 line of a Sources stanza, parsed as it
+// arrives.
+type sourceFile struct {
+	sum  [32]byte
+	name string
 }
 
 // line takes one line of a paragraph, which is not blank.
 func (s *stanza) line(b []byte, kind indexKind) {
 	if b[0] == ' ' || b[0] == '\t' {
-		if s.field == "checksums-sha256" && kind == sourcesIndex {
-			s.checksums = append(s.checksums, string(b))
+		if s.field == "checksums-sha256" && kind == sourcesIndex && len(s.files) < maxStanzaFiles {
+			if f, ok := parseChecksumLine(b); ok {
+				s.files = append(s.files, f)
+			}
 		}
 		return
 	}
@@ -3937,24 +6442,45 @@ func (s *stanza) flush(kind indexKind, add func(string, [32]byte) bool) bool {
 			}
 		}
 	case sourcesIndex:
-		for _, c := range s.checksums {
-			f := strings.Fields(c)
-			if len(f) != 3 {
-				continue
-			}
-			sum, ok := parseSHA256(f[0])
-			if !ok || strings.Contains(f[2], "/") {
-				continue
-			}
-			if p, ok := cleanIndexPath(path.Join(s.directory, f[2])); ok {
-				if more = add(p, sum); !more {
+		for _, f := range s.files {
+			if p, ok := cleanIndexPath(path.Join(s.directory, f.name)); ok {
+				if more = add(p, f.sum); !more {
 					break
 				}
 			}
 		}
 	}
-	*s = stanza{checksums: s.checksums[:0]}
+	// The files' array is kept for the next stanza: it is never longer
+	// than maxStanzaFiles.
+	*s = stanza{files: s.files[:0]}
 	return more
+}
+
+// parseChecksumLine reads a Checksums-Sha256 line, "<hex> <size> <name>",
+// without allocating unless it is kept: a line that is not three fields, or
+// whose name could not be one segment of a key (a "/", or longer than
+// store.MaxSegment), is skipped.
+func parseChecksumLine(b []byte) (sourceFile, bool) {
+	var f [3][]byte
+	n := 0
+	for field := range bytes.FieldsSeq(b) {
+		if n == len(f) {
+			return sourceFile{}, false
+		}
+		f[n] = field
+		n++
+	}
+	if n != len(f) || len(f[2]) > store.MaxSegment || bytes.IndexByte(f[2], '/') >= 0 {
+		return sourceFile{}, false
+	}
+	var sum [32]byte
+	if len(f[0]) != 64 {
+		return sourceFile{}, false
+	}
+	if _, err := hex.Decode(sum[:], f[0]); err != nil {
+		return sourceFile{}, false
+	}
+	return sourceFile{sum: sum, name: string(f[2])}, true
 }
 
 // cleanIndexPath makes a Filename or a Directory-joined name a path from the
@@ -3982,6 +6508,13 @@ func parseSHA256(s string) ([32]byte, bool) {
 	}
 	return sum, true
 }
+
+// maxXZDict is the largest LZMA2 dictionary an xz index may declare. The
+// decoder allocates the dictionary a block header asks for, whole, before it
+// decodes a byte, and a header may ask for up to 4 GiB: a crafted index of a
+// few hundred bytes would reserve that much, once per concurrent load. 64 MiB
+// is what xz -9 uses; Debian's and Ubuntu's indexes use 8 MiB.
+const maxXZDict = 64 << 20
 ```
 
 - [ ] **Step 4: Run the tests**
@@ -3992,8 +6525,8 @@ Expected: `gofmt` prints nothing, `vet` is silent, PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add go.mod go.sum internal/format/apt/archive_test.go internal/format/apt/index.go internal/format/apt/index_test.go internal/format/apt/paths.go internal/format/apt/paths_test.go internal/format/apt/release.go internal/format/apt/release_test.go
-git commit -m "feat(apt): path classes, the InRelease/Release reader and the streaming Packages/Sources parser (apt spec §4.1–§4.4, §15)"
+git add internal/format/apt/archive_test.go internal/format/apt/index.go internal/format/apt/index_test.go internal/format/apt/paths.go internal/format/apt/paths_test.go internal/format/apt/release.go internal/format/apt/release_test.go internal/xz
+git commit -m "feat(apt): path classes, the InRelease/Release reader, the streaming and bounded Packages/Sources parser, internal/xz (vendored xi2/xz, filter state reused per block) (apt spec §4.1–§4.4, §15)"
 ```
 
 ---
@@ -4028,6 +6561,7 @@ package apt
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -4375,6 +6909,54 @@ func TestAptCheckSaysWhatItsExitStatusMeans(t *testing.T) {
 		}
 	}
 }
+
+// The third-party guides fetch their key with curl. From the mirror over
+// plain http it needs no ca-certificates, and the pitfall does not send the
+// reader to install it; over https, or from keyserver.ubuntu.com (ppa), it
+// does. They also say what a republished file costs: a "Hash Sum mismatch"
+// until the stored copy is purged, and the command that purges it.
+func TestThirdPartyPitfalls(t *testing.T) {
+	for _, host := range []string{"http://mirror.example:8080", "https://mirror.example"} {
+		for _, tpl := range Templates() {
+			env := tpl.Env()
+			if !slices.Contains([]string{"docker-ce", "microsoft", "postgresql", "nodesource", "ppa"}, env) {
+				continue
+			}
+			g, err := tpl.Render(guides.DataForHost(host, aptRepo(env, "", "http://x/"), ""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var curl string
+			for _, p := range g.Pitfalls {
+				if strings.Contains(p, "fetched with curl") {
+					curl = p
+				}
+			}
+			needsCA := env == "ppa" || strings.HasPrefix(host, "https://")
+			if strings.Contains(curl, "install `curl` and `ca-certificates`") != needsCA || curl == "" {
+				t.Errorf("%s over %s: the curl pitfall, ca-certificates needed %v:\n%s", env, host, needsCA, curl)
+			}
+			p := strings.Join(g.Pitfalls, "\n")
+			for _, want := range []string{"Hash Sum mismatch", "kissmirror admin purge " + env + " '"} {
+				if !strings.Contains(p, want) {
+					t.Errorf("%s over %s: the pitfalls never say %q:\n%s", env, host, want, p)
+				}
+			}
+		}
+	}
+}
+
+// Over https, the plain-http pitfall says what serving http as well takes:
+// the main listener speaks one or the other.
+func TestHTTPSPitfallNamesASecondListener(t *testing.T) {
+	g, err := Templates()[0].Render(guides.DataForHost("https://mirror.example", aptRepo("debian", "", "http://x/"), ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := strings.Join(g.Pitfalls, "\n"); !strings.Contains(p, "second instance") {
+		t.Errorf("the https pitfall does not say what serving http as well takes:\n%s", p)
+	}
+}
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -4667,7 +7249,7 @@ each, since a pitfall is one line of the guide.
 
 {{define "pitfall:http"}}
 {{- if .Insecure}}This instance is addressed over plain http, which is what a fresh image needs: it has no `ca-certificates` yet. apt checks integrity itself, through the signed `InRelease` and the hashes it names, so http loses nothing apt relies on.
-{{- else}}A fresh image has no `ca-certificates`, so apt cannot reach {{.Host}} over https until that package is installed (with your CA, for a private certificate authority). Serve the mirror over plain http as well and use that URL in images: apt checks integrity itself, through the signed `InRelease` and the hashes it names.
+{{- else}}A fresh image has no `ca-certificates`, so apt cannot reach {{.Host}} over https until that package is installed (with your CA, for a private certificate authority). Serve the mirror over plain http as well and use that URL in images: apt checks integrity itself, through the signed `InRelease` and the hashes it names. The main listener speaks either http or https, so plain http takes a second instance, or a reverse proxy in front of this one.
 {{- end}}
 {{- end}}
 
@@ -4680,7 +7262,17 @@ A client of the legacy `Release` and `Release.gpg` pair, rather than `InRelease`
 {{end}}
 
 {{define "pitfall:curl"}}
-The key is fetched with curl, which a fresh image does not have: install `curl` and `ca-certificates` from the distribution's archive first, through the Debian or Ubuntu guide.
+{{- if .Insecure}}The key is fetched with curl, which a fresh image does not have: install `curl` from the distribution's archive first, through the Debian or Ubuntu guide. It comes from the mirror over plain http, so it needs no `ca-certificates`.
+{{- else}}The key is fetched with curl, which a fresh image does not have: install `curl` and `ca-certificates` from the distribution's archive first, through the Debian or Ubuntu guide, since it comes from the mirror over https.
+{{- end}}
+{{- end}}
+
+{{define "pitfall:curl-keyserver"}}
+The key is fetched with curl from keyserver.ubuntu.com over https, and a fresh image has neither: install `curl` and `ca-certificates` from the distribution's archive first, through the Ubuntu guide.
+{{- end}}
+
+{{define "pitfall:republished"}}
+A third-party repository sometimes publishes new bytes under a file name it published before, which Debian and Ubuntu never do: while the mirror holds the first copy, apt fails with "Hash Sum mismatch" on that file. Purge the stored copy with `kissmirror admin purge {{.Repo}} '<path>'`, the file's path below {{.Mirror}}, and the next request fetches the new one.
 {{- end}}
 
 {{define "pitfall:codename"}}
@@ -4759,6 +7351,7 @@ EOF
 {{template "pitfall:curl" .}}
 {{template "pitfall:codename" .}}
 Docker keeps its packages under `dists/<codename>/pool/`, not beside `dists/`; the mirror serves that layout as it is.
+{{template "pitfall:republished" .}}
 {{template "pitfalls:common" .}}
 {{end}}
 ```
@@ -4854,6 +7447,7 @@ EOF
 {{template "pitfall:codename" .}}
 Debian testing and unstable have no `VERSION_ID` in `/etc/os-release`: there the line names `debian//prod`, which the mirror refuses with a 400, and the codename is one Microsoft does not publish. Write the stable release's instead, such as `debian/13/prod` with the suite `trixie`.
 Microsoft publishes one repository per distribution and version, `<distribution>/<version>/prod`, and a few per product under `repos/<name>`: each is the same path under {{.Mirror}} as under packages.microsoft.com.
+{{template "pitfall:republished" .}}
 {{template "pitfalls:common" .}}
 {{end}}
 ```
@@ -4887,6 +7481,7 @@ EOF
 {{define "pitfalls"}}
 {{template "pitfall:curl" .}}
 NodeSource publishes one repository per Node.js line, `node_<major>.x`, each with the single suite `nodistro` for every distribution: the codename plays no part.
+{{template "pitfall:republished" .}}
 {{template "pitfalls:common" .}}
 {{end}}
 ```
@@ -4920,6 +7515,7 @@ EOF
 {{template "pitfall:curl" .}}
 {{template "pitfall:codename" .}}
 PGDG's suites are the distribution's codename followed by `-pgdg`: bookworm-pgdg, noble-pgdg.
+{{template "pitfall:republished" .}}
 {{template "pitfalls:common" .}}
 {{end}}
 ```
@@ -4957,8 +7553,9 @@ EOF
 
 {{define "pitfalls"}}
 The key comes from keyserver.ubuntu.com, the one host this guide needs besides the mirror: fetch it once where that host is reachable and keep the file beside your images. `add-apt-repository` would write the PPA's own host into the sources, not the mirror's.
-{{template "pitfall:curl" .}}
+{{template "pitfall:curl-keyserver" .}}
 {{template "pitfall:codename" .}}
+{{template "pitfall:republished" .}}
 {{template "pitfalls:common" .}}
 {{end}}
 ```
@@ -5022,7 +7619,7 @@ git commit -m "feat(apt): guides for Debian, Ubuntu, Dockerfiles and the five th
 
 ### Task 5: Format apt: the registry, the lookup and the handler
 
-The format itself. The handler dispatches each class to the engine: release files through `Engine.Page`, parsed and noted in the registry, written with `ServeContent`; `Release.gpg` and other files through `ServeRevalidated`; index files through `ServeFile` under their by-hash key, resolved through the registry's two generations; package files through `Engine.Held` for a hit, else the lookup, else `ServePassthrough`; listings through `ServePassthrough`. The lookup narrows the held suites' indexes by architecture, component and Docker's layout, orders them by cost (already parsed, then served to a client, then the rest), reads them through `Engine.OpenFile` and keeps the parsed tables in an LRU bounded by `apt.index_cache`. `PackageName` maps pool keys to the source package. Events are deduplicated and bounded.
+The format itself. The handler dispatches each class to the engine: release files through `Engine.Page`, parsed and noted in the registry, written with `ServeContent`; `Release.gpg` and other files through `ServeRevalidated`; index files through `ServeFile` under their by-hash key, resolved through the registry's two generations; package files through `Engine.Held` for a hit, else the lookup, else `ServePassthrough`; listings through `ServePassthrough`. The lookup narrows the held suites' indexes by architecture, component and Docker's layout, ranks them once across all of an upstream's suites by cost (already parsed, then served to a client, then the rest), matches `.udeb` files only against installer indexes and every other package only outside them, and reads through `Engine.OpenFile` only indexes that are already parsed, held in the store or were served to a client: a lookup never fetches an index no client asked for, and a path found in no index is remembered as unlisted (bounded) until a suite of the repo changes. Parsed tables sit in an LRU bounded by `apt.index_cache`; the served set is evicted in order. `PackageName` maps pool keys to the source package. Events are deduplicated and bounded.
 
 **Files:**
 - Create: `internal/format/apt/package.go`
@@ -5148,16 +7745,26 @@ func (s suite) files() map[string]string {
 	indexes := map[string]string{} // relative to dists/<suite>/
 	for _, comp := range s.components {
 		for _, arch := range s.archs {
-			var b strings.Builder
+			// A .udeb goes to the installer's index, as Debian publishes it:
+			// <component>/debian-installer/binary-<arch>/Packages, which
+			// exists only when the component has one.
+			var b, udebs strings.Builder
 			for _, d := range s.debs {
 				if d.component != comp || (d.arch != arch && d.arch != "all") {
 					continue
 				}
-				fmt.Fprintf(&b, "Package: %s\nVersion: %s\nArchitecture: %s\nFilename: %s\nSize: %d\nSHA256: %s\n"+
+				to := &b
+				if strings.HasSuffix(d.path(), ".udeb") {
+					to = &udebs
+				}
+				fmt.Fprintf(to, "Package: %s\nVersion: %s\nArchitecture: %s\nFilename: %s\nSize: %d\nSHA256: %s\n"+
 					"Description: the %s test package\n a continuation line\n .\n Filename: not/a/field.deb\n\n",
 					d.name, d.version, d.arch, d.path(), len(d.body), sum(d.body), d.name)
 			}
 			indexes[comp+"/binary-"+arch+"/Packages"] = b.String()
+			if udebs.Len() > 0 {
+				indexes[comp+"/debian-installer/binary-"+arch+"/Packages"] = udebs.String()
+			}
 		}
 		var b strings.Builder
 		for _, src := range s.srcs {
@@ -5363,6 +7970,36 @@ type answer struct {
 	out  cache.Outcome
 }
 
+// replacingStore is the store as the engine sees it. Once replace names a
+// key, every Open of it finds the copy replaced since it was looked up — its
+// sidecar a revalidation ahead of the one the lookup read, which is what a
+// concurrent 200 or 304 leaves — so that a page's Body is cache.ErrReplaced
+// every time.
+type replacingStore struct {
+	*store.FS
+	mu  sync.Mutex
+	key string
+}
+
+func (s *replacingStore) replace(key string) {
+	s.mu.Lock()
+	s.key = key
+	s.mu.Unlock()
+}
+
+func (s *replacingStore) Open(ctx context.Context, id store.ID) (store.Object, *store.Meta, error) {
+	obj, m, err := s.FS.Open(ctx, id)
+	s.mu.Lock()
+	k := s.key
+	s.mu.Unlock()
+	if err == nil && k != "" && id.Key == k {
+		ahead := *m
+		ahead.CheckedAt = ahead.CheckedAt.Add(time.Second)
+		m = &ahead
+	}
+	return obj, m, err
+}
+
 // rigOptions shape a rig.
 type rigOptions struct {
 	upstreams  []string // names, in order; default one, "up"
@@ -5378,6 +8015,7 @@ type rig struct {
 	t       *testing.T
 	eng     *cache.Engine
 	st      *store.FS
+	opens   *replacingStore // st as the engine sees it
 	repo    *config.Repo
 	cfg     *config.Config
 	fmt     *Format
@@ -5402,7 +8040,7 @@ func newRig(t *testing.T, o rigOptions) *rig {
 		o.ttl = 5 * time.Minute
 	}
 	g := &rig{
-		t: t, st: st, ups: map[string]*fakeUpstream{}, events: metrics.NewEvents(),
+		t: t, st: st, opens: &replacingStore{FS: st}, ups: map[string]*fakeUpstream{}, events: metrics.NewEvents(),
 		clock: &clock{t: time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)},
 		repo:  &config.Repo{Name: "debian", Format: config.FormatAPT, Deny: o.deny},
 	}
@@ -5416,7 +8054,7 @@ func newRig(t *testing.T, o rigOptions) *rig {
 	}
 	g.cfg = &config.Config{Repos: []*config.Repo{g.repo}, APT: config.APT{IndexCache: o.indexCache}}
 	g.eng, err = cache.New(cache.Options{
-		Config: g.cfg, Store: st, Index: nopIndex{}, Registry: metrics.NewRegistry(),
+		Config: g.cfg, Store: g.opens, Index: nopIndex{}, Registry: metrics.NewRegistry(),
 		Tallies: metrics.NewTallies(), Events: g.events, Now: g.clock.now,
 		OnRequest: func(r *http.Request, _ string, out cache.Outcome, _ time.Duration) {
 			g.mu.Lock()
@@ -5744,6 +8382,16 @@ func TestDirectoriesAreListings(t *testing.T) {
 	g.update(s)
 	in := indexPath("InRelease")
 	g.want(in, http.StatusOK, files[in], cache.Hit)
+	// A directory of a suite whose table is held, asked without its slash:
+	// the table does not list it, and it is a listing all the same, not a
+	// 404 (§15 row 4.1).
+	for _, d := range []string{indexPath("main"), indexPath("main/binary-amd64")} {
+		u.publish(map[string]string{d: "<html>a listing of " + d + "</html>"})
+		g.want(d, http.StatusOK, "<html>a listing of "+d+"</html>", cache.Passthrough)
+		if g.held("up", d) {
+			t.Errorf("%s was stored", d)
+		}
+	}
 	g.want(helloAmd64.path(), http.StatusOK, helloAmd64.body, cache.Miss)
 	g.want(helloAmd64.path(), http.StatusOK, helloAmd64.body, cache.Hit)
 	for _, k := range []string{in, byHashOf(files, "main/binary-amd64/Packages.xz"), helloAmd64.path()} {
@@ -5945,21 +8593,49 @@ func TestSuitesWithoutTheConsistencyRule(t *testing.T) {
 }
 
 // An archive with no release file at all (a flat repository under dists/)
-// has what is under dists/ served as it comes.
+// has what is under dists/ served as it comes; a name with no "." is passed
+// through, as in a suite whose release file gives no table.
 func TestNoReleaseFileAtAll(t *testing.T) {
 	g := newRig(t, rigOptions{})
-	g.ups["up"].publish(map[string]string{"dists/flat/Packages": "Package: x\n"})
-	g.want("dists/flat/Packages", http.StatusOK, "Package: x\n", cache.Miss)
-	g.want("dists/flat/Packages", http.StatusOK, "Package: x\n", cache.Hit)
+	g.ups["up"].publish(map[string]string{"dists/flat/Packages.gz": "Package: x\n", "dists/flat/Packages": "Package: x\n"})
+	g.want("dists/flat/Packages.gz", http.StatusOK, "Package: x\n", cache.Miss)
+	g.want("dists/flat/Packages.gz", http.StatusOK, "Package: x\n", cache.Hit)
+	g.want("dists/flat/Packages", http.StatusOK, "Package: x\n", cache.Passthrough)
+	// A directory of such a suite asked without its slash is a listing:
+	// proxied, never stored at the parent key of the files below it (§15
+	// row 4.1).
+	dir := "dists/flat/main"
+	g.ups["up"].publish(map[string]string{dir: "<html>a listing</html>"})
+	g.want(dir, http.StatusOK, "<html>a listing</html>", cache.Passthrough)
+	if g.held("up", dir) {
+		t.Errorf("%s is stored", dir)
+	}
 }
 
+// The deny list matches a package by its name, wherever its file is: a flat
+// repository's .deb under dists/<suite>/ outside pool/ is named as one under
+// pool/ is (§7), so an entry that blocks it there blocks it here.
 func TestDenyList(t *testing.T) {
-	g := newRig(t, rigOptions{deny: []string{"km-hello", "*/Sources.gz"}})
-	g.ups["up"].publish(g1().files())
-	g.update(g1())
+	g := newRig(t, rigOptions{deny: []string{"km-hello", "*/Sources.gz", "km-flat"}})
+	s := g1()
+	flat := deb{name: "km-flat", version: "1", arch: "amd64", component: "main", body: "a flat package",
+		filename: indexPath("main/binary-amd64/km-flat_1_amd64.deb")}
+	s.debs = append(s.debs, flat)
+	g.ups["up"].publish(s.files())
+	g.update(s)
 	g.want(helloAmd64.path(), http.StatusForbidden, "", cache.Refused)
 	g.want(indexPath("main/source/Sources.gz"), http.StatusForbidden, "", cache.Refused)
+	g.want(flat.path(), http.StatusForbidden, "", cache.Refused)
 	g.want(dataAll.path(), http.StatusOK, dataAll.body, cache.Miss)
+	// A suite with no release file serves what is under its dists/ as it
+	// comes, a package name included: the deny list matches its package
+	// there too, not only its path.
+	untabled := "dists/flat/km-flat_1_amd64.deb"
+	g.ups["up"].publish(map[string]string{untabled: "a flat package of a suite with no release file"})
+	g.want(untabled, http.StatusForbidden, "", cache.Refused)
+	if g.held("up", untabled) {
+		t.Errorf("%s was stored", untabled)
+	}
 }
 
 func TestNewReadsTheIndexCacheSize(t *testing.T) {
@@ -6095,7 +8771,8 @@ func TestAnIndexThatDoesNotMatchIsRefused(t *testing.T) {
 }
 
 // A path the suite's release file does not list is a 404 that asks nothing
-// upstream; so is a by-hash name of an algorithm the format does not key.
+// upstream; so is a by-hash name of an algorithm the format does not key. A
+// name with no "." is a directory, a listing (TestDirectoriesAreListings).
 func TestUnlistedIndexPathsAreNotFound(t *testing.T) {
 	g := newRig(t, rigOptions{})
 	s := g1()
@@ -6107,7 +8784,7 @@ func TestUnlistedIndexPathsAreNotFound(t *testing.T) {
 	before := u.totalHits()
 	for _, p := range []string{
 		indexPath("main/binary-amd64/Packages.bz2"),
-		indexPath("main/i18n/Translation-en"),
+		indexPath("main/i18n/Translation-en.xz"),
 		indexPath("main/binary-amd64/by-hash/MD5Sum/0123456789abcdef0123456789abcdef"),
 		indexPath("main/binary-amd64/by-hash/SHA256/not-a-hash"),
 		indexPath("main/binary-amd64/by-hash/SHA512/" + sum512("not listed")),
@@ -6194,6 +8871,36 @@ func TestReleaseOnlySuites(t *testing.T) {
 	g.want(helloArm64.path(), http.StatusOK, helloArm64.body, cache.Miss)
 }
 
+// After a start, an index path is resolved through the suite's InRelease,
+// looked up again. When the copy is replaced under both reads, the upstream
+// is taken to be changing: the answer is a 502, not the Release, which this
+// upstream does not publish — the index would then be served as if the
+// suite had no release file, and stored at its plain path outside the
+// consistency rule (§4.3).
+func TestAReleaseReplacedUnderEveryReadIsNotReplacedByRelease(t *testing.T) {
+	g := newRig(t, rigOptions{})
+	files := g1().files()
+	u := g.ups["up"]
+	u.publish(files)
+	u.remove(indexPath("Release"))
+	g.want(indexPath("InRelease"), http.StatusOK, files[indexPath("InRelease")], cache.Miss)
+
+	g.restart()
+	g.opens.replace(indexPath("InRelease"))
+	plain := indexPath("main/binary-amd64/Packages.gz")
+	g.want(plain, http.StatusBadGateway, "", cache.Failed)
+	if g.held("up", plain) {
+		t.Errorf("%s is stored at its plain path", plain)
+	}
+	if n := u.hitsOf(indexPath("Release")); n != 0 {
+		t.Errorf("the Release was asked %d times", n)
+	}
+
+	// Once the copy reads again, the index is served through the InRelease.
+	g.opens.replace("")
+	g.want(plain, http.StatusOK, files[plain], cache.Miss)
+}
+
 // A client one generation behind — its InRelease from before the push, the
 // mirror's from after — asks for the by-hash names of its own InRelease:
 // SHA512 names (packages.microsoft.com, apt-ftparchive's default) are found
@@ -6270,13 +8977,17 @@ Create `internal/format/apt/lookup_test.go`:
 package apt
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
+	"time"
 
 	"github.com/jonhicks/kissmirror/internal/cache"
 	"github.com/jonhicks/kissmirror/internal/config"
@@ -6372,29 +9083,37 @@ func TestAHitRecordsOneAccessStamp(t *testing.T) {
 }
 
 // §4.4 step 1: the candidates are restricted by architecture ("_all" going
-// to every one), and an index that is not held is fetched by hash — the
-// case of an index evicted by cleanup — before the file is served.
+// to every one), and an index a client was served that the store no longer
+// holds is fetched again by hash — the case of an index evicted by cleanup —
+// before the file is served.
 func TestLookupNarrowsByArchitecture(t *testing.T) {
 	g := newRig(t, rigOptions{})
 	s := g1()
 	files := s.files()
 	u := g.ups["up"]
 	u.publish(files)
-	g.want(indexPath("InRelease"), http.StatusOK, "", "") // no index fetched: an update through another route
+	g.want(indexPath("InRelease"), http.StatusOK, "", "")
+	// Every index served, then the arm64 one evicted by cleanup.
+	for _, rel := range []string{"main/binary-amd64/Packages.xz", "main/binary-arm64/Packages.xz", "main/source/Sources.xz"} {
+		g.want(byHashOf(files, rel), http.StatusOK, files[indexPath(rel)], cache.Miss)
+		if err := g.st.Delete(ctx, g.id("up", byHashOf(files, rel))); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	g.want(helloArm64.path(), http.StatusOK, helloArm64.body, cache.Miss)
-	if n := u.hitsOf(byHashOf(files, "main/binary-arm64/Packages.xz")); n != 1 {
-		t.Errorf("the arm64 index, xz first, was asked %d times", n)
+	if n := u.hitsOf(byHashOf(files, "main/binary-arm64/Packages.xz")); n != 2 {
+		t.Errorf("the arm64 index, served then evicted, was asked %d times, want 2", n)
 	}
 	for _, rel := range []string{"main/binary-amd64/Packages.xz", "main/source/Sources.xz"} {
-		if n := u.hitsOf(byHashOf(files, rel)); n != 0 {
+		if n := u.hitsOf(byHashOf(files, rel)); n != 1 {
 			t.Errorf("%s was read for an arm64 package", rel)
 		}
 	}
 	// _all: every architecture's index lists it, and the one already in the
 	// LRU (arm64, read above) answers, without reading another (§4.4 step 1).
 	g.want(dataAll.path(), http.StatusOK, dataAll.body, cache.Miss)
-	if n := u.hitsOf(byHashOf(files, "main/binary-amd64/Packages.xz")); n != 0 {
+	if n := u.hitsOf(byHashOf(files, "main/binary-amd64/Packages.xz")); n != 1 {
 		t.Errorf("binary-amd64 was read for an _all package the arm64 index lists: %d", n)
 	}
 
@@ -6407,7 +9126,7 @@ func TestLookupNarrowsByArchitecture(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.want(dataAll.path(), http.StatusOK, dataAll.body, cache.Miss)
-	if n := u.hitsOf(byHashOf(files, "main/binary-amd64/Packages.xz")); n != 0 {
+	if n := u.hitsOf(byHashOf(files, "main/binary-amd64/Packages.xz")); n != 1 {
 		t.Errorf("binary-amd64 was read for an _all package the served arm64 index lists: %d", n)
 	}
 
@@ -6416,7 +9135,7 @@ func TestLookupNarrowsByArchitecture(t *testing.T) {
 	one := g1()
 	one.archs = []string{"arm64"}
 	g2.ups["up"].publish(one.files())
-	g2.want(indexPath("InRelease"), http.StatusOK, "", "")
+	g2.update(one)
 	g2.want(dataAll.path(), http.StatusOK, dataAll.body, cache.Miss)
 }
 
@@ -6434,14 +9153,15 @@ func TestLookupNarrowsByComponent(t *testing.T) {
 	files := s.files()
 	u := g.ups["up"]
 	u.publish(files)
-	g.want(indexPath("InRelease"), http.StatusOK, "", "")
+	g.update(s)
 
 	g.want(extra.path(), http.StatusOK, extra.body, cache.Miss)
-	if u.hitsOf(byHashOf(files, "contrib/binary-amd64/Packages.xz")) != 1 || u.hitsOf(byHashOf(files, "main/binary-amd64/Packages.xz")) != 0 {
+	if !g.fmt.lookups.has(sum(files[indexPath("contrib/binary-amd64/Packages.xz")])) ||
+		g.fmt.lookups.has(sum(files[indexPath("main/binary-amd64/Packages.xz")])) {
 		t.Error("a contrib file read main's index, or not contrib's")
 	}
 	g.want(sec.path(), http.StatusOK, sec.body, cache.Miss)
-	if u.hitsOf(byHashOf(files, "main/binary-amd64/Packages.xz")) != 1 {
+	if !g.fmt.lookups.has(sum(files[indexPath("main/binary-amd64/Packages.xz")])) {
 		t.Error("pool/updates/main/ is main's")
 	}
 	if g.fmt.PackageName(sec.path()) != "km-sec" {
@@ -6461,12 +9181,12 @@ func TestLookupDockerLayout(t *testing.T) {
 				filename: "dists/" + name + "/pool/stable/amd64/containerd.io_1.7_amd64.deb"}}}
 		u.publish(s.files())
 		all = append(all, s)
-		g.want("ubuntu/dists/"+name+"/InRelease", http.StatusOK, "", "")
+		g.update(s)
 	}
 	p := "ubuntu/dists/noble/pool/stable/amd64/containerd.io_1.7_amd64.deb"
 	g.want(p, http.StatusOK, "containerd for noble", cache.Miss)
 	jammy := all[0].files()
-	if n := u.hitsOf("ubuntu/dists/jammy/stable/binary-amd64/by-hash/SHA256/" + sum(jammy["ubuntu/dists/jammy/stable/binary-amd64/Packages.xz"])); n != 0 {
+	if g.fmt.lookups.has(sum(jammy["ubuntu/dists/jammy/stable/binary-amd64/Packages.xz"])) {
 		t.Error("the jammy index was read for a noble file")
 	}
 	if g.fmt.PackageName(p) != "containerd.io" {
@@ -6488,8 +9208,8 @@ func TestLookupFirstMatchAcrossUpstreams(t *testing.T) {
 	g.ups["first"].publish(a.files())
 	g.ups["second"].publish(b.files())
 	// The second upstream's pool file of km-shared is at the same path.
-	g.want("dists/one/InRelease", http.StatusOK, "", cache.Miss)
-	g.want("dists/two/InRelease", http.StatusOK, "", cache.Miss) // the first answers 404: failover
+	g.update(a)
+	g.update(b) // the first answers 404: failover
 
 	g.want(shared.path(), http.StatusOK, "from first", cache.Miss)
 	g.want(only.path(), http.StatusOK, "only in second", cache.Miss)
@@ -6510,6 +9230,42 @@ func TestLookupFirstMatchAcrossUpstreams(t *testing.T) {
 }
 
 func withBody(d deb, body string) deb { d.body = body; return d }
+
+// §4.4 step 2, §15 row 4.4: the candidates are ranked across all the suites
+// of an upstream, not within each. An "_all" package only a later suite
+// lists (bookworm-updates' tzdata) is found in that suite's served index
+// before an earlier suite's unserved indexes are fetched: the clients'
+// architecture is read in every suite, and no other architecture is fetched.
+func TestLookupRanksAcrossSuites(t *testing.T) {
+	g := newRig(t, rigOptions{})
+	u := g.ups["up"]
+	tz := deb{name: "km-tz", version: "2", arch: "all", component: "main", body: "an update of km-tz"}
+	base := suite{name: kmSuite, archs: []string{"amd64", "arm64"}, components: []string{"main"}, byHash: true,
+		debs: []deb{helloAmd64, helloArm64}}
+	updates := suite{name: kmSuite + "-updates", archs: []string{"amd64", "arm64"}, components: []string{"main"}, byHash: true,
+		debs: []deb{tz}}
+	for _, s := range []suite{base, updates} {
+		files := s.files()
+		u.publish(files)
+		// A client on amd64: the InRelease and the amd64 index of each suite.
+		in := "dists/" + s.name + "/InRelease"
+		g.want(in, http.StatusOK, files[in], "")
+		plain := "dists/" + s.name + "/main/binary-amd64/Packages.xz"
+		g.want("dists/"+s.name+"/main/binary-amd64/by-hash/SHA256/"+sum(files[plain]), http.StatusOK, files[plain], "")
+	}
+	before := u.totalHits()
+	g.want(tz.path(), http.StatusOK, tz.body, cache.Miss)
+	if n := u.totalHits() - before; n != 1 {
+		t.Errorf("the upstream was asked %d times for an _all package the served index of the later suite lists, want 1 (the file)", n)
+	}
+	for _, s := range []suite{base, updates} {
+		files := s.files()
+		plain := "dists/" + s.name + "/main/binary-arm64/Packages.xz"
+		if n := u.hitsOf("dists/" + s.name + "/main/binary-arm64/by-hash/SHA256/" + sum(files[plain])); n != 0 {
+			t.Errorf("the arm64 index of %s was fetched %d times", s.name, n)
+		}
+	}
+}
 
 // §4.4 step 4: a file no held index lists is proxied from the first
 // upstream, not stored, with one event per repo per start, which names the
@@ -6543,6 +9299,203 @@ func TestAnUnlistedFileIsProxiedNotStored(t *testing.T) {
 	g.want(helloAmd64.path(), http.StatusOK, helloAmd64.body, cache.Passthrough)
 	if g.held("up", helloAmd64.path()) {
 		t.Error("stored without a verified hash")
+	}
+}
+
+// §4.4 step 1: a lookup reads only the indexes a client was served or the
+// store holds. A package file no index lists — a superseded "_all" package,
+// a name made up — walks the served indexes and fetches no other one: not
+// another architecture's, not the installer's, not the Sources. The mirror
+// fetches for a lookup nothing its clients did not ask for first.
+func TestAnUnlistedFileFetchesNoIndexNoClientWasServed(t *testing.T) {
+	g := newRig(t, rigOptions{})
+	s := g1()
+	udeb := deb{name: "km-udeb", version: "1.0", arch: "amd64", component: "main", body: "an installer package",
+		filename: "pool/main/k/km-udeb/km-udeb_1.0_amd64.udeb"}
+	s.debs = append(s.debs, udeb)
+	files := s.files()
+	u := g.ups["up"]
+	u.publish(files)
+	stray := "pool/main/s/stray/stray_0.0.1_all.deb"
+	u.publish(map[string]string{stray: "listed nowhere"})
+	// A client on amd64: the InRelease and the amd64 index only.
+	g.want(indexPath("InRelease"), http.StatusOK, files[indexPath("InRelease")], "")
+	g.want(byHashOf(files, "main/binary-amd64/Packages.xz"), http.StatusOK, "", cache.Miss)
+
+	before := u.totalHits()
+	g.want(stray, http.StatusOK, "listed nowhere", cache.Passthrough)
+	if n := u.totalHits() - before; n != 1 {
+		t.Errorf("an unlisted file asked the upstream %d times, want 1 (the file)", n)
+	}
+	for _, rel := range []string{"main/binary-arm64/Packages.xz", "main/debian-installer/binary-amd64/Packages.xz", "main/source/Sources.xz"} {
+		if n := u.hitsOf(byHashOf(files, rel)); n != 0 {
+			t.Errorf("%s, which no client was served, was fetched %d times", rel, n)
+		}
+	}
+	// A listed file of an architecture no client was served is proxied too.
+	g.want(helloArm64.path(), http.StatusOK, helloArm64.body, cache.Passthrough)
+	if n := u.hitsOf(byHashOf(files, "main/binary-arm64/Packages.xz")); n != 0 {
+		t.Errorf("the arm64 index was fetched %d times", n)
+	}
+
+	// After a start the served set is empty, but an index the store holds
+	// is read from it: a listed file is verified, nothing else is fetched.
+	g.restart()
+	g.want(indexPath("InRelease"), http.StatusOK, files[indexPath("InRelease")], cache.Hit)
+	before = u.totalHits()
+	g.want(helloAmd64.path(), http.StatusOK, helloAmd64.body, cache.Miss)
+	if n := u.totalHits() - before; n != 1 {
+		t.Errorf("a file the held index lists asked the upstream %d times, want 1 (the file)", n)
+	}
+}
+
+// indexReads counts the index objects read from the store since the last
+// call: each read records an access stamp (cache.Engine.OpenFile), and a
+// lookup that parses no index records none.
+func indexReads(g *rig) int {
+	n := 0
+	for _, a := range g.eng.Stamps().Drain() {
+		if strings.Contains(a.Key, "/by-hash/") {
+			n++
+		}
+	}
+	return n
+}
+
+// §4.4 step 4: a file no index lists is remembered as unlisted until one of
+// the repo's suites has a new generation, or a client is served an index it
+// was not before: asked again, it is proxied with no lookup at all. An
+// anonymous client cannot make the mirror parse its indexes over and over
+// with one name.
+func TestAnUnlistedFileIsLookedUpOnceUntilANewGeneration(t *testing.T) {
+	// A bound of 10 bytes keeps no table in the LRU: every lookup reads
+	// the held indexes from the store, and indexReads sees it.
+	g := newRig(t, rigOptions{indexCache: config.Size(10)})
+	s := g1()
+	u := g.ups["up"]
+	u.publish(s.files())
+	stray := deb{name: "km-stray", version: "0.0.1", arch: "all", component: "main", body: "listed in the next push"}
+	u.publish(map[string]string{stray.path(): stray.body})
+	g.update(s)
+	indexReads(g)
+
+	g.want(stray.path(), http.StatusOK, stray.body, cache.Passthrough)
+	if n := indexReads(g); n == 0 {
+		t.Fatal("the first request read no index")
+	}
+	g.want(stray.path(), http.StatusOK, stray.body, cache.Passthrough)
+	if n := indexReads(g); n != 0 {
+		t.Errorf("the second request for an unlisted file read %d indexes", n)
+	}
+
+	// A push lists it: the new generation is looked up, and the file is
+	// verified and stored. It comes first in its index, which the bound of
+	// 10 bytes reads no further than.
+	next := g2()
+	next.debs = append([]deb{stray}, next.debs...)
+	u.publish(next.files())
+	g.clock.advance(10 * time.Minute) // past the ttl: the InRelease is revalidated
+	g.update(next)
+	g.want(stray.path(), http.StatusOK, stray.body, cache.Miss)
+	if !g.held("up", stray.path()) {
+		t.Error("a file the new generation lists was not stored")
+	}
+}
+
+// An index served for the first time is new to the lookups as a generation
+// is: a client on another architecture runs apt-get update, and the files
+// only its index lists, proxied until then, are verified and stored.
+func TestANewlyServedIndexEndsTheUnlistedMemory(t *testing.T) {
+	g := newRig(t, rigOptions{})
+	s := g1()
+	files := s.files()
+	g.ups["up"].publish(files)
+	g.want(indexPath("InRelease"), http.StatusOK, "", "")
+	g.want(byHashOf(files, "main/binary-amd64/Packages.xz"), http.StatusOK, "", cache.Miss)
+	g.want(helloArm64.path(), http.StatusOK, helloArm64.body, cache.Passthrough)
+	g.want(byHashOf(files, "main/binary-arm64/Packages.xz"), http.StatusOK, "", cache.Miss)
+	g.want(helloArm64.path(), http.StatusOK, helloArm64.body, cache.Miss)
+}
+
+// A .deb is looked up outside debian-installer and a .udeb only inside it
+// (§4.4 step 1): the installer's indexes list no .deb, and the others no
+// .udeb, so neither is read for the other.
+func TestLookupSplitsTheInstallerIndexes(t *testing.T) {
+	g := newRig(t, rigOptions{})
+	s := g1()
+	s.archs = []string{"amd64"}
+	udeb := deb{name: "km-udeb", version: "1.0", arch: "amd64", component: "main", body: "an installer package",
+		filename: "pool/main/k/km-udeb/km-udeb_1.0_amd64.udeb"}
+	s.debs = append(s.debs, udeb)
+	files := s.files()
+	u := g.ups["up"]
+	u.publish(files)
+	regular, installer := "main/binary-amd64/Packages.xz", "main/debian-installer/binary-amd64/Packages.xz"
+	g.want(indexPath("InRelease"), http.StatusOK, "", "")
+	g.want(byHashOf(files, regular), http.StatusOK, "", cache.Miss)
+	g.want(byHashOf(files, installer), http.StatusOK, "", cache.Miss)
+	regularHex, installerHex := sum(files[indexPath(regular)]), sum(files[indexPath(installer)])
+
+	strayDeb, strayUdeb := "pool/main/s/stray/stray_1_all.deb", "pool/main/s/stray/stray-udeb_1_all.udeb"
+	u.publish(map[string]string{strayDeb: "a deb", strayUdeb: "a udeb"})
+	g.want(strayDeb, http.StatusOK, "a deb", cache.Passthrough)
+	if g.fmt.lookups.has(installerHex) || !g.fmt.lookups.has(regularHex) {
+		t.Errorf("a .deb read the installer's index (%v) or not the regular one (%v)",
+			g.fmt.lookups.has(installerHex), g.fmt.lookups.has(regularHex))
+	}
+	g.restart()
+	g.want(indexPath("InRelease"), http.StatusOK, "", "")
+	g.want(strayUdeb, http.StatusOK, "a udeb", cache.Passthrough)
+	if g.fmt.lookups.has(regularHex) || !g.fmt.lookups.has(installerHex) {
+		t.Errorf("a .udeb read the regular index (%v) or not the installer's (%v)",
+			g.fmt.lookups.has(regularHex), g.fmt.lookups.has(installerHex))
+	}
+	g.want(udeb.path(), http.StatusOK, udeb.body, cache.Miss)
+	g.want(helloAmd64.path(), http.StatusOK, helloAmd64.body, cache.Miss)
+}
+
+// The served set is bounded, and past its bound it forgets the index served
+// longest ago, one at a time: not every index at once, which would send the
+// lookups back to fetching.
+func TestServedSetEvictsInOrder(t *testing.T) {
+	g := newRegistry()
+	for i := range maxServed + 1 {
+		g.markServed("r", fmt.Sprintf("%064x", i))
+	}
+	if g.wasServed(fmt.Sprintf("%064x", 0)) {
+		t.Error("the index served first was kept past the bound")
+	}
+	for _, i := range []int{1, maxServed / 2, maxServed} {
+		if !g.wasServed(fmt.Sprintf("%064x", i)) {
+			t.Errorf("index %d was forgotten", i)
+		}
+	}
+	// Served again, an index is the newest: the next one out is another.
+	g.markServed("r", fmt.Sprintf("%064x", 1))
+	g.markServed("r", "new")
+	if !g.wasServed(fmt.Sprintf("%064x", 1)) || g.wasServed(fmt.Sprintf("%064x", 2)) {
+		t.Error("the served set is not evicted in order of use")
+	}
+}
+
+// The memory of unlisted files is bounded, evicted in order, and an entry
+// holds only for the epoch it was recorded in.
+func TestUnlistedMemoryIsBounded(t *testing.T) {
+	c := newUnlisted()
+	for i := range maxUnlisted + 1 {
+		c.add(fmt.Sprint(i), 1)
+	}
+	if c.has("0", 1) {
+		t.Error("the entry recorded first was kept past the bound")
+	}
+	if !c.has("1", 1) || !c.has(fmt.Sprint(maxUnlisted), 1) {
+		t.Error("an entry within the bound was forgotten")
+	}
+	if c.has("1", 2) {
+		t.Error("an entry holds past its epoch")
+	}
+	if n := len(c.items); n != maxUnlisted {
+		t.Errorf("%d entries", n)
 	}
 }
 
@@ -6584,14 +9537,19 @@ func TestLowDiskProxiesPackageFiles(t *testing.T) {
 }
 
 // An index that does not parse is skipped as a candidate, with an event;
-// its bytes are still served, since they passed the hash check (§4.4).
+// its bytes are still served, since they passed the hash check (§4.4). So is
+// one whose compressed bytes outrun its text (maxIndexOverhead).
 func TestAnIndexThatDoesNotParseIsSkipped(t *testing.T) {
+	// A Packages.xz that is not xz, which the InRelease names all the same.
+	t.Run("not xz", func(t *testing.T) { testAnUnreadableIndex(t, "not xz at all") })
+	t.Run("empty delta blocks", func(t *testing.T) { testAnUnreadableIndex(t, string(deltaBlocks(100_000))) })
+}
+
+func testAnUnreadableIndex(t *testing.T, bad string) {
 	g := newRig(t, rigOptions{})
 	s := g1()
 	s.only = []string{".xz"}
 	files := s.files()
-	// A Packages.xz that is not xz, which the InRelease names all the same.
-	bad := "not xz at all"
 	rel := "main/binary-amd64/Packages.xz"
 	files[indexPath(rel)] = bad
 	files[indexPath("main/binary-amd64/by-hash/SHA256/"+sum(bad))] = bad
@@ -6651,6 +9609,57 @@ func TestAnIndexPastTheBoundIsReadNoFurther(t *testing.T) {
 	}
 	if got := g.eventsWith("could not be read"); len(got) != 0 {
 		t.Errorf("events %q", got)
+	}
+}
+
+// The text of an index is read up to a multiple of apt.index_cache and no
+// further, like the table's own bound (§4.4 step 2, §15 row 4.4): text that
+// never lists a file — a garbage index that decompresses at a high ratio —
+// is not decoded to its end. Reaching that point stops the parse as the
+// budget does: the files read are used and the table is not kept; the stanza
+// cut there lists nothing.
+func TestAnIndexTextPastTheBoundIsReadNoFurther(t *testing.T) {
+	const budget = 1 << 10
+	stanza := "Package: p\nFilename: pool/p_1_all.deb\nSHA256: " + hexA + "\n\n"
+	r := io.MultiReader(
+		strings.NewReader(stanza),
+		&repeated{line: "Description: nothing to list\n", n: 1 << 20}, // 29 MiB, far past the bound
+		strings.NewReader("Filename: pool/q_1_all.deb\nSHA256: "+hexB+"\n\n"),
+		iotest.ErrReader(errors.New("read to the end")))
+	files, cost, err := parseTable(r, packagesIndex, 0, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files["pool/p_1_all.deb"] == ([32]byte{}) {
+		t.Errorf("files %v", files)
+	}
+	if cost <= budget {
+		t.Errorf("cost %d: a table cut short would be kept", cost)
+	}
+	// Garbage alone: read up to the bound and no further, not the 32 MiB
+	// there are.
+	garbage := &repeated{line: "x\n", n: 1 << 24}
+	if _, _, err := parseTable(garbage, packagesIndex, 0, budget); err != nil {
+		t.Fatal(err)
+	}
+	// The bound, and the byte past it that shows the text goes on.
+	if read := int64(2<<24 - garbage.rest()); read != indexTextBound(budget)+1 {
+		t.Errorf("read %d bytes of garbage", read)
+	}
+}
+
+// A text of exactly indexTextBound bytes is read whole: only a byte past the
+// bound cuts it, so its table costs what it lists and is kept.
+func TestAnIndexTextOfExactlyTheBoundIsReadWhole(t *testing.T) {
+	const budget = 1 << 10
+	stanza := "Package: p\nFilename: pool/p_1_all.deb\nSHA256: " + hexA + "\n\n"
+	filler := strings.Repeat("x", int(indexTextBound(budget))-len(stanza)-1) + "\n"
+	files, cost, err := parseTable(strings.NewReader(stanza+filler), packagesIndex, 0, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || cost > budget {
+		t.Errorf("%d files, cost %d: a text of the bound was cut", len(files), cost)
 	}
 }
 
@@ -6883,10 +9892,19 @@ func TestPackageName(t *testing.T) {
 		"docker-ce-cli_28.0.1-1~ubuntu.24.04~noble_amd64.deb":                   "docker-ce-cli",
 		"repo/km-tool_2.0_all.deb":                                              "km-tool",
 		"pool/km-flat_1_all.deb":                                                "km-flat",
+		// A flat repository's package file under dists/<suite>/ outside pool/
+		// (index-class, handed to the package path): the file-name rule too.
+		"dists/kmtest/main/binary-amd64/km-flat_1_amd64.deb": "km-flat",
+		"dists/stable/km-flat_1.0.orig.tar.gz":               "km-flat",
 		// Not packages.
 		"dists/noble/InRelease":                                "",
 		"dists/noble/main/binary-amd64/by-hash/SHA256/" + hexA: "",
 		"dists/noble/main/binary-amd64/Packages.xz":            "",
+		// Index files named like packages: dep11 icons and installer images
+		// have no "_" and are no package; nor is anything by-hash.
+		"dists/noble/main/dep11/icons-48x48.tar.gz":                              "",
+		"dists/noble/main/installer-amd64/current/images/netboot/netboot.tar.gz": "",
+		"dists/noble/main/binary-amd64/by-hash/SHA256/km-flat_1_amd64.deb":       "",
 		"ubuntu/gpg":         "",
 		"keys/microsoft.asc": "",
 		"pool/main/n/nginx/": "",
@@ -6925,13 +9943,30 @@ import "strings"
 //     first "_";
 //   - release, index and other keys belong to no package: they are not
 //     packages, and a listing of packages does not show them.
+//
+// A flat repository's package file under dists/<suite>/ outside pool/ is
+// index-class (§4.1) and served by the package path (§4.3): it is named by
+// the file-name rule too, so that it is listed, purged and searched with its
+// package, and a deny entry that blocks the package under pool/ blocks it
+// there. Such a name is a package name with a "_" (name_version...), not a
+// by-hash name: the index files stored under dists/ are by-hash keys, and
+// the .tar. files a release file lists (dep11 icons, installer images) have
+// no "_".
 func packageName(key string) string {
 	l := classify(key)
-	if l.class != classPackage {
-		return ""
-	}
 	segs := strings.Split(key, "/")
 	name := segs[len(segs)-1]
+	switch l.class {
+	case classPackage:
+	case classIndex:
+		if _, _, _, ok := byHash(l.rel); ok || !isPackageFile(name) || !strings.Contains(name, "_") {
+			return ""
+		}
+		before, _, _ := strings.Cut(name, "_")
+		return before
+	default:
+		return ""
+	}
 	for i, s := range segs {
 		if s != "pool" {
 			continue
@@ -6961,7 +9996,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -7059,8 +10096,10 @@ func groupIndexes(rf *releaseFile) []indexGroup {
 // forgotten, and its next package miss is proxied until the next update.
 const maxHeldSuites = 1024
 
-// maxServed bounds the memory of which index files were served, which the
-// lookup prefers to read (§4.4 step 2: the variant held).
+// maxServed bounds the memory of which index files were served: the ones
+// the lookup may read, and fetch again by hash once cleanup evicted them
+// (§4.4 step 2). Past it, the index served longest ago is forgotten; one
+// the store still holds is read all the same.
 const maxServed = 4096
 
 // registry is the in-memory table of held suites of brief §A.4. It is empty
@@ -7074,16 +10113,35 @@ const maxServed = 4096
 // a push asks for the by-hash names of that generation; a SHA256 name is
 // taken as it is, but a SHA512 name can only be found in the table that
 // lists it.
+//
+// Each repo has an epoch, which moves whenever what its lookups could find
+// grows: a suite noted for the first time or with another generation, an
+// index served for the first time. A file found unlisted is remembered as
+// such for the epoch it was looked up in (unlisted).
 type registry struct {
 	mu     sync.Mutex
 	seq    uint64
 	suites map[suiteKey]*heldSuite
 	older  map[suiteKey]*heldSuite // the generation before suites[k]
-	served map[string]bool
+	// served is the set of index files served, by sha256, in the order of
+	// their last serve: front is the most recent.
+	served      map[string]*list.Element
+	servedOrder *list.List
+	epochs      map[string]uint64 // repo → epoch
 }
 
 func newRegistry() *registry {
-	return &registry{suites: map[suiteKey]*heldSuite{}, older: map[suiteKey]*heldSuite{}, served: map[string]bool{}}
+	return &registry{
+		suites: map[suiteKey]*heldSuite{}, older: map[suiteKey]*heldSuite{},
+		served: map[string]*list.Element{}, servedOrder: list.New(), epochs: map[string]uint64{},
+	}
+}
+
+// epoch returns a repo's epoch.
+func (g *registry) epoch(repo string) uint64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.epochs[repo]
 }
 
 // note records the release file a suite was just served or read with. The
@@ -7112,6 +10170,7 @@ func (g *registry) note(k suiteKey, sum string, parse func() (*releaseFile, erro
 		g.seq++
 		hs.seq = g.seq
 		g.older[k], g.suites[k] = g.suites[k], hs
+		g.epochs[k.repo]++
 		g.mu.Unlock()
 		return hs
 	}
@@ -7142,14 +10201,20 @@ func (g *registry) note(k suiteKey, sum string, parse func() (*releaseFile, erro
 	case prev != nil && prev.sum == sum:
 		prev.seq = g.seq
 		g.older[k], g.suites[k] = cur, prev
+		g.epochs[k.repo]++
 		return prev
 	case cur != nil && cur.gen == hs.gen:
-		// The newest generation, from other bytes: replaced in place.
+		// The newest generation, from other bytes: replaced in place. The
+		// lookups find what they found: the epoch stays.
 	case prev != nil && prev.gen == hs.gen:
 		// The generation before, from other bytes: it becomes the newest.
 		g.older[k] = cur
+		g.epochs[k.repo]++
 	case cur != nil:
 		g.older[k] = cur
+		g.epochs[k.repo]++
+	default:
+		g.epochs[k.repo]++ // a suite noted for the first time
 	}
 	hs.seq = g.seq
 	g.suites[k] = hs
@@ -7256,21 +10321,81 @@ func (g *registry) of(repo, upstream string) []*heldSuite {
 	return out
 }
 
-// markServed notes that an index file was served: it is held, and the
-// lookup reads it rather than fetch another variant.
-func (g *registry) markServed(hex string) {
+// markServed notes that a repo served an index file: a client uses it, so
+// the lookup may read it, and fetch it again by hash once cleanup evicted
+// it. An index served for the first time moves the repo's epoch: files
+// looked up before it may be listed there. Past maxServed, the index served
+// longest ago is forgotten, one at a time.
+func (g *registry) markServed(repo, hex string) {
 	g.mu.Lock()
-	if len(g.served) >= maxServed {
-		clear(g.served)
+	defer g.mu.Unlock()
+	if el, ok := g.served[hex]; ok {
+		g.servedOrder.MoveToFront(el)
+		return
 	}
-	g.served[hex] = true
-	g.mu.Unlock()
+	g.served[hex] = g.servedOrder.PushFront(hex)
+	g.epochs[repo]++
+	if g.servedOrder.Len() > maxServed {
+		last := g.servedOrder.Back()
+		g.servedOrder.Remove(last)
+		delete(g.served, last.Value.(string))
+	}
 }
 
 func (g *registry) wasServed(hex string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.served[hex]
+	_, ok := g.served[hex]
+	return ok
+}
+
+// maxUnlisted bounds the memory of unlisted package files.
+const maxUnlisted = 4096
+
+// unlisted remembers the package files a lookup found in no index, per repo
+// and path, with the repo's epoch then (§4.4 step 4): asked again in the
+// same epoch, such a file is proxied with no lookup. Without it, every
+// request for a name no index lists — a superseded package, a made-up one —
+// would parse every index read for the last. Past maxUnlisted, the entry
+// recorded longest ago is forgotten, one at a time.
+type unlisted struct {
+	mu    sync.Mutex
+	order *list.List // values are *unlistedEntry, front is the newest
+	items map[string]*list.Element
+}
+
+type unlistedEntry struct {
+	key   string
+	epoch uint64
+}
+
+func newUnlisted() *unlisted {
+	return &unlisted{order: list.New(), items: map[string]*list.Element{}}
+}
+
+// has reports whether a file was found unlisted in that epoch.
+func (c *unlisted) has(key string, epoch uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.items[key]
+	return ok && el.Value.(*unlistedEntry).epoch == epoch
+}
+
+// add records a file found unlisted in an epoch.
+func (c *unlisted) add(key string, epoch uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[key]; ok {
+		el.Value.(*unlistedEntry).epoch = epoch
+		c.order.MoveToFront(el)
+		return
+	}
+	c.items[key] = c.order.PushFront(&unlistedEntry{key: key, epoch: epoch})
+	if c.order.Len() > maxUnlisted {
+		last := c.order.Back()
+		c.order.Remove(last)
+		delete(c.items, last.Value.(*unlistedEntry).key)
+	}
 }
 
 // lookupTable maps the path of each file an index lists, from the archive
@@ -7282,8 +10407,8 @@ type lookupTable map[string][32]byte
 // stale — a new index is a new key. It is bounded by apt.index_cache,
 // counted as the bytes of the paths and hashes it holds: the process takes
 // two to three times that, for the map's own overhead. An index is read up
-// to the bound and no further (readIndex). Loads of one index by concurrent
-// requests are shared: a large index is parsed once.
+// to the bound and no further, its text too (parseTable). Loads of one
+// index by concurrent requests are shared: a large index is parsed once.
 type lookups struct {
 	mu      sync.Mutex
 	max     int64
@@ -7388,41 +10513,68 @@ type match struct {
 }
 
 // lookup is steps 1 to 3 of §4.4: the first candidate index, over the
-// upstreams in order and the suites held for each, the cheapest to read
-// first within a suite, that lists the file.
-func (h *repoHandler) lookup(ctx context.Context, l location) (match, bool) {
+// upstreams in order, that lists the file. The candidates of an upstream are
+// those of every suite held for it that a client uses (readable), ranked
+// together by what reading them costs: an "_all" package only
+// bookworm-updates lists is found in the bookworm-updates index the clients
+// were served, not after every architecture's index of bookworm is fetched
+// and parsed (§15 row 4.4). Which suite answers does not matter: a file of
+// an archive has one sha256, whichever of its suites lists it.
+//
+// complete is false when a candidate could not be read: a file not found
+// then is not known to be unlisted, only not found this time.
+func (h *repoHandler) lookup(ctx context.Context, l location) (m match, found, complete bool) {
 	name := lastSegment(l.path)
+	complete = true
 	for _, up := range h.repo.Upstreams {
+		var all []candidate
 		for _, hs := range h.f.suites.of(h.repo.Name, up.Name) {
 			rest, groups := candidates(hs, l.path, name)
-			for _, g := range h.byCost(groups) {
-				files, err := h.indexFiles(ctx, up, hs, g)
-				if err != nil {
-					if !errors.Is(err, cache.ErrUnavailable) {
-						h.f.events.add("index\x00"+h.repo.Name+"\x00"+g.variants[0].hex, "warn", h.repo.Name, up.Name,
-							"the index %sdists/%s/%s could not be read for package lookups (%v): the files it lists are proxied, not cached",
-							hs.key.root, hs.key.suite, g.rel(g.variants[0]), err)
-					}
-					continue
+			for _, g := range groups {
+				all = append(all, candidate{hs: hs, rest: rest, g: g})
+			}
+		}
+		for _, c := range h.readable(ctx, up, all) {
+			hs, g := c.hs, c.g
+			files, err := h.indexFiles(ctx, up, c)
+			if err != nil {
+				complete = false
+				if !errors.Is(err, cache.ErrUnavailable) {
+					h.f.events.add("index\x00"+h.repo.Name+"\x00"+c.v.hex, "warn", h.repo.Name, up.Name,
+						"the index %sdists/%s/%s could not be read for package lookups (%v): the files it lists are proxied, not cached",
+						hs.key.root, hs.key.suite, g.rel(c.v), err)
 				}
-				if sum, ok := files[rest]; ok {
-					return match{up: up, url: up.URL + escapePath(l.path), hex: hex.EncodeToString(sum[:])}, true
-				}
+				continue
+			}
+			if sum, ok := files[c.rest]; ok {
+				return match{up: up, url: up.URL + escapePath(l.path), hex: hex.EncodeToString(sum[:])}, true, true
 			}
 		}
 	}
-	return match{}, false
+	return match{}, false, complete
+}
+
+// candidate is one index that could list a package file: the held suite it
+// is an index of, the file's path from that suite's archive root, and the
+// variant readable chose to read.
+type candidate struct {
+	hs   *heldSuite
+	rest string
+	g    indexGroup
+	v    indexVariant
 }
 
 // candidates is step 1 of §4.4 for one held suite: the indexes that could
 // list the file, and the file's path from the suite's archive root, which is
 // how those indexes name it. Packages indexes for a binary package,
 // restricted to the architecture of its file name (every architecture for
-// "_all"); Sources indexes for a source file. A path under <root>pool/ is
-// restricted to its component; one under <root>dists/<suite>/pool/ (Docker's
-// layout) to that suite and its component; one elsewhere under
-// <root>dists/<suite>/ (a flat repository's, handed over by serveIndex) to
-// that suite and the first segment below it.
+// "_all"), and to the installer's indexes (<component>/debian-installer/)
+// for a .udeb and to the others for a .deb or .ddeb: neither lists the
+// other's files. Sources indexes for a source file. A path under
+// <root>pool/ is restricted to its component; one under
+// <root>dists/<suite>/pool/ (Docker's layout) to that suite and its
+// component; one elsewhere under <root>dists/<suite>/ (a flat repository's,
+// handed over by serveIndex) to that suite and the first segment below it.
 //
 // The component is the first segment after "pool/", or the second: Debian's
 // security archive keeps main's files under pool/updates/main/. A narrowing
@@ -7453,6 +10605,7 @@ func candidates(hs *heldSuite, p, name string) (string, []indexGroup) {
 		comps = append(comps, segs[1])
 	}
 	binary, arch := isBinaryPackage(name), packageArch(name)
+	udeb := strings.HasSuffix(name, ".udeb")
 	var out []indexGroup
 	for _, g := range hs.indexes {
 		if binary != (g.kind == packagesIndex) {
@@ -7464,6 +10617,8 @@ func candidates(hs *heldSuite, p, name string) (string, []indexGroup) {
 			if last != "source" {
 				continue
 			}
+		case udeb != slices.Contains(strings.Split(g.dir, "/"), "debian-installer"):
+			continue
 		case arch == "" || arch == "all":
 			if !strings.HasPrefix(last, "binary-") {
 				continue
@@ -7481,63 +10636,75 @@ func candidates(hs *heldSuite, p, name string) (string, []indexGroup) {
 	return rest, out
 }
 
-// byCost orders the candidates of one suite by what reading them costs: an
-// index already in the LRU, then one a client was served (held, only to be
-// parsed), then the rest (to be fetched), each group in its order. It
-// matters for an "_all" package, which every architecture's index lists:
-// the one the clients use is read, not binary-all or an architecture no
-// client asked for.
-func (h *repoHandler) byCost(groups []indexGroup) []indexGroup {
-	rank := func(g indexGroup) int {
-		r := 2
-		for _, v := range g.variants {
-			switch {
-			case h.f.lookups.has(v.hex):
+// readable keeps, of the candidates of an upstream over all its suites, the
+// ones a client uses, and orders them by what reading them costs (§4.4 step
+// 2): an index already in the LRU; then one the store holds, to be parsed
+// only; then one a client was served that cleanup has since evicted, to be
+// fetched again by hash; each rank in the order given — suite by suite, then
+// by directory. An index no client was served and the store does not hold
+// is not read: a lookup never fetches what no client asked for, so a name
+// no index lists costs the parse of the indexes the clients use and no
+// download (§15 row 4.4). It matters most for an "_all" package, which every
+// architecture's index of every suite lists: the ones the clients use are
+// read, not binary-all or an architecture no client asked for.
+//
+// Each candidate gets the variant it is read from: the one in the LRU, else
+// the first held (xz, gz, plain), else the first served.
+func (h *repoHandler) readable(ctx context.Context, up *config.Upstream, cands []candidate) []candidate {
+	held := func(c candidate, v indexVariant) bool {
+		k := c.hs.key
+		return h.f.deps.Engine.Held(ctx, store.ID{Repo: h.repo.Name, Upstream: up.Name, Key: indexKey(k.root, k.suite, c.g.dir, v.hex)})
+	}
+	rank := func(c *candidate) int {
+		for _, v := range c.g.variants {
+			if h.f.lookups.has(v.hex) {
+				c.v = v
 				return 0
-			case h.f.suites.wasServed(v.hex):
-				r = 1
 			}
 		}
-		return r
+		for _, v := range c.g.variants {
+			if held(*c, v) {
+				c.v = v
+				return 1
+			}
+		}
+		for _, v := range c.g.variants {
+			if h.f.suites.wasServed(v.hex) {
+				c.v = v
+				return 2
+			}
+		}
+		return -1
 	}
-	// Ranked once each: the LRU and the served set move under other requests.
-	ranks := make([]int, len(groups))
-	for i, g := range groups {
-		ranks[i] = rank(g)
+	// Ranked once each: the LRU, the store and the served set move under
+	// other requests.
+	ranks := make([]int, len(cands))
+	for i := range cands {
+		ranks[i] = rank(&cands[i])
 	}
-	out := make([]indexGroup, 0, len(groups))
+	out := make([]candidate, 0, len(cands))
 	for r := range 3 {
-		for i, g := range groups {
+		for i, c := range cands {
 			if ranks[i] == r {
-				out = append(out, g)
+				out = append(out, c)
 			}
 		}
 	}
 	return out
 }
 
-// indexFiles returns the table of one index: from the LRU under any of its
-// variants, else parsed from the variant held (one the format served), else
-// from the first readable one — xz, gz, plain — fetched by hash (§4.4 step
-// 2, which is also how an index evicted by cleanup is read again).
-func (h *repoHandler) indexFiles(ctx context.Context, up *config.Upstream, hs *heldSuite, g indexGroup) (lookupTable, error) {
-	for _, v := range g.variants {
-		if files, ok := h.f.lookups.get(v.hex); ok {
-			return files, nil
-		}
-	}
-	v := g.variants[0]
-	for _, c := range g.variants {
-		if h.f.suites.wasServed(c.hex) {
-			v = c
-			break
-		}
+// indexFiles returns the table of one index: from the LRU, else parsed from
+// the variant readable chose, held or fetched by hash (§4.4 step 2, which is
+// also how an index evicted by cleanup is read again).
+func (h *repoHandler) indexFiles(ctx context.Context, up *config.Upstream, c candidate) (lookupTable, error) {
+	if files, ok := h.f.lookups.get(c.v.hex); ok {
+		return files, nil
 	}
 	// The load is shared by every request that needs this index: one that
 	// leaves must not fail the others.
 	ctx = context.WithoutCancel(ctx)
-	return h.f.lookups.load(v.hex, func() (lookupTable, int64, error) {
-		return h.readIndex(ctx, up, hs, g, v)
+	return h.f.lookups.load(c.v.hex, func() (lookupTable, int64, error) {
+		return h.readIndex(ctx, up, c.hs, c.g, c.v)
 	})
 }
 
@@ -7560,26 +10727,81 @@ func (h *repoHandler) readIndex(ctx context.Context, up *config.Upstream, hs *he
 	if err != nil {
 		return nil, 0, err
 	}
-	// The parse stops once the table costs more than the whole LRU: such a
-	// table is used by the requests that loaded it and not kept (put), and
-	// what it holds is what the lookup answers from. A file the index lists
-	// past that point is not matched, and proxied as unlisted (§4.4 step 4),
-	// rather than a huge or hostile index being read whole into memory at
-	// every lookup.
+	return parseTable(rd, g.kind, int64(len(v.hex)), h.f.lookups.max)
+}
+
+// parseTable reads the table of an index whose text rd is, starting from
+// cost, within budget. The parse stops once the table costs more than the
+// whole LRU: such a table is used by the requests that loaded it and not
+// kept (put), and what it holds is what the lookup answers from. A file the
+// index lists past that point is not matched, and proxied as unlisted (§4.4
+// step 4), rather than a huge or hostile index being read whole into memory
+// at every lookup.
+//
+// The text is bounded the same way, at indexTextBound(budget) bytes: text
+// that lists nothing costs the table nothing, and an index of garbage that
+// decompresses at a ratio of a thousand would otherwise be decoded to its
+// end. Reaching that bound is the budget reached (§15 row 4.4), not an
+// unreadable index: the files read are used and the table is not kept; the
+// stanza cut there lists nothing.
+func parseTable(rd io.Reader, kind indexKind, cost, budget int64) (lookupTable, int64, error) {
 	files := lookupTable{}
-	cost := int64(len(v.hex))
-	budget := h.f.lookups.max
-	err = parseIndex(rd, g.kind, func(p string, sum [32]byte) bool {
+	text := &boundedText{r: rd, left: indexTextBound(budget)}
+	err := parseIndex(text, kind, func(p string, sum [32]byte) bool {
 		if _, dup := files[p]; !dup {
 			cost += int64(len(p)) + int64(len(sum))
 		}
 		files[p] = sum
 		return cost <= budget
 	})
+	if errors.Is(err, errIndexTextBound) {
+		return files, max(cost, budget+1), nil
+	}
 	if err != nil {
 		return nil, 0, err
 	}
 	return files, cost, nil
+}
+
+// indexTextBound is how much text of an index is read for a table of budget
+// bytes: 16 times it, 1 GiB at the default apt.index_cache, and at least
+// 1 MiB, so that a small budget still reads the first stanzas whole. A
+// stanza of a Packages or Sources index is about ten times the table cost of
+// the files it lists (a Description, Depends, the other hashes), so an index
+// that fits the budget is read whole, and one past it is stopped by the
+// budget first.
+func indexTextBound(budget int64) int64 {
+	if budget > math.MaxInt64/16 {
+		return math.MaxInt64
+	}
+	return max(16*budget, 1<<20)
+}
+
+var errIndexTextBound = errors.New("apt: index text past its bound")
+
+// boundedText reads an index's text up to left bytes. Once they are read, a
+// byte past them fails with errIndexTextBound, which parseIndex returns
+// without listing the stanza it was reading; a text that ends exactly at the
+// bound ends as it would unbounded.
+type boundedText struct {
+	r    io.Reader
+	left int64
+}
+
+func (b *boundedText) Read(p []byte) (int, error) {
+	if b.left <= 0 {
+		var one [1]byte
+		if n, err := io.ReadFull(b.r, one[:]); n == 0 {
+			return 0, err
+		}
+		return 0, errIndexTextBound
+	}
+	if int64(len(p)) > b.left {
+		p = p[:b.left]
+	}
+	n, err := b.r.Read(p)
+	b.left -= int64(n)
+	return n, err
 }
 
 // indexURL is where an upstream keeps an index file (§4.3 step 3): its
@@ -7625,11 +10847,12 @@ import (
 
 // Format is the apt repository format (format.Format).
 type Format struct {
-	deps    format.Deps
-	now     func() time.Time
-	events  *onceEvents
-	suites  *registry
-	lookups *lookups
+	deps     format.Deps
+	now      func() time.Time
+	events   *onceEvents
+	suites   *registry
+	lookups  *lookups
+	unlisted *unlisted
 }
 
 // New builds the format. The size of the lookup LRU is apt.index_cache
@@ -7649,7 +10872,7 @@ func New(d format.Deps) *Format {
 	}
 	return &Format{
 		deps: d, now: now, events: newOnceEvents(d.Events, now),
-		suites: newRegistry(), lookups: newLookups(int64(size)),
+		suites: newRegistry(), lookups: newLookups(int64(size)), unlisted: newUnlisted(),
 	}
 }
 
@@ -7862,9 +11085,18 @@ func (c *countingWriter) Write(b []byte) (int, error) {
 // serveIndex answers an index file (§4.3): the suite's release file gives
 // its sha256, and the file is served as the immutable object of that hash,
 // so that a plain path and its by-hash name are one stored object and a
-// client gets exactly the bytes its InRelease named.
+// client gets exactly the bytes its InRelease named. A name the table does
+// not list answers 404, except a package name, which the package path
+// answers, and a name with no "." — a directory asked without its slash —
+// which is a listing (§15 row 4.1).
 func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l location, start time.Time) {
-	if cache.Denied(h.repo, l.path) {
+	// A package name here is matched by its package too, whichever branch
+	// serves it: the package path, or serveUntabled, which stores it.
+	names := []string{l.path}
+	if pkg := packageName(l.path); pkg != "" {
+		names = append(names, pkg)
+	}
+	if cache.Denied(h.repo, names...) {
 		h.fail(w, r, http.StatusForbidden, cache.Refused, "blocked by the deny list", start)
 		return
 	}
@@ -7873,7 +11105,7 @@ func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l locat
 	case errors.Is(err, cache.ErrNotFound):
 		// No release file at all: what is under dists/ is served as it
 		// comes, like any other file.
-		h.f.deps.Engine.ServeRevalidated(w, r, h.otherRequest(l))
+		h.serveUntabled(w, r, l)
 		return
 	case err != nil:
 		h.pageError(w, r, err, start)
@@ -7881,16 +11113,7 @@ func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l locat
 	}
 	up := h.upstream(hs.key.upstream)
 	if hs.release == nil || hs.release.SHA256 == nil || up == nil {
-		// No table to tell a file from a directory (main, main/binary-amd64
-		// asked without the slash): a name with no "." is passed through,
-		// as classify does outside dists/, so that no listing is stored at
-		// the parent key of the suite's index files. Only the uncompressed
-		// Packages, Sources and Release of such a suite go uncached.
-		if !strings.Contains(lastSegment(l.path), ".") {
-			h.f.deps.Engine.ServePassthrough(w, r, h.otherRequest(l))
-			return
-		}
-		h.f.deps.Engine.ServeRevalidated(w, r, h.otherRequest(l))
+		h.serveUntabled(w, r, l)
 		return
 	}
 	ct := contentType(l)
@@ -7919,6 +11142,12 @@ func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l locat
 		// path finds it in a held index, or proxies it.
 		h.servePackage(w, r, l, start)
 		return
+	} else if !strings.Contains(lastSegment(l.path), ".") {
+		// A directory of the suite asked without its slash (main,
+		// main/binary-amd64): a listing, passed through and never stored, as
+		// serveUntabled answers it (§15 row 4.1).
+		h.f.deps.Engine.ServePassthrough(w, r, h.otherRequest(l))
+		return
 	}
 	if want == "" {
 		// Not in this suite: apt takes a 404 for an optional file that is
@@ -7934,8 +11163,24 @@ func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l locat
 		},
 	})
 	if out.Status == http.StatusOK {
-		h.f.suites.markServed(want)
+		h.f.suites.markServed(h.repo.Name, want)
 	}
+}
+
+// serveUntabled answers a path under dists/<suite>/ of a suite with no table
+// to resolve it through — no release file at all, one that does not parse,
+// or one with no SHA256 section (§4.3): as it comes, like an other-class
+// file. Nor is there a table to tell a file from a directory (main,
+// main/binary-amd64 asked without the slash): a name with no "." is passed
+// through, as classify does outside dists/, so that no listing is stored at
+// the parent key of the suite's files (§15 row 4.1). Only the uncompressed
+// Packages, Sources and Release of such a suite go uncached.
+func (h *repoHandler) serveUntabled(w http.ResponseWriter, r *http.Request, l location) {
+	if !strings.Contains(lastSegment(l.path), ".") {
+		h.f.deps.Engine.ServePassthrough(w, r, h.otherRequest(l))
+		return
+	}
+	h.f.deps.Engine.ServeRevalidated(w, r, h.otherRequest(l))
 }
 
 // heldRelease returns the release file an index path is resolved through:
@@ -7944,37 +11189,56 @@ func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l locat
 // (after a start), the suite's InRelease is looked up through the engine,
 // revalidated if stale and held while the upstream is down, and Release when
 // the upstream publishes no InRelease.
+//
+// Only a release file that is not found moves on to the next name. One
+// replaced under both reads of its two rounds is there, and changing: it is
+// an upstream failure, as serveRelease answers it, not a reason to take the
+// Release — which an upstream may not publish, and the index would then be
+// served as if the suite had no release file at all, outside the
+// consistency rule (§4.3).
 func (h *repoHandler) heldRelease(ctx context.Context, l location) (*heldSuite, error) {
 	if hs := h.f.suites.latest(h.repo.Name, l.root, l.suite); hs != nil {
 		return hs, nil
 	}
 	for _, name := range []string{inRelease, release} {
 		rl := classify(l.root + "dists/" + l.suite + "/" + name)
-		for round := 0; round < 2; round++ {
-			pg, err := h.f.deps.Engine.Page(ctx, h.releaseRequest(rl.path), nil)
-			if errors.Is(err, cache.ErrNotFound) {
-				break
-			}
-			if err != nil {
-				return nil, err
-			}
-			body, err := pg.Body()
-			switch {
-			case errors.Is(err, cache.ErrReplaced) || errors.Is(err, store.ErrNotFound):
-				continue
-			case err != nil:
-				return nil, cache.ErrUpstream
-			}
-			return h.note(rl, pg, body), nil
+		hs, err := h.readRelease(ctx, rl)
+		if errors.Is(err, cache.ErrNotFound) {
+			continue
 		}
+		return hs, err
 	}
 	return nil, cache.ErrNotFound
 }
 
+// readRelease looks a release file up through the engine and notes it: in
+// two rounds at most, as serveRelease does, a copy replaced between the
+// lookup and the read of its bytes being looked up once more. It returns
+// cache.ErrNotFound only when the upstream has no such file.
+func (h *repoHandler) readRelease(ctx context.Context, rl location) (*heldSuite, error) {
+	for round := 0; round < 2; round++ {
+		pg, err := h.f.deps.Engine.Page(ctx, h.releaseRequest(rl.path), nil)
+		if err != nil {
+			return nil, err
+		}
+		body, err := pg.Body()
+		switch {
+		case errors.Is(err, cache.ErrReplaced) || errors.Is(err, store.ErrNotFound):
+			continue
+		case err != nil:
+			return nil, cache.ErrUpstream
+		}
+		return h.note(rl, pg, body), nil
+	}
+	return nil, cache.ErrUpstream
+}
+
 // servePackage answers a package file (§4.4). A file held under one of the
 // repo's upstreams is served from the store with no index read. On a miss
-// the held indexes say which upstream lists it and with which sha256; a
-// file none of them lists is proxied from the first upstream, not stored.
+// the indexes the clients use (readable) say which upstream lists it and
+// with which sha256; a file none of them lists is proxied from the first
+// upstream, not stored, and remembered as unlisted until the repo's epoch
+// moves (registry).
 func (h *repoHandler) servePackage(w http.ResponseWriter, r *http.Request, l location, start time.Time) {
 	pkg := packageName(l.path)
 	if cache.Denied(h.repo, pkg, lastSegment(l.path)) {
@@ -7986,7 +11250,7 @@ func (h *repoHandler) servePackage(w http.ResponseWriter, r *http.Request, l loc
 			h.serveFile(w, r, l, pkg, up, func(ctx context.Context) (string, string, error) {
 				// The copy went between the look and the serve: the lookup
 				// decides, for this upstream only.
-				if m, ok := h.lookup(ctx, l); ok && m.up == up {
+				if m, ok, _ := h.lookup(ctx, l); ok && m.up == up {
 					return m.url, engineHash(m.hex), nil
 				}
 				return "", "", cache.ErrNotFound
@@ -7994,18 +11258,28 @@ func (h *repoHandler) servePackage(w http.ResponseWriter, r *http.Request, l loc
 			return
 		}
 	}
-	if m, ok := h.lookup(r.Context(), l); ok {
-		h.serveFile(w, r, l, pkg, m.up, func(context.Context) (string, string, error) {
-			return m.url, engineHash(m.hex), nil
-		})
-		return
+	// A file found unlisted in this epoch is not looked up again (§4.4 step
+	// 4): the indexes that could list it are the ones already read.
+	key, epoch := h.repo.Name+"\x00"+l.path, h.f.suites.epoch(h.repo.Name)
+	if !h.f.unlisted.has(key, epoch) {
+		m, ok, complete := h.lookup(r.Context(), l)
+		if ok {
+			h.serveFile(w, r, l, pkg, m.up, func(context.Context) (string, string, error) {
+				return m.url, engineHash(m.hex), nil
+			})
+			return
+		}
+		if complete {
+			h.f.unlisted.add(key, epoch)
+		}
 	}
 	// No match (§4.4 step 4): a client whose lists did not come through the
-	// mirror, an index gone from the store and the upstream, or a start since
-	// the last apt-get update. apt verifies the file against its own lists.
-	// One event per repo per start, naming the first such file: such a client
-	// asks for many, the event ring is small, and one line says what to do
-	// about all of them. Each file is in the request log as a passthrough.
+	// mirror, an index gone from the store and the upstream, an index no
+	// client was served, or a start since the last apt-get update. apt
+	// verifies the file against its own lists. One event per repo per start,
+	// naming the first such file: such a client asks for many, the event ring
+	// is small, and one line says what to do about all of them. Each file is
+	// in the request log as a passthrough.
 	h.f.events.add("unlisted\x00"+h.repo.Name, "info", h.repo.Name, "",
 		"%s is listed in no index the mirror holds: proxied, not cached; so is every other such file of this repo, each in the request log (run apt-get update through the mirror)", l.path)
 	q := h.otherRequest(l)
@@ -8280,6 +11554,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/buildinfo"
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/format/apt"
+	"github.com/jonhicks/kissmirror/internal/format/npm"
 	"github.com/jonhicks/kissmirror/internal/format/oci"
 	"github.com/jonhicks/kissmirror/internal/format/pypi"
 	"github.com/jonhicks/kissmirror/internal/format/raw"
@@ -8298,6 +11573,7 @@ func newFormats(deps format.Deps) map[string]format.Format {
 		pypi.New(deps),
 		raw.New(deps),
 		oci.New(deps),
+		npm.New(deps),
 		apt.New(deps),
 	} {
 		out[f.Name()] = f
@@ -8343,6 +11619,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -8465,7 +11742,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	}
 	defer eng.Close()
 
-	formats := newFormats(format.Deps{Engine: eng, Index: ix, Logger: log, Events: events, Now: time.Now, Config: cfg})
+	formats := newFormats(format.Deps{Engine: eng, Index: ix, Logger: log, Events: events, Now: time.Now, Trusted: cfg.TrustsProxy, Config: cfg})
 	guideReg := newGuides(formats)
 
 	background, stopBackground := context.WithCancel(context.Background())
@@ -8598,6 +11875,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		events.Add(metrics.Event{Level: "warn", Message: server.AdminNotLoopback})
 	}
 	warnAdminUIOverPlainHTTP(cfg, log)
+	warnNPMWithoutServices(cfg, log, events)
 	if hooks.ready != nil {
 		hooks.ready(srv.Addr(), srv.AdminAddr())
 	}
@@ -8663,6 +11941,27 @@ func warnAdminUIOverPlainHTTP(cfg *config.Config, log *slog.Logger) {
 	log.Warn(adminUIPlainHTTPStart)
 }
 
+// warnNPMWithoutServices logs one warning line and records one event for
+// each npm repo that has no upstream with services (npm spec §5.2). Such a
+// repo installs normally, but its audit and search requests have nowhere to
+// be forwarded and answer 404 (§4.5); the operator who turned services off,
+// or listed only private registries, learns it at start rather than from a
+// developer's `npm audit`. It is a warning and not a refusal, because keeping
+// a lockfile's package list inside the network is a legitimate choice.
+func warnNPMWithoutServices(cfg *config.Config, log *slog.Logger, events *metrics.Events) {
+	for _, repo := range cfg.Repos {
+		if repo.Format != config.FormatNPM {
+			continue
+		}
+		if slices.ContainsFunc(repo.Upstreams, func(u *config.Upstream) bool { return u.Services }) {
+			continue
+		}
+		msg := "the npm repo " + repo.Name + " has no upstream with services: audit and search will answer 404"
+		log.Warn(msg, "repo", repo.Name)
+		events.Add(metrics.Event{Level: "warn", Repo: repo.Name, Message: msg})
+	}
+}
+
 // writable probes the store the way /_health promises: a temporary file that
 // is created and removed. A read-only mount or a full disk fails here, which
 // is what takes the node out of a load balancer's rotation (spec §11.5).
@@ -8692,7 +11991,7 @@ git commit -m "feat(cmd): register the apt format and pass the configuration to 
 
 ### Task 7: Fixture archive, matrix rows, live case
 
-The signed fixture archive (`gen.sh` and its committed output: km-hello for amd64 and arm64, km-data for all, a source package, two generations with by-hash objects, a Docker-layout variant, suites `kmtest` and `nodistro`, a test key) and the `APT` fixture server that serves it under every preset's layout, with per-family counters and the generation switch. The harness starts it and gives each apt row a repo of its own; nineteen rows are appended to the matrix (Debian 12 and 13, Ubuntu 22.04, 24.04 and 26.04, `apt-get source`, ports on arm64, the push, two Dockerfile builds, the five third-party repositories, and two edge rows); the live case installs through the ten real repos. The OCI fixture's single-name image gets digests of its own, which makes the `dockerd-mirror` row deterministic. The Makefile gains `e2e-edge` and the two apt fuzz targets.
+The signed fixture archive (`gen.sh` and its committed output: km-hello for amd64 and arm64, km-data for all, a source package, two generations with by-hash objects, a Docker-layout variant, suites `kmtest` and `nodistro`, a test key) and the `APT` fixture server that serves it under every preset's layout, with per-family counters and the generation switch. The harness starts it and gives each apt row a repo of its own; seventeen rows are appended to the matrix (Debian 12 and 13, Ubuntu 22.04, 24.04 and 26.04, `apt-get source`, ports on arm64, the push, two Dockerfile builds, the five third-party repositories, and two edge rows); the live case installs through the ten real repos. The OCI fixture's single-name image gets digests of its own, which makes the `dockerd-mirror` row deterministic. The Makefile gains `e2e-edge` and the two apt fuzz targets.
 
 **Files:**
 - Create: `test/e2e/fixture/apt/gen.sh`
@@ -11595,6 +14894,8 @@ Replace `test/e2e/e2e_test.go`:
 // the pull-request subset (`make e2e-quick`), KISSMIRROR_E2E_TIER=edge the
 // rows of distributions' development releases alone (`make e2e-edge`),
 // which the other tiers skip: they are nightly and never blocking.
+// KISSMIRROR_E2E_EDGE=1 adds the edge column of npm spec §9.2 (a client's
+// nightly build), which is skipped otherwise.
 package e2e
 
 import (
@@ -11607,6 +14908,7 @@ import (
 
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/format/apt"
+	"github.com/jonhicks/kissmirror/internal/format/npm"
 	"github.com/jonhicks/kissmirror/internal/format/oci"
 	"github.com/jonhicks/kissmirror/internal/format/pypi"
 	"github.com/jonhicks/kissmirror/internal/format/raw"
@@ -11678,6 +14980,10 @@ func referenceRegistry() (*guides.Registry, map[string]*config.Repo) {
 		"oci": {Name: "docker", Format: "oci", Listen: ":8082", Upstreams: []*config.Upstream{
 			{Name: "docker.io", Preset: "docker.io", URL: "https://registry-1.docker.io/", LibraryPrefix: true},
 		}},
+		"npm": {Name: "npm", Format: "npm", Upstreams: []*config.Upstream{
+			{Name: "internal-npm", Names: []string{npmInternalScope + "/*"}},
+			{Name: "registry.npmjs.org", Preset: "registry.npmjs.org", URL: "https://registry.npmjs.org/", Services: true},
+		}},
 		"apt": {Name: "debian", Format: "apt", Upstreams: []*config.Upstream{
 			{Name: "deb.debian.org", Preset: "deb.debian.org", URL: "https://deb.debian.org/debian/"},
 		}},
@@ -11695,6 +15001,9 @@ func newGuides() *guides.Registry {
 	}
 	for _, tpl := range oci.Guides() {
 		reg.Add("oci", tpl)
+	}
+	for _, tpl := range npm.Guides() {
+		reg.Add("npm", tpl)
 	}
 	for _, tpl := range apt.Templates() {
 		reg.Add("apt", tpl)
@@ -11718,6 +15027,10 @@ func TestE2E(t *testing.T) {
 	}
 	tier := os.Getenv("KISSMIRROR_E2E_TIER")
 	quick, edge := tier == "quick", tier == "edge"
+	// The edge column runs where it is asked for, the nightly job, and
+	// never blocks anything else (npm spec §9.2). It is not the edge tier,
+	// the development releases of apt spec §9.2, which has its own switch.
+	edgeColumn := os.Getenv("KISSMIRROR_E2E_EDGE") == "1"
 	in := start(t, m)
 
 	// Rows that take a fixture down run last and on their own; everything
@@ -11731,6 +15044,12 @@ func TestE2E(t *testing.T) {
 			if r.Tier == "edge" && !edge {
 				t.Run(r.ID, func(t *testing.T) {
 					t.Skipf("%s is a development release: its row runs with KISSMIRROR_E2E_TIER=edge, nightly and never blocking", r.TagRef())
+				})
+				continue
+			}
+			if r.Edge && !edgeColumn {
+				t.Run(r.ID, func(t *testing.T) {
+					t.Skipf("%s is the edge column: KISSMIRROR_E2E_EDGE=1 runs it", r.Image)
 				})
 				continue
 			}
@@ -11755,6 +15074,7 @@ func TestE2E(t *testing.T) {
 	}
 
 	assertPinsHeld(t, in)
+	assertNPMPinsHeld(t, in)
 }
 
 // assertPinsHeld is acceptance criterion 5: a pinned name never reaches
@@ -11801,9 +15121,12 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 	script := in.prelude(t, r, v, snips) + body
 	u := in.countsFor(r)
 	start := u.Snapshot()
-	var otherStart fixture.Counts
-	if r.Format == "oci" {
+	var otherStart, clientStart fixture.Counts
+	switch r.Format {
+	case "oci":
 		otherStart = in.otherRegistry(r).Snapshot()
+	case "npm":
+		clientStart = in.npmFor(r).ClientRequests()
 	}
 	var first, last fixture.Counts
 	for i := 0; i < r.Runs; i++ {
@@ -11832,6 +15155,8 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 	switch r.Format {
 	case "oci":
 		in.assertRegistry(t, r, first, last, total, in.otherRegistry(r).Snapshot().Since(otherStart))
+	case "npm":
+		assertNPM(t, r, v, first, last, total, in.npmFor(r).ClientRequests().Since(clientStart))
 	case "apt":
 		assertAPT(t, r, first, last, total)
 	default:
@@ -11898,6 +15223,10 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 
 	u := in.countsFor(r)
 	start := u.Snapshot()
+	var clientsBefore fixture.Counts
+	if r.Format == "npm" {
+		clientsBefore = in.npmFor(r).ClientRequests()
+	}
 	var first, last fixture.Counts
 	for i := 0; i < r.Runs; i++ {
 		tag := fmt.Sprintf("%s#%d", r.ID, i+1)
@@ -11922,7 +15251,11 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 		last = delta
 	}
 	total := u.Snapshot().Since(start)
-	if r.Format == "apt" {
+	switch r.Format {
+	case "npm":
+		assertNPM(t, r, v, first, last, total, in.npmFor(r).ClientRequests().Since(clientsBefore))
+		return
+	case "apt":
 		assertAPT(t, r, first, last, total)
 		return
 	}
@@ -11980,6 +15313,11 @@ type instance struct {
 	public   *fixture.Upstream // the JSON index, unpinned
 	internal *fixture.Upstream // the HTML-only, basic-auth, relative-link index, pinned to internal-*
 
+	// npmPublic stands for registry.npmjs.org behind the npm repo, and
+	// npmInternal for a company registry, behind a token, pinned to
+	// @km-internal (npm spec §9.2).
+	npmPublic, npmInternal *fixture.NPMRegistry
+
 	// registries are the two fixture registries of the oci rows, by the name
 	// a row gives them: "1" behind the docker repo, "2" behind ghcr.
 	registries map[string]*fixture.Registry
@@ -12014,11 +15352,15 @@ func start(t *testing.T, m *Matrix) *instance {
 
 	// Every row owns a project family, so that two rows running at the same
 	// time never see each other's downloads in the fixture's counters.
-	var public, internalFamilies, images []string
+	var public, internalFamilies, images, npmPublic, npmInternal []string
 	for _, r := range m.Rows {
 		switch {
 		case r.Format == "oci":
 			images = append(images, r.Family)
+		case r.Format == "npm" && r.Upstream == "internal":
+			npmInternal = append(npmInternal, r.Family)
+		case r.Format == "npm":
+			npmPublic = append(npmPublic, r.Family)
 		case r.Format != "pypi": // raw is served by the public fixture, apt below
 		case r.Upstream == "internal":
 			internalFamilies = append(internalFamilies, r.Family)
@@ -12031,6 +15373,8 @@ func start(t *testing.T, m *Matrix) *instance {
 		Mode: fixture.ModeNexus, Families: internalFamilies,
 		Username: internalUser, Password: internalPassword,
 	})
+	in.npmPublic = fixture.StartNPM(t, fixture.NPMOptions{Families: npmPublic})
+	in.npmInternal = fixture.StartNPM(t, fixture.NPMOptions{Families: npmInternal, Scope: npmInternalScope, Token: npmToken})
 	// Registry 1 is Docker Hub as a mirror meets it: the library/ namespace,
 	// the Docker media types, anonymous Bearer tokens from a realm, blobs
 	// redirected to a CDN on another host, and the pull budget in headers.
@@ -12066,6 +15410,8 @@ func start(t *testing.T, m *Matrix) *instance {
 			return internalPassword, true
 		case registryEnv:
 			return registryPassword, true
+		case npmTokenEnv:
+			return npmToken, true
 		}
 		return os.LookupEnv(name)
 	}})
@@ -12112,7 +15458,7 @@ func start(t *testing.T, m *Matrix) *instance {
 // rendered for docker.io and ghcr.io, as users read them, and a client that
 // fell back to the real registry would find none of the fixture's images.
 // The docker repo has a listener of its own and the pypi repo an alias, which
-// are the two Nexus shapes of §4.4.
+// are the two Nexus shapes of §4.4. The npm repo of npm spec §9.2 follows.
 //
 // Each apt row adds a repo of its own (apt_test.go), with its preset pointed
 // at the row's family on the apt fixture.
@@ -12173,8 +15519,8 @@ repos:
         auth:
           username: %q
           password_env: %s
-%s`, data, in.internal.SimpleURL(), internalUser, passwordEnv, in.public.SimpleURL(), in.public.RawURL(),
-		in.registries["1"].URL(), in.registries["2"].URL(), registryUser, registryEnv, in.aptConfig())
+`, data, in.internal.SimpleURL(), internalUser, passwordEnv, in.public.SimpleURL(), in.public.RawURL(),
+		in.registries["1"].URL(), in.registries["2"].URL(), registryUser, registryEnv) + in.npmRepoConfig() + in.aptConfig()
 }
 
 // serve runs the real binary and waits for its health endpoint. The port is
@@ -12188,7 +15534,7 @@ func (in *instance) serve(t *testing.T, cfgPath string) {
 	// machine, which is exactly what the flag is for; the store's own tests
 	// are what guard the rule.
 	cmd := exec.CommandContext(ctx, bin, "serve", "--config", cfgPath, "--allow-case-insensitive-fs")
-	cmd.Env = append(os.Environ(), passwordEnv+"="+internalPassword, registryEnv+"="+registryPassword)
+	cmd.Env = append(os.Environ(), passwordEnv+"="+internalPassword, registryEnv+"="+registryPassword, npmTokenEnv+"="+npmToken)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -12396,6 +15742,8 @@ Replace `test/e2e/matrix.yaml`:
 # and `build.run_after`:
 #   .Host .HostPort .Hostname .Index .RawBase .Example .Large .LargeLen .Work
 #   .Family .App .Lib .Core .AppMod .LibMod .CoreMod .AppVersion
+# and, for the npm rows (npm spec §9.2):
+#   .Registry .NPMApp .NPMLib .NPMCore .NPMUtil .NPMAppVersion .PackageJSON .Lockfile
 
 rows:
   # ---------------------------------------------------------------- pip, distributions
@@ -13495,6 +16843,374 @@ rows:
         wheels_last: 0
         pages_min: 1
 
+  # ---------------------------------------------------------------- npm (npm spec §9.2)
+  #
+  # Every npm row installs its family's app, whose tree is a library, a core
+  # package and a scoped util. The rows with `lockfile: true` install from a
+  # package-lock.json whose resolved URLs name https://registry.npmjs.org/,
+  # as a developer outside the network commits it: npm replaces that host by
+  # its configured registry, and the harness asserts that no request reached
+  # the fixture registry but through the mirror. Every row runs twice, in a
+  # fresh container: the second run is served from the mirror's store
+  # alone.
+  #
+  # Node 20 reached its end of life on 2026-04-30 and is not a row (step-1
+  # spec §11.7); RHEL 9's oldest supported stream is nodejs:22.
+
+  - id: npm-node24
+    title: "npm 11.19 on node:24-slim: the npmjs lockfile through the mirror, npm view, dist-tag ls, audit; the three npm snippets"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: quick
+    format: npm
+    guide: npm
+    snippets: [npmrc, npm.env, npm.check]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    script: |
+      npm --version
+      sh -e {{.Work}}/snippets/npm.check
+      grep -q '"resolved": "https://registry.npmjs.org/' package-lock.json
+      npm ci --no-fund --cache {{.Work}}/npm-cache
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo "KM-VIEW=$(npm view {{.NPMApp}} version --cache {{.Work}}/npm-cache --prefer-online)"
+      npm dist-tag ls {{.NPMApp}} --cache {{.Work}}/npm-cache
+      npm audit --cache {{.Work}}/npm-cache && echo KM-AUDIT-OK
+      # The environment-variable form reaches the same registry, with no
+      # .npmrc left anywhere.
+      rm -rf /root/.npmrc node_modules {{.Work}}/npm-cache
+      . {{.Work}}/snippets/npm.env
+      echo "KM-REGISTRY=$(npm config get registry)"
+      npm ci --no-fund --cache {{.Work}}/npm-cache
+      node -e "console.log('KM-ENV-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains:
+        - PONG
+        - "KM-REQUIRE-OK {{.NPMAppVersion}}"
+        - "KM-VIEW={{.NPMAppVersion}}"
+        - "latest: {{.NPMAppVersion}}"
+        - KM-AUDIT-OK
+        - "KM-REGISTRY={{.Registry}}"
+        - "KM-ENV-OK {{.NPMAppVersion}}"
+        - KM-OK
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+        documents_last: 0
+
+  - id: npm-node22
+    title: "npm 10.9 on node:22-slim: the npmjs lockfile through the mirror, cold then warm"
+    image: node
+    tag: 22-slim
+    digest: sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627ce1ddfe4238355d3a30b772c
+    tier: full
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    script: &npm-ci-script |
+      npm --version
+      npm ci --no-fund --cache {{.Work}}/npm-cache
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert: &npm-ci-assert
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+
+  - id: npm-debian-stable
+    title: "Debian 13 (trixie, stable) npm: npm 9.2.0 on Node.js 20.19"
+    image: debian
+    tag: "13"
+    digest: sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c
+    tier: full
+    network: "apt-get install npm needs the Debian repositories"
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    setup: &npm-apt |
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get -qq update >/dev/null 2>&1
+      apt-get -qq install -y npm >/dev/null 2>&1
+    script: *npm-ci-script
+    assert: *npm-ci-assert
+
+  - id: npm-ubuntu-2404
+    title: "Ubuntu 24.04 LTS npm: npm 9.2.0 on Node.js 18.19"
+    image: ubuntu
+    tag: "24.04"
+    digest: sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
+    tier: full
+    network: "apt-get install npm needs the Ubuntu repositories"
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    setup: *npm-apt
+    script: *npm-ci-script
+    assert: *npm-ci-assert
+
+  - id: npm-ubuntu-2604
+    title: "Ubuntu 26.04 LTS npm: npm 9.2.0 on Node.js 22.22"
+    image: ubuntu
+    tag: "26.04"
+    digest: sha256:da6fc2be547864451aa253836dd926da33623312df4a9a243e35dc877c378a78
+    tier: full
+    network: "apt-get install npm needs the Ubuntu repositories"
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    setup: *npm-apt
+    script: *npm-ci-script
+    assert: *npm-ci-assert
+
+  - id: npm-rhel9
+    title: "RHEL 9 nodejs:22 module: npm 10.9.8, the oldest stream under standard support"
+    image: registry.access.redhat.com/ubi9/ubi
+    tag: "9.6"
+    digest: sha256:dec374e05cc13ebbc0975c9f521f3db6942d27f8ccdf06b180160490eef8bdbc
+    tier: full
+    network: "dnf module install nodejs:22 needs the RHEL 9 repositories"
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    setup: |
+      dnf -y -q module enable nodejs:22 >/dev/null 2>&1
+      dnf -y -q install nodejs npm >/dev/null 2>&1
+    script: *npm-ci-script
+    assert: *npm-ci-assert
+
+  - id: npm-pinned
+    title: "the pinned scope, @km-internal from the private registry, behind its token, from an npmjs lockfile"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    family: pinned
+    upstream: internal
+    lockfile: true
+    runs: 2
+    script: |
+      npm ci --no-fund --cache {{.Work}}/npm-cache
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo "KM-VIEW=$(npm view {{.NPMUtil}} version --cache {{.Work}}/npm-cache)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-VIEW=1.0.0", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+
+  - id: npm-nexus-alias
+    title: "npm through the Nexus-shaped URL /repository/npm-group/: an existing client configuration, unchanged, and tarball URLs that keep it"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: quick
+    format: npm
+    guide: npm
+    lockfile: true
+    runs: 2
+    setup: |
+      # What a machine configured for Nexus already has (OCI spec §4.4).
+      echo "registry={{.Host}}/repository/npm-group/" > /root/.npmrc
+    script: |
+      npm ci --no-fund --cache {{.Work}}/npm-cache
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo "KM-TARBALL=$(npm view {{.NPMApp}} dist.tarball --cache {{.Work}}/npm-cache)"
+      echo KM-OK
+    assert:
+      stdout_contains:
+        - "KM-REQUIRE-OK {{.NPMAppVersion}}"
+        - "KM-TARBALL={{.Host}}/repository/npm-group/{{.NPMApp}}/-/{{.NPMApp}}-{{.NPMAppVersion}}.tgz"
+        - KM-OK
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+
+  - id: yarn-classic
+    title: "Yarn 1.22.22 through corepack on node:24-slim: a yarn.lock made behind the mirror, then a frozen install from it"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    network: "corepack downloads Yarn itself from registry.npmjs.org"
+    env: &corepack-env ["COREPACK_ENABLE_DOWNLOAD_PROMPT=0", "COREPACK_ENABLE_AUTO_PIN=0"]
+    format: npm
+    guide: yarn
+    snippets: [yarn.config]
+    runs: 2
+    setup: |
+      corepack enable
+      corepack prepare yarn@1.22.22 --activate >/dev/null
+    script: |
+      yarn --version
+      sh -e {{.Work}}/snippets/yarn.config
+      yarn install --non-interactive --no-progress --cache-folder {{.Work}}/yarn-cache
+      grep -q '{{.Registry}}' yarn.lock && echo KM-LOCK-NAMES-THE-MIRROR
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      rm -rf node_modules {{.Work}}/yarn-cache
+      yarn install --frozen-lockfile --non-interactive --no-progress --cache-folder {{.Work}}/yarn-cache
+      node -e "console.log('KM-FROZEN-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-LOCK-NAMES-THE-MIRROR", "KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-FROZEN-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+
+  - id: yarn-berry
+    title: "Yarn 4.18.1 through corepack on node:24-slim: .yarnrc.yml with the plain-HTTP whitelist, then an immutable install"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    network: "corepack downloads Yarn itself from registry.npmjs.org"
+    env: ["COREPACK_ENABLE_DOWNLOAD_PROMPT=0", "COREPACK_ENABLE_AUTO_PIN=0", "YARN_ENABLE_GLOBAL_CACHE=false", "YARN_ENABLE_TELEMETRY=0"]
+    format: npm
+    guide: yarn-berry
+    snippets: [yarnrc.yml]
+    place:
+      yarnrc.yml: /tmp/km/.yarnrc.yml
+    runs: 2
+    setup: |
+      corepack enable
+      corepack prepare yarn@4.18.1 --activate >/dev/null
+    script: |
+      yarn --version
+      yarn install
+      yarn node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      rm -rf .yarn/cache .pnp.cjs .pnp.loader.mjs
+      yarn install --immutable
+      yarn node -e "console.log('KM-FROZEN-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-FROZEN-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+
+  - id: pnpm
+    title: "pnpm 12.6.0 through corepack on node:24-slim: a lockfile made behind the mirror, then a frozen install into an empty store"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    network: "corepack downloads pnpm itself from registry.npmjs.org"
+    env: *corepack-env
+    format: npm
+    guide: pnpm
+    snippets: [pnpm.npmrc]
+    place:
+      pnpm.npmrc: /tmp/km/.npmrc
+    runs: 2
+    setup: |
+      corepack enable
+      corepack prepare pnpm@12.6.0 --activate >/dev/null
+    script: |
+      pnpm --version
+      pnpm install --reporter=append-only --store-dir {{.Work}}/store-1
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      rm -rf node_modules
+      pnpm install --frozen-lockfile --reporter=append-only --store-dir {{.Work}}/store-2
+      node -e "console.log('KM-FROZEN-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-FROZEN-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+
+  - id: bun
+    title: "bun canary (nightly), the edge column: bunfig.toml, then a frozen install into an empty cache; never blocking"
+    image: oven/bun
+    tag: canary
+    digest: sha256:dc9c512cd22ab5ff20ff7db32c7b3d19ce212873442d176ef7f43352993d310a
+    tier: full
+    edge: true
+    format: npm
+    guide: bun
+    snippets: [bunfig.toml]
+    place:
+      bunfig.toml: /tmp/km/bunfig.toml
+    runs: 2
+    script: |
+      bun --version
+      bun install --cache-dir {{.Work}}/bun-cache-1
+      bun -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      rm -rf node_modules
+      bun install --frozen-lockfile --cache-dir {{.Work}}/bun-cache-2
+      bun -e "console.log('KM-FROZEN-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-FROZEN-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+
+  - id: npm-dockerfile
+    title: "the Dockerfile guide on node:24-slim: docker build, npm ci from the npmjs lockfile, ARG never ENV"
+    kind: build
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    format: npm
+    guide: docker
+    snippets: [dockerfile.node]
+    bases:
+      - ref: node:24-slim # 2026-09-25
+        digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    build:
+      dockerfile: dockerfile.node
+      args:
+        NPM_CONFIG_REGISTRY: "{{.Registry}}"
+      context:
+        package.json: "{{.PackageJSON}}"
+        package-lock.json: "{{.Lockfile}}"
+      run_after: |
+        node -e "console.log('KM-REQUIRE-OK ' + require('/app/node_modules/{{.NPMApp}}').version)"
+        if env | grep -qi NPM_CONFIG_REGISTRY; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-NO-LEAK"]
+      stdout_absent: ["KM-LEAKED"]
+      fixture:
+        tarballs_first_min: 4
+
   # ---------------------------------------------------------------- apt (apt spec §9.3)
   #
   # The apt rows install from the signed archive of test/e2e/fixture/apt/
@@ -14152,12 +17868,17 @@ type Row struct {
 	// Privileged is docker run --privileged: the rows that start a daemon of
 	// their own inside the container (dockerd, containerd, podman, BuildKit).
 	Privileged bool `yaml:"privileged"`
+	// Edge marks the edge column (npm spec §9.2): a client's nightly build,
+	// which runs only when KISSMIRROR_E2E_EDGE=1 says so and never blocks
+	// anything else. It is never quick, and it is not the tier "edge" of
+	// the distributions' development releases (apt spec §9.2).
+	Edge bool `yaml:"edge"`
 	// Arch, when set, is the only architecture the row runs on ("amd64" or
 	// "arm64"): a client published for one architecture only. Elsewhere the
 	// harness skips it and says why, rather than the row being deleted.
 	Arch string `yaml:"arch"`
 
-	Format   string `yaml:"format"` // "pypi", "raw", "oci" or "apt"
+	Format   string `yaml:"format"` // "pypi", "raw", "oci", "npm" or "apt"
 	GuideEnv string `yaml:"guide"`  // the guide environment
 	// Snippets are the snippet identifiers this row runs, from the row's
 	// guide, or "<env>/<id>" for a snippet of another guide of the same
@@ -14199,8 +17920,13 @@ type Row struct {
 	// their own client made the fixture serve.
 	Family string `yaml:"family"`
 	// Upstream is which fixture holds the family: "public" (the default) or
-	// "internal" (the pinned, Nexus-like one).
+	// "internal" (the pinned, Nexus-like one; for npm, the registry pinned to
+	// the @km-internal scope).
 	Upstream string `yaml:"upstream"`
+	// Lockfile (npm) writes the family's package-lock.json beside its
+	// package.json, with every resolved URL on registry.npmjs.org: the
+	// lockfile a developer outside the network commits (npm spec §4.3).
+	Lockfile bool `yaml:"lockfile"`
 	// StopInternal stops the internal fixture after the first run: the
 	// pinning test of spec §13.1 asserts that a warm install still succeeds
 	// and that the public fixture is never asked for a pinned name.
@@ -14333,6 +18059,18 @@ type Fixture struct {
 	// fixture must have served: the client used them.
 	MetadataMin int `yaml:"metadata_min"`
 	PagesMin    int `yaml:"pages_min"`
+
+	// The npm rows' counterparts, over the row's own packages (npm spec
+	// §9.2): the tarballs the first run made the registry serve, the
+	// tarballs the last run may make it serve (zero is "hits only"), the
+	// documents it served in all, and the documents the last run may make
+	// it serve (zero is criterion 4: npm view and dist-tag ls answered from
+	// the cache).
+	TarballsFirstMin int  `yaml:"tarballs_first_min"`
+	TarballsLast     *int `yaml:"tarballs_last"`
+	DocumentsMin     int  `yaml:"documents_min"`
+	DocumentsLast    *int `yaml:"documents_last"`
+
 	// The apt rows' keys, counted over the row's family on the apt fixture:
 	// apt_packages_min, apt_packages_last, apt_package_repeats_max and
 	// apt_indexes_min.
@@ -14400,6 +18138,17 @@ func (r *Row) normalise() error {
 	}
 	if r.Tier == "quick" && r.Network != "" {
 		return fmt.Errorf("a row that needs the network at run time cannot be quick")
+	}
+	if r.Tier == "quick" && r.Edge {
+		return fmt.Errorf("the edge column cannot be quick")
+	}
+	if r.Lockfile && r.Format != "npm" {
+		return fmt.Errorf("lockfile is for npm rows")
+	}
+	switch r.Upstream {
+	case "public", "internal":
+	default:
+		return fmt.Errorf("upstream %q is not public or internal", r.Upstream)
 	}
 	switch r.Arch {
 	case "", "amd64", "arm64":
@@ -14536,6 +18285,8 @@ func (in *instance) countsFor(r *Row) snapshotter {
 	switch r.Format {
 	case "oci":
 		return in.registries[r.Registry]
+	case "npm":
+		return in.npmFor(r)
 	case "apt":
 		return in.apt
 	}
@@ -14963,6 +18714,15 @@ type vars struct {
 	IndexDigest, MovedDigest        string
 	Platform, OtherPlatform         string
 
+	// The npm rows' registry, the repo's URL with its slash as the guides
+	// write it, and the row's packages (npm spec §9.2): the app, the
+	// library it depends on, the core and the scoped util below that, the
+	// app's newest version, and the project a row installs them into.
+	Registry                         string
+	NPMApp, NPMLib, NPMCore, NPMUtil string
+	NPMAppVersion                    string
+	PackageJSON, Lockfile            string
+
 	// The apt rows': the fixture archive's public key, ASCII-armored (a
 	// build row puts it in its context), where the prelude of a run row
 	// puts it, and the row's repo as a client names it.
@@ -14985,6 +18745,14 @@ func (in *instance) varsFor(r *Row) vars {
 		App:      app, Lib: lib, Core: core,
 		AppMod: mod(app), LibMod: mod(lib), CoreMod: mod(core),
 		Work: workDir,
+	}
+	if r.Format == "npm" {
+		reg, n := in.npmFor(r), npmNames(r)
+		v.Registry = host + "/npm/"
+		v.NPMApp, v.NPMLib, v.NPMCore, v.NPMUtil = n.App, n.Lib, n.Core, n.Util
+		v.NPMAppVersion = reg.Package(n.App).Latest().Version
+		v.PackageJSON, v.Lockfile = reg.PackageJSON(r.Family), reg.Lockfile(r.Family)
+		return v
 	}
 	if r.Format == "apt" {
 		v.APTKey, v.APTKeyFile, v.Mirror = string(fixture.APTKey()), aptKeyFile, host+"/"+r.Repo
@@ -15090,6 +18858,12 @@ func (in *instance) prelude(t *testing.T, r *Row, v vars, snips map[string]guide
 	if r.Format == "pypi" {
 		heredoc(&b, workDir+"/requirements.txt", v.App+"\n")
 		heredoc(&b, workDir+"/requirements-hashes.txt", in.hashedRequirements(t, r, v))
+	}
+	if r.Format == "npm" {
+		heredoc(&b, workDir+"/package.json", v.PackageJSON)
+		if r.Lockfile {
+			heredoc(&b, workDir+"/package-lock.json", v.Lockfile)
+		}
 	}
 	if r.Format == "apt" {
 		aptPrelude(&b)
@@ -15560,9 +19334,11 @@ Replace `test/live/live_test.go`:
 //
 // No configuration file is the point, so the binary is started with `--data`
 // alone: the built-in pypi repo and its pypi.org preset are what answer, and
-// the listener is the default `:8080` of internal/config/defaults.yaml. A
-// machine where that port is taken is a machine this suite skips — inventing a
-// port would need a configuration file and would test something else.
+// the listener is the default `:8080` of internal/config/defaults.yaml. On a
+// machine where a default port is taken, the binary is given a configuration
+// file that moves the two listeners to free ports, as the e2e harness does,
+// and sets nothing else: the built-in repos and their presets still answer,
+// and the log says which of the two ways the run went.
 //
 // The clients run the environment variables the guides publish (§11.7,
 // internal/format/pypi/guides): PIP_INDEX_URL and PIP_TRUSTED_HOST, and
@@ -15829,28 +19605,46 @@ func (in *instance) hostname() string {
 	return h
 }
 
+// movedListeners is the whole configuration file of a run on a machine where
+// a default listener is taken: the listeners of the e2e harness, on ports the
+// system picks, and nothing else, so that the built-in repos and their
+// presets are still what answer.
+const movedListeners = `listen: "0.0.0.0:0"
+admin_listen: "127.0.0.1:0"
+`
+
 // start runs the real binary with no configuration file, on the default
-// listener, and waits for /_health.
+// listener, and waits for /_health. When a default listener is taken, the
+// binary is given movedListeners instead; the port it took is read from its
+// log either way.
 func start(t *testing.T) *instance {
 	t.Helper()
 	bin := binary(t)
-	// Both default listeners must be free: with no configuration file neither
-	// can be moved, and the binary refuses to start when one is taken.
+	data := t.TempDir()
+	args := []string{"--data", data}
+	// The binary refuses to start when a listener is taken, and with no
+	// configuration file neither can be moved.
 	for _, addr := range []string{defaultListen, defaultAdminListen} {
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
-			skipOrFail(t, fmt.Sprintf("%s is taken (%v), and the suite runs the binary with no "+
-				"configuration file, so it cannot move", addr, err))
-			return nil
+			t.Logf("%s is taken (%v): the listeners move to free ports through a configuration file "+
+				"that sets nothing else", addr, err)
+			cfg := filepath.Join(t.TempDir(), "kissmirror.yaml")
+			if err := os.WriteFile(cfg, []byte(movedListeners), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args = append(args, "--config", cfg)
+			break
 		}
 		ln.Close()
 	}
 
-	return launch(t, bin, "--data", t.TempDir())
+	return launch(t, bin, args...)
 }
 
 // launch runs `serve` with args and waits for /_health: start's binary with
-// no configuration file, or a case of its own with one (the apt case).
+// no configuration file (or with its listeners moved), or a case of its own
+// with one (the apt case).
 func launch(t *testing.T, bin string, args ...string) *instance {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -16184,7 +19978,7 @@ export CGO_ENABLED = 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -X github.com/jonhicks/kissmirror/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-edge e2e-live crash bench loadgen \
+.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-edge e2e-live demo e2e-demo crash bench loadgen \
 	bench-cloud bench-cloud-up bench-cloud-down
 
 build:
@@ -16206,6 +20000,7 @@ vet:
 FUZZ_TARGETS = ./internal/glob:FuzzMatch ./internal/config:FuzzMerge ./internal/store:FuzzValidateKey \
 	./internal/format/pypi:FuzzNormalize ./internal/format/pypi:FuzzParseJSON \
 	./internal/format/pypi:FuzzParseHTML ./internal/format/pypi:FuzzNegotiate \
+	./internal/format/npm:FuzzRewrite ./internal/format/npm:FuzzName ./internal/format/npm:FuzzStripLegacy \
 	./internal/format/apt:FuzzParseInRelease ./internal/format/apt:FuzzParseIndex
 fuzz:
 	@for t in $(FUZZ_TARGETS); do \
@@ -16217,13 +20012,17 @@ tidy:
 	$(GO) mod tidy
 
 # The offline client matrix (spec §13.1). e2e runs every row of
-# test/e2e/matrix.yaml, e2e-quick the subset every pull request runs: the
-# oldest and the newest pip rows, one raw row, and since step 2 the dockerd
-# mirror row and the Nexus-shaped pypi alias row, since step 5 the Ubuntu 22.04
-# and 26.04 apt rows. e2e-edge runs the rows of the distributions' development
-# releases alone: nightly, never blocking, skipped by the other two. All need
-# docker; without it the suite skips, unless KISSMIRROR_E2E_REQUIRE=1. The
-# timeout leaves room for the image pulls, which are part of a cold run.
+# test/e2e/matrix.yaml, e2e-quick the subset every pull request runs (the rows
+# marked `tier: quick`): the oldest and the newest pip rows, one raw row, since
+# step 2 the dockerd mirror row and the Nexus-shaped pypi alias row, since
+# step 4 npm on the newest Node LTS (npm-node24) and the Nexus-shaped npm alias
+# row (npm-nexus-alias), and since step 5 the Ubuntu 22.04 and 26.04 apt rows.
+# e2e-edge runs the rows of the distributions' development releases alone
+# (`tier: edge`): nightly, never blocking, skipped by the other two. The npm
+# edge column (`edge: true`, a client's nightly build) is a full-tier row that
+# runs only with KISSMIRROR_E2E_EDGE=1. All need docker; without it the suite
+# skips, unless KISSMIRROR_E2E_REQUIRE=1. The timeout leaves room for the
+# image pulls, which are part of a cold run.
 E2E_TIMEOUT ?= 40m
 E2E_QUICK_TIMEOUT ?= 20m
 LIVE_TIMEOUT ?= 90m
@@ -16240,11 +20039,27 @@ e2e-edge: build
 
 # The live suite (spec §13.1, acceptance §13.2 item 1): the real binary with no
 # configuration file against pypi.org, with pip, uv and poetry in the matrix's
-# own images. Nightly in CI, never blocking; skipped without the network or
-# docker unless KISSMIRROR_E2E_REQUIRE=1. It listens on the default :8080,
-# because "no configuration file" is the thing being tested.
+# own images, and against registry.npmjs.org with npm (npm spec §10). Nightly
+# in CI, never blocking; skipped without the network or docker unless
+# KISSMIRROR_E2E_REQUIRE=1. It listens on the default :8080, because "no
+# configuration file" is the thing being tested; where that port is taken, a
+# configuration file moves the two listeners and sets nothing else.
 e2e-live: build
 	$(GO) test -tags live -count=1 -v ./test/live/ -timeout $(LIVE_TIMEOUT)
+
+# The demo (demo/README.md): real builds through KissMirror cold, warm and cut
+# off from the internet, and a scoreboard. It builds its own images from this
+# checkout, so it does not depend on `build`. e2e-demo is its live acceptance:
+# the quick run, then the assertions of demo spec §10 on summary.json.
+# Nightly with e2e-live, never blocking; KISSMIRROR_DEMO_FULL=1 makes it the
+# full run.
+DEMO_TIMEOUT ?= 70m
+
+demo:
+	demo/run.sh
+
+e2e-demo:
+	$(GO) test -tags live -count=1 -v -run '^TestDemo$$' ./test/live/ -timeout $(DEMO_TIMEOUT)
 
 # The crash suite and the figures test (spec §13.1): kill -9 during fills, a
 # deleted index, and the three places that count hits, misses and bytes agreeing
@@ -17129,30 +20944,30 @@ ARCHIVE
 - [ ] **Step 4: Run the tests**
 
 Run: `gofmt -l . ; go vet ./... && go vet -tags e2e,live,crash,bench ./test/... && go test -count=1 ./test/e2e/fixture/ && make build && go test -tags e2e -count=1 -run 'TestE2E/rows/apt-|TestMatrixRunsEverySnippet' ./test/e2e/`
-Expected: `gofmt` prints nothing, `vet` is silent, PASS. 17 apt rows pass and the two edge rows are skipped (about 25 s on a warm machine); `make e2e-quick` and `make e2e` pass. `make e2e-edge` runs the edge rows. The live case needs the internet: `go test -tags live -run TestLiveAPT ./test/live/` (about 20 s).
+Expected: `gofmt` prints nothing, `vet` is silent, PASS. 15 apt rows pass and the two edge rows are skipped (about 25 s on a warm machine); `make e2e-quick` and `make e2e` pass. `make e2e-edge` runs the edge rows. The live case needs the internet: `go test -tags live -run TestLiveAPT ./test/live/` (about 20 s).
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add Makefile test/e2e/apt_test.go test/e2e/e2e_test.go test/e2e/fixture/apt test/e2e/fixture/apt.go test/e2e/fixture/apt_test.go test/e2e/fixture/oci.go test/e2e/fixture/oci_image.go test/e2e/fixture/oci_test.go test/e2e/instance_test.go test/e2e/matrix.yaml test/e2e/matrix_test.go test/e2e/oci_test.go test/e2e/rows_test.go test/live/apt_test.go test/live/live_test.go
-git commit -m "test(apt): signed fixture archive and server, nineteen matrix rows, the live case over the ten repos; distinct single-name OCI fixture image"
+git commit -m "test(apt): signed fixture archive and server, seventeen matrix rows, the live case over the ten repos; distinct single-name OCI fixture image"
 ```
 
 ---
 
-## Rebase onto Plan G and the defaults step (before execution)
+## Rebase onto Plan G (done) and the defaults step (its own)
 
-This plan was verified against `0a28283`. Plan G (npm) and the defaults-first-run step (`2026-09-25-kissmirror-defaults-first-run-design.md`) land first. The controller then rebases the draft, re-runs the verifier and re-assembles this document. What changes:
+The branch was rebased onto `7985ec3` after Plan G merged. What changed in the rebase:
 
 | Where | Change |
 |---|---|
-| `internal/format/apt/paths.go` `engineHash` | Plan G makes `FileRequest.Resolve` return `"<algo>:<hex>"`: `return "sha256:" + hex`. The one line. |
-| `internal/cache/open.go` | Plan G's hash choice changes `source`/`fill` fields; `OpenFile` builds its `source` like `serveFile` then does. |
-| `internal/config/resolve.go` | The format-check line and its message list `npm` and `apt`; `file_hosts` allowed for pypi, npm and apt; `defaultTTL` has both entries. One-line merges. |
-| `internal/config/defaults.yaml` | The ten apt repos go under `catalogue:` with a `note:` each (below); `repos:` stays the demo set. |
-| `internal/config/apt_test.go` | A catalogue test: each of the ten exists only when listed under `repos:` (a bare name takes the tested definition, fields override); unlisted, absent. No `builtin_repos` anywhere. |
-| `test/live/apt_test.go`, `test/e2e/instance_test.go` | Drop `builtin_repos: false`; the apt repos are already listed explicitly. |
-| `cmd/kissmirror/formats.go`, `serve_cmd.go`, `test/e2e/matrix.yaml`, harness | Added lines next to npm's. |
+| `internal/format/apt/paths.go` `engineHash` | returns `"sha256:" + hex`: Plan G's `FileRequest.Resolve` gives `"<algo>:<hex>"`; every apt `Resolve` goes through it |
+| `internal/cache/open.go` | `OpenFile` builds its fill as Plan G's `serveFile` does (the hash read by `parseHash`, `Meta.Verified` recorded by the fill); an unreadable hash fetches nothing (`TestOpenFileUnreadableHash`) |
+| `internal/config/resolve.go` | the format check lists pypi, raw, oci, npm and apt; `file_hosts` is allowed on pypi, npm and apt; `defaultTTL` has both entries |
+| `internal/format/format.go`, `cmd/kissmirror` | `Deps` carries Plan G's `Trusted` and this plan's `Config`; both formats registered |
+| `test/e2e`, `test/live`, `Makefile` | npm's rows, fixture and fuzz targets beside apt's; apt's `tier: edge` (`KISSMIRROR_E2E_TIER=edge`) and npm's edge column (`KISSMIRROR_E2E_EDGE=1`) coexist |
+
+The defaults-first-run step, which lands after this plan, moves the built-in repos to `catalogue:`; it adds the ten apt entries below and drops `builtin_repos: false` from `test/live/apt_test.go` and the e2e instance configuration.
 
 The catalogue entries and their notes:
 
@@ -17188,6 +21003,20 @@ The spec amendments are written in the spec's §15. The review's findings and wh
 | F10: `HEAD`/`Range` on an unheld package file are relayed | Recorded (engine rule) |
 | F11: guide texts (Microsoft on releases without `VERSION_ID`, `apt.check` exit status) | Fixed; the per-repo guide index trimming is deferred |
 | dockerd-mirror quick-tier flake (pre-existing, made likelier by the added rows) | Fixed in the OCI fixture: the single-name image has digests of its own |
+
+## Execution rulings (from the ledger)
+
+| Where | Ruling | Cost if wrong |
+|---|---|---|
+| Task 3 review | Bound the index parser rather than accept the risk: a `Sources` stanza keeps 256 files, text is capped at 16 × `apt.index_cache` (1 MiB floor) and treated as the budget | a few dozen lines |
+| Task 3, round 1 re-review | A framing guard in front of `ulikunitz/xz` was bypassable (the library does not consume declared LZMA chunk sizes exactly) and it allocated a dictionary per block: replaced by `github.com/xi2/xz`, which enforces the ceiling and the chunk sizes itself | a dependency swap |
+| Task 3, round 2 re-review | `xi2/xz` kept filter state per block: first a compressed-versus-text guard (1 MiB), which stops empty blocks | CPU on hostile input |
+| Task 3, round 3 re-review | Blocks carrying a little text each still held ≈22× their size: `xi2/xz` vendored as `internal/xz` with a two-line patch reusing filter state per block; the external dependency dropped (`go.mod` unchanged over main); the guard kept | ≈4,000 lines of public-domain code owned by the project, unmaintained upstream since 2017 |
+| Task 5 review | Rank candidates across an upstream's suites; pass through a directory of a suite without release files; package names for flat repositories (the deny list matched them otherwise); no `Release` fallback after replaced `InRelease` rounds | one fix round |
+| Final review F1 | A lookup never fetches an index no client was served; installer indexes only for `.udeb`; a bounded negative cache per path until a suite changes; the served set evicted in order (live: an unlisted request went from 18 s and 140 MB of indexes to 1.7 s and none) | none known |
+| Final review F4, F6, F8, F2 | Deny by package name on the untabled branch; directories of a tabled suite pass through; guide wording; a pitfall naming `kissmirror admin purge` for republished files | none |
+| Final review F3 | Deferred: retrying a by-hash 404 by plain path needs an engine change and contradicts §4.3; packages.microsoft.com serves both SHA256 and SHA512 by-hash names | an upstream with SHA512-only by-hash would 404 index fills |
+| Final review F5, F7 | Deferred: release `max-age` is the full ttl (apt ignores it); the OCI fixture change is named in the merge description | none for apt clients |
 
 Deferred minors, for a later cycle:
 

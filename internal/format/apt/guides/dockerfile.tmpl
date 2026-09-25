@@ -1,0 +1,56 @@
+{{define "purpose"}}
+Install a Debian or Ubuntu image's packages through this instance while it builds, and ship an image that does not name the mirror.
+{{end}}
+
+{{define "snippet:dockerfile.debian"}}
+# Builds through KissMirror by default; from Debian's own archives with:
+#   docker build --build-arg APT_MIRROR= .
+FROM debian:13
+ARG APT_MIRROR={{.Host}}
+ARG PACKAGES="ca-certificates curl"
+# One sed rewrites whichever form the image has, debian.sources or
+# sources.list. The last line is optional: it puts the original sources
+# back, so that the image does not carry the mirror's URL.
+RUN set -e; \
+    files=$(ls /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list 2>/dev/null || true); \
+    [ -z "$APT_MIRROR" ] || sed -i.kissmirror.bak -E \
+        {{.DebianSedBuild}} \
+        $files; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends $PACKAGES; \
+    rm -rf /var/lib/apt/lists/*; \
+    for f in $files; do [ ! -f "$f.kissmirror.bak" ] || mv "$f.kissmirror.bak" "$f"; done
+{{end}}
+
+{{define "snippet:dockerfile.ubuntu"}}
+# Builds through KissMirror by default; from Ubuntu's own archives with:
+#   docker build --build-arg APT_MIRROR= .
+FROM ubuntu:24.04
+ARG APT_MIRROR={{.Host}}
+ARG PACKAGES="ca-certificates curl"
+# One sed rewrites whichever form the image has, ubuntu.sources or
+# sources.list, on every architecture. The last line is optional: it puts
+# the original sources back, so that the image does not carry the mirror's
+# URL.
+RUN set -e; \
+    files=$(ls /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list 2>/dev/null || true); \
+    [ -z "$APT_MIRROR" ] || sed -i.kissmirror.bak -E \
+        {{.UbuntuSedBuild}} \
+        $files; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends $PACKAGES; \
+    rm -rf /var/lib/apt/lists/*; \
+    for f in $files; do [ ! -f "$f.kissmirror.bak" ] || mv "$f.kissmirror.bak" "$f"; done
+{{end}}
+
+{{define "check"}}
+Build twice with `docker build --no-cache .`: the dashboard at {{.Host}}/ counts misses for the first build and hits for the second. `docker run --rm <image> grep -rs {{.Host}} /etc/apt /var/lib/apt/lists` prints nothing when the last line ran.
+{{end}}
+
+{{define "pitfalls"}}
+The mirror is a build argument whose default is the mirror: a CI job builds through it with no flag, and `--build-arg APT_MIRROR=` builds from the distribution's archives where the mirror cannot be reached.
+The sed, `apt-get update`, the install, the removal of the lists and the restore are one `RUN`: split across several, the rewritten sources and the lists stay in a layer of the image even when a later step puts them back.
+The backups end in `.bak`, which apt ignores in `sources.list.d`, and the last line moves them back.
+The rewrite sends Debian to {{.Debian.Main}} and {{.Debian.Security}}, Ubuntu to {{.Ubuntu.Main}}, {{.Ubuntu.Security}} and {{.Ubuntu.Ports}}: with repos named otherwise on this instance, change the names in the sed.
+{{template "pitfalls:common" .}}
+{{end}}

@@ -1,0 +1,23 @@
+Acquire-By-Hash: yes
+Architectures: amd64 arm64
+Codename: kmtest
+Components: stable
+Date: Thu, 01 Jan 2026 00:00:00 UTC
+Description: KissMirror offline client matrix, generation g1
+Label: KissMirror test archive
+Origin: KissMirror
+Suite: kmtest
+MD5Sum:
+ 00fd084ce186189b6c9d0e8703a97159             1251 stable/binary-amd64/Packages
+ d2f5e4014d196779a18926d052cf3d9b              612 stable/binary-amd64/Packages.gz
+ a2b9818d92102cb25bf95e904da037fa              700 stable/binary-amd64/Packages.xz
+ 5e77c8aad85217f7b0c6f5156e5fe78c             1251 stable/binary-arm64/Packages
+ 080ff7d45e6045e490f350da67c4e96e              612 stable/binary-arm64/Packages.gz
+ ae7ef931131ede59579d710f5a4a9641              700 stable/binary-arm64/Packages.xz
+SHA256:
+ 3f84969939295f2ed8cb86431fbf4d72f99f014c7d79373b816be1e322a93096             1251 stable/binary-amd64/Packages
+ 1645930e486fd9bdd753f68866be3717862a9f559a40be7749e6a0e0b3d73d0a              612 stable/binary-amd64/Packages.gz
+ 990572f998970cc28607d7df21a32dad62e95ccaf4164b8495c86dbdd38c584c              700 stable/binary-amd64/Packages.xz
+ 664d239f57f1d2e2916633a90d69e1e58c6efc2c3b75d25c3cdf7b1906ea286f             1251 stable/binary-arm64/Packages
+ 116518c3e153be56e36fdccca285cc7a239140db4e9f3bf92504255e10fc3843              612 stable/binary-arm64/Packages.gz
+ 989fac486d3913c5c8d04188dbf717d45493473c9ca3c163dbd819c43b08c948              700 stable/binary-arm64/Packages.xz

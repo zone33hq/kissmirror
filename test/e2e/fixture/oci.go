@@ -140,7 +140,7 @@ func NewRegistry(o RegistryOptions) *Registry {
 		v2 := buildImage(f, appVariant(f, "2"), mt)
 		r.add(AppName(f), map[string]*Image{"latest": v1, "1.0": v1, "2.0": v2})
 		r.add(BaseName(f), map[string]*Image{"latest": buildImage(f, baseVariant(f), mt)})
-		r.add(r.SingleName(f), map[string]*Image{"latest": v1})
+		r.add(r.SingleName(f), map[string]*Image{"latest": buildImage(f, singleVariant(f), mt)})
 		r.add(DockerNamespaceName(f), map[string]*Image{"latest": v2})
 	}
 	return r

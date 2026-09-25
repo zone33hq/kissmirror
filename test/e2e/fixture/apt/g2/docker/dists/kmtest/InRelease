@@ -1,0 +1,33 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Acquire-By-Hash: yes
+Architectures: amd64 arm64
+Codename: kmtest
+Components: stable
+Date: Fri, 02 Jan 2026 00:00:00 UTC
+Description: KissMirror offline client matrix, generation g2
+Label: KissMirror test archive
+Origin: KissMirror
+Suite: kmtest
+MD5Sum:
+ 70caf308c4a63e1c2e052b27ae64d053             1251 stable/binary-amd64/Packages
+ 811297cd3cdd2c5a737319a377067dd5              609 stable/binary-amd64/Packages.gz
+ 90ee9185337b3a275475165f66faff01              700 stable/binary-amd64/Packages.xz
+ ae5ff338ac5a890001fbd6727df60101             1251 stable/binary-arm64/Packages
+ 5a12b790ffb3e9a3c9ec1c50de96c9f8              609 stable/binary-arm64/Packages.gz
+ 71f7d4cb602229a6b84a5f498d44b596              700 stable/binary-arm64/Packages.xz
+SHA256:
+ 73870cc8933460a16ed4abc10b09fb3cc30c80aea35bf79f171dfed7eb7c52f6             1251 stable/binary-amd64/Packages
+ c4b3a75ab07e8cbf04347cb1c1677192abb50f22ae5912ddef0f5f01e28f8f10              609 stable/binary-amd64/Packages.gz
+ 874c45f3297a0fd5e0f945da61665b4af37cadd3fc7115f66cefc44b9f77527f              700 stable/binary-amd64/Packages.xz
+ 970ea48942bd2d1a7e0b808b730f5485dda4063e1aa388740945e1a11ae332a5             1251 stable/binary-arm64/Packages
+ 138ea5c73037e20727876804a5bdce6ef87b794d1651cf9b547ec7b9828e6255              609 stable/binary-arm64/Packages.gz
+ 530153a27233f8a8a75245156c3c4e2f5fc3100e48747d4197b37d09b37990e7              700 stable/binary-arm64/Packages.xz
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYKAB0WIQQtEv86SF8cldaEL8UHlb6H3wwWvAUCaVcKgAAKCRAHlb6H3wwW
+vN7jAQChyGO/VtEJvYXDOHWt2Dzs2NhCv8PdWOop1SLBoWPGoAEA6PVyQ93DA2Zr
+oPXg1rtpi5N2QkohTUtHtDQnLmPuhAY=
+=ixQU
+-----END PGP SIGNATURE-----

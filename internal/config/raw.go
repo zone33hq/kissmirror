@@ -21,6 +21,7 @@ type rawConfig struct {
 	Repos          map[string]*rawRepo  `yaml:"repos"`
 	OCI            rawOCI               `yaml:"oci"`
 	AdminUI        rawAdminUI           `yaml:"admin_ui"`
+	APT            rawAPT               `yaml:"apt"`
 
 	// userDefaultRepo says whether the user's own file sets
 	// oci.default_repo. The built-in value names the built-in docker repo,

@@ -13,6 +13,7 @@ const (
 	FormatRaw  = "raw"
 	FormatOCI  = "oci"
 	FormatNPM  = "npm"
+	FormatAPT  = "apt"
 )
 
 // Config is the resolved configuration: defaults applied, presets expanded,
@@ -39,6 +40,8 @@ type Config struct {
 	// AdminUI is the admin web UI of the step-3 spec (§4): off unless a
 	// password is configured.
 	AdminUI AdminUI
+	// APT holds the format-wide settings of the apt spec §5.2.
+	APT APT
 
 	// trusted is TrustedProxies parsed once, at load. It is unexported so
 	// that it can never disagree with the strings above: TrustsProxy reads
