@@ -195,3 +195,42 @@ func TestTheRunSaysWhenTheFigureIsBiased(t *testing.T) {
 		t.Errorf("pull-equivalents/s = %v, want %v", o.PullEquivalentsPerSecond, want)
 	}
 }
+
+// The mirror answers a tag it served stale with X-KissMirror-Cache: hit, so
+// the clients cannot see it; its own counters can. A warm run whose window
+// holds any oci result other than hit is not the pure-hit figure it claims to
+// be (final review I1: a bench repo with the default 30 s tag ttl).
+func TestTheRunWarnsWhenTheMirrorDidNotOnlyHit(t *testing.T) {
+	images := []ociImage{{Repository: "warm/a-1", Platforms: []ociPlatform{
+		{Platform: "linux/amd64", Config: ociBlob{Size: 10}, Layers: []ociBlob{{Size: 90}}}}}}
+	c := newOCIClient()
+	c.image("warm/a-1").pulls = 1
+	c.image("warm/a-1").times.add(time.Millisecond)
+	series := func(result string) string {
+		return `kissmirror_client_requests_total{format="oci",repo="bench",result="` + result + `"}`
+	}
+	before := snapshot{series("hit"): 10, series("stale"): 1, `kissmirror_client_requests_total{format="raw",repo="files",result="miss"}`: 0}
+	after := snapshot{series("hit"): 110, series("stale"): 8, series("revalidated"): 2,
+		`kissmirror_client_requests_total{format="raw",repo="files",result="miss"}`: 5}
+	res := assembleOCI(ociRunOptions{Images: images, Platform: "linux/amd64", Clients: 1, Profile: "p"},
+		[]*ociClient{c}, time.Now(), time.Second, before, after)
+	var got string
+	for _, w := range res.OCI.Warnings {
+		if strings.Contains(w, "not only hits") {
+			got = w
+		}
+	}
+	if !strings.Contains(got, "9 of 109") || !strings.Contains(got, "stale 7") || !strings.Contains(got, "revalidated 2") ||
+		!strings.Contains(got, "ttl") {
+		t.Errorf("warning = %q, in %q", got, res.OCI.Warnings)
+	}
+
+	hitsOnly := snapshot{series("hit"): 50}
+	res = assembleOCI(ociRunOptions{Images: images, Platform: "linux/amd64", Clients: 1, Profile: "p"},
+		[]*ociClient{c}, time.Now(), time.Second, snapshot{series("hit"): 1}, hitsOnly)
+	for _, w := range res.OCI.Warnings {
+		if strings.Contains(w, "not only hits") {
+			t.Errorf("hits only, yet warned: %q", w)
+		}
+	}
+}

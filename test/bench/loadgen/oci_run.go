@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -379,8 +382,48 @@ func assembleOCI(o ociRunOptions, clients []*ociClient, start time.Time, elapsed
 		}
 	}
 	res.addMetrics(before, after)
+	if w := notOnlyHits(before, after); w != "" {
+		oci.Warnings = append(oci.Warnings, w)
+	}
 	return res
 }
+
+// notOnlyHits reads the mirror's own counters over the window: a warm run
+// should see nothing but hits. The clients cannot tell, because the mirror
+// answers a tag it served stale with X-KissMirror-Cache: hit; its counters
+// say stale. Only oci series count, so that other traffic on a shared mirror
+// does not raise the warning. Empty when both scrapes did not answer.
+func notOnlyHits(before, after snapshot) string {
+	if len(before) == 0 || len(after) == 0 {
+		return ""
+	}
+	var all float64
+	others := map[string]float64{}
+	for _, s := range delta(before, after, []string{"kissmirror_client_requests_total"}) {
+		if !strings.Contains(s.Series, `format="oci"`) {
+			continue
+		}
+		all += s.Value
+		if m := resultLabel.FindStringSubmatch(s.Series); m != nil && m[1] != "hit" {
+			others[m[1]] += s.Value
+		}
+	}
+	if len(others) == 0 {
+		return ""
+	}
+	var n float64
+	var parts []string
+	for _, r := range slices.Sorted(maps.Keys(others)) {
+		n += others[r]
+		parts = append(parts, fmt.Sprintf("%s %.0f", r, others[r]))
+	}
+	return fmt.Sprintf("the mirror's counters show not only hits: %.0f of %.0f oci requests in the window were %s; "+
+		"the clients were told hit, but this is not a pure-hit figure; give the bench repo a tag ttl longer than the run "+
+		"(ttl: 8760h) and seed again", n, all, strings.Join(parts, ", "))
+}
+
+// resultLabel finds a series' result label.
+var resultLabel = regexp.MustCompile(`result="([^"]*)"`)
 
 // ociMarkdown is the oci run's table: the same columns as raw's, with rows
 // named for what they are; the pull-equivalents per second a node sustains,
