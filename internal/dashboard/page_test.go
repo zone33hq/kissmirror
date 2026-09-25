@@ -280,6 +280,14 @@ func TestAnUpstreamThatFailedOnceIsNotCalledRecovered(t *testing.T) {
 			t.Errorf("the page does not contain %q", want)
 		}
 	}
+	// A healthy upstream has no detail to show, and its badge no empty title,
+	// in the summary row or on the card.
+	if strings.Contains(body, `title=""`) {
+		t.Error(`a badge carries an empty title=""`)
+	}
+	if strings.Count(body, `title="dial tcp: connection refused`) != 2 {
+		t.Error("the failed upstream's title is not on both its summary badge and its card badge")
+	}
 }
 
 // On a phone the whole document would scroll sideways: the events table is

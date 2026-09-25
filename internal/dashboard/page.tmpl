@@ -39,7 +39,7 @@
   <div style="overflow-x:auto">
   <table class="overview">
     <tr><th>repo</th><th>format</th><th>upstreams</th><th class="n">files</th><th class="n">size</th><th class="n">hit ratio, 24 hours</th><th class="n">last used</th></tr>
-    {{range .Repos}}<tr{{if .Warn}} class="warn"{{end}}><td><a href="#repo-{{.Name}}">{{.Name}}</a>{{if .Unconfigured}} <span class="badge warn">no longer configured</span>{{end}}</td><td>{{.Format}}</td><td>{{range .Upstreams}}<span class="badge{{if .Bad}} warn{{end}}" title="{{.Detail}}">{{.Name}}: {{.Health}}</span> {{end}}</td><td class="n">{{.Objects}}</td><td class="n">{{.Size}}</td><td class="n">{{.Day.Ratio}}</td><td class="n">{{.LastUsed}}</td></tr>
+    {{range .Repos}}<tr{{if .Warn}} class="warn"{{end}}><td><a href="#repo-{{.Name}}">{{.Name}}</a>{{if .Unconfigured}} <span class="badge warn">no longer configured</span>{{end}}</td><td>{{.Format}}</td><td>{{range .Upstreams}}<span class="badge{{if .Bad}} warn{{end}}"{{with .Detail}} title="{{.}}"{{end}}>{{.Name}}: {{.Health}}</span> {{end}}</td><td class="n">{{.Objects}}</td><td class="n">{{.Size}}</td><td class="n">{{.Day.Ratio}}</td><td class="n">{{.LastUsed}}</td></tr>
     {{end}}
   </table>
   </div>
@@ -100,7 +100,7 @@
     <h2>{{.Name}}</h2>
     {{if .Format}}<span class="badge">{{.Format}}</span>{{end}}
     {{if .Unconfigured}}<span class="badge warn">no longer configured</span>{{end}}
-    {{range .Upstreams}}<span class="badge{{if .Bad}} warn{{end}}" title="{{.Detail}}">{{.Name}}: {{.State}}</span>{{end}}
+    {{range .Upstreams}}<span class="badge{{if .Bad}} warn{{end}}"{{with .Detail}} title="{{.}}"{{end}}>{{.Name}}: {{.State}}</span>{{end}}
     {{if gt .Downloads 0}}<span class="badge">{{.Downloads}} downloading</span>{{end}}
     {{- if .ObjectsURL}}<span class="links"><a href="{{.ObjectsURL}}">objects</a><a href="{{.GuidesURL}}">guides</a></span>{{end}}
   </div>
