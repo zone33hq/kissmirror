@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-09-25-kissmirror-apt-design.md`, with its §15 (the amendments made by the drafting and the review, authoritative where the sections above it differ). It extends the step-1 spec (store, engine, upstream client, guides §11.7, matrix §13.1) and the OCI spec (aliases §4.4), and is amended by `2026-09-25-kissmirror-defaults-first-run-design.md` (§7, §8: the ten repos are catalogue entries).
 
-**Base and landing (read first):** the plan is drafted and verified task by task against main at `0a28283`. It lands **after** Plan G (npm) and after the defaults-first-run step, in that order. Before execution, the controller rebases the draft onto that main, re-runs the verifier and re-assembles this document; the section "Rebase onto Plan G and the defaults step" in the footer lists every line that changes. Do not execute this plan against a main that does not contain both.
+**Base and landing (read first):** the plan is drafted against main at `0a28283` and re-verified task by task against `16c2be3` (the demo step merged in between; the Makefile block keeps its targets). It lands **after** Plan G (npm) and after the defaults-first-run step, in that order. Before execution, the controller rebases the draft onto that main, re-runs the verifier and re-assembles this document; the section "Rebase onto Plan G and the defaults step" in the footer lists every line that changes. Do not execute this plan against a main that does not contain both.
 
 **How this plan was made:** as Plans B to G: the code was written and tested first in a scratch copy, by three drafting agents in parallel (the engine and the configuration; the format; the signed fixture archive), merged, integrated by a fourth against the real apt clients of the matrix and the ten live repos, reviewed whole with a live probe against deb.debian.org, archive.ubuntu.com and download.docker.com, fixed in one wave, re-reviewed on the fixes and fixed once more, verified task by task on a clean checkout (each task's tests fail before its code and pass after; the end state equals the draft), race-run on macOS and on Linux as root and as uid 1000, and only then assembled: every code block below is a tested file, byte for byte, and the fixture archive is one base64 block of the tested files.
 
@@ -16184,7 +16184,7 @@ export CGO_ENABLED = 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -X github.com/jonhicks/kissmirror/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-edge e2e-live crash bench loadgen \
+.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-edge e2e-live demo e2e-demo crash bench loadgen \
 	bench-cloud bench-cloud-up bench-cloud-down
 
 build:
@@ -16245,6 +16245,20 @@ e2e-edge: build
 # because "no configuration file" is the thing being tested.
 e2e-live: build
 	$(GO) test -tags live -count=1 -v ./test/live/ -timeout $(LIVE_TIMEOUT)
+
+# The demo (demo/README.md): real builds through KissMirror cold, warm and cut
+# off from the internet, and a scoreboard. It builds its own images from this
+# checkout, so it does not depend on `build`. e2e-demo is its live acceptance:
+# the quick run, then the assertions of demo spec §10 on summary.json.
+# Nightly with e2e-live, never blocking; KISSMIRROR_DEMO_FULL=1 makes it the
+# full run.
+DEMO_TIMEOUT ?= 70m
+
+demo:
+	demo/run.sh
+
+e2e-demo:
+	$(GO) test -tags live -count=1 -v -run '^TestDemo$$' ./test/live/ -timeout $(DEMO_TIMEOUT)
 
 # The crash suite and the figures test (spec §13.1): kill -9 during fills, a
 # deleted index, and the three places that count hits, misses and bytes agreeing
@@ -17142,7 +17156,7 @@ git commit -m "test(apt): signed fixture archive and server, nineteen matrix row
 
 ## Rebase onto Plan G and the defaults step (before execution)
 
-This plan was verified against `0a28283`. Plan G (npm) and the defaults-first-run step (`2026-09-25-kissmirror-defaults-first-run-design.md`) land first. The controller then rebases the draft, re-runs the verifier and re-assembles this document. What changes:
+This plan was verified against `16c2be3`. Plan G (npm) and the defaults-first-run step (`2026-09-25-kissmirror-defaults-first-run-design.md`) land first. The controller then rebases the draft, re-runs the verifier and re-assembles this document. What changes:
 
 | Where | Change |
 |---|---|
