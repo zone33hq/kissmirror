@@ -18,9 +18,11 @@
 //
 // No configuration file is the point, so the binary is started with `--data`
 // alone: the built-in pypi repo and its pypi.org preset are what answer, and
-// the listener is the default `:8080` of internal/config/defaults.yaml. A
-// machine where that port is taken is a machine this suite skips — inventing a
-// port would need a configuration file and would test something else.
+// the listener is the default `:8080` of internal/config/defaults.yaml. On a
+// machine where a default port is taken, the binary is given a configuration
+// file that moves the two listeners to free ports, as the e2e harness does,
+// and sets nothing else: the built-in repos and their presets still answer,
+// and the log says which of the two ways the run went.
 //
 // The clients run the environment variables the guides publish (§11.7,
 // internal/format/pypi/guides): PIP_INDEX_URL and PIP_TRUSTED_HOST, and
@@ -48,6 +50,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -286,26 +289,42 @@ func (in *instance) hostname() string {
 	return h
 }
 
+// movedListeners is the whole configuration file of a run on a machine where
+// a default listener is taken: the listeners of the e2e harness, on ports the
+// system picks, and nothing else, so that the built-in repos and their
+// presets are still what answer.
+const movedListeners = `listen: "0.0.0.0:0"
+admin_listen: "127.0.0.1:0"
+`
+
 // start runs the real binary with no configuration file, on the default
-// listener, and waits for /_health.
+// listener, and waits for /_health. When a default listener is taken, the
+// binary is given movedListeners instead; the port it took is read from its
+// log either way.
 func start(t *testing.T) *instance {
 	t.Helper()
 	bin := binary(t)
-	// Both default listeners must be free: with no configuration file neither
-	// can be moved, and the binary refuses to start when one is taken.
+	data := t.TempDir()
+	args := []string{"serve", "--data", data, "--allow-case-insensitive-fs"}
+	// The binary refuses to start when a listener is taken, and with no
+	// configuration file neither can be moved.
 	for _, addr := range []string{defaultListen, defaultAdminListen} {
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
-			skipOrFail(t, fmt.Sprintf("%s is taken (%v), and the suite runs the binary with no "+
-				"configuration file, so it cannot move", addr, err))
-			return nil
+			t.Logf("%s is taken (%v): the listeners move to free ports through a configuration file "+
+				"that sets nothing else", addr, err)
+			cfg := filepath.Join(t.TempDir(), "kissmirror.yaml")
+			if err := os.WriteFile(cfg, []byte(movedListeners), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args = append(args, "--config", cfg)
+			break
 		}
 		ln.Close()
 	}
 
-	data := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, bin, "serve", "--data", data, "--allow-case-insensitive-fs")
+	cmd := exec.CommandContext(ctx, bin, args...)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -382,7 +401,11 @@ func start(t *testing.T) *instance {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Logf("kissmirror on %s with no configuration file; containers reach it at %s", in.addr, in.host)
+	how := "with no configuration file"
+	if slices.Contains(args, "--config") {
+		how = "with its listeners moved"
+	}
+	t.Logf("kissmirror on %s %s; containers reach it at %s", in.addr, how, in.host)
 	return in
 }
 

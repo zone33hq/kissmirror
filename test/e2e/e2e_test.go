@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/format/npm"
 	"github.com/jonhicks/kissmirror/internal/format/oci"
 	"github.com/jonhicks/kissmirror/internal/format/pypi"
 	"github.com/jonhicks/kissmirror/internal/format/raw"
@@ -90,6 +91,10 @@ func referenceRegistry() (*guides.Registry, map[string]*config.Repo) {
 		"oci": {Name: "docker", Format: "oci", Listen: ":8082", Upstreams: []*config.Upstream{
 			{Name: "docker.io", Preset: "docker.io", URL: "https://registry-1.docker.io/", LibraryPrefix: true},
 		}},
+		"npm": {Name: "npm", Format: "npm", Upstreams: []*config.Upstream{
+			{Name: "internal-npm", Names: []string{npmInternalScope + "/*"}},
+			{Name: "registry.npmjs.org", Preset: "registry.npmjs.org", URL: "https://registry.npmjs.org/", Services: true},
+		}},
 	}
 }
 
@@ -104,6 +109,9 @@ func newGuides() *guides.Registry {
 	}
 	for _, tpl := range oci.Guides() {
 		reg.Add("oci", tpl)
+	}
+	for _, tpl := range npm.Guides() {
+		reg.Add("npm", tpl)
 	}
 	return reg
 }
@@ -123,6 +131,9 @@ func TestE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	quick := os.Getenv("KISSMIRROR_E2E_TIER") == "quick"
+	// The edge column runs where it is asked for, the nightly job, and
+	// never blocks anything else (npm spec §9.2).
+	edge := os.Getenv("KISSMIRROR_E2E_EDGE") == "1"
 	in := start(t, m)
 
 	// Rows that take a fixture down run last and on their own; everything
@@ -131,6 +142,12 @@ func TestE2E(t *testing.T) {
 	t.Run("rows", func(t *testing.T) {
 		for _, r := range m.Rows {
 			if quick && r.Tier != "quick" {
+				continue
+			}
+			if r.Edge && !edge {
+				t.Run(r.ID, func(t *testing.T) {
+					t.Skipf("%s is the edge column: KISSMIRROR_E2E_EDGE=1 runs it", r.Image)
+				})
 				continue
 			}
 			if r.Arch != "" && r.Arch != runtime.GOARCH {
@@ -154,6 +171,7 @@ func TestE2E(t *testing.T) {
 	}
 
 	assertPinsHeld(t, in)
+	assertNPMPinsHeld(t, in)
 }
 
 // assertPinsHeld is acceptance criterion 5: a pinned name never reaches
@@ -200,9 +218,12 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 	script := in.prelude(t, r, v, snips) + body
 	u := in.countsFor(r)
 	start := u.Snapshot()
-	var otherStart fixture.Counts
-	if r.Format == "oci" {
+	var otherStart, clientStart fixture.Counts
+	switch r.Format {
+	case "oci":
 		otherStart = in.otherRegistry(r).Snapshot()
+	case "npm":
+		clientStart = in.npmFor(r).ClientRequests()
 	}
 	var first, last fixture.Counts
 	for i := 0; i < r.Runs; i++ {
@@ -225,9 +246,12 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 		last = delta
 	}
 	total := u.Snapshot().Since(start)
-	if r.Format == "oci" {
+	switch r.Format {
+	case "oci":
 		in.assertRegistry(t, r, first, last, total, in.otherRegistry(r).Snapshot().Since(otherStart))
-	} else {
+	case "npm":
+		assertNPM(t, r, v, first, last, total, in.npmFor(r).ClientRequests().Since(clientStart))
+	default:
 		assertFixture(t, r, v, first, last, total)
 	}
 	in.assertMetrics(t, r)
@@ -280,8 +304,12 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 	image := "kissmirror-e2e-" + r.ID + ":test"
 	t.Cleanup(func() { docker(t, r.ID, "", "image", "rm", "-f", image) })
 
-	u := in.fixtureFor(r)
+	u := in.countsFor(r)
 	before := u.Snapshot()
+	var clientsBefore fixture.Counts
+	if r.Format == "npm" {
+		clientsBefore = in.npmFor(r).ClientRequests()
+	}
 	out, code := docker(t, r.ID, "", buildCommand(r, args, dir, image)...)
 	if r.Build.RunAfter != "" && code == 0 {
 		after, rc := docker(t, r.ID+"#run", "",
@@ -294,5 +322,9 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 	assertOutput(t, r, v, out, code, 1)
 	assertLast(t, r, v, out)
 	delta := u.Snapshot().Since(before)
+	if r.Format == "npm" {
+		assertNPM(t, r, v, delta, delta, delta, in.npmFor(r).ClientRequests().Since(clientsBefore))
+		return
+	}
 	assertFixture(t, r, v, delta, delta, delta)
 }

@@ -60,8 +60,11 @@ type snapshotter interface{ Snapshot() fixture.Counts }
 
 // countsFor is the fixture a row's assertions are counted on.
 func (in *instance) countsFor(r *Row) snapshotter {
-	if r.Format == "oci" {
+	switch r.Format {
+	case "oci":
 		return in.registries[r.Registry]
+	case "npm":
+		return in.npmFor(r)
 	}
 	return in.fixtureFor(r)
 }
