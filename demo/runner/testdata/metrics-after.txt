@@ -1,0 +1,103 @@
+# HELP kissmirror_blob_dedup_saved_bytes Bytes the shared blob tree saves: the sum over blobs of (references - 1) * size.
+# TYPE kissmirror_blob_dedup_saved_bytes gauge
+kissmirror_blob_dedup_saved_bytes 4.092947e+06
+# HELP kissmirror_build_info What this binary is.
+# TYPE kissmirror_build_info gauge
+kissmirror_build_info{version="dev",goversion="go1.26.0"} 1
+# HELP kissmirror_client_request_duration_seconds Time to answer client requests.
+# TYPE kissmirror_client_request_duration_seconds histogram
+kissmirror_client_request_duration_seconds_bucket{repo="golang",result="miss",le="0.005"} 0
+kissmirror_client_request_duration_seconds_bucket{repo="golang",result="miss",le="0.01"} 0
+kissmirror_client_request_duration_seconds_bucket{repo="golang",result="miss",le="0.025"} 0
+kissmirror_client_request_duration_seconds_bucket{repo="golang",result="miss",le="0.05"} 0
+kissmirror_client_request_duration_seconds_bucket{repo="golang",result="miss",le="0.1"} 0
+kissmirror_client_request_duration_seconds_bucket{repo="golang",result="miss",le="0.25"} 2
+kissmirror_client_request_duration_seconds_bucket{repo="golang",result="miss",le="0.5"} 2
+kissmirror_client_request_duration_seconds_bucket{repo="golang",result="miss",le="1"} 2
+kissmirror_client_request_duration_seconds_bucket{repo="golang",result="miss",le="2.5"} 2
+kissmirror_client_request_duration_seconds_bucket{repo="golang",result="miss",le="5"} 2
+kissmirror_client_request_duration_seconds_bucket{repo="golang",result="miss",le="10"} 2
+kissmirror_client_request_duration_seconds_bucket{repo="golang",result="miss",le="30"} 2
+kissmirror_client_request_duration_seconds_bucket{repo="golang",result="miss",le="60"} 2
+kissmirror_client_request_duration_seconds_bucket{repo="golang",result="miss",le="+Inf"} 2
+kissmirror_client_request_duration_seconds_sum{repo="golang",result="miss"} 0.33813325
+kissmirror_client_request_duration_seconds_count{repo="golang",result="miss"} 2
+# HELP kissmirror_client_requests_total Client requests, by result.
+# TYPE kissmirror_client_requests_total counter
+kissmirror_client_requests_total{repo="docker",format="oci",result="denied"} 0
+kissmirror_client_requests_total{repo="docker",format="oci",result="error"} 0
+kissmirror_client_requests_total{repo="docker",format="oci",result="hit"} 2
+kissmirror_client_requests_total{repo="docker",format="oci",result="miss"} 1
+kissmirror_client_requests_total{repo="docker",format="oci",result="notfound"} 0
+kissmirror_client_requests_total{repo="docker",format="oci",result="passthrough"} 0
+kissmirror_client_requests_total{repo="docker",format="oci",result="stale"} 0
+kissmirror_client_requests_total{repo="ecr-public",format="oci",result="denied"} 0
+kissmirror_client_requests_total{repo="ecr-public",format="oci",result="error"} 0
+kissmirror_client_requests_total{repo="ecr-public",format="oci",result="hit"} 0
+kissmirror_client_requests_total{repo="ecr-public",format="oci",result="miss"} 0
+kissmirror_client_requests_total{repo="ecr-public",format="oci",result="notfound"} 0
+kissmirror_client_requests_total{repo="ecr-public",format="oci",result="passthrough"} 0
+kissmirror_client_requests_total{repo="ecr-public",format="oci",result="stale"} 0
+kissmirror_client_requests_total{repo="gcr",format="oci",result="denied"} 0
+kissmirror_client_requests_total{repo="gcr",format="oci",result="error"} 0
+kissmirror_client_requests_total{repo="gcr",format="oci",result="hit"} 0
+kissmirror_client_requests_total{repo="gcr",format="oci",result="miss"} 0
+kissmirror_client_requests_total{repo="gcr",format="oci",result="notfound"} 0
+kissmirror_client_requests_total{repo="gcr",format="oci",result="passthrough"} 0
+kissmirror_client_requests_total{repo="gcr",format="oci",result="stale"} 0
+kissmirror_client_requests_total{repo="ghcr",format="oci",result="denied"} 0
+kissmirror_client_requests_total{repo="ghcr",format="oci",result="error"} 0
+kissmirror_client_requests_total{repo="ghcr",format="oci",result="hit"} 0
+kissmirror_client_requests_total{repo="ghcr",format="oci",result="miss"} 0
+kissmirror_client_requests_total{repo="ghcr",format="oci",result="notfound"} 0
+kissmirror_client_requests_total{repo="ghcr",format="oci",result="passthrough"} 0
+kissmirror_client_requests_total{repo="ghcr",format="oci",result="stale"} 0
+kissmirror_client_requests_total{repo="golang",format="raw",result="denied"} 0
+kissmirror_client_requests_total{repo="golang",format="raw",result="error"} 0
+kissmirror_client_requests_total{repo="golang",format="raw",result="hit"} 1
+kissmirror_client_requests_total{repo="golang",format="raw",result="miss"} 2
+kissmirror_client_requests_total{repo="golang",format="raw",result="notfound"} 1
+kissmirror_client_requests_total{repo="golang",format="raw",result="passthrough"} 0
+kissmirror_client_requests_total{repo="golang",format="raw",result="stale"} 0
+kissmirror_client_requests_total{repo="k8s",format="oci",result="denied"} 0
+kissmirror_client_requests_total{repo="k8s",format="oci",result="error"} 0
+kissmirror_client_requests_total{repo="k8s",format="oci",result="hit"} 0
+kissmirror_client_requests_total{repo="k8s",format="oci",result="miss"} 0
+kissmirror_client_requests_total{repo="k8s",format="oci",result="notfound"} 0
+kissmirror_client_requests_total{repo="k8s",format="oci",result="passthrough"} 0
+kissmirror_client_requests_total{repo="k8s",format="oci",result="stale"} 0
+kissmirror_client_requests_total{repo="mcr",format="oci",result="denied"} 0
+kissmirror_client_requests_total{repo="mcr",format="oci",result="error"} 0
+kissmirror_client_requests_total{repo="mcr",format="oci",result="hit"} 0
+kissmirror_client_requests_total{repo="mcr",format="oci",result="miss"} 0
+kissmirror_client_requests_total{repo="mcr",format="oci",result="notfound"} 0
+kissmirror_client_requests_total{repo="mcr",format="oci",result="passthrough"} 0
+kissmirror_client_requests_total{repo="mcr",format="oci",result="stale"} 0
+kissmirror_client_requests_total{repo="pypi",format="pypi",result="denied"} 0
+kissmirror_client_requests_total{repo="pypi",format="pypi",result="error"} 0
+kissmirror_client_requests_total{repo="pypi",format="pypi",result="hit"} 3
+kissmirror_client_requests_total{repo="pypi",format="pypi",result="miss"} 2
+kissmirror_client_requests_total{repo="pypi",format="pypi",result="notfound"} 0
+kissmirror_client_requests_total{repo="pypi",format="pypi",result="passthrough"} 0
+kissmirror_client_requests_total{repo="pypi",format="pypi",result="stale"} 0
+kissmirror_client_requests_total{repo="quay",format="oci",result="denied"} 0
+kissmirror_client_requests_total{repo="quay",format="oci",result="error"} 0
+kissmirror_client_requests_total{repo="quay",format="oci",result="hit"} 0
+kissmirror_client_requests_total{repo="quay",format="oci",result="miss"} 0
+kissmirror_client_requests_total{repo="quay",format="oci",result="notfound"} 0
+kissmirror_client_requests_total{repo="quay",format="oci",result="passthrough"} 0
+kissmirror_client_requests_total{repo="quay",format="oci",result="stale"} 0
+# HELP kissmirror_disk_free_bytes Free bytes on the filesystem that holds the data directory.
+# TYPE kissmirror_disk_free_bytes gauge
+kissmirror_disk_free_bytes 5.19757791232e+11
+# HELP kissmirror_upstream_bytes_total Body bytes received from upstreams.
+# TYPE kissmirror_upstream_bytes_total counter
+kissmirror_upstream_bytes_total{repo="docker",upstream="docker.io"} 9693
+kissmirror_upstream_bytes_total{repo="golang",upstream="dl.google.com"} 1577
+kissmirror_upstream_bytes_total{repo="pypi",upstream="pypi.org"} 109244
+# HELP kissmirror_upstream_ratelimit_limit The pull limit an upstream last announced (Docker Hub's ratelimit-limit).
+# TYPE kissmirror_upstream_ratelimit_limit gauge
+kissmirror_upstream_ratelimit_limit{repo="docker",upstream="docker.io"} 100
+# HELP kissmirror_upstream_ratelimit_remaining The pulls an upstream last said were left (Docker Hub's ratelimit-remaining).
+# TYPE kissmirror_upstream_ratelimit_remaining gauge
+kissmirror_upstream_ratelimit_remaining{repo="docker",upstream="docker.io"} 98

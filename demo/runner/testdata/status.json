@@ -1,0 +1,556 @@
+{
+  "v": 1,
+  "version": "dev",
+  "started_at": "2026-09-25T09:11:08.867769Z",
+  "uptime_seconds": 79.790698625,
+  "index_ready": true,
+  "low_disk": false,
+  "downloads_in_flight": 0,
+  "store": {
+    "bytes": 4389979,
+    "max_bytes": 0,
+    "disk_free_bytes": 519757791232,
+    "disk_total_bytes": 994662584320,
+    "blobs": 2,
+    "blob_bytes": 4092947,
+    "blob_references": 4,
+    "blob_saved_bytes": 4092947
+  },
+  "figures_at": "2026-09-25T09:12:08.868523Z",
+  "repos": [
+    {
+      "name": "docker",
+      "format": "oci",
+      "configured": true,
+      "downloads_in_flight": 0,
+      "upstreams": [
+        {
+          "name": "docker.io",
+          "breaker_open": false,
+          "ratelimit_limit": 100,
+          "ratelimit_remaining": 98,
+          "ratelimit_at": "2026-09-25T09:11:56.600606Z"
+        }
+      ],
+      "bytes": 4113036,
+      "objects": 7,
+      "packages": 2,
+      "day": {
+        "client_requests": 10,
+        "hits": 5,
+        "misses": 5,
+        "stale": 0,
+        "not_found": 0,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 13,
+        "upstream_errors": 0,
+        "bytes_from_cache": 46439,
+        "bytes_from_upstream": 4112734,
+        "bytes_fetched": 4113049,
+        "hit_ratio": 0.5,
+        "bytes_saved": 46439
+      },
+      "total": {
+        "client_requests": 10,
+        "hits": 5,
+        "misses": 5,
+        "stale": 0,
+        "not_found": 0,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 13,
+        "upstream_errors": 0,
+        "bytes_from_cache": 46439,
+        "bytes_from_upstream": 4112734,
+        "bytes_fetched": 4113049,
+        "hit_ratio": 0.5,
+        "bytes_saved": 46439
+      },
+      "top_packages": null,
+      "hourly": [
+        {
+          "hour": 497313,
+          "client_requests": 10,
+          "hits": 5,
+          "hit_ratio": 0.5
+        }
+      ],
+      "platforms": {
+        "linux/arm64/v8": 1
+      }
+    },
+    {
+      "name": "ecr-public",
+      "format": "oci",
+      "configured": true,
+      "downloads_in_flight": 0,
+      "upstreams": [
+        {
+          "name": "public.ecr.aws",
+          "breaker_open": false
+        }
+      ],
+      "bytes": 4102324,
+      "objects": 4,
+      "packages": 1,
+      "day": {
+        "client_requests": 3,
+        "hits": 2,
+        "misses": 1,
+        "stale": 0,
+        "not_found": 0,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 3,
+        "upstream_errors": 0,
+        "bytes_from_cache": 4092947,
+        "bytes_from_upstream": 9226,
+        "bytes_fetched": 9284,
+        "hit_ratio": 0.6666666666666666,
+        "bytes_saved": 4092947
+      },
+      "total": {
+        "client_requests": 3,
+        "hits": 2,
+        "misses": 1,
+        "stale": 0,
+        "not_found": 0,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 3,
+        "upstream_errors": 0,
+        "bytes_from_cache": 4092947,
+        "bytes_from_upstream": 9226,
+        "bytes_fetched": 9284,
+        "hit_ratio": 0.6666666666666666,
+        "bytes_saved": 4092947
+      },
+      "top_packages": null,
+      "hourly": [
+        {
+          "hour": 497313,
+          "client_requests": 3,
+          "hits": 2,
+          "hit_ratio": 0.6666666666666666
+        }
+      ]
+    },
+    {
+      "name": "gcr",
+      "format": "oci",
+      "configured": true,
+      "downloads_in_flight": 0,
+      "upstreams": [
+        {
+          "name": "gcr.io",
+          "breaker_open": false
+        }
+      ],
+      "bytes": 0,
+      "objects": 0,
+      "packages": 0,
+      "day": {
+        "client_requests": 0,
+        "hits": 0,
+        "misses": 0,
+        "stale": 0,
+        "not_found": 0,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 0,
+        "upstream_errors": 0,
+        "bytes_from_cache": 0,
+        "bytes_from_upstream": 0,
+        "bytes_fetched": 0,
+        "hit_ratio": -1,
+        "bytes_saved": 0
+      },
+      "total": {
+        "client_requests": 0,
+        "hits": 0,
+        "misses": 0,
+        "stale": 0,
+        "not_found": 0,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 0,
+        "upstream_errors": 0,
+        "bytes_from_cache": 0,
+        "bytes_from_upstream": 0,
+        "bytes_fetched": 0,
+        "hit_ratio": -1,
+        "bytes_saved": 0
+      },
+      "top_packages": null,
+      "hourly": [
+        {
+          "hour": 497313,
+          "client_requests": 0,
+          "hits": 0,
+          "hit_ratio": -1
+        }
+      ]
+    },
+    {
+      "name": "ghcr",
+      "format": "oci",
+      "configured": true,
+      "downloads_in_flight": 0,
+      "upstreams": [
+        {
+          "name": "ghcr.io",
+          "breaker_open": false
+        }
+      ],
+      "bytes": 0,
+      "objects": 0,
+      "packages": 0,
+      "day": {
+        "client_requests": 0,
+        "hits": 0,
+        "misses": 0,
+        "stale": 0,
+        "not_found": 0,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 0,
+        "upstream_errors": 0,
+        "bytes_from_cache": 0,
+        "bytes_from_upstream": 0,
+        "bytes_fetched": 0,
+        "hit_ratio": -1,
+        "bytes_saved": 0
+      },
+      "total": {
+        "client_requests": 0,
+        "hits": 0,
+        "misses": 0,
+        "stale": 0,
+        "not_found": 0,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 0,
+        "upstream_errors": 0,
+        "bytes_from_cache": 0,
+        "bytes_from_upstream": 0,
+        "bytes_fetched": 0,
+        "hit_ratio": -1,
+        "bytes_saved": 0
+      },
+      "top_packages": null,
+      "hourly": [
+        {
+          "hour": 497313,
+          "client_requests": 0,
+          "hits": 0,
+          "hit_ratio": -1
+        }
+      ]
+    },
+    {
+      "name": "golang",
+      "format": "raw",
+      "configured": true,
+      "downloads_in_flight": 0,
+      "upstreams": [
+        {
+          "name": "dl.google.com",
+          "breaker_open": false
+        }
+      ],
+      "bytes": 128,
+      "objects": 2,
+      "packages": 0,
+      "day": {
+        "client_requests": 4,
+        "hits": 1,
+        "misses": 2,
+        "stale": 0,
+        "not_found": 1,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 3,
+        "upstream_errors": 0,
+        "bytes_from_cache": 64,
+        "bytes_from_upstream": 128,
+        "bytes_fetched": 1577,
+        "hit_ratio": 0.3333333333333333,
+        "bytes_saved": 64
+      },
+      "total": {
+        "client_requests": 4,
+        "hits": 1,
+        "misses": 2,
+        "stale": 0,
+        "not_found": 1,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 3,
+        "upstream_errors": 0,
+        "bytes_from_cache": 64,
+        "bytes_from_upstream": 128,
+        "bytes_fetched": 1577,
+        "hit_ratio": 0.3333333333333333,
+        "bytes_saved": 64
+      },
+      "top_packages": null,
+      "hourly": [
+        {
+          "hour": 497313,
+          "client_requests": 4,
+          "hits": 1,
+          "hit_ratio": 0.3333333333333333
+        }
+      ]
+    },
+    {
+      "name": "k8s",
+      "format": "oci",
+      "configured": true,
+      "downloads_in_flight": 0,
+      "upstreams": [
+        {
+          "name": "registry.k8s.io",
+          "breaker_open": false
+        }
+      ],
+      "bytes": 0,
+      "objects": 0,
+      "packages": 0,
+      "day": {
+        "client_requests": 0,
+        "hits": 0,
+        "misses": 0,
+        "stale": 0,
+        "not_found": 0,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 0,
+        "upstream_errors": 0,
+        "bytes_from_cache": 0,
+        "bytes_from_upstream": 0,
+        "bytes_fetched": 0,
+        "hit_ratio": -1,
+        "bytes_saved": 0
+      },
+      "total": {
+        "client_requests": 0,
+        "hits": 0,
+        "misses": 0,
+        "stale": 0,
+        "not_found": 0,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 0,
+        "upstream_errors": 0,
+        "bytes_from_cache": 0,
+        "bytes_from_upstream": 0,
+        "bytes_fetched": 0,
+        "hit_ratio": -1,
+        "bytes_saved": 0
+      },
+      "top_packages": null,
+      "hourly": [
+        {
+          "hour": 497313,
+          "client_requests": 0,
+          "hits": 0,
+          "hit_ratio": -1
+        }
+      ]
+    },
+    {
+      "name": "mcr",
+      "format": "oci",
+      "configured": true,
+      "downloads_in_flight": 0,
+      "upstreams": [
+        {
+          "name": "mcr.microsoft.com",
+          "breaker_open": false
+        }
+      ],
+      "bytes": 0,
+      "objects": 0,
+      "packages": 0,
+      "day": {
+        "client_requests": 0,
+        "hits": 0,
+        "misses": 0,
+        "stale": 0,
+        "not_found": 0,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 0,
+        "upstream_errors": 0,
+        "bytes_from_cache": 0,
+        "bytes_from_upstream": 0,
+        "bytes_fetched": 0,
+        "hit_ratio": -1,
+        "bytes_saved": 0
+      },
+      "total": {
+        "client_requests": 0,
+        "hits": 0,
+        "misses": 0,
+        "stale": 0,
+        "not_found": 0,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 0,
+        "upstream_errors": 0,
+        "bytes_from_cache": 0,
+        "bytes_from_upstream": 0,
+        "bytes_fetched": 0,
+        "hit_ratio": -1,
+        "bytes_saved": 0
+      },
+      "top_packages": null,
+      "hourly": [
+        {
+          "hour": 497313,
+          "client_requests": 0,
+          "hits": 0,
+          "hit_ratio": -1
+        }
+      ]
+    },
+    {
+      "name": "pypi",
+      "format": "pypi",
+      "configured": true,
+      "downloads_in_flight": 0,
+      "upstreams": [
+        {
+          "name": "pypi.org",
+          "breaker_open": false
+        }
+      ],
+      "bytes": 267438,
+      "objects": 5,
+      "packages": 3,
+      "day": {
+        "client_requests": 11,
+        "hits": 5,
+        "misses": 5,
+        "stale": 0,
+        "not_found": 1,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 6,
+        "upstream_errors": 0,
+        "bytes_from_cache": 119616,
+        "bytes_from_upstream": 177622,
+        "bytes_fetched": 267451,
+        "hit_ratio": 0.5,
+        "bytes_saved": 119616
+      },
+      "total": {
+        "client_requests": 11,
+        "hits": 5,
+        "misses": 5,
+        "stale": 0,
+        "not_found": 1,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 6,
+        "upstream_errors": 0,
+        "bytes_from_cache": 119616,
+        "bytes_from_upstream": 177622,
+        "bytes_fetched": 267451,
+        "hit_ratio": 0.5,
+        "bytes_saved": 119616
+      },
+      "top_packages": [
+        {
+          "name": "six",
+          "hits": 2
+        }
+      ],
+      "hourly": [
+        {
+          "hour": 497313,
+          "client_requests": 11,
+          "hits": 5,
+          "hit_ratio": 0.5
+        }
+      ]
+    },
+    {
+      "name": "quay",
+      "format": "oci",
+      "configured": true,
+      "downloads_in_flight": 0,
+      "upstreams": [
+        {
+          "name": "quay.io",
+          "breaker_open": false
+        }
+      ],
+      "bytes": 0,
+      "objects": 0,
+      "packages": 0,
+      "day": {
+        "client_requests": 0,
+        "hits": 0,
+        "misses": 0,
+        "stale": 0,
+        "not_found": 0,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 0,
+        "upstream_errors": 0,
+        "bytes_from_cache": 0,
+        "bytes_from_upstream": 0,
+        "bytes_fetched": 0,
+        "hit_ratio": -1,
+        "bytes_saved": 0
+      },
+      "total": {
+        "client_requests": 0,
+        "hits": 0,
+        "misses": 0,
+        "stale": 0,
+        "not_found": 0,
+        "passthrough": 0,
+        "denied": 0,
+        "errors": 0,
+        "upstream_requests": 0,
+        "upstream_errors": 0,
+        "bytes_from_cache": 0,
+        "bytes_from_upstream": 0,
+        "bytes_fetched": 0,
+        "hit_ratio": -1,
+        "bytes_saved": 0
+      },
+      "top_packages": null,
+      "hourly": [
+        {
+          "hour": 497313,
+          "client_requests": 0,
+          "hits": 0,
+          "hit_ratio": -1
+        }
+      ]
+    }
+  ],
+  "events": []
+}
