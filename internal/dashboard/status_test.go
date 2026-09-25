@@ -344,3 +344,94 @@ func TestStatusCarriesTheRateLimit(t *testing.T) {
 		t.Errorf("an upstream that sent no budget has one:\n%s", b)
 	}
 }
+
+// A repo is idle when nobody has read from it for a week (defaults first-run
+// spec §5.2): its last use is the latest read of its objects, and a repo that
+// holds none counts from the start of the process, so that a fresh install
+// folds nothing for its first week. Nothing is idle while the index
+// rebuilds, since the last use is then unknown, and a repo gone from the
+// configuration is never idle: it is an alert, not a repo to tuck away.
+func TestStatusSaysWhichReposAreIdle(t *testing.T) {
+	day := 24 * time.Hour
+	for _, tc := range []struct {
+		name       string
+		pypiUsed   time.Time // the pypi repo's last use; tools holds nothing
+		uptime     time.Duration
+		ready      bool
+		pypi, tool bool // the idle flags wanted
+	}{
+		{"used yesterday", testTime.Add(-day), 90 * time.Minute, true, false, false},
+		{"unused for 8 days", testTime.Add(-8 * day), 90 * time.Minute, true, true, false},
+		{"exactly 7 days is not yet idle", testTime.Add(-IdleAfter), 90 * time.Minute, true, false, false},
+		{"an empty repo after 8 days of uptime", testTime.Add(-day), 8 * day, true, false, true},
+		{"an empty repo after 6 days of uptime", testTime.Add(-day), 6 * day, true, false, false},
+		{"the index is rebuilding", testTime.Add(-8 * day), 8 * day, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deps, src := testDeps(t)
+			src.snap.Repos[0].LastUsed = tc.pypiUsed
+			deps.Started = testTime.Add(-tc.uptime)
+			deps.IndexReady = func() bool { return tc.ready }
+			doc := Build(deps)
+			pypi, tools := doc.Repos[0], doc.Repos[1]
+			if pypi.Idle != tc.pypi || tools.Idle != tc.tool {
+				t.Errorf("idle: pypi %v, tools %v; want %v, %v", pypi.Idle, tools.Idle, tc.pypi, tc.tool)
+			}
+			// While the index rebuilds the last use is unknown, and the
+			// document says null, as the page says "unknown".
+			if !tc.ready && pypi.LastUsed != nil {
+				t.Errorf("pypi last_used = %v, want null while the index rebuilds", pypi.LastUsed)
+			}
+			if tc.ready && (pypi.LastUsed == nil || !pypi.LastUsed.Equal(tc.pypiUsed)) {
+				t.Errorf("pypi last_used = %v, want %v", pypi.LastUsed, tc.pypiUsed)
+			}
+			if tools.LastUsed != nil {
+				t.Errorf("tools last_used = %v, want null: it holds nothing", tools.LastUsed)
+			}
+		})
+	}
+}
+
+// Before the first pass there are no figures, so no last use: nothing is
+// folded, however long the process has run.
+func TestNothingIsIdleWithoutASnapshot(t *testing.T) {
+	deps, _ := testDeps(t)
+	deps.Source = nil
+	deps.Started = testTime.Add(-30 * 24 * time.Hour)
+	for _, rd := range Build(deps).Repos {
+		if rd.Idle {
+			t.Errorf("%s is idle before the first snapshot", rd.Name)
+		}
+	}
+}
+
+func TestARepoNoLongerConfiguredIsNeverIdle(t *testing.T) {
+	deps, src := testDeps(t)
+	src.snap.Repos = append(src.snap.Repos, RepoFigures{Repo: "gone", Bytes: 7 << 20, Objects: 12, LastUsed: testTime.Add(-30 * 24 * time.Hour)})
+	gone := Build(deps).Repos[2]
+	if gone.Name != "gone" || gone.Idle || gone.LastUsed == nil {
+		t.Fatalf("%+v: an unconfigured repo is an alert, never folded", gone)
+	}
+	// Its last use is unknown while the index rebuilds, like any other's.
+	deps.IndexReady = func() bool { return false }
+	if gone := Build(deps).Repos[2]; gone.LastUsed != nil {
+		t.Errorf("gone last_used = %v, want null while the index rebuilds", gone.LastUsed)
+	}
+}
+
+// last_used is RFC 3339, or null for a repo that holds nothing (or while the
+// last uses are unknown); idle is always there. Both are additions under version 1.
+func TestStatusCarriesLastUsedAndIdle(t *testing.T) {
+	deps, src := testDeps(t)
+	used := testTime.Add(-8 * 24 * time.Hour)
+	src.snap.Repos[0].LastUsed = used
+	b, err := json.Marshal(Build(deps).Repos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"last_used":"` + used.Format(time.RFC3339) + `"`, `"idle":true`, `"last_used":null`, `"idle":false`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("the repos lack %s:\n%s", want, b)
+		}
+	}
+}

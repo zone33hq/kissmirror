@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"strings"
 )
 
 // Formats of a repo.
@@ -25,7 +26,6 @@ type Config struct {
 	TLS           TLS
 	Dashboard     bool
 	ShutdownDrain Duration
-	BuiltinRepos  bool
 	Log           Log
 	Egress        Egress
 	Cleanup       Cleanup
@@ -35,6 +35,10 @@ type Config struct {
 	// has to stay in step.
 	TrustedProxies []string
 	Repos          []*Repo // enabled repos only, sorted by name
+	// Disabled names the repos the file lists with `enabled: false`, sorted:
+	// the dashboard tells an operator how to switch a built-in one back on
+	// (defaults first-run spec §5.3).
+	Disabled []string
 	// OCI holds the format-wide settings of the OCI spec §5.2.
 	OCI OCI
 	// AdminUI is the admin web UI of the step-3 spec (§4): off unless a
@@ -119,6 +123,24 @@ func (c *Config) TrustsProxy(remote string) bool {
 	return false
 }
 
+// ReposLine is the start-up log's list of the active repos, in Repos order,
+// each marked builtin or own (defaults first-run spec §5.4):
+// "pypi (builtin), internal-raw (own)". "none" when there is no repo.
+func (c *Config) ReposLine() string {
+	if len(c.Repos) == 0 {
+		return "none"
+	}
+	parts := make([]string, len(c.Repos))
+	for i, r := range c.Repos {
+		kind := "own"
+		if r.Builtin {
+			kind = "builtin"
+		}
+		parts[i] = r.Name + " (" + kind + ")"
+	}
+	return strings.Join(parts, ", ")
+}
+
 // Repo returns the enabled repo of that name, or nil.
 func (c *Config) Repo(name string) *Repo {
 	for _, r := range c.Repos {
@@ -171,8 +193,11 @@ type Cleanup struct {
 }
 
 type Repo struct {
-	Name   string `yaml:"-"`
-	Format string `yaml:"format"`
+	Name string `yaml:"-"`
+	// Builtin says that the name is a catalogue entry and the definition
+	// came from it, overridden or not (defaults first-run spec §2.1).
+	Builtin bool   `yaml:"-"`
+	Format  string `yaml:"format"`
 	// UnusedDays is the repo's own value when it sets one, else
 	// cleanup.unused_days; 0 keeps objects forever (cleanup rule 1, §10).
 	UnusedDays int      `yaml:"unused_days"`

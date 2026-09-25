@@ -80,9 +80,11 @@ func TestTotalsAndAggregates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// LastAccess is the latest read of any object of the repo: the page
+	// read at t0+5h for pypi, the one row's t0+4h for tools.
 	want := []Aggregate{
-		{Repo: "pypi", Bytes: 3400, Objects: 4, Packages: 2},
-		{Repo: "tools", Bytes: 50000, Objects: 1, Packages: 0},
+		{Repo: "pypi", Bytes: 3400, Objects: 4, Packages: 2, LastAccess: t0.Add(5 * time.Hour)},
+		{Repo: "tools", Bytes: 50000, Objects: 1, Packages: 0, LastAccess: t0.Add(4 * time.Hour)},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Aggregates = %+v", got)

@@ -182,7 +182,8 @@ func start(t *testing.T, m *Matrix) *instance {
 
 // configFile is the instance of spec §13.1: one pypi repo whose pinned,
 // Nexus-like upstream comes first and whose public upstream comes second, and
-// one raw repo. builtin_repos is off, so nothing here can reach the real
+// one raw repo. The file's repos: is the whole list of repos, and each built-in
+// name here has its upstreams replaced, so nothing here can reach the real
 // pypi.org.
 //
 // The oci repos of OCI spec §5.1 keep their names and presets, with the
@@ -202,7 +203,6 @@ listen: "0.0.0.0:0"
 admin_listen: "127.0.0.1:0"
 data: %q
 dashboard: false
-builtin_repos: false
 shutdown_drain: 0s
 log: { level: info, format: json }
 oci: { default_repo: docker }

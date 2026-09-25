@@ -14,8 +14,7 @@ import (
 func rawConfigFile(t *testing.T, listen string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "kissmirror.yaml")
-	body := fmt.Sprintf(`builtin_repos: false
-listen: %q
+	body := fmt.Sprintf(`listen: %q
 data: %q
 repos:
   tools:
@@ -138,11 +137,13 @@ func TestClientConfigWithoutAConfigurationFile(t *testing.T) {
 	}
 }
 
-// The built-in npm repo needs no configuration file either (npm spec §5.1):
-// its listing names the six environments of npm spec §9.1, and the npm guide
-// points the registry at the repo's prefix on the default listener.
+// The built-in npm repo, listed by its bare name (npm spec §5.1, defaults
+// first-run spec §2.1): its listing names the six environments of npm spec
+// §9.1, and the npm guide points the registry at the repo's prefix on the
+// default listener.
 func TestClientConfigNPM(t *testing.T) {
-	code, out, errs := runCLI("client-config", "npm", "--env", "npm")
+	cfg := writeConfig(t, "repos:\n  npm:\n")
+	code, out, errs := runCLI("client-config", "npm", "--env", "npm", "--config", cfg)
 	if code != 0 {
 		t.Fatalf("code %d, stderr %q", code, errs)
 	}
@@ -151,7 +152,7 @@ func TestClientConfigNPM(t *testing.T) {
 			t.Errorf("the npm guide does not contain %q:\n%s", want, out)
 		}
 	}
-	code, out, errs = runCLI("client-config", "npm")
+	code, out, errs = runCLI("client-config", "npm", "--config", cfg)
 	if code != 0 {
 		t.Fatalf("listing: code %d, stderr %q", code, errs)
 	}
@@ -165,11 +166,11 @@ func TestClientConfigNPM(t *testing.T) {
 }
 
 // The oci guides are written for the configuration's default repo, which
-// takes the bare form of a reference (OCI spec §4.1): with the built-in
-// repos, docker is the default and ghcr is named.
+// takes the bare form of a reference (OCI spec §4.1): with docker and ghcr
+// listed, docker is the default and ghcr is named.
 func TestClientConfigKnowsTheDefaultRepo(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kissmirror.yaml")
-	body := fmt.Sprintf("listen: \"127.0.0.1:8080\"\ndata: %q\n", t.TempDir())
+	body := fmt.Sprintf("listen: \"127.0.0.1:8080\"\ndata: %q\nrepos: { docker: , ghcr: }\n", t.TempDir())
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

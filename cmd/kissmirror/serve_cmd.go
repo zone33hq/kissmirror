@@ -23,6 +23,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/dashboard"
 	"github.com/jonhicks/kissmirror/internal/format"
+	"github.com/jonhicks/kissmirror/internal/format/apt"
 	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/metrics"
 	"github.com/jonhicks/kissmirror/internal/server"
@@ -113,6 +114,10 @@ func newLogger(c config.Log, w io.Writer) (*slog.Logger, error) {
 // thing to go — and the workers stop before the index and the store, because
 // their last flush writes to both.
 func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hooks serveHooks) error {
+	// The repos this instance serves, each built-in or own (defaults
+	// first-run spec §5.4): after an upgrade, this line is what shows that
+	// nothing new was switched on.
+	log.Info("repos", "active", cfg.ReposLine())
 	st, err := store.OpenFS(cfg.Data, store.FSOptions{AllowCaseInsensitive: allowCaseInsensitive})
 	if err != nil {
 		return err
@@ -171,6 +176,9 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	deps := dashboard.Deps{
 		Config: cfg, Source: work, Engine: eng, Events: events, Tallies: tallies, Guides: guideReg,
 		IndexReady: ix.Ready, Trusted: cfg.TrustsProxy, Started: time.Now(), Now: time.Now,
+		// The built-in repos not listed, which the page offers with the line
+		// to add (defaults first-run spec §5.3).
+		Catalogue: config.Catalogue(),
 	}
 
 	// One service under the admin API and the admin UI (step-3 spec §7): a
@@ -268,6 +276,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	}
 	warnAdminUIOverPlainHTTP(cfg, log)
 	warnNPMWithoutServices(cfg, log, events)
+	warnAPTWithoutCompanions(cfg, log, events)
 	if hooks.ready != nil {
 		hooks.ready(srv.Addr(), srv.AdminAddr())
 	}
@@ -351,6 +360,23 @@ func warnNPMWithoutServices(cfg *config.Config, log *slog.Logger, events *metric
 		msg := "the npm repo " + repo.Name + " has no upstream with services: audit and search will answer 404"
 		log.Warn(msg, "repo", repo.Name)
 		events.Add(metrics.Event{Level: "warn", Repo: repo.Name, Message: msg})
+	}
+}
+
+// warnAPTWithoutCompanions logs one warning line and records one event for
+// each companion a distribution's archive repo is listed without: debian's
+// debian-security, ubuntu's ubuntu-security and ubuntu-ports (apt spec
+// §5.1). They exist only when listed (defaults spec §8), and the repo's
+// guide then leaves that line of a sources file on the upstream (§9.1):
+// the machines still take their security updates, but not from the mirror,
+// which the operator learns at start rather than from a firewall log. It is
+// a warning and not a refusal, because mirroring the archive alone is a
+// legitimate choice.
+func warnAPTWithoutCompanions(cfg *config.Config, log *slog.Logger, events *metrics.Events) {
+	for _, u := range apt.UnlistedCompanions(cfg) {
+		msg := "the " + u.Repo + " repo is listed without " + u.Companion + ": its guide sends " + u.Carries + " straight to the upstream"
+		log.Warn(msg, "repo", u.Repo)
+		events.Add(metrics.Event{Level: "warn", Repo: u.Repo, Message: msg})
 	}
 }
 

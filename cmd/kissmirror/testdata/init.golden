@@ -1,0 +1,29 @@
+# KissMirror configuration, written by `kissmirror init` (kissmirror dev).
+# `kissmirror presets` lists every built-in repo, its upstream and the hosts it reaches.
+# A repo exists once it is listed under repos:; remove the # in front of a name to add it.
+listen: ":8080"
+data: /var/lib/kissmirror
+repos:
+  # pypi
+  pypi:               # the Python Package Index
+  # oci
+  docker:             # Docker Hub; the default repo for bare /v2/ paths
+  # ghcr:             # GitHub Container Registry
+  # quay:             # Red Hat Quay (quay.io)
+  # gcr:              # Google Container Registry (gcr.io)
+  # mcr:              # Microsoft Container Registry
+  # k8s:              # Kubernetes images (registry.k8s.io)
+  # ecr-public:       # Amazon ECR Public Gallery
+  # npm
+  # npm:              # the public npm registry
+  # apt
+  # debian:           # the Debian archive, every architecture
+  # debian-security:  # Debian security updates
+  # ubuntu:           # Ubuntu amd64 and i386 (release, updates, backports)
+  # ubuntu-security:  # Ubuntu amd64 and i386 security updates
+  # ubuntu-ports:     # Ubuntu arm64, armhf, ppc64el, s390x, riscv64, security included
+  # docker-ce:        # Docker Engine; point apt at /docker-ce/ubuntu or /docker-ce/debian
+  # microsoft:        # Microsoft packages; point apt at /microsoft/<distro>/<version>/prod or /microsoft/repos/<name>
+  # postgresql:       # PostgreSQL (PGDG), suites <codename>-pgdg
+  # nodesource:       # NodeSource; point apt at /nodesource/node_<major>.x, suite nodistro
+  # ppa:              # any Launchpad PPA; point apt at /ppa/<owner>/<name>/ubuntu

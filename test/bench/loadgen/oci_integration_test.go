@@ -36,7 +36,6 @@ listen: "127.0.0.1:0"
 admin_listen: "127.0.0.1:0"
 data: %q
 dashboard: false
-builtin_repos: false
 shutdown_drain: 0s
 log: { level: info, format: json }
 # The bench repo is the default OCI repo: the pulls are /v2/warm/..., as

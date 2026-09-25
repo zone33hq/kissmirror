@@ -7,11 +7,19 @@ import (
 	"time"
 )
 
-// The built-in npm repo of the npm spec §5.1: on the registry.npmjs.org
-// preset, enabled by default, with services on so that audit and search
-// reach the public registry.
+// The built-in npm repo of the npm spec §5.1: a catalogue entry on the
+// registry.npmjs.org preset, with services on so that audit and search reach
+// the public registry. It is not in the demo set: it exists once listed
+// (defaults first-run spec §2.1).
 func TestBuiltinNPMRepo(t *testing.T) {
 	cfg, err := Load(Options{Data: "/d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Repo("npm") != nil {
+		t.Errorf("npm is on without being listed: %+v", cfg.Repos)
+	}
+	cfg, err = loadString(t, "data: /d\nrepos:\n  npm:\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -19,7 +27,7 @@ func TestBuiltinNPMRepo(t *testing.T) {
 	if repo == nil {
 		t.Fatalf("npm: not enabled: %+v", cfg.Repos)
 	}
-	want := &Repo{Name: "npm", Format: FormatNPM, UnusedDays: 90, Upstreams: []*Upstream{{
+	want := &Repo{Name: "npm", Builtin: true, Format: FormatNPM, UnusedDays: 90, Upstreams: []*Upstream{{
 		Preset: "registry.npmjs.org", Name: "registry.npmjs.org", URL: "https://registry.npmjs.org/",
 		TTL: TTL{D: 10 * time.Minute}, NotFoundTTL: Duration(10 * time.Minute), MaxDownloads: 32,
 		Services: true,
@@ -27,20 +35,12 @@ func TestBuiltinNPMRepo(t *testing.T) {
 	if !reflect.DeepEqual(repo, want) {
 		t.Errorf("npm repo:\n got %+v\nwant %+v", repo.Upstreams[0], want.Upstreams[0])
 	}
-	// builtin_repos: false turns it off with the others.
-	cfg, err = loadString(t, "data: /d\nbuiltin_repos: false\n", nil)
+	// It can be listed and disabled, like any built-in repo.
+	cfg, err = loadString(t, "data: /d\nrepos: { pypi: ~, npm: { enabled: false } }\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Repo("npm") != nil {
-		t.Error("builtin_repos: false left the npm repo enabled")
-	}
-	// It can be disabled alone, like any built-in repo.
-	cfg, err = loadString(t, "data: /d\nrepos: { npm: { enabled: false } }\n", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Repo("npm") != nil || cfg.Repo("pypi") == nil {
+	if cfg.Repo("npm") != nil || cfg.Repo("pypi") == nil || !reflect.DeepEqual(cfg.Disabled, []string{"npm"}) {
 		t.Errorf("repos: %+v", cfg.Repos)
 	}
 }
@@ -117,7 +117,7 @@ func TestNPMValidationFailures(t *testing.T) {
 		{"listen on npm", "data: /d\nrepos: { npm: { listen: \":8082\" } }\n", "repos.npm.listen: only an oci repo"},
 		{"npm preset on pypi", "data: /d\nrepos: { pypi: { upstreams: [ { preset: registry.npmjs.org } ] } }\n", "is for format"},
 		{"pypi preset on npm", npm(`{ preset: pypi.org }`), "is for format"},
-		{"alias equal to the npm repo", "data: /d\nrepos: { pypi: { aliases: [\"/npm\"] } }\n", `equals the repo name "npm"`},
+		{"alias equal to the npm repo", "data: /d\nrepos: { npm: ~, pypi: { aliases: [\"/npm\"] } }\n", `equals the repo name "npm"`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -156,12 +156,14 @@ repos:
     upstreams:
       - { name: mirror, url: "https://npm.example/" }
       - { preset: registry.npmjs.org, services: false }
+  npm:
+  pypi:
 `, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := show(t, cfg)
-	js := showSection(t, out, "js", "k8s")
+	js := showSection(t, out, "js", "npm")
 	if n := strings.Count(js, "services: false"); n != 2 {
 		t.Errorf("the js repo shows services: false %d times, want 2:\n%s", n, js)
 	}

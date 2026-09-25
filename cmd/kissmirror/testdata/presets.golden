@@ -1,0 +1,20 @@
+FORMAT  REPO             UPSTREAM                                   EGRESS HOSTS                                           NOTE
+pypi    pypi             https://pypi.org/simple/                   pypi.org files.pythonhosted.org                        the Python Package Index
+oci     docker           https://registry-1.docker.io/              registry-1.docker.io production.cloudflare.docker.com  Docker Hub; the default repo for bare /v2/ paths
+oci     ghcr             https://ghcr.io/                           ghcr.io pkg-containers.githubusercontent.com           GitHub Container Registry
+oci     quay             https://quay.io/                           quay.io                                                Red Hat Quay (quay.io)
+oci     gcr              https://gcr.io/                            gcr.io storage.googleapis.com                          Google Container Registry (gcr.io)
+oci     mcr              https://mcr.microsoft.com/                 mcr.microsoft.com                                      Microsoft Container Registry
+oci     k8s              https://registry.k8s.io/                   registry.k8s.io                                        Kubernetes images (registry.k8s.io)
+oci     ecr-public       https://public.ecr.aws/                    public.ecr.aws                                         Amazon ECR Public Gallery
+npm     npm              https://registry.npmjs.org/                registry.npmjs.org                                     the public npm registry
+apt     debian           https://deb.debian.org/debian/             deb.debian.org                                         the Debian archive, every architecture
+apt     debian-security  https://deb.debian.org/debian-security/    deb.debian.org                                         Debian security updates
+apt     ubuntu           http://archive.ubuntu.com/ubuntu/          archive.ubuntu.com                                     Ubuntu amd64 and i386 (release, updates, backports)
+apt     ubuntu-security  http://security.ubuntu.com/ubuntu/         security.ubuntu.com                                    Ubuntu amd64 and i386 security updates
+apt     ubuntu-ports     http://ports.ubuntu.com/ubuntu-ports/      ports.ubuntu.com                                       Ubuntu arm64, armhf, ppc64el, s390x, riscv64, security included
+apt     docker-ce        https://download.docker.com/linux/         download.docker.com                                    Docker Engine; point apt at /docker-ce/ubuntu or /docker-ce/debian
+apt     microsoft        https://packages.microsoft.com/            packages.microsoft.com                                 Microsoft packages; point apt at /microsoft/<distro>/<version>/prod or /microsoft/repos/<name>
+apt     postgresql       https://apt.postgresql.org/pub/repos/apt/  apt.postgresql.org                                     PostgreSQL (PGDG), suites <codename>-pgdg
+apt     nodesource       https://deb.nodesource.com/                deb.nodesource.com                                     NodeSource; point apt at /nodesource/node_<major>.x, suite nodistro
+apt     ppa              https://ppa.launchpadcontent.net/          ppa.launchpadcontent.net                               any Launchpad PPA; point apt at /ppa/<owner>/<name>/ubuntu

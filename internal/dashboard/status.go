@@ -38,6 +38,11 @@ import (
 // release's own tooling — and it changes only when a field's meaning does.
 const StatusVersion = 1
 
+// IdleAfter is how long a configured repo goes unread before the page folds
+// its card (defaults first-run spec §5.2). It is fixed: a setting would be
+// one more thing to explain for a page that only tidies itself.
+const IdleAfter = 7 * 24 * time.Hour
+
 // HourlyWindow is how many hourly rows the 24-hour figures and the sparklines
 // cover (spec §11.3).
 const HourlyWindow = 24
@@ -87,6 +92,10 @@ type Deps struct {
 	// instant; without them the document lags by up to a flush period.
 	Tallies *metrics.Tallies
 	Guides  *guides.Registry
+	// Catalogue is the embedded catalogue of built-in repos (config.Catalogue)
+	// the page lists the unlisted ones from (defaults first-run spec §5.3).
+	// Nil: the page has no such section.
+	Catalogue []config.CatalogueEntry
 	// IndexReady is the live answer (index.Late.Ready), which is exact,
 	// where the snapshot's own flag is as of the last pass. The page says
 	// "index rebuilding", so it must not be up to thirty seconds late.
@@ -134,6 +143,12 @@ type StatusDoc struct {
 	FiguresAt         *time.Time `json:"figures_at"` // null before the first snapshot
 	Repos             []RepoDoc  `json:"repos"`
 	Events            []EventDoc `json:"events"`
+	// LastUseKnown says that the repos' last uses can be believed: the
+	// snapshot was built from a complete index and the index is still
+	// complete. The page reads it rather than deciding again, so that its
+	// "never" and this document's idle and last_used cannot disagree. Not in
+	// the JSON: null last uses with idle false already say it there.
+	LastUseKnown bool `json:"-"`
 }
 
 // StoreDoc is the header's store line: size against max_size, free disk.
@@ -179,6 +194,14 @@ type RepoDoc struct {
 	// how many carry each (OCI spec §8). It is absent from a repo that holds
 	// none, which is every repo of another format.
 	Platforms map[string]int64 `json:"platforms,omitempty"`
+	// LastUsed is the latest read of any of the repo's objects, null when it
+	// holds none, the figures are not in, or they cannot be believed (the
+	// document's LastUseKnown is false: the page then says "unknown"). Idle
+	// says that the page folds the repo's card: nobody has read from it for
+	// IdleAfter (defaults first-run spec §5.2). Both were added in the
+	// defaults step under the same version: fields added, none renamed.
+	LastUsed *time.Time `json:"last_used"`
+	Idle     bool       `json:"idle"`
 }
 
 // UpstreamDoc is one upstream's state. LastError carries the message the
@@ -302,16 +325,26 @@ func Build(d Deps) StatusDoc {
 		live = d.Tallies.Snapshot()
 	}
 	seen := map[string]bool{}
+	// The last uses are known when the snapshot was built from a complete
+	// index and the index is still complete: before the first pass, or while
+	// a rebuild runs, a repo's last use reads as zero, and folding on that
+	// would hide every card at once.
+	doc.LastUseKnown = doc.IndexReady && snap != nil && snap.IndexReady
 	for _, repo := range reposOf(d, status, snap) {
 		seen[repo.Name] = true
-		doc.Repos = append(doc.Repos, repoDoc(repo, workers.FiguresOf(snap, repo.Name), byRepo[repo.Name], sinceFlush(live, snap, repo.Name)))
+		rf := workers.FiguresOf(snap, repo.Name)
+		rd := repoDoc(repo, rf, byRepo[repo.Name], sinceFlush(live, snap, repo.Name), doc.LastUseKnown)
+		rd.Idle = doc.LastUseKnown && idle(rf.LastUsed, d.Started, now)
+		doc.Repos = append(doc.Repos, rd)
 	}
+	// A repo that has left the configuration is never idle: its objects take
+	// room nobody asked for, which is an alert, not a card to tuck away.
 	if snap != nil {
 		for _, rf := range snap.Repos {
 			if seen[rf.Repo] {
 				continue
 			}
-			doc.Repos = append(doc.Repos, repoDoc(repoSummary{Name: rf.Repo}, rf, cache.RepoStatus{}, sinceFlush(live, snap, rf.Repo)))
+			doc.Repos = append(doc.Repos, repoDoc(repoSummary{Name: rf.Repo}, rf, cache.RepoStatus{}, sinceFlush(live, snap, rf.Repo), doc.LastUseKnown))
 		}
 	}
 
@@ -323,6 +356,18 @@ func Build(d Deps) StatusDoc {
 		}
 	}
 	return doc
+}
+
+// idle is the rule of defaults first-run spec §5.2: a repo is idle when its
+// last use is more than IdleAfter ago, and a repo that holds nothing counts
+// from the start of the process, so that a fresh install folds nothing for
+// its first week.
+// An unknown start (a test, a half-built Deps) folds nothing either.
+func idle(lastUsed, started, now time.Time) bool {
+	if lastUsed.IsZero() {
+		return !started.IsZero() && now.Sub(started) > IdleAfter
+	}
+	return now.Sub(lastUsed) > IdleAfter
 }
 
 // repoSummary is what the document iterates over: the configured repos, or
@@ -375,8 +420,9 @@ func sinceFlush(live map[string]metrics.Counts, snap *Snapshot, repo string) ind
 // repoDoc assembles one repo from its four sources: the configuration (name
 // and format), the snapshot (everything that costs a query), the engine (what
 // is happening right now) and the traffic counted since the last flush, which
-// is added to the periods the flush has not reached yet.
-func repoDoc(repo repoSummary, rf RepoFigures, st cache.RepoStatus, since index.Counters) RepoDoc {
+// is added to the periods the flush has not reached yet. lastUseKnown is the
+// document's LastUseKnown: without it the last use is left null.
+func repoDoc(repo repoSummary, rf RepoFigures, st cache.RepoStatus, since index.Counters, lastUseKnown bool) RepoDoc {
 	day, total := rf.Window, rf.Totals
 	day.Add(since)
 	total.Add(since)
@@ -388,6 +434,14 @@ func repoDoc(repo repoSummary, rf RepoFigures, st cache.RepoStatus, since index.
 		// The snapshot's map is shared by every reader and never written
 		// after it is published, so the document may hold it as it is.
 		Platforms: rf.Platforms,
+	}
+	// A last use that cannot be believed (the index is rebuilding, or the
+	// snapshot was built from an incomplete one) is null, so that the
+	// document says what the page's "unknown" says rather than a value the
+	// page declines to show.
+	if lastUseKnown && !rf.LastUsed.IsZero() {
+		at := rf.LastUsed.UTC()
+		rd.LastUsed = &at
 	}
 	if st.Name != "" {
 		rd.DownloadsInFlight = st.DownloadsInFlight

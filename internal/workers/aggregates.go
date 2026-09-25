@@ -76,6 +76,10 @@ type RepoFigures struct {
 	// and the dashboard must both be able to see it.
 	Configured               bool
 	Bytes, Objects, Packages int64
+	// LastUsed is the latest read of any of the repo's objects, or zero when
+	// it holds none or the index is rebuilding. The dashboard folds a repo
+	// nobody has used for a week (defaults first-run spec §5.2).
+	LastUsed time.Time
 	// Top is the ten most downloaded packages (spec §11.3).
 	Top []index.NameHits
 	// Platforms is the platforms of the manifests the repo holds, with their
@@ -194,7 +198,7 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 		was := FiguresOf(prev, name)
 		switch a, ok := figures[name]; {
 		case ok:
-			f.Bytes, f.Objects, f.Packages = a.Bytes, a.Objects, a.Packages
+			f.Bytes, f.Objects, f.Packages, f.LastUsed = a.Bytes, a.Objects, a.Packages, a.LastAccess
 			snap.Bytes += a.Bytes
 			w.m.storeBytes.Set(float64(a.Bytes), name)
 			w.m.storeObjects.Set(float64(a.Objects), name)
@@ -208,7 +212,7 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 			// The last figures known are carried over and the gauges are left
 			// where they are — better a figure thirty seconds old than a cliff
 			// in every graph and a dashboard saying the store is empty.
-			f.Bytes, f.Objects, f.Packages = was.Bytes, was.Objects, was.Packages
+			f.Bytes, f.Objects, f.Packages, f.LastUsed = was.Bytes, was.Objects, was.Packages, was.LastUsed
 			snap.Bytes += was.Bytes
 		case ready && f.Configured:
 			// The repo is configured and the index is complete: it really

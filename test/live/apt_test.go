@@ -166,7 +166,7 @@ func TestLiveAPT(t *testing.T) {
 
 	for _, c := range aptCases() {
 		t.Run(c.name, func(t *testing.T) {
-			snip, err := reg.Snippet(c.env, c.snippet, guides.DataForHost(in.host, cfg.Repo(c.repo), ""))
+			snip, err := reg.Snippet(c.env, c.snippet, guides.DataForConfig(in.host, cfg.Repo(c.repo), cfg))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -188,14 +188,16 @@ func TestLiveAPT(t *testing.T) {
 	}
 }
 
-// aptConfig writes the configuration of the apt case: the ten repos,
-// listed with their presets, and nothing else.
+// aptConfig writes the configuration of the apt case: the ten built-in
+// repos listed by their bare names, which is how a user turns them on
+// (defaults first-run spec §2.1), so that the catalogue's definitions are
+// what the live suite runs against (apt spec §10), and nothing else.
 func aptConfig(t *testing.T) (string, *config.Config) {
 	t.Helper()
 	var b strings.Builder
-	fmt.Fprintf(&b, "listen: \"0.0.0.0:0\"\nadmin_listen: \"127.0.0.1:0\"\ndata: %q\nbuiltin_repos: false\nshutdown_drain: 0s\nrepos:\n", t.TempDir())
+	fmt.Fprintf(&b, "listen: \"0.0.0.0:0\"\nadmin_listen: \"127.0.0.1:0\"\ndata: %q\nshutdown_drain: 0s\nrepos:\n", t.TempDir())
 	for _, r := range aptRepoNames {
-		fmt.Fprintf(&b, "  %s:\n    format: apt\n    upstreams: [{ preset: %s }]\n", r.repo, r.preset)
+		fmt.Fprintf(&b, "  %s:\n", r.repo)
 	}
 	path := filepath.Join(t.TempDir(), "kissmirror.yaml")
 	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
@@ -204,6 +206,13 @@ func aptConfig(t *testing.T) (string, *config.Config) {
 	cfg, err := config.Load(config.Options{Path: path})
 	if err != nil {
 		t.Fatalf("the apt case's configuration: %v", err)
+	}
+	// The catalogue is what is under test: each repo must still be the one
+	// on the preset this suite was written for.
+	for _, r := range aptRepoNames {
+		if repo := cfg.Repo(r.repo); repo == nil || repo.Upstreams[0].Preset != r.preset {
+			t.Fatalf("%s is not the built-in repo on %s: %+v", r.repo, r.preset, repo)
+		}
 	}
 	return path, cfg
 }

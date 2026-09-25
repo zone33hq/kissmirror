@@ -34,13 +34,73 @@
   {{if .Store.Dedup}}<p class="dedup"><b>{{.Store.Dedup}}</b> <span class="muted">by sharing image layers; the store size counts each blob once, each repo's size counts it once per reference</span></p>{{end}}
 </section>
 
-{{range .Repos}}
+{{if .Repos}}
 <section class="repo">
+  <div style="overflow-x:auto">
+  <table class="overview">
+    <tr><th>repo</th><th>format</th><th>upstreams</th><th class="n">files</th><th class="n">size</th><th class="n">hit ratio, 24 hours</th><th class="n">last used</th></tr>
+    {{range .Repos}}<tr{{if .Warn}} class="warn"{{end}}><td><a href="#repo-{{.Name}}">{{.Name}}</a>{{if .Unconfigured}} <span class="badge warn">no longer configured</span>{{end}}</td><td>{{.Format}}</td><td>{{range .Upstreams}}<span class="badge{{if .Bad}} warn{{end}}"{{with .Detail}} title="{{.}}"{{end}}>{{.Name}}: {{.Health}}</span> {{end}}</td><td class="n">{{.Objects}}</td><td class="n">{{.Size}}</td><td class="n">{{.Day.Ratio}}</td><td class="n">{{.LastUsed}}</td></tr>
+    {{end}}
+  </table>
+  </div>
+</section>
+
+{{range .Cards}}{{template "card" .}}{{end}}
+
+{{- if .Idle}}
+<details class="fold idle">
+  <summary>{{.IdleSummary}}</summary>
+  {{range .Idle}}{{template "card" .}}{{end}}
+</details>
+{{- end}}
+{{else}}
+<section class="repo"><p class="muted">No repository is enabled.</p></section>
+{{end}}
+
+{{- if .Available}}
+<details class="fold available">
+  <summary>{{.AvailableSummary}}</summary>
+  <div style="overflow-x:auto">
+  <table>
+    <tr><th>repo</th><th>format</th><th>when to use it</th><th>add to the configuration</th></tr>
+    {{range .Available}}<tr><td>{{.Name}}</td><td>{{.Format}}</td><td>{{.Note}}</td><td><code>{{.Line}}</code>{{.Where}}{{with .Also}}<br><code>{{.}}</code> at the top level{{end}}</td></tr>
+    {{end}}
+  </table>
+  </div>
+</details>
+{{- end}}
+
+<h3>recent events</h3>
+{{if .Events}}
+<div style="overflow-x:auto">
+<table class="events">
+  <tr><th>when</th><th>level</th><th>where</th><th>what</th></tr>
+  {{range .Events}}<tr{{if .Warn}} class="warn"{{end}}><td>{{.When}}</td><td>{{.Level}}</td><td>{{.Where}}</td><td>{{.Message}}</td></tr>{{end}}
+</table>
+</div>
+{{else}}
+<p class="muted">Nothing notable has happened.</p>
+{{end}}
+
+<footer>
+  {{if .Operator}}Signed in: the operator's pages are in the bar at the top, and each repo links to its objects.{{else}}Read-only; every change goes through the admin listener on loopback.{{end}}
+  This page refreshes every {{.RefreshSeconds}} seconds.
+  <a href="{{.GuidesURL}}">Integration guides</a> · <a href="/_status">/_status</a> · <a href="/_metrics">/_metrics</a>
+</footer>
+
+</main>
+</body>
+</html>
+
+{{- /* One repo's card: drawn open among the others, or inside the fold of
+     idle repos (defaults first-run spec §5.2), unchanged either way. */}}
+{{define "card"}}
+<section class="repo" id="repo-{{.Name}}">
   <div class="repo-head">
     <h2>{{.Name}}</h2>
     {{if .Format}}<span class="badge">{{.Format}}</span>{{end}}
     {{if .Unconfigured}}<span class="badge warn">no longer configured</span>{{end}}
-    {{range .Upstreams}}<span class="badge{{if .Bad}} warn{{end}}" title="{{.Detail}}">{{.Name}}: {{.State}}</span>{{end}}
+    {{range .Upstreams}}<span class="badge{{if .Bad}} warn{{end}}"{{with .Detail}} title="{{.}}"{{end}}>{{.Name}}: {{.State}}</span>{{end}}
     {{if gt .Downloads 0}}<span class="badge">{{.Downloads}} downloading</span>{{end}}
     {{- if .ObjectsURL}}<span class="links"><a href="{{.ObjectsURL}}">objects</a><a href="{{.GuidesURL}}">guides</a></span>{{end}}
   </div>
@@ -86,28 +146,4 @@
   <div class="links">{{range .Links}}<a href="{{.URL}}">{{.Title}}</a>{{end}}</div>
   {{end}}
 </section>
-{{else}}
-<section class="repo"><p class="muted">No repository is enabled.</p></section>
 {{end}}
-
-<h3>recent events</h3>
-{{if .Events}}
-<div style="overflow-x:auto">
-<table class="events">
-  <tr><th>when</th><th>level</th><th>where</th><th>what</th></tr>
-  {{range .Events}}<tr{{if .Warn}} class="warn"{{end}}><td>{{.When}}</td><td>{{.Level}}</td><td>{{.Where}}</td><td>{{.Message}}</td></tr>{{end}}
-</table>
-</div>
-{{else}}
-<p class="muted">Nothing notable has happened.</p>
-{{end}}
-
-<footer>
-  {{if .Operator}}Signed in: the operator's pages are in the bar at the top, and each repo links to its objects.{{else}}Read-only; every change goes through the admin listener on loopback.{{end}}
-  This page refreshes every {{.RefreshSeconds}} seconds.
-  <a href="{{.GuidesURL}}">Integration guides</a> · <a href="/_status">/_status</a> · <a href="/_metrics">/_metrics</a>
-</footer>
-
-</main>
-</body>
-</html>

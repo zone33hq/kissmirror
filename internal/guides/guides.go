@@ -28,6 +28,14 @@ type Data struct {
 	// never a prefix of a path (OCI spec §4.1), so a reference to it names
 	// the host alone, where any other repo's names the repo.
 	DefaultRepo string
+	// Lookup finds another repo of the configuration by name, nil when it
+	// has none; it is nil itself when the guide is rendered without a
+	// configuration (a format's own tests), which a guide reads as "every
+	// repo it may name is listed". The apt guides need it: the Debian and
+	// Ubuntu guides point a system's security and ports lines at companion
+	// repos that exist only when listed (defaults spec §8), and must leave a
+	// line on its upstream rather than name a repo that answers 404.
+	Lookup func(name string) *config.Repo
 }
 
 // Snippet is one unit of a guide: something to copy, run by the client
@@ -187,10 +195,18 @@ func HostFrom(r *http.Request, trusted Trusted) string {
 	return scheme + "://" + host
 }
 
-// DataFor is the Data of a repo for a request; defaultRepo is the
-// configuration's oci.default_repo.
-func DataFor(r *http.Request, repo *config.Repo, defaultRepo string, trusted Trusted) Data {
-	return DataForHost(HostFrom(r, trusted), repo, defaultRepo)
+// DataFor is the Data of a repo of cfg for a request.
+func DataFor(r *http.Request, repo *config.Repo, cfg *config.Config, trusted Trusted) Data {
+	return DataForConfig(HostFrom(r, trusted), repo, cfg)
+}
+
+// DataForConfig is DataForHost for a repo of cfg, with cfg's oci.default_repo
+// and its repos to look the others up in: what the instance publishes, on the
+// guides endpoint, on the dashboard and through `kissmirror client-config`.
+func DataForConfig(host string, repo *config.Repo, cfg *config.Config) Data {
+	d := DataForHost(host, repo, cfg.OCI.DefaultRepo)
+	d.Lookup = cfg.Repo
+	return d
 }
 
 // DataForHost is DataFor without a request: what `kissmirror client-config`

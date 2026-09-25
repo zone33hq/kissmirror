@@ -59,10 +59,13 @@ func (ix *Index) TotalSize() (int64, error) {
 	return n, nil
 }
 
-// Aggregate is the store figures of one repo.
+// Aggregate is the store figures of one repo. LastAccess is the latest
+// read of any of its objects: the dashboard folds a repo nobody has used for
+// a week (defaults first-run spec §5.2).
 type Aggregate struct {
 	Repo                     string
 	Bytes, Objects, Packages int64
+	LastAccess               time.Time
 }
 
 // Aggregates returns the figures of every repo that has objects, sorted by
@@ -71,7 +74,7 @@ type Aggregate struct {
 // would hold on its own, and the sum over repos is therefore more than the
 // store total by BlobFigures.SavedBytes.
 func (ix *Index) Aggregates() ([]Aggregate, error) {
-	rows, err := ix.r.Query(`SELECT repo, COALESCE(SUM(size), 0), COUNT(*), COUNT(DISTINCT NULLIF(name, ''))
+	rows, err := ix.r.Query(`SELECT repo, COALESCE(SUM(size), 0), COUNT(*), COUNT(DISTINCT NULLIF(name, '')), MAX(last_access)
 		FROM objects GROUP BY repo ORDER BY repo`)
 	if err != nil {
 		return nil, fmt.Errorf("index: %w", err)
@@ -80,9 +83,11 @@ func (ix *Index) Aggregates() ([]Aggregate, error) {
 	var out []Aggregate
 	for rows.Next() {
 		var a Aggregate
-		if err := rows.Scan(&a.Repo, &a.Bytes, &a.Objects, &a.Packages); err != nil {
+		var accessed int64
+		if err := rows.Scan(&a.Repo, &a.Bytes, &a.Objects, &a.Packages, &accessed); err != nil {
 			return nil, fmt.Errorf("index: %w", err)
 		}
+		a.LastAccess = time.Unix(accessed, 0).UTC()
 		out = append(out, a)
 	}
 	return out, rows.Err()

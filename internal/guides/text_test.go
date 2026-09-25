@@ -57,6 +57,25 @@ func TestDataForHost(t *testing.T) {
 	}
 }
 
+// DataForConfig is what the instance publishes: the configuration's default
+// oci repo, and its repos to look the others up in (the apt guides name a
+// companion repo only when it is listed).
+func TestDataForConfig(t *testing.T) {
+	repo := &config.Repo{Name: "tools", Format: config.FormatRaw, Upstreams: []*config.Upstream{{Name: "up"}}}
+	cfg := &config.Config{Repos: []*config.Repo{repo}}
+	cfg.OCI.DefaultRepo = "docker"
+	d := DataForConfig("http://localhost:8080/", repo, cfg)
+	if d.Host != "http://localhost:8080" || !d.Insecure || d.DefaultRepo != "docker" || d.Lookup == nil {
+		t.Fatalf("%+v", d)
+	}
+	if d.Lookup("tools") != repo || d.Lookup("debian-security") != nil {
+		t.Errorf("Lookup does not look in the configuration")
+	}
+	if DataForHost("http://localhost:8080", repo, "").Lookup != nil {
+		t.Errorf("DataForHost has a configuration to look in")
+	}
+}
+
 // HostFrom is what the guides put in every snippet, so a trusted reverse
 // proxy in front of the instance must be able to change it — the scheme on
 // its own as well as the host, which is the common TLS-terminating setup —

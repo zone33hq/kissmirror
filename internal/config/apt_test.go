@@ -21,11 +21,26 @@ var aptPresets = map[string]string{
 	"ppa.launchpadcontent.net": "https://ppa.launchpadcontent.net/",
 }
 
+// aptRepos are the ten built-in apt repos of the apt spec §5.1 and the preset
+// each one proxies.
+var aptRepos = map[string]string{
+	"debian":          "deb.debian.org",
+	"debian-security": "deb.debian.org-security",
+	"ubuntu":          "archive.ubuntu.com",
+	"ubuntu-security": "security.ubuntu.com",
+	"ubuntu-ports":    "ports.ubuntu.com",
+	"docker-ce":       "download.docker.com",
+	"microsoft":       "packages.microsoft.com",
+	"postgresql":      "apt.postgresql.org",
+	"nodesource":      "deb.nodesource.com",
+	"ppa":             "ppa.launchpadcontent.net",
+}
+
 // The ten apt presets of the apt spec §5.1, each one in an apt repo of the
-// user's own, and the default index cache.
+// user's own (the only repos the file lists), and the default index cache.
 func TestAPTPresets(t *testing.T) {
 	var text strings.Builder
-	text.WriteString("data: /d\nbuiltin_repos: false\nrepos:\n")
+	text.WriteString("data: /d\nrepos:\n")
 	i := 0
 	for preset := range aptPresets {
 		fmt.Fprintf(&text, "  r%d: { format: apt, upstreams: [ { preset: %s } ] }\n", i, preset)
@@ -52,6 +67,63 @@ func TestAPTPresets(t *testing.T) {
 	}
 	if cfg.APT.IndexCache != DefaultAPTIndexCache || DefaultAPTIndexCache != 64<<20 {
 		t.Errorf("apt.index_cache = %v, want 64MiB", cfg.APT.IndexCache)
+	}
+}
+
+// The ten built-in apt repos (apt spec §5.1) are catalogue entries: they
+// exist only when listed under repos: (apt spec §10, as amended by the
+// defaults first-run spec §8), and each one listed bare is an apt repo on
+// its preset. Neither the demo set nor repos: {} has any of them.
+func TestAPTBuiltinReposOnlyWhenListed(t *testing.T) {
+	for name, text := range map[string]string{
+		"no repos:": "data: /d\n",
+		"repos: {}": "data: /d\nrepos: {}\n",
+		"npm alone": "data: /d\nrepos: { npm: }\n",
+	} {
+		cfg, err := loadString(t, text, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for repo := range aptRepos {
+			if cfg.Repo(repo) != nil {
+				t.Errorf("%s: %s exists without being listed", name, repo)
+			}
+		}
+	}
+
+	notes := map[string]string{}
+	for _, e := range Catalogue() {
+		if e.Format == FormatAPT {
+			notes[e.Name] = e.Note
+		}
+	}
+	if len(notes) != len(aptRepos) {
+		t.Errorf("the catalogue has %d apt entries, want %d: %v", len(notes), len(aptRepos), notes)
+	}
+
+	var all strings.Builder
+	all.WriteString("data: /d\nrepos:\n")
+	for repo, preset := range aptRepos {
+		if notes[repo] == "" {
+			t.Errorf("%s: not in the catalogue, or no note", repo)
+		}
+		fmt.Fprintf(&all, "  %s:\n", repo)
+		cfg, err := loadString(t, "data: /d\nrepos:\n  "+repo+":\n", nil)
+		if err != nil {
+			t.Fatalf("%s listed bare: %v", repo, err)
+		}
+		r := cfg.Repo(repo)
+		if len(cfg.Repos) != 1 || r == nil || !r.Builtin || r.Format != FormatAPT ||
+			len(r.Upstreams) != 1 || r.Upstreams[0].Preset != preset || r.Upstreams[0].URL != aptPresets[preset] {
+			t.Errorf("%s listed bare: %+v", repo, cfg.Repos)
+		}
+	}
+	cfg, err := loadString(t, all.String(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Repos) != len(aptRepos) {
+		t.Errorf("the ten listed: %s", cfg.ReposLine())
 	}
 }
 
@@ -137,7 +209,7 @@ func TestAPTValidation(t *testing.T) {
 func TestShowWritesAPT(t *testing.T) {
 	for text, want := range map[string]string{
 		"data: /d\n": "apt:\n  index_cache: 64MiB\n",
-		"data: /d\nbuiltin_repos: false\napt: { index_cache: 3MiB }\n": "apt:\n  index_cache: 3MiB\n",
+		"data: /d\nrepos: {}\napt: { index_cache: 3MiB }\n": "apt:\n  index_cache: 3MiB\n",
 	} {
 		cfg, err := loadString(t, text, nil)
 		if err != nil {
@@ -155,7 +227,7 @@ func TestShowWritesAPT(t *testing.T) {
 			t.Errorf("apt %+v, then %+v; %d repos, then %d", cfg.APT, again.APT, len(cfg.Repos), len(again.Repos))
 		}
 	}
-	cfg, err := loadString(t, "data: /d\nbuiltin_repos: false\nrepos: { ubuntu: { format: apt, upstreams: [ { preset: archive.ubuntu.com } ] } }\n", nil)
+	cfg, err := loadString(t, "data: /d\nrepos: { ubuntu: }\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

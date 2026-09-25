@@ -50,7 +50,7 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 	}
 	cfg := &Config{
 		Listen: raw.Listen, AdminListen: raw.AdminListen, Data: raw.Data, TLS: raw.TLS,
-		Dashboard: raw.Dashboard, ShutdownDrain: raw.ShutdownDrain, BuiltinRepos: raw.BuiltinRepos,
+		Dashboard: raw.Dashboard, ShutdownDrain: raw.ShutdownDrain,
 		Log: raw.Log, Cleanup: raw.Cleanup,
 		Egress: Egress{Proxy: raw.Egress.Proxy, NoProxy: raw.Egress.NoProxy, CAFile: raw.Egress.CAFile},
 	}
@@ -109,19 +109,28 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 	sort.Strings(names)
 	for _, name := range names {
 		rr := raw.Repos[name]
+		// A name the store refuses (Docker:) may still be a built-in one
+		// with a capital: the hint compares its lower-case form.
 		if err := store.ValidateRepo(name); err != nil {
-			return nil, fmt.Errorf("repos.%s: %w", name, err)
+			return nil, fmt.Errorf("repos.%s: %w%s", name, err, catalogueHint(strings.ToLower(name), raw.catalogue))
 		}
-		if rr == nil {
-			return nil, fmt.Errorf("repos.%s: empty definition", name)
+		// A built-in name has been given its entry's definition by now; any
+		// other name is a repo of one's own, which says its format. Checked
+		// before enabled: false, so that a mistyped name one means to switch
+		// off is not accepted in silence.
+		builtin := slices.Contains(raw.catalogue, name)
+		if !builtin && (rr == nil || rr.Format == "") {
+			return nil, fmt.Errorf("repos.%s: a new repo needs format and upstreams%s", name, catalogueHint(name, raw.catalogue))
 		}
 		if rr.Enabled != nil && !*rr.Enabled {
+			cfg.Disabled = append(cfg.Disabled, name)
 			continue
 		}
 		repo, err := resolveRepo(name, rr, cfg.Cleanup.UnusedDays, raw.Presets, getenv)
 		if err != nil {
 			return nil, err
 		}
+		repo.Builtin = builtin
 		cfg.Repos = append(cfg.Repos, repo)
 	}
 	if err := checkAliases(cfg.Repos, names); err != nil {

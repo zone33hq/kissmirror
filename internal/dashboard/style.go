@@ -60,6 +60,19 @@ footer { color: var(--dim); font-size: 0.8rem; margin-top: 2rem; }
    on a phone the whole page would otherwise scroll sideways. The box scrolls
    too, for the timestamp column, which cannot be broken. */
 .events td:last-child { overflow-wrap: anywhere; }
+/* The summary table, the fold of idle repos and the list of built-in repos
+   not listed (defaults first-run spec §5). <details> is HTML's own
+   disclosure: folding takes no script. */
+.overview td { white-space: nowrap; }
+.overview .badge { margin: 0.05rem 0.2rem 0.05rem 0; }
+.overview tr.warn td:first-child a { color: var(--warn); }
+details.fold { margin-bottom: 1.25rem; }
+details.fold > summary { cursor: pointer; color: var(--dim); padding: 0.35rem 0; }
+details.fold[open] > summary { margin-bottom: 0.6rem; }
+details.available { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem 1.15rem; }
+/* The line to add keeps its leading spaces ("  npm:"). Scoped: the admin UI
+   draws from this sheet, and its inline <code> must still wrap. */
+details.available code { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; }
 /* The operator's top bar and forms (step-3 spec §5): the signed-in
    dashboard and every page of the admin UI draw them from this sheet. */
 nav.topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 1rem; padding: 0.55rem 0.9rem;

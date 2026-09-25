@@ -15,7 +15,6 @@ type showDoc struct {
 	TLS           TLS      `yaml:"tls"`
 	Dashboard     bool     `yaml:"dashboard"`
 	ShutdownDrain Duration `yaml:"shutdown_drain"`
-	BuiltinRepos  bool     `yaml:"builtin_repos"`
 	// TrustedProxies has no omitempty: an explicit empty list is the
 	// default and must be written, so that a reload of Show's own output
 	// keeps trusting nobody whatever a later version defaults to.
@@ -40,8 +39,9 @@ type showDoc struct {
 
 // Show writes the effective configuration as YAML. The output is a valid
 // configuration file that stands on its own: every enabled repo is listed
-// in full and builtin_repos is false, so loading it gives this same
-// configuration whatever the built-in defaults of a later version. Secrets
+// in full under repos:, which is the whole list of repos a file has, so
+// loading it gives this same configuration whatever the catalogue of a later
+// version (defaults first-run spec §2.5). Secrets
 // are never written: Auth and AdminUI keep them in unexported fields, and the
 // proxy URL cannot hold credentials.
 func (c *Config) Show(w io.Writer) error {
@@ -66,7 +66,7 @@ func (c *Config) Show(w io.Writer) error {
 	}
 	doc := showDoc{
 		Listen: c.Listen, AdminListen: c.AdminListen, Data: c.Data, TLS: c.TLS,
-		Dashboard: c.Dashboard, ShutdownDrain: c.ShutdownDrain, BuiltinRepos: false,
+		Dashboard: c.Dashboard, ShutdownDrain: c.ShutdownDrain,
 		TrustedProxies: c.TrustedProxies,
 		Log:            c.Log, Egress: c.Egress, Cleanup: c.Cleanup, OCI: c.OCI, AdminUI: c.AdminUI, Repos: repos,
 		APT: c.APT,

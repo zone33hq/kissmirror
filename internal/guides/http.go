@@ -76,7 +76,7 @@ func Handler(reg *Registry, cfg *config.Config) http.Handler {
 				notFound(w)
 				return
 			}
-			g, err := reg.Render(repo.Format, env, DataFor(r, repo, cfg.OCI.DefaultRepo, trusted))
+			g, err := reg.Render(repo.Format, env, DataFor(r, repo, cfg, trusted))
 			if err != nil {
 				// Either the environment is unknown or its template is
 				// broken; the client is told nothing about which.

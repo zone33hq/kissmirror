@@ -158,7 +158,7 @@ func upstreamsUp(st Status, repo string, since time.Time) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("KissMirror has no repo %q: demo/kissmirror.yaml must keep the built-in repos", repo)
+	return fmt.Errorf("KissMirror has no repo %q: demo/kissmirror.yaml must list it under repos:", repo)
 }
 
 // hubRemaining is kissmirror_upstream_ratelimit_remaining for Docker Hub, and

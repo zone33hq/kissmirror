@@ -150,9 +150,10 @@ func anyHost(h string) bool {
 // nobody chose would be worse than a start that says so.
 //
 // The built-in value, docker, is not the user's choice: when it names no
-// enabled oci repo (builtin_repos: false, or the docker repo disabled), it
+// enabled oci repo (docker not listed under repos:, or listed disabled), it
 // counts as empty, so that the start asks for the key the user has to write
-// instead of refusing a value the user never wrote.
+// instead of refusing a value the user never wrote (defaults first-run spec
+// §2.4).
 func resolveDefaultRepo(repos []*Repo, name string, userSet bool) (string, error) {
 	first := "" // the first enabled oci repo, for the message
 	for _, r := range repos {

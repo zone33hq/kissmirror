@@ -37,6 +37,24 @@ func TestTheStylesheetFetchesNothing(t *testing.T) {
 	}
 }
 
+// The list of built-in repos keeps the leading spaces of "  npm:", which
+// takes white-space: pre; the rule is scoped to that list, since the admin
+// UI draws from this sheet and its inline <code> in a paragraph must still
+// wrap on a phone.
+func TestPreformattedCodeIsScopedToTheList(t *testing.T) {
+	for _, line := range strings.Split(CSS, "\n") {
+		if strings.Contains(line, "white-space: pre;") && !strings.HasPrefix(line, "details.available code ") {
+			t.Errorf("white-space: pre outside the list of built-in repos: %s", line)
+		}
+		if strings.HasPrefix(line, "code ") || strings.HasPrefix(line, "code,") {
+			t.Errorf("a rule for every <code>: %s", line)
+		}
+	}
+	if !strings.Contains(CSS, "details.available code {") {
+		t.Error("the list's code has no rule")
+	}
+}
+
 func TestOperatorNav(t *testing.T) {
 	var names []string
 	for _, l := range OperatorNav() {
