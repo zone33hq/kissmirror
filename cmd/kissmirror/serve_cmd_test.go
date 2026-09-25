@@ -66,7 +66,6 @@ func startServe(t *testing.T, data, upURL string, extra ...string) *instance {
 // so that a test can turn the dashboard off or move the admin listener.
 func startServeWith(t *testing.T, data, upURL, extraYAML string, extra ...string) *instance {
 	t.Helper()
-	cfg := filepath.Join(t.TempDir(), "kissmirror.yaml")
 	body := fmt.Sprintf(`builtin_repos: false
 listen: "127.0.0.1:0"
 admin_listen: "127.0.0.1:0"
@@ -80,6 +79,14 @@ repos:
       - name: up
         url: %q
 `, data, extraYAML, upURL+"/")
+	return startServeConfig(t, data, body, extra...)
+}
+
+// startServeConfig runs `serve` on a configuration the test writes in full,
+// for a test whose repos are not the raw one startServeWith declares.
+func startServeConfig(t *testing.T, data, body string, extra ...string) *instance {
+	t.Helper()
+	cfg := filepath.Join(t.TempDir(), "kissmirror.yaml")
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

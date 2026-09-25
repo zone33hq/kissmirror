@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -133,7 +134,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	}
 	defer eng.Close()
 
-	formats := newFormats(format.Deps{Engine: eng, Index: ix, Logger: log, Events: events, Now: time.Now})
+	formats := newFormats(format.Deps{Engine: eng, Index: ix, Logger: log, Events: events, Now: time.Now, Trusted: cfg.TrustsProxy})
 	guideReg := newGuides(formats)
 
 	background, stopBackground := context.WithCancel(context.Background())
@@ -266,6 +267,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		events.Add(metrics.Event{Level: "warn", Message: server.AdminNotLoopback})
 	}
 	warnAdminUIOverPlainHTTP(cfg, log)
+	warnNPMWithoutServices(cfg, log, events)
 	if hooks.ready != nil {
 		hooks.ready(srv.Addr(), srv.AdminAddr())
 	}
@@ -329,6 +331,27 @@ func warnAdminUIOverPlainHTTP(cfg *config.Config, log *slog.Logger) {
 		return
 	}
 	log.Warn(adminUIPlainHTTPStart)
+}
+
+// warnNPMWithoutServices logs one warning line and records one event for
+// each npm repo that has no upstream with services (npm spec §5.2). Such a
+// repo installs normally, but its audit and search requests have nowhere to
+// be forwarded and answer 404 (§4.5); the operator who turned services off,
+// or listed only private registries, learns it at start rather than from a
+// developer's `npm audit`. It is a warning and not a refusal, because keeping
+// a lockfile's package list inside the network is a legitimate choice.
+func warnNPMWithoutServices(cfg *config.Config, log *slog.Logger, events *metrics.Events) {
+	for _, repo := range cfg.Repos {
+		if repo.Format != config.FormatNPM {
+			continue
+		}
+		if slices.ContainsFunc(repo.Upstreams, func(u *config.Upstream) bool { return u.Services }) {
+			continue
+		}
+		msg := "the npm repo " + repo.Name + " has no upstream with services: audit and search will answer 404"
+		log.Warn(msg, "repo", repo.Name)
+		events.Add(metrics.Event{Level: "warn", Repo: repo.Name, Message: msg})
+	}
 }
 
 // writable probes the store the way /_health promises: a temporary file that

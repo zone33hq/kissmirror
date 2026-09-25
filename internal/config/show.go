@@ -47,8 +47,13 @@ func (c *Config) Show(w io.Writer) error {
 		if err := value.Encode(r); err != nil {
 			return err
 		}
-		if r.Format == FormatOCI {
+		switch r.Format {
+		case FormatOCI:
 			if err := showOCIUpstreams(&value, r.Upstreams); err != nil {
+				return err
+			}
+		case FormatNPM:
+			if err := showNPMUpstreams(&value, r.Upstreams); err != nil {
 				return err
 			}
 		}
@@ -98,6 +103,30 @@ func showOCIUpstreams(repo *yaml.Node, ups []*Upstream) error {
 			hosts.Content = append(hosts.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: h})
 		}
 		node.Content = append(node.Content, scalarKey("library_prefix"), &prefix, scalarKey("blob_hosts"), hosts)
+	}
+	return nil
+}
+
+// showNPMUpstreams writes services on every upstream of an npm repo, false
+// included, for the reason showOCIUpstreams gives: the Upstream field omits a
+// false, so that no other format carries the key, and an explicit false on
+// the registry.npmjs.org preset would come back true from a reload of Show's
+// output (npm spec §5.2).
+func showNPMUpstreams(repo *yaml.Node, ups []*Upstream) error {
+	list := mapGet(repo, "upstreams")
+	if list == nil || len(list.Content) != len(ups) {
+		return errors.New("config: show: the upstreams of an npm repo did not encode as a list")
+	}
+	for i, up := range ups {
+		node := list.Content[i]
+		// Removed and written again, so that the key is in the same place
+		// on every npm upstream whether it was true or false.
+		mapDelete(node, "services")
+		var services yaml.Node
+		if err := services.Encode(up.Services); err != nil {
+			return err
+		}
+		node.Content = append(node.Content, scalarKey("services"), &services)
 	}
 	return nil
 }

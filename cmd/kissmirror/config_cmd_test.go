@@ -18,7 +18,7 @@ func writeConfig(t *testing.T, text string) string {
 
 func TestConfigCheck(t *testing.T) {
 	code, out, _ := runCLI("config", "check", writeConfig(t, "data: /d\n"))
-	if code != 0 || out != "ok: 8 repos enabled: docker, ecr-public, gcr, ghcr, k8s, mcr, pypi, quay\n" {
+	if code != 0 || out != "ok: 9 repos enabled: docker, ecr-public, gcr, ghcr, k8s, mcr, npm, pypi, quay\n" {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 	code, out, _ = runCLI("config", "check", "--data", "/d")
@@ -55,6 +55,20 @@ func TestConfigCheckReportsErrors(t *testing.T) {
 	}
 }
 
+// services is an npm key: `config check` refuses it on a pypi upstream, and
+// the message names the file, the upstream and the key (npm spec §5.2, §10
+// criterion 8).
+func TestConfigCheckRefusesServicesOutsideNPM(t *testing.T) {
+	path := writeConfig(t, "data: /d\nrepos: { pypi: { upstreams: [ { preset: pypi.org, services: true } ] } }\n")
+	code, out, errs := runCLI("config", "check", path)
+	if code != 1 || out != "" {
+		t.Fatalf("code %d, stdout %q", code, out)
+	}
+	if !strings.Contains(errs, path) || !strings.Contains(errs, "repos.pypi.upstreams[0]: services only applies to npm repos") {
+		t.Fatalf("stderr %q", errs)
+	}
+}
+
 func TestConfigShow(t *testing.T) {
 	t.Setenv("NEXUS_PASSWORD", "s3cret")
 	path := writeConfig(t, `
@@ -70,6 +84,12 @@ repos:
 		t.Fatalf("code %d, stderr %q", code, errs)
 	}
 	if strings.Contains(out, "s3cret") || !strings.Contains(out, "https://pypi.org/simple/") {
+		t.Fatalf("out:\n%s", out)
+	}
+	// The built-in npm repo is listed in full, services included, so that
+	// the output stands on its own (npm spec §5.1).
+	if !strings.Contains(out, "  npm:\n    format: npm\n") || !strings.Contains(out, "url: https://registry.npmjs.org/") ||
+		!strings.Contains(out, "services: true") {
 		t.Fatalf("out:\n%s", out)
 	}
 }
