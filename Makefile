@@ -24,8 +24,7 @@ vet:
 # Runs every fuzz target for 20 seconds each. Add new targets to FUZZ_TARGETS.
 FUZZ_TARGETS = ./internal/glob:FuzzMatch ./internal/config:FuzzMerge ./internal/store:FuzzValidateKey \
 	./internal/format/pypi:FuzzNormalize ./internal/format/pypi:FuzzParseJSON \
-	./internal/format/pypi:FuzzParseHTML ./internal/format/pypi:FuzzNegotiate \
-	./internal/format/npm:FuzzRewrite ./internal/format/npm:FuzzName ./internal/format/npm:FuzzStripLegacy
+	./internal/format/pypi:FuzzParseHTML ./internal/format/pypi:FuzzNegotiate
 fuzz:
 	@for t in $(FUZZ_TARGETS); do \
 		pkg=$${t%%:*}; name=$${t##*:}; \
@@ -36,13 +35,11 @@ tidy:
 	$(GO) mod tidy
 
 # The offline client matrix (spec §13.1). e2e runs every row of
-# test/e2e/matrix.yaml, e2e-quick the subset every pull request runs (the rows
-# marked `tier: quick`): the oldest and the newest pip rows, one raw row, since
-# step 2 the dockerd mirror row and the Nexus-shaped pypi alias row, and since
-# step 4 npm on the newest Node LTS (npm-node24) and the Nexus-shaped npm alias
-# row (npm-nexus-alias). Both need docker; without it the suite skips, unless
-# KISSMIRROR_E2E_REQUIRE=1. The timeout leaves room for the image pulls, which
-# are part of a cold run.
+# test/e2e/matrix.yaml, e2e-quick the subset every pull request runs: the
+# oldest and the newest pip rows, one raw row, and since step 2 the dockerd
+# mirror row and the Nexus-shaped pypi alias row. Both need docker; without it
+# the suite skips, unless KISSMIRROR_E2E_REQUIRE=1. The timeout leaves room for
+# the image pulls, which are part of a cold run.
 E2E_TIMEOUT ?= 40m
 E2E_QUICK_TIMEOUT ?= 20m
 LIVE_TIMEOUT ?= 90m
@@ -56,11 +53,9 @@ e2e-quick: build
 
 # The live suite (spec §13.1, acceptance §13.2 item 1): the real binary with no
 # configuration file against pypi.org, with pip, uv and poetry in the matrix's
-# own images, and against registry.npmjs.org with npm (npm spec §10). Nightly
-# in CI, never blocking; skipped without the network or docker unless
-# KISSMIRROR_E2E_REQUIRE=1. It listens on the default :8080, because "no
-# configuration file" is the thing being tested; where that port is taken, a
-# configuration file moves the two listeners and sets nothing else.
+# own images. Nightly in CI, never blocking; skipped without the network or
+# docker unless KISSMIRROR_E2E_REQUIRE=1. It listens on the default :8080,
+# because "no configuration file" is the thing being tested.
 e2e-live: build
 	$(GO) test -tags live -count=1 -v ./test/live/ -timeout $(LIVE_TIMEOUT)
 
@@ -91,10 +86,13 @@ loadgen:
 # instance for 30 seconds, printing its table. The figure that is published per
 # release comes from bench-cloud — a laptop is not the reference node of HA
 # design §8, and this target records nothing.
+# SCENARIO=oci benches container images instead of files (bench OCI spec §6):
+# seed, a cold pull storm, then warm pulls, on the small profile.
 BENCH_DURATION ?= 30s
 BENCH_CLIENTS ?= 50
+SCENARIO ?= raw
 bench: build loadgen
-	DURATION=$(BENCH_DURATION) CLIENTS=$(BENCH_CLIENTS) test/bench/local.sh
+	SCENARIO=$(SCENARIO) DURATION=$(BENCH_DURATION) CLIENTS=$(BENCH_CLIENTS) test/bench/local.sh
 
 # The Scaleway benchmark (bench/scaleway/README.md). bench-cloud is the
 # ephemeral run: it creates the two machines, measures, reports and destroys
