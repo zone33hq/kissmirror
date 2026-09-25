@@ -1,0 +1,10 @@
+# The build context of demo/runner/Dockerfile is the repository root (the
+# runner is a package of the main module), and the Dockerfile copies only
+# go.mod, go.sum and demo/runner. The rest need not be sent to the daemon at
+# all: .git, local binaries and data, demo/out, Terraform's providers.
+# BuildKit reads <Dockerfile>.dockerignore in preference to a .dockerignore at
+# the root of the context, so this applies to this Dockerfile alone.
+*
+!go.mod
+!go.sum
+!demo/runner

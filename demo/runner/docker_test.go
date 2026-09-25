@@ -42,7 +42,10 @@ func TestDockerErrorsCarryOutput(t *testing.T) {
 }
 
 // EmptyVolume names the volume, not a host path, and checks it is empty. Its
-// container has a fixed name, removed first if a killed run left it.
+// container has a fixed name, removed first if a killed run left it, and runs
+// in the host's user namespace, as the buildkit service does (userns_mode:
+// host in compose.yaml): on a daemon that remaps user namespaces, a remapped
+// root could not delete what buildkitd's real root wrote into the volume.
 func TestEmptyVolumeCommand(t *testing.T) {
 	h := newHarness(t)
 	if err := (Docker{Bin: "docker"}).EmptyVolume(context.Background(), "reset", "moby/buildkit:x", "vol"); err != nil {
@@ -50,7 +53,7 @@ func TestEmptyVolumeCommand(t *testing.T) {
 	}
 	got := h.calls("docker rm", "docker run")
 	if len(got) != 2 || got[0] != "docker rm -f reset" ||
-		!strings.Contains(got[1], "--rm --name reset --network none --entrypoint sh --volume vol:/state moby/buildkit:x -c") ||
+		!strings.Contains(got[1], "--rm --name reset --userns host --network none --entrypoint sh --volume vol:/state moby/buildkit:x -c") ||
 		!strings.Contains(got[1], `test -z "$(ls -A /state)"`) {
 		t.Errorf("calls = %q", got)
 	}

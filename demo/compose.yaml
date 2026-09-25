@@ -8,7 +8,7 @@
 # runs `docker compose` itself, since compose resolves bind mounts on the
 # client, and inside the runner's container the client's paths are not the
 # host's. Fixed names also make `./demo/run.sh down` and a leftover check
-# (`docker ps -a --filter name=kissmirror-demo`) exact.
+# (`docker ps -a --filter name=^kissmirror-demo`) exact.
 #
 # Rootless Docker is not supported (BuildKit here is privileged). On a host
 # with SELinux or user-namespace remapping, the `z` of the bind mounts and the

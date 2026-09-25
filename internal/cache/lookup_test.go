@@ -238,8 +238,12 @@ func TestStaleAndBreaker(t *testing.T) {
 // last frame (upstream.pingAfter + pingTimeout, 5 s + 15 s), the retries dial
 // and fail at once, and the stale answer follows; the request after it
 // dials, fails at once, and is answered stale well under a second. The test
-// runs on the real durations, which it is about: it takes up to 20 s.
+// runs on the real durations, which it is about: it takes up to 20 s, so
+// `go test -short` skips it.
 func TestACutNetworkIsAnsweredStaleWithoutWaitingTheHeaderTimeout(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs on the client's real health-check durations, up to 20 s")
+	}
 	g := newRig(t, upstreamSpec{name: "up", tls: true, h2: true})
 	up := g.ups["up"]
 	up.serve("/a.tar.gz", "held copy")

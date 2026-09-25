@@ -59,7 +59,7 @@ func TestRunThreeActs(t *testing.T) {
 		t.Errorf("BuildKit reset sequence = %v", reset)
 	}
 	if run := h.calls("docker run"); len(run) != 3 || !strings.Contains(run[0],
-		"--name kissmirror-demo-reset --network none --entrypoint sh --volume kissmirror-demo-buildkit-state:/state moby/buildkit:fake") {
+		"--name kissmirror-demo-reset --userns host --network none --entrypoint sh --volume kissmirror-demo-buildkit-state:/state moby/buildkit:fake") {
 		t.Errorf("volume emptying = %v", run)
 	}
 	// A reset container a killed run left behind is removed first: its name

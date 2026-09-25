@@ -156,3 +156,44 @@ func freePort(t *testing.T) string {
 	defer l.Close()
 	return strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
 }
+
+// `./demo/run.sh down` removes what is named kissmirror-demo*, and only that.
+// docker's name filter matches anywhere in a name (it is a regular
+// expression, unanchored), so an unanchored one would also remove a volume
+// someone named my-kissmirror-demo-backup: every filter must be anchored.
+func TestRunShDownFiltersOnThePrefixOnly(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash is not installed")
+	}
+	log := filepath.Join(t.TempDir(), "docker.log")
+	bin, err := filepath.Abs(filepath.Join("testdata", "runsh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", filepath.Join("..", "run.sh"), "down")
+	cmd.Env = append(os.Environ(),
+		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"FAKE_LOG="+log,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("run.sh down: %v\n%s", err, out)
+	}
+	logged, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filters := 0
+	for _, f := range strings.Fields(string(logged)) {
+		if !strings.HasPrefix(f, "name=") {
+			continue
+		}
+		filters++
+		if f != "name=^kissmirror-demo" {
+			t.Errorf("run.sh down filters on %q, want name=^kissmirror-demo", f)
+		}
+	}
+	// ps, volume ls and network ls, then the same three for the check.
+	if filters != 6 {
+		t.Errorf("run.sh down used %d name filters, want 6; the fake's log:\n%s", filters, logged)
+	}
+}

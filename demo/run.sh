@@ -52,18 +52,24 @@ compose() {
 # with (which holds that volume while it exists). Containers go first, since
 # a volume or a network in use cannot be removed; each step goes on when one
 # removal fails, and the check at the end says what is left, if anything.
+#
+# docker's name filter is a regular expression matched anywhere in the name:
+# `name=kissmirror-demo` would also take someone's my-kissmirror-demo-backup
+# volume. Anchored, it takes only what starts with the stack's prefix
+# (docker strips a container name's leading slash before matching).
+prefix='^kissmirror-demo'
 down() {
 	compose down --volumes --remove-orphans --timeout 10 >/dev/null 2>&1 || true
-	ids=$(docker ps -aq --filter name=kissmirror-demo)
+	ids=$(docker ps -aq --filter "name=$prefix")
 	# shellcheck disable=SC2086 # word lists on purpose
 	[ -z "$ids" ] || docker rm -f $ids >/dev/null 2>&1 || true
-	vols=$(docker volume ls -q --filter name=kissmirror-demo)
+	vols=$(docker volume ls -q --filter "name=$prefix")
 	# shellcheck disable=SC2086
 	[ -z "$vols" ] || docker volume rm $vols >/dev/null 2>&1 || true
-	nets=$(docker network ls -q --filter name=kissmirror-demo)
+	nets=$(docker network ls -q --filter "name=$prefix")
 	# shellcheck disable=SC2086
 	[ -z "$nets" ] || docker network rm $nets >/dev/null 2>&1 || true
-	left="$(docker ps -aq --filter name=kissmirror-demo)$(docker volume ls -q --filter name=kissmirror-demo)$(docker network ls -q --filter name=kissmirror-demo)"
+	left="$(docker ps -aq --filter "name=$prefix")$(docker volume ls -q --filter "name=$prefix")$(docker network ls -q --filter "name=$prefix")"
 	if [ -n "$left" ]; then
 		echo "run.sh: could not remove everything named kissmirror-demo*; docker ps -a, docker volume ls and docker network ls, filtered on that name, show what is left" >&2
 		return 1
@@ -90,7 +96,12 @@ for arg in "$@"; do
 	esac
 done
 
-echo "building the images (KissMirror from this checkout, the runner)…"
+# --quiet, since a build's own output would bury the scoreboard's; but the
+# first build compiles KissMirror and the runner from scratch and pulls their
+# base images, which takes minutes with nothing on the screen, so this says
+# so. Later builds are cached, down to the compile (the ignore files next to
+# the two Dockerfiles keep demo/out and the like out of the build context).
+echo "building the images (KissMirror from this checkout, the runner; the first build takes a few minutes)…"
 compose build --quiet kissmirror demo
 
 # A cold Act 1 needs an empty store: the previous run's stack and volumes go,

@@ -1,0 +1,43 @@
+# The build context of contrib/docker/Dockerfile, which is the repository root
+# (`docker build -f contrib/docker/Dockerfile .`, and demo/compose.yaml). The
+# Dockerfile copies the whole context before `go build ./cmd/kissmirror`, so
+# anything in it that changes invalidates the compile: without this file every
+# demo run recompiled KissMirror, because demo/out changes each run, and the
+# daemon was sent .git, local binaries and data, and Terraform's providers.
+# BuildKit reads <Dockerfile>.dockerignore in preference to a .dockerignore at
+# the root of the context, so this applies to this Dockerfile alone.
+#
+# The binary needs go.mod, go.sum, cmd/ and internal/ (its templates and
+# defaults are embedded from internal/, which stays whole). Nothing is
+# embedded from anywhere else, and `go build` of one package reads no other
+# package's directory, so what is left out below is safe to leave out; a
+# package under cmd/ or internal/ that starts importing from one of these
+# directories fails this build at once, which says to change this list.
+
+# Version control, and the agents' and editors' scratch.
+.git
+.claude
+.superpowers
+.idea
+.vscode
+**/.DS_Store
+
+# Local builds and runtime data (.gitignore's).
+bin
+dist
+data
+tmp
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+**/*.test
+**/*.out
+**/coverage.*
+
+# Not part of the binary: the documentation, the demo (its runner has an
+# image of its own, and demo/out changes every run), the tests and the
+# benchmark (bench/scaleway/.terraform holds provider binaries).
+docs
+demo
+test
+bench

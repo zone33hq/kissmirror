@@ -56,7 +56,13 @@ changes.
 `make e2e-demo` runs the quick demo as a live acceptance test and asserts on
 `summary.json` (`test/live/demo_test.go`).
 
-The runner is a Go program (`runner/`) that runs in a container of its own;
-`go test ./demo/runner/` tests it with a fake `docker` and `buildctl`. To
+The runner is a Go program (`runner/`) that runs in a container of its own,
+as root and with the host's Docker socket mounted: it stops and starts
+BuildKit, empties its volume and disconnects KissMirror from the network, so
+it has the run of the Docker daemon, as `docker` itself does. It touches only
+what is named `kissmirror-demo*`. A run starts by removing whatever a previous
+run left, a stack kept with `--keep` included (and its cache with it), since
+Act 1 must start cold. `go test ./demo/runner/` tests the runner with a fake
+`docker` and `buildctl`. To
 build it on the host, write the binary where the repository ignores it:
 `go build -o bin/demo-runner ./demo/runner`.

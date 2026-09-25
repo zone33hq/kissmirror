@@ -114,9 +114,14 @@ func (d Docker) Start(ctx context.Context, container string) error {
 // that `./demo/run.sh down` finds one a killed run left behind (it holds the
 // volume, which could not be removed while it exists); and one of that name
 // left here is removed first, or the new one could not be created.
+//
+// It runs in the host's user namespace, as buildkitd does (userns_mode: host
+// in compose.yaml): on a daemon that remaps user namespaces, the remapped root
+// of an ordinary container could not delete the files buildkitd's real root
+// wrote into the volume, and the check below would fail every act.
 func (d Docker) EmptyVolume(ctx context.Context, name, image, volume string) error {
 	_, _ = d.run(ctx, "rm", "-f", name) // usually "no such container"
-	_, err := d.run(ctx, "run", "--rm", "--name", name, "--network", "none", "--entrypoint", "sh",
+	_, err := d.run(ctx, "run", "--rm", "--name", name, "--userns", "host", "--network", "none", "--entrypoint", "sh",
 		"--volume", volume+":/state", image,
 		"-c", `find /state -mindepth 1 -delete && test -z "$(ls -A /state)"`)
 	return err
