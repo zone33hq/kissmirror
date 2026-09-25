@@ -1,6 +1,6 @@
 # KissMirror step 6: apk pull-through
 
-Status: design approved in conversation on 2026-09-25; this document is the spec for the plan that follows (Plan K).
+Status: design approved in conversation on 2026-09-25; this document is the spec for the plan that follows (Plan L).
 
 Related: the step-1 spec `2026-09-18-kissmirror-core-raw-pypi-design.md` (the store, the engine, the upstream client, the workers, the guides and the matrix, which this step extends and does not repeat), the OCI spec `2026-09-24-kissmirror-oci-design.md` (aliases, which apply here too), the defaults spec `2026-09-25-kissmirror-defaults-first-run-design.md` (the catalogue, `init` and `presets`, which this step adds entries to), and the apt spec `2026-09-25-kissmirror-apt-design.md` (step 5, whose lookup shape this step reuses).
 
