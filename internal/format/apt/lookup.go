@@ -437,30 +437,48 @@ type match struct {
 }
 
 // lookup is steps 1 to 3 of §4.4: the first candidate index, over the
-// upstreams in order and the suites held for each, the cheapest to read
-// first within a suite, that lists the file.
+// upstreams in order, that lists the file. The candidates of an upstream are
+// those of every suite held for it, ranked together by what reading them
+// costs (byCost): an "_all" package only bookworm-updates lists is found in
+// the bookworm-updates index the clients were served, not after every
+// architecture's index of bookworm is fetched and parsed (§15 row 4.4). Which
+// suite answers does not matter: a file of an archive has one sha256,
+// whichever of its suites lists it.
 func (h *repoHandler) lookup(ctx context.Context, l location) (match, bool) {
 	name := lastSegment(l.path)
 	for _, up := range h.repo.Upstreams {
+		var all []candidate
 		for _, hs := range h.f.suites.of(h.repo.Name, up.Name) {
 			rest, groups := candidates(hs, l.path, name)
-			for _, g := range h.byCost(groups) {
-				files, err := h.indexFiles(ctx, up, hs, g)
-				if err != nil {
-					if !errors.Is(err, cache.ErrUnavailable) {
-						h.f.events.add("index\x00"+h.repo.Name+"\x00"+g.variants[0].hex, "warn", h.repo.Name, up.Name,
-							"the index %sdists/%s/%s could not be read for package lookups (%v): the files it lists are proxied, not cached",
-							hs.key.root, hs.key.suite, g.rel(g.variants[0]), err)
-					}
-					continue
+			for _, g := range groups {
+				all = append(all, candidate{hs: hs, rest: rest, g: g})
+			}
+		}
+		for _, c := range h.byCost(all) {
+			hs, g := c.hs, c.g
+			files, err := h.indexFiles(ctx, up, hs, g)
+			if err != nil {
+				if !errors.Is(err, cache.ErrUnavailable) {
+					h.f.events.add("index\x00"+h.repo.Name+"\x00"+g.variants[0].hex, "warn", h.repo.Name, up.Name,
+						"the index %sdists/%s/%s could not be read for package lookups (%v): the files it lists are proxied, not cached",
+						hs.key.root, hs.key.suite, g.rel(g.variants[0]), err)
 				}
-				if sum, ok := files[rest]; ok {
-					return match{up: up, url: up.URL + escapePath(l.path), hex: hex.EncodeToString(sum[:])}, true
-				}
+				continue
+			}
+			if sum, ok := files[c.rest]; ok {
+				return match{up: up, url: up.URL + escapePath(l.path), hex: hex.EncodeToString(sum[:])}, true
 			}
 		}
 	}
 	return match{}, false
+}
+
+// candidate is one index that could list a package file: the held suite it
+// is an index of, and the file's path from that suite's archive root.
+type candidate struct {
+	hs   *heldSuite
+	rest string
+	g    indexGroup
 }
 
 // candidates is step 1 of §4.4 for one held suite: the indexes that could
@@ -530,13 +548,15 @@ func candidates(hs *heldSuite, p, name string) (string, []indexGroup) {
 	return rest, out
 }
 
-// byCost orders the candidates of one suite by what reading them costs: an
-// index already in the LRU, then one a client was served (held, only to be
-// parsed), then the rest (to be fetched), each group in its order. It
-// matters for an "_all" package, which every architecture's index lists:
-// the one the clients use is read, not binary-all or an architecture no
-// client asked for.
-func (h *repoHandler) byCost(groups []indexGroup) []indexGroup {
+// byCost orders the candidates of an upstream, over all its suites, by what
+// reading them costs: an index already in the LRU, then one a client was
+// served (held, only to be parsed), then the rest (to be fetched), each rank
+// in the order given — suite by suite, then by directory. It matters for an
+// "_all" package, which every architecture's index of every suite lists: the
+// ones the clients use are read, not binary-all or an architecture no client
+// asked for, and not in an earlier suite before the served index of the one
+// that lists the file.
+func (h *repoHandler) byCost(cands []candidate) []candidate {
 	rank := func(g indexGroup) int {
 		r := 2
 		for _, v := range g.variants {
@@ -550,15 +570,15 @@ func (h *repoHandler) byCost(groups []indexGroup) []indexGroup {
 		return r
 	}
 	// Ranked once each: the LRU and the served set move under other requests.
-	ranks := make([]int, len(groups))
-	for i, g := range groups {
-		ranks[i] = rank(g)
+	ranks := make([]int, len(cands))
+	for i, c := range cands {
+		ranks[i] = rank(c.g)
 	}
-	out := make([]indexGroup, 0, len(groups))
+	out := make([]candidate, 0, len(cands))
 	for r := range 3 {
-		for i, g := range groups {
+		for i, c := range cands {
 			if ranks[i] == r {
-				out = append(out, g)
+				out = append(out, c)
 			}
 		}
 	}

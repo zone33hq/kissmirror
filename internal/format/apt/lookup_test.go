@@ -245,6 +245,42 @@ func TestLookupFirstMatchAcrossUpstreams(t *testing.T) {
 
 func withBody(d deb, body string) deb { d.body = body; return d }
 
+// §4.4 step 2, §15 row 4.4: the candidates are ranked across all the suites
+// of an upstream, not within each. An "_all" package only a later suite
+// lists (bookworm-updates' tzdata) is found in that suite's served index
+// before an earlier suite's unserved indexes are fetched: the clients'
+// architecture is read in every suite, and no other architecture is fetched.
+func TestLookupRanksAcrossSuites(t *testing.T) {
+	g := newRig(t, rigOptions{})
+	u := g.ups["up"]
+	tz := deb{name: "km-tz", version: "2", arch: "all", component: "main", body: "an update of km-tz"}
+	base := suite{name: kmSuite, archs: []string{"amd64", "arm64"}, components: []string{"main"}, byHash: true,
+		debs: []deb{helloAmd64, helloArm64}}
+	updates := suite{name: kmSuite + "-updates", archs: []string{"amd64", "arm64"}, components: []string{"main"}, byHash: true,
+		debs: []deb{tz}}
+	for _, s := range []suite{base, updates} {
+		files := s.files()
+		u.publish(files)
+		// A client on amd64: the InRelease and the amd64 index of each suite.
+		in := "dists/" + s.name + "/InRelease"
+		g.want(in, http.StatusOK, files[in], "")
+		plain := "dists/" + s.name + "/main/binary-amd64/Packages.xz"
+		g.want("dists/"+s.name+"/main/binary-amd64/by-hash/SHA256/"+sum(files[plain]), http.StatusOK, files[plain], "")
+	}
+	before := u.totalHits()
+	g.want(tz.path(), http.StatusOK, tz.body, cache.Miss)
+	if n := u.totalHits() - before; n != 1 {
+		t.Errorf("the upstream was asked %d times for an _all package the served index of the later suite lists, want 1 (the file)", n)
+	}
+	for _, s := range []suite{base, updates} {
+		files := s.files()
+		plain := "dists/" + s.name + "/main/binary-arm64/Packages.xz"
+		if n := u.hitsOf("dists/" + s.name + "/main/binary-arm64/by-hash/SHA256/" + sum(files[plain])); n != 0 {
+			t.Errorf("the arm64 index of %s was fetched %d times", s.name, n)
+		}
+	}
+}
+
 // §4.4 step 4: a file no held index lists is proxied from the first
 // upstream, not stored, with one event per repo per start, which names the
 // first such file: a client whose lists did not come through the mirror asks

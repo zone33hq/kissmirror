@@ -295,20 +295,39 @@ func TestSuitesWithoutTheConsistencyRule(t *testing.T) {
 }
 
 // An archive with no release file at all (a flat repository under dists/)
-// has what is under dists/ served as it comes.
+// has what is under dists/ served as it comes; a name with no "." is passed
+// through, as in a suite whose release file gives no table.
 func TestNoReleaseFileAtAll(t *testing.T) {
 	g := newRig(t, rigOptions{})
-	g.ups["up"].publish(map[string]string{"dists/flat/Packages": "Package: x\n"})
-	g.want("dists/flat/Packages", http.StatusOK, "Package: x\n", cache.Miss)
-	g.want("dists/flat/Packages", http.StatusOK, "Package: x\n", cache.Hit)
+	g.ups["up"].publish(map[string]string{"dists/flat/Packages.gz": "Package: x\n", "dists/flat/Packages": "Package: x\n"})
+	g.want("dists/flat/Packages.gz", http.StatusOK, "Package: x\n", cache.Miss)
+	g.want("dists/flat/Packages.gz", http.StatusOK, "Package: x\n", cache.Hit)
+	g.want("dists/flat/Packages", http.StatusOK, "Package: x\n", cache.Passthrough)
+	// A directory of such a suite asked without its slash is a listing:
+	// proxied, never stored at the parent key of the files below it (§15
+	// row 4.1).
+	dir := "dists/flat/main"
+	g.ups["up"].publish(map[string]string{dir: "<html>a listing</html>"})
+	g.want(dir, http.StatusOK, "<html>a listing</html>", cache.Passthrough)
+	if g.held("up", dir) {
+		t.Errorf("%s is stored", dir)
+	}
 }
 
+// The deny list matches a package by its name, wherever its file is: a flat
+// repository's .deb under dists/<suite>/ outside pool/ is named as one under
+// pool/ is (§7), so an entry that blocks it there blocks it here.
 func TestDenyList(t *testing.T) {
-	g := newRig(t, rigOptions{deny: []string{"km-hello", "*/Sources.gz"}})
-	g.ups["up"].publish(g1().files())
-	g.update(g1())
+	g := newRig(t, rigOptions{deny: []string{"km-hello", "*/Sources.gz", "km-flat"}})
+	s := g1()
+	flat := deb{name: "km-flat", version: "1", arch: "amd64", component: "main", body: "a flat package",
+		filename: indexPath("main/binary-amd64/km-flat_1_amd64.deb")}
+	s.debs = append(s.debs, flat)
+	g.ups["up"].publish(s.files())
+	g.update(s)
 	g.want(helloAmd64.path(), http.StatusForbidden, "", cache.Refused)
 	g.want(indexPath("main/source/Sources.gz"), http.StatusForbidden, "", cache.Refused)
+	g.want(flat.path(), http.StatusForbidden, "", cache.Refused)
 	g.want(dataAll.path(), http.StatusOK, dataAll.body, cache.Miss)
 }
 

@@ -274,7 +274,7 @@ func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l locat
 	case errors.Is(err, cache.ErrNotFound):
 		// No release file at all: what is under dists/ is served as it
 		// comes, like any other file.
-		h.f.deps.Engine.ServeRevalidated(w, r, h.otherRequest(l))
+		h.serveUntabled(w, r, l)
 		return
 	case err != nil:
 		h.pageError(w, r, err, start)
@@ -282,16 +282,7 @@ func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l locat
 	}
 	up := h.upstream(hs.key.upstream)
 	if hs.release == nil || hs.release.SHA256 == nil || up == nil {
-		// No table to tell a file from a directory (main, main/binary-amd64
-		// asked without the slash): a name with no "." is passed through,
-		// as classify does outside dists/, so that no listing is stored at
-		// the parent key of the suite's index files. Only the uncompressed
-		// Packages, Sources and Release of such a suite go uncached.
-		if !strings.Contains(lastSegment(l.path), ".") {
-			h.f.deps.Engine.ServePassthrough(w, r, h.otherRequest(l))
-			return
-		}
-		h.f.deps.Engine.ServeRevalidated(w, r, h.otherRequest(l))
+		h.serveUntabled(w, r, l)
 		return
 	}
 	ct := contentType(l)
@@ -339,37 +330,70 @@ func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l locat
 	}
 }
 
+// serveUntabled answers a path under dists/<suite>/ of a suite with no table
+// to resolve it through — no release file at all, one that does not parse,
+// or one with no SHA256 section (§4.3): as it comes, like an other-class
+// file. Nor is there a table to tell a file from a directory (main,
+// main/binary-amd64 asked without the slash): a name with no "." is passed
+// through, as classify does outside dists/, so that no listing is stored at
+// the parent key of the suite's files (§15 row 4.1). Only the uncompressed
+// Packages, Sources and Release of such a suite go uncached.
+func (h *repoHandler) serveUntabled(w http.ResponseWriter, r *http.Request, l location) {
+	if !strings.Contains(lastSegment(l.path), ".") {
+		h.f.deps.Engine.ServePassthrough(w, r, h.otherRequest(l))
+		return
+	}
+	h.f.deps.Engine.ServeRevalidated(w, r, h.otherRequest(l))
+}
+
 // heldRelease returns the release file an index path is resolved through:
 // the one the format served or read last for the suite, which is what the
 // client asking for the index was most likely served. When none is known
 // (after a start), the suite's InRelease is looked up through the engine,
 // revalidated if stale and held while the upstream is down, and Release when
 // the upstream publishes no InRelease.
+//
+// Only a release file that is not found moves on to the next name. One
+// replaced under both reads of its two rounds is there, and changing: it is
+// an upstream failure, as serveRelease answers it, not a reason to take the
+// Release — which an upstream may not publish, and the index would then be
+// served as if the suite had no release file at all, outside the
+// consistency rule (§4.3).
 func (h *repoHandler) heldRelease(ctx context.Context, l location) (*heldSuite, error) {
 	if hs := h.f.suites.latest(h.repo.Name, l.root, l.suite); hs != nil {
 		return hs, nil
 	}
 	for _, name := range []string{inRelease, release} {
 		rl := classify(l.root + "dists/" + l.suite + "/" + name)
-		for round := 0; round < 2; round++ {
-			pg, err := h.f.deps.Engine.Page(ctx, h.releaseRequest(rl.path), nil)
-			if errors.Is(err, cache.ErrNotFound) {
-				break
-			}
-			if err != nil {
-				return nil, err
-			}
-			body, err := pg.Body()
-			switch {
-			case errors.Is(err, cache.ErrReplaced) || errors.Is(err, store.ErrNotFound):
-				continue
-			case err != nil:
-				return nil, cache.ErrUpstream
-			}
-			return h.note(rl, pg, body), nil
+		hs, err := h.readRelease(ctx, rl)
+		if errors.Is(err, cache.ErrNotFound) {
+			continue
 		}
+		return hs, err
 	}
 	return nil, cache.ErrNotFound
+}
+
+// readRelease looks a release file up through the engine and notes it: in
+// two rounds at most, as serveRelease does, a copy replaced between the
+// lookup and the read of its bytes being looked up once more. It returns
+// cache.ErrNotFound only when the upstream has no such file.
+func (h *repoHandler) readRelease(ctx context.Context, rl location) (*heldSuite, error) {
+	for round := 0; round < 2; round++ {
+		pg, err := h.f.deps.Engine.Page(ctx, h.releaseRequest(rl.path), nil)
+		if err != nil {
+			return nil, err
+		}
+		body, err := pg.Body()
+		switch {
+		case errors.Is(err, cache.ErrReplaced) || errors.Is(err, store.ErrNotFound):
+			continue
+		case err != nil:
+			return nil, cache.ErrUpstream
+		}
+		return h.note(rl, pg, body), nil
+	}
+	return nil, cache.ErrUpstream
 }
 
 // servePackage answers a package file (§4.4). A file held under one of the

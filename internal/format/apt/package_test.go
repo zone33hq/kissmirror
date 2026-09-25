@@ -25,10 +25,19 @@ func TestPackageName(t *testing.T) {
 		"docker-ce-cli_28.0.1-1~ubuntu.24.04~noble_amd64.deb":                   "docker-ce-cli",
 		"repo/km-tool_2.0_all.deb":                                              "km-tool",
 		"pool/km-flat_1_all.deb":                                                "km-flat",
+		// A flat repository's package file under dists/<suite>/ outside pool/
+		// (index-class, handed to the package path): the file-name rule too.
+		"dists/kmtest/main/binary-amd64/km-flat_1_amd64.deb": "km-flat",
+		"dists/stable/km-flat_1.0.orig.tar.gz":               "km-flat",
 		// Not packages.
 		"dists/noble/InRelease":                                "",
 		"dists/noble/main/binary-amd64/by-hash/SHA256/" + hexA: "",
 		"dists/noble/main/binary-amd64/Packages.xz":            "",
+		// Index files named like packages: dep11 icons and installer images
+		// have no "_" and are no package; nor is anything by-hash.
+		"dists/noble/main/dep11/icons-48x48.tar.gz":                              "",
+		"dists/noble/main/installer-amd64/current/images/netboot/netboot.tar.gz": "",
+		"dists/noble/main/binary-amd64/by-hash/SHA256/km-flat_1_amd64.deb":       "",
 		"ubuntu/gpg":         "",
 		"keys/microsoft.asc": "",
 		"pool/main/n/nginx/": "",

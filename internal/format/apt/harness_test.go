@@ -317,6 +317,36 @@ type answer struct {
 	out  cache.Outcome
 }
 
+// replacingStore is the store as the engine sees it. Once replace names a
+// key, every Open of it finds the copy replaced since it was looked up — its
+// sidecar a revalidation ahead of the one the lookup read, which is what a
+// concurrent 200 or 304 leaves — so that a page's Body is cache.ErrReplaced
+// every time.
+type replacingStore struct {
+	*store.FS
+	mu  sync.Mutex
+	key string
+}
+
+func (s *replacingStore) replace(key string) {
+	s.mu.Lock()
+	s.key = key
+	s.mu.Unlock()
+}
+
+func (s *replacingStore) Open(ctx context.Context, id store.ID) (store.Object, *store.Meta, error) {
+	obj, m, err := s.FS.Open(ctx, id)
+	s.mu.Lock()
+	k := s.key
+	s.mu.Unlock()
+	if err == nil && k != "" && id.Key == k {
+		ahead := *m
+		ahead.CheckedAt = ahead.CheckedAt.Add(time.Second)
+		m = &ahead
+	}
+	return obj, m, err
+}
+
 // rigOptions shape a rig.
 type rigOptions struct {
 	upstreams  []string // names, in order; default one, "up"
@@ -332,6 +362,7 @@ type rig struct {
 	t       *testing.T
 	eng     *cache.Engine
 	st      *store.FS
+	opens   *replacingStore // st as the engine sees it
 	repo    *config.Repo
 	cfg     *config.Config
 	fmt     *Format
@@ -356,7 +387,7 @@ func newRig(t *testing.T, o rigOptions) *rig {
 		o.ttl = 5 * time.Minute
 	}
 	g := &rig{
-		t: t, st: st, ups: map[string]*fakeUpstream{}, events: metrics.NewEvents(),
+		t: t, st: st, opens: &replacingStore{FS: st}, ups: map[string]*fakeUpstream{}, events: metrics.NewEvents(),
 		clock: &clock{t: time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)},
 		repo:  &config.Repo{Name: "debian", Format: config.FormatAPT, Deny: o.deny},
 	}
@@ -370,7 +401,7 @@ func newRig(t *testing.T, o rigOptions) *rig {
 	}
 	g.cfg = &config.Config{Repos: []*config.Repo{g.repo}, APT: config.APT{IndexCache: o.indexCache}}
 	g.eng, err = cache.New(cache.Options{
-		Config: g.cfg, Store: st, Index: nopIndex{}, Registry: metrics.NewRegistry(),
+		Config: g.cfg, Store: g.opens, Index: nopIndex{}, Registry: metrics.NewRegistry(),
 		Tallies: metrics.NewTallies(), Events: g.events, Now: g.clock.now,
 		OnRequest: func(r *http.Request, _ string, out cache.Outcome, _ time.Duration) {
 			g.mu.Lock()

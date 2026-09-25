@@ -207,6 +207,36 @@ func TestReleaseOnlySuites(t *testing.T) {
 	g.want(helloArm64.path(), http.StatusOK, helloArm64.body, cache.Miss)
 }
 
+// After a start, an index path is resolved through the suite's InRelease,
+// looked up again. When the copy is replaced under both reads, the upstream
+// is taken to be changing: the answer is a 502, not the Release, which this
+// upstream does not publish — the index would then be served as if the
+// suite had no release file, and stored at its plain path outside the
+// consistency rule (§4.3).
+func TestAReleaseReplacedUnderEveryReadIsNotReplacedByRelease(t *testing.T) {
+	g := newRig(t, rigOptions{})
+	files := g1().files()
+	u := g.ups["up"]
+	u.publish(files)
+	u.remove(indexPath("Release"))
+	g.want(indexPath("InRelease"), http.StatusOK, files[indexPath("InRelease")], cache.Miss)
+
+	g.restart()
+	g.opens.replace(indexPath("InRelease"))
+	plain := indexPath("main/binary-amd64/Packages.gz")
+	g.want(plain, http.StatusBadGateway, "", cache.Failed)
+	if g.held("up", plain) {
+		t.Errorf("%s is stored at its plain path", plain)
+	}
+	if n := u.hitsOf(indexPath("Release")); n != 0 {
+		t.Errorf("the Release was asked %d times", n)
+	}
+
+	// Once the copy reads again, the index is served through the InRelease.
+	g.opens.replace("")
+	g.want(plain, http.StatusOK, files[plain], cache.Miss)
+}
+
 // A client one generation behind — its InRelease from before the push, the
 // mirror's from after — asks for the by-hash names of its own InRelease:
 // SHA512 names (packages.microsoft.com, apt-ftparchive's default) are found
