@@ -20,7 +20,6 @@ import (
 
 	"github.com/jonhicks/kissmirror/internal/admin"
 	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/metrics"
 )
 
 // uiPassword is the admin UI's secret in these tests. It is distinctive, so
@@ -28,10 +27,15 @@ import (
 // a plain substring test (step-3 spec §9).
 const uiPassword = "kiss-mirror-admin-secret-4711"
 
-// plainHTTPSentence is the warning of step-3 spec §4, written out here rather
-// than taken from the code, so that a change to the sentence is a change to
-// the spec that this test notices.
-const plainHTTPSentence = "the admin UI is enabled over plain HTTP: the password travels in clear on the network; put TLS on the listener"
+// plainHTTPSentence is the event of step-3 spec §4, recorded when a sign-in
+// arrived over plain HTTP, and plainHTTPStartSentence the start-up log line
+// for an instance where no sign-in can arrive protected. They are written out
+// here rather than taken from the code, so that a change to a sentence is a
+// change to the spec that this test notices.
+const (
+	plainHTTPSentence      = "the admin UI was signed in to over plain HTTP: the password travelled in clear on the network; put TLS on the listener, or in front of it with the proxy in trusted_proxies forwarding X-Forwarded-Proto"
+	plainHTTPStartSentence = "the admin UI is enabled over plain HTTP: every sign-in will send the password in clear on the network; put TLS on the listener, or in front of it with the proxy in trusted_proxies forwarding X-Forwarded-Proto"
+)
 
 // countingUpstream serves fixed files and counts the requests for each path,
 // so that a test can tell a purged or invalidated object, which is fetched or
@@ -199,8 +203,9 @@ func wantRedirect(t *testing.T, what string, resp *http.Response, location strin
 }
 
 // startServeWithUI runs `serve` with the admin UI on, its password in a
-// file, every request logged and the limiter's wait shortened.
-func startServeWithUI(t *testing.T, upURL string) *instance {
+// file, every request logged and the limiter's wait shortened; extraYAML is
+// added to the configuration.
+func startServeWithUI(t *testing.T, upURL string, extraYAML ...string) *instance {
 	t.Helper()
 	pw := filepath.Join(t.TempDir(), "admin-password")
 	// The trailing newline is what an editor leaves; the loader strips it
@@ -214,7 +219,11 @@ func startServeWithUI(t *testing.T, upURL string) *instance {
 	saved := adminLimiterWait
 	t.Cleanup(func() { adminLimiterWait = saved })
 	adminLimiterWait = 10 * time.Millisecond
-	return startServeWith(t, t.TempDir(), upURL, fmt.Sprintf("log: { requests: all }\nadmin_ui: { password_file: %q }", pw))
+	yaml := fmt.Sprintf("log: { requests: all }\nadmin_ui: { password_file: %q }", pw)
+	for _, y := range extraYAML {
+		yaml += "\n" + y
+	}
+	return startServeWith(t, t.TempDir(), upURL, yaml)
 }
 
 // The operator's routine against the real binary (step-3 spec §10, the
@@ -254,9 +263,15 @@ func TestServeAdminUI(t *testing.T) {
 		resp.Header.Get("Location") != "/_admin/login" {
 		t.Fatalf("objects signed out: %d to %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
+	// Nobody has signed in yet, so no password has crossed the network: the
+	// start-up only logs its reminder, and records no event (§4).
+	if _, status := in.get("/_status"); strings.Contains(status, "admin UI") {
+		t.Fatalf("/_status has an admin UI event before any sign-in:\n%s", status)
+	}
 
-	// Sign in: the cookie of §6, then the dashboard's signed-in variant, whose
-	// events include the warning.
+	// Sign in over plain HTTP: the cookie of §6, then the dashboard's
+	// signed-in variant, whose events include the warning that sign-in
+	// recorded.
 	resp = op.signIn(uiPassword)
 	wantRedirect(t, "sign in", resp, "/")
 	var session *http.Cookie
@@ -444,18 +459,22 @@ func TestServeAdminUI(t *testing.T) {
 		t.Errorf("objects after the late sign-in: %d", resp.StatusCode)
 	}
 
-	// The plain-HTTP warning (§4, acceptance 6): an event in /_status.
+	// The plain-HTTP warning (§4, acceptance 6): one event in /_status, for
+	// the first sign-in, however many followed it.
 	_, status := in.get("/_status")
-	if !strings.Contains(status, plainHTTPSentence) {
-		t.Errorf("/_status has no plain-HTTP event:\n%s", status)
+	if n := strings.Count(status, plainHTTPSentence); n != 1 {
+		t.Errorf("/_status has %d plain-HTTP events, want 1:\n%s", n, status)
 	}
 
 	if code := in.stop(); code != 0 {
 		t.Fatalf("exit code %d: %s", code, in.log.String())
 	}
 	log := in.log.String()
+	if n := strings.Count(log, plainHTTPSentence); n != 1 {
+		t.Errorf("the log has %d plain-HTTP sign-in warnings, want 1", n)
+	}
 	for _, want := range []string{
-		plainHTTPSentence,
+		plainHTTPStartSentence,
 		// §8: the UI's requests are logged like the other non-repo paths.
 		`"path":"/_admin/login"`, `"path":"/_admin/confirm"`,
 		// §6: failures are logged with the address.
@@ -529,36 +548,97 @@ func TestServeWithoutTheAdminUI(t *testing.T) {
 	}
 }
 
-// The warning of §4 is for the UI over plain HTTP only: with TLS on the
-// listener, or without the UI, nothing is logged and nothing is recorded.
+// Behind a reverse proxy in trusted_proxies that terminates TLS (step-3 spec
+// §4, §6, §13): the start-up does not warn, since a sign-in may well arrive
+// protected; a sign-in the proxy forwards as https gets a Secure cookie and
+// records nothing; a sign-in that did come over plain HTTP gets a cookie
+// without Secure and records the event, once however many follow.
+func TestServeAdminUIBehindATrustedProxy(t *testing.T) {
+	up := upstreamServing(t, nil)
+	in := startServeWithUI(t, up.URL, `trusted_proxies: ["127.0.0.1/32"]`)
+	sessionCookie := func(resp *http.Response) *http.Cookie {
+		t.Helper()
+		for _, c := range resp.Cookies() {
+			if c.Name == "kissmirror_admin" {
+				return c
+			}
+		}
+		t.Fatalf("no session cookie: %v", resp.Header.Values("Set-Cookie"))
+		return nil
+	}
+
+	proxied := newBrowser(t, in)
+	resp, _ := proxied.post("/_admin/login", url.Values{"password": {uiPassword}}, "X-Forwarded-Proto", "https")
+	wantRedirect(t, "the sign-in through the proxy", resp, "/")
+	if c := sessionCookie(resp); !c.Secure {
+		t.Errorf("the cookie of a sign-in forwarded as https is not Secure: %v", resp.Header.Values("Set-Cookie"))
+	}
+	if _, status := in.get("/_status"); strings.Contains(status, plainHTTPSentence) {
+		t.Fatalf("a sign-in forwarded as https recorded the plain-HTTP event:\n%s", status)
+	}
+
+	for i := range 2 {
+		plain := newBrowser(t, in)
+		resp := plain.signIn(uiPassword)
+		wantRedirect(t, "a sign-in over plain HTTP", resp, "/")
+		if c := sessionCookie(resp); c.Secure {
+			t.Errorf("the cookie of a sign-in over plain HTTP is Secure: %v", resp.Header.Values("Set-Cookie"))
+		}
+		if _, status := in.get("/_status"); strings.Count(status, plainHTTPSentence) != 1 {
+			t.Fatalf("after %d sign-ins over plain HTTP, /_status has %d plain-HTTP events, want 1:\n%s",
+				i+1, strings.Count(status, plainHTTPSentence), status)
+		}
+	}
+
+	if code := in.stop(); code != 0 {
+		t.Fatalf("exit code %d: %s", code, in.log.String())
+	}
+	log := in.log.String()
+	if strings.Contains(log, plainHTTPStartSentence) {
+		t.Errorf("the start-up warned about plain HTTP behind trusted proxies:\n%s", log)
+	}
+	if n := strings.Count(log, plainHTTPSentence); n != 1 {
+		t.Errorf("the log has %d plain-HTTP sign-in warnings, want 1:\n%s", n, log)
+	}
+	if strings.Contains(log, uiPassword) {
+		t.Error("the password is in the log")
+	}
+}
+
+// The start-up warning of §4 is a log line for the one configuration where
+// no sign-in can arrive protected: the UI on, no TLS on the listener and no
+// trusted proxy that could be terminating it. It records no event; the event
+// is for a sign-in that did travel in clear. With TLS, with trusted proxies,
+// or without the UI, nothing is logged.
 func TestWarnAdminUIOverPlainHTTP(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		password string
 		tls      config.TLS
+		proxies  []string
 		warned   bool
 	}{
-		{"the UI over plain HTTP", uiPassword, config.TLS{}, true},
-		{"the UI over TLS", uiPassword, config.TLS{Cert: "/c.pem", Key: "/k.pem"}, false},
-		{"no UI", "", config.TLS{}, false},
+		{"the UI over plain HTTP", uiPassword, config.TLS{}, nil, true},
+		{"the UI over TLS", uiPassword, config.TLS{Cert: "/c.pem", Key: "/k.pem"}, nil, false},
+		{"the UI over plain HTTP behind trusted proxies", uiPassword, config.TLS{}, []string{"10.0.0.0/8"}, false},
+		{"no UI", "", config.TLS{}, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{TLS: tc.tls}
+			if err := cfg.SetTrustedProxies(tc.proxies); err != nil {
+				t.Fatal(err)
+			}
 			cfg.AdminUI.SetPassword(tc.password)
 			var logged syncBuffer
-			events := metrics.NewEvents()
-			warnAdminUIOverPlainHTTP(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), events)
-			recent := events.Recent()
+			warnAdminUIOverPlainHTTP(cfg, slog.New(slog.NewJSONHandler(&logged, nil)))
+			log := logged.String()
 			if !tc.warned {
-				if len(recent) != 0 || logged.String() != "" {
-					t.Fatalf("warned: events %v, log %q", recent, logged.String())
+				if log != "" {
+					t.Fatalf("warned: %q", log)
 				}
 				return
 			}
-			if len(recent) != 1 || recent[0].Level != "warn" || recent[0].Message != plainHTTPSentence {
-				t.Fatalf("events: %+v", recent)
-			}
-			if log := logged.String(); !strings.Contains(log, `"level":"WARN"`) || !strings.Contains(log, plainHTTPSentence) ||
+			if !strings.Contains(log, `"level":"WARN"`) || !strings.Contains(log, plainHTTPStartSentence) ||
 				strings.Contains(log, uiPassword) {
 				t.Fatalf("log: %s", log)
 			}

@@ -3,6 +3,7 @@ package adminui
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -331,6 +332,9 @@ type request struct {
 	// host is the Host header, "mirror.test:8080" when empty: a reverse
 	// proxy that rewrites it sends another one.
 	host string
+	// tls makes the request arrive over the listener's own TLS, as
+	// net/http marks it with a connection state.
+	tls bool
 }
 
 func (g *rig) do(q request) *httptest.ResponseRecorder {
@@ -349,6 +353,9 @@ func (g *rig) do(q request) *httptest.ResponseRecorder {
 	r.RemoteAddr = "192.0.2.7:51000"
 	if q.from != "" {
 		r.RemoteAddr = q.from + ":51000"
+	}
+	if q.tls {
+		r.TLS = &tls.ConnectionState{}
 	}
 	if q.session != nil {
 		r.AddCookie(q.session)

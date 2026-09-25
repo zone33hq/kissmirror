@@ -19,6 +19,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/dashboard"
 	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/jonhicks/kissmirror/internal/metrics"
 )
 
 // Paths of the UI (§5). The server mounts the handler at /_admin and
@@ -79,8 +80,12 @@ type Deps struct {
 	// must not import the server, which mounts it. Nil: the connection's
 	// own address.
 	ClientAddr func(*http.Request) string
-	Logger     *slog.Logger
-	Now        func() time.Time
+	// Events is the ring /_status and the events page read. A sign-in that
+	// sent the password in clear is recorded there, once (§4); nil records
+	// nothing, and the log line is still written.
+	Events *metrics.Events
+	Logger *slog.Logger
+	Now    func() time.Time
 	// LimiterWait is the wait after five failures; 10 s by default, tests shorten it (spec §10).
 	LimiterWait time.Duration
 }
@@ -98,6 +103,12 @@ type UI struct {
 
 	mu          sync.Mutex
 	lastCleanup *cleanupRun
+
+	// plainHTTP makes the warning of a sign-in over plain HTTP one log line
+	// and one event per instance: the finding is that it happens, and
+	// fifty attempts would otherwise push every other event out of the
+	// ring (§4).
+	plainHTTP sync.Once
 }
 
 // New builds the UI. It never fails: a UI without a password is a UI that

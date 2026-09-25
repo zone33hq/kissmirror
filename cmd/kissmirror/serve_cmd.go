@@ -207,7 +207,10 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 			Trusted: cfg.TrustsProxy,
 			// The limiter counts failures by the address the request log
 			// writes, `trusted_proxies` honoured (§6).
-			ClientAddr:  func(r *http.Request) string { return server.ClientAddr(r, cfg.TrustsProxy) },
+			ClientAddr: func(r *http.Request) string { return server.ClientAddr(r, cfg.TrustsProxy) },
+			// A sign-in that sent the password in clear is recorded in the
+			// ring /_status and the events pages read (§4).
+			Events:      events,
 			Logger:      log,
 			LimiterWait: adminLimiterWait,
 		})
@@ -262,7 +265,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		// condition would eventually disagree.
 		events.Add(metrics.Event{Level: "warn", Message: server.AdminNotLoopback})
 	}
-	warnAdminUIOverPlainHTTP(cfg, log, events)
+	warnAdminUIOverPlainHTTP(cfg, log)
 	if hooks.ready != nil {
 		hooks.ready(srv.Addr(), srv.AdminAddr())
 	}
@@ -310,19 +313,22 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	return err
 }
 
-// warnAdminUIOverPlainHTTP logs the warning of step-3 spec §4 and records it
-// as an event, which /_status, the admin UI's events page and the signed-in
-// dashboard show, when the admin UI is enabled on a listener without TLS: the
-// trusted network is then the only protection the password has (§9). The
-// sentence is the dashboard's, which leaves the event off its signed-out
-// page. With TLS, or without the UI, it does nothing. The log line names
-// neither the password nor its file.
-func warnAdminUIOverPlainHTTP(cfg *config.Config, log *slog.Logger, events *metrics.Events) {
-	if !cfg.AdminUI.Enabled() || cfg.TLS.Enabled() {
+// adminUIPlainHTTPStart is the start-up warning of step-3 spec §4.
+const adminUIPlainHTTPStart = "the admin UI is enabled over plain HTTP: every sign-in will send the password in clear on the network; put TLS on the listener, or in front of it with the proxy in trusted_proxies forwarding X-Forwarded-Proto"
+
+// warnAdminUIOverPlainHTTP logs the start-up warning of step-3 spec §4 when
+// the admin UI is enabled with neither TLS on the listener nor a trusted
+// proxy: no sign-in can then arrive protected, and the trusted network is the
+// only protection the password has (§9). With a trusted proxy the instance
+// may well sit behind one that terminates TLS, which the configuration cannot
+// tell, so it says nothing; the UI itself records the event when a sign-in
+// does arrive in clear, which is the finding, rather than at every start. The
+// log line names neither the password nor its file.
+func warnAdminUIOverPlainHTTP(cfg *config.Config, log *slog.Logger) {
+	if !cfg.AdminUI.Enabled() || cfg.TLS.Enabled() || len(cfg.TrustedProxies) > 0 {
 		return
 	}
-	log.Warn(dashboard.AdminUIPlainHTTP)
-	events.Add(metrics.Event{Level: "warn", Message: dashboard.AdminUIPlainHTTP})
+	log.Warn(adminUIPlainHTTPStart)
 }
 
 // writable probes the store the way /_health promises: a temporary file that

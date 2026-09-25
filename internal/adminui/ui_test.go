@@ -10,6 +10,7 @@ import (
 
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/dashboard"
+	"github.com/jonhicks/kissmirror/internal/metrics"
 )
 
 // operatorPages are the GET pages of §5 that need a session.
@@ -110,32 +111,117 @@ func TestWrongPasswordSaysNoMore(t *testing.T) {
 	}
 }
 
+// The cookie is Secure when the request arrived over TLS: the listener's
+// own, or a trusted reverse proxy's that says so in X-Forwarded-Proto (§6).
+// The same header from anyone else is a stranger's claim and changes nothing.
 func TestSessionCookieFlags(t *testing.T) {
-	for _, tlsOn := range []bool{false, true} {
-		g := newRig(t, func(d *Deps) {
-			if tlsOn {
-				d.Config.TLS = config.TLS{Cert: "/etc/kissmirror/cert.pem", Key: "/etc/kissmirror/key.pem"}
+	proxy := func(remote string) bool { return strings.HasPrefix(remote, "192.0.2.1:") }
+	https := map[string]string{"X-Forwarded-Proto": "https"}
+	for _, tc := range []struct {
+		name    string
+		tls     bool
+		from    string
+		headers map[string]string
+		secure  bool
+		signOut bool
+	}{
+		{name: "plain HTTP"},
+		{name: "the listener's TLS", tls: true, secure: true},
+		{name: "a trusted proxy forwarding https", from: "192.0.2.1", headers: https, secure: true, signOut: true},
+		{name: "an untrusted peer claiming https", from: "198.51.100.9", headers: https},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, func(d *Deps) { d.Trusted = proxy })
+			w := g.do(request{method: http.MethodPost, target: "/_admin/login", tls: tc.tls, from: tc.from, headers: tc.headers,
+				form: url.Values{"password": {testPassword}}})
+			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
+				t.Fatalf("sign-in: status %d, location %q", w.Code, w.Header().Get("Location"))
+			}
+			raw := w.Header().Get("Set-Cookie")
+			c := w.Result().Cookies()[0]
+			if c.Name != "kissmirror_admin" || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" {
+				t.Errorf("cookie %q: want kissmirror_admin, HttpOnly, SameSite=Strict, Path=/", raw)
+			}
+			if c.Secure != tc.secure {
+				t.Errorf("cookie %q has Secure %v, want %v", raw, c.Secure, tc.secure)
+			}
+			// A browser session: no lifetime, so that closing the browser ends it.
+			if strings.Contains(raw, "Max-Age") || strings.Contains(raw, "Expires") {
+				t.Errorf("cookie %q has a lifetime", raw)
+			}
+			if strings.Contains(raw, testPassword) {
+				t.Error("the cookie carries the password")
+			}
+			if !tc.signOut {
+				return
+			}
+			// The cookie that clears the session on sign-out follows the
+			// same rule, so that the browser replaces the Secure one.
+			page := g.do(request{method: http.MethodGet, target: "/_admin/events", session: c, from: tc.from, headers: tc.headers})
+			token := tokenOf(page.Body.String())
+			if token == "" {
+				t.Fatalf("no form token on a signed-in page:\n%s", page.Body.String())
+			}
+			w = g.do(request{method: http.MethodPost, target: "/_admin/logout", session: c, from: tc.from, headers: tc.headers,
+				form: url.Values{"csrf": {token}}})
+			cleared := w.Result().Cookies()
+			if w.Code != http.StatusSeeOther || len(cleared) != 1 || cleared[0].MaxAge >= 0 || cleared[0].Secure != tc.secure {
+				t.Errorf("sign-out: status %d, cookie %q; want a clearing cookie with Secure %v", w.Code, w.Header().Get("Set-Cookie"), tc.secure)
 			}
 		})
-		w := g.post("/_admin/login", nil, url.Values{"password": {testPassword}})
-		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
-			t.Fatalf("sign-in: status %d, location %q", w.Code, w.Header().Get("Location"))
-		}
-		raw := w.Header().Get("Set-Cookie")
-		c := w.Result().Cookies()[0]
-		if c.Name != "kissmirror_admin" || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" {
-			t.Errorf("cookie %q: want kissmirror_admin, HttpOnly, SameSite=Strict, Path=/", raw)
-		}
-		if c.Secure != tlsOn {
-			t.Errorf("TLS %v: cookie %q has Secure %v", tlsOn, raw, c.Secure)
-		}
-		// A browser session: no lifetime, so that closing the browser ends it.
-		if strings.Contains(raw, "Max-Age") || strings.Contains(raw, "Expires") {
-			t.Errorf("cookie %q has a lifetime", raw)
-		}
-		if strings.Contains(raw, testPassword) {
-			t.Error("the cookie carries the password")
-		}
+	}
+}
+
+// A sign-in that did not arrive over TLS sent the password in clear: the UI
+// logs it and records the event once per instance, not once per attempt,
+// whether the password was right or wrong (§4). A sign-in that arrived over
+// TLS, the listener's or a trusted proxy's, records nothing.
+func TestPlainHTTPSignInIsRecordedOnce(t *testing.T) {
+	proxy := func(remote string) bool { return strings.HasPrefix(remote, "192.0.2.1:") }
+	warning := `level=WARN msg="` + dashboard.AdminUIPlainHTTP + `"`
+	for _, tc := range []struct {
+		name    string
+		tls     bool
+		from    string
+		headers map[string]string
+		warned  bool
+	}{
+		{name: "plain HTTP", warned: true},
+		{name: "a trusted proxy forwarding https", from: "192.0.2.1", headers: map[string]string{"X-Forwarded-Proto": "https"}},
+		{name: "the listener's TLS", tls: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := metrics.NewEvents()
+			g := newRig(t, func(d *Deps) { d.Trusted = proxy; d.Events = events })
+			for _, pw := range []string{"not the password", testPassword} {
+				g.do(request{method: http.MethodPost, target: "/_admin/login", tls: tc.tls, from: tc.from, headers: tc.headers,
+					form: url.Values{"password": {pw}}})
+			}
+			recent := events.Recent()
+			logs := g.logs.String()
+			warns := strings.Count(logs, dashboard.AdminUIPlainHTTP)
+			if !tc.warned {
+				if len(recent) != 0 || warns != 0 {
+					t.Fatalf("recorded: events %+v, %d warnings in the log:\n%s", recent, warns, logs)
+				}
+				return
+			}
+			if len(recent) != 1 || recent[0].Level != "warn" || recent[0].Message != dashboard.AdminUIPlainHTTP {
+				t.Fatalf("events: %+v", recent)
+			}
+			if warns != 1 || !strings.Contains(logs, warning) {
+				t.Fatalf("%d warnings in the log, want one at WARN:\n%s", warns, logs)
+			}
+			if strings.Contains(logs, testPassword) {
+				t.Error("the log carries the password")
+			}
+		})
+	}
+	// Without an event ring the log line is still written.
+	g := newRig(t)
+	g.post("/_admin/login", nil, url.Values{"password": {testPassword}})
+	if !strings.Contains(g.logs.String(), warning) {
+		t.Errorf("no warning in the log without an event ring:\n%s", g.logs.String())
 	}
 }
 
