@@ -23,7 +23,7 @@
 - The builders never have a route to the internet: BuildKit and the runner are on `builders` only; the only containers with another network are KissMirror (`egress`) and the relay (`front`, which forwards to `kissmirror:8080` only, IP forwarding off).
 - Runner exit codes: 0 every job passed and the honesty check held; 1 a job failed or the honesty check failed; 2 preflight; 128 + signal on SIGINT/SIGTERM. KissMirror is reconnected to `egress` on every exit path.
 - `demo/run.sh`, `demo/runner/testdata/bin/docker` and `demo/runner/testdata/bin/buildctl` are executable (`chmod +x`; `TestFakesAreExecutable` checks the fakes).
-- Comments say why, in full sentences, with spec references; English; no em-dashes in Go comments.
+- Comments say why, in full sentences, with spec references; English. (Em-dashes are fine: the repository's Go comments use them; an earlier version of this plan said otherwise by mistake.)
 - Commit after every task with a conventional-commit message. A trailer comes after a blank line (`git commit -m "<subject>" -m "<trailer>"`).
 - **Code blocks introduced by ``Create `path`:`` or ``Replace `path`:`` are complete files.** Write them exactly as given, byte for byte (goldens and captures included: no trailing spaces are added or removed); a replaced file is overwritten whole. Edits to existing documents (the step-1 spec, the Makefile) are given as exact before/after text.
 
@@ -90,6 +90,8 @@ demo/runner/acts.go                                  new       Task 4
 demo/runner/main.go                                  replaced  Task 4
 demo/runner/runsh_test.go                            new       Task 5
 test/live/demo_test.go                               new       Task 5
+contrib/docker/Dockerfile.dockerignore               new       Task 5
+demo/runner/Dockerfile.dockerignore                  new       Task 5
 demo/compose.yaml                                    new       Task 5
 demo/kissmirror.yaml                                 new       Task 5
 demo/buildkitd.toml                                  new       Task 5
@@ -1144,8 +1146,12 @@ func TestStaleAndBreaker(t *testing.T) {
 // last frame (upstream.pingAfter + pingTimeout, 5 s + 15 s), the retries dial
 // and fail at once, and the stale answer follows; the request after it
 // dials, fails at once, and is answered stale well under a second. The test
-// runs on the real durations, which it is about: it takes up to 20 s.
+// runs on the real durations, which it is about: it takes up to 20 s, so
+// `go test -short` skips it.
 func TestACutNetworkIsAnsweredStaleWithoutWaitingTheHeaderTimeout(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs on the client's real health-check durations, up to 20 s")
+	}
 	g := newRig(t, upstreamSpec{name: "up", tls: true, h2: true})
 	up := g.ups["up"]
 	up.serve("/a.tar.gz", "held copy")
@@ -2578,7 +2584,7 @@ If the working copy of that file carries someone else's uncommitted edits, make 
 - [ ] **Step 5: Run the tests to verify they pass**
 
 Run: `test -z "$(gofmt -l .)" && go vet ./... && go vet -tags e2e ./test/... && go vet -tags live ./test/... && go vet -tags crash ./test/... && CGO_ENABLED=1 go test -race -count=1 ./internal/upstream/ ./internal/cache/`
-Expected: `gofmt` prints nothing, every `vet` is silent, PASS. `internal/cache` takes about 30 s (one test uses the real 20 s bound). Run `CGO_ENABLED=1 go test -race -count=5 ./internal/upstream/` once: the liveness tests must not flake. Then `make build && CGO_ENABLED=1 go test -tags crash -race -count=1 ./test/crash/ -timeout 15m`: PASS.
+Expected: `gofmt` prints nothing, every `vet` is silent, PASS. `internal/cache` takes about 30 s (one test uses the real 20 s bound; it is skipped under `go test -short`). Run `CGO_ENABLED=1 go test -race -count=5 ./internal/upstream/` once: the liveness tests must not flake. Then `make build && CGO_ENABLED=1 go test -tags crash -race -count=1 ./test/crash/ -timeout 15m`: PASS.
 
 - [ ] **Step 6: Commit**
 
@@ -6937,7 +6943,10 @@ func TestDockerErrorsCarryOutput(t *testing.T) {
 }
 
 // EmptyVolume names the volume, not a host path, and checks it is empty. Its
-// container has a fixed name, removed first if a killed run left it.
+// container has a fixed name, removed first if a killed run left it, and runs
+// in the host's user namespace, as the buildkit service does (userns_mode:
+// host in compose.yaml): on a daemon that remaps user namespaces, a remapped
+// root could not delete what buildkitd's real root wrote into the volume.
 func TestEmptyVolumeCommand(t *testing.T) {
 	h := newHarness(t)
 	if err := (Docker{Bin: "docker"}).EmptyVolume(context.Background(), "reset", "moby/buildkit:x", "vol"); err != nil {
@@ -6945,7 +6954,7 @@ func TestEmptyVolumeCommand(t *testing.T) {
 	}
 	got := h.calls("docker rm", "docker run")
 	if len(got) != 2 || got[0] != "docker rm -f reset" ||
-		!strings.Contains(got[1], "--rm --name reset --network none --entrypoint sh --volume vol:/state moby/buildkit:x -c") ||
+		!strings.Contains(got[1], "--rm --name reset --userns host --network none --entrypoint sh --volume vol:/state moby/buildkit:x -c") ||
 		!strings.Contains(got[1], `test -z "$(ls -A /state)"`) {
 		t.Errorf("calls = %q", got)
 	}
@@ -7162,7 +7171,7 @@ func TestRunThreeActs(t *testing.T) {
 		t.Errorf("BuildKit reset sequence = %v", reset)
 	}
 	if run := h.calls("docker run"); len(run) != 3 || !strings.Contains(run[0],
-		"--name kissmirror-demo-reset --network none --entrypoint sh --volume kissmirror-demo-buildkit-state:/state moby/buildkit:fake") {
+		"--name kissmirror-demo-reset --userns host --network none --entrypoint sh --volume kissmirror-demo-buildkit-state:/state moby/buildkit:fake") {
 		t.Errorf("volume emptying = %v", run)
 	}
 	// A reset container a killed run left behind is removed first: its name
@@ -8292,9 +8301,14 @@ func (d Docker) Start(ctx context.Context, container string) error {
 // that `./demo/run.sh down` finds one a killed run left behind (it holds the
 // volume, which could not be removed while it exists); and one of that name
 // left here is removed first, or the new one could not be created.
+//
+// It runs in the host's user namespace, as buildkitd does (userns_mode: host
+// in compose.yaml): on a daemon that remaps user namespaces, the remapped root
+// of an ordinary container could not delete the files buildkitd's real root
+// wrote into the volume, and the check below would fail every act.
 func (d Docker) EmptyVolume(ctx context.Context, name, image, volume string) error {
 	_, _ = d.run(ctx, "rm", "-f", name) // usually "no such container"
-	_, err := d.run(ctx, "run", "--rm", "--name", name, "--network", "none", "--entrypoint", "sh",
+	_, err := d.run(ctx, "run", "--rm", "--name", name, "--userns", "host", "--network", "none", "--entrypoint", "sh",
 		"--volume", volume+":/state", image,
 		"-c", `find /state -mindepth 1 -delete && test -z "$(ls -A /state)"`)
 	return err
@@ -9339,9 +9353,11 @@ git commit -m "feat(demo): the runner: preflight, the three acts (BuildKit empti
 
 ### Task 5: The stack: compose, configuration, run.sh, README, Makefile, the live acceptance test
 
-Everything that turns the runner into a one-command demo. `compose.yaml` declares the four services, three networks and two volumes with fixed names; `kissmirror.yaml` keeps the built-in repos, adds the raw `golang` repo and logs errors only; `buildkitd.toml` mirrors docker.io, ghcr.io, quay.io, gcr.io and ECR Public to KissMirror in the OCI spec's §15 form, with `networkMode = "host"` and `[dns]` naming Docker's embedded resolver (BuildKit otherwise swaps a loopback resolver for a public one inside `RUN` steps and `kissmirror` does not resolve). The runner's image is the runner plus the `docker` CLI plus `buildctl` from the same BuildKit digest. `run.sh` (bash 3.2+) checks the port (exit 2 naming `KISSMIRROR_DEMO_PORT`), brings any previous stack down so Act 1 is cold, starts the services, runs the runner as `kissmirror-demo-runner` in the background with its traps set first, forwarding INT and TERM to the runner's container (retried until the container exists; without a TTY compose runs in a process group of its own), so that an interrupted run still reconnects and prints its partial scoreboard, and brings everything down unless `--keep`; `down` removes containers, volumes and networks named `kissmirror-demo*` and carries on past failures. `TestRunShForwardsSignalsToTheRunner` runs `run.sh` offline against a fake `docker` (`testdata/runsh/docker`, from Task 4) whose `compose run` creates the runner container after a delay: a SIGINT to the group or a SIGTERM to run.sh before the container exists must still reach the runner (130, 143), and the runner's exit code must come back. The live test runs `run.sh --quick` (full with `KISSMIRROR_DEMO_FULL=1`) on a free port without a TTY and asserts spec §10's five items on `summary.json`; on its timeout it sends SIGINT to run.sh's process group and always runs `down`.
+Everything that turns the runner into a one-command demo. `compose.yaml` declares the four services, three networks and two volumes with fixed names; `kissmirror.yaml` keeps the built-in repos, adds the raw `golang` repo and logs errors only; `buildkitd.toml` mirrors docker.io, ghcr.io, quay.io, gcr.io and ECR Public to KissMirror in the OCI spec's §15 form, with `networkMode = "host"` and `[dns]` naming Docker's embedded resolver (BuildKit otherwise swaps a loopback resolver for a public one inside `RUN` steps and `kissmirror` does not resolve). The runner's image is the runner plus the `docker` CLI plus `buildctl` from the same BuildKit digest. Both images build from the repository root, so each Dockerfile has its own `<Dockerfile>.dockerignore` (read before a root one): without them `demo/out/`, which changes on every run, sat in KissMirror's build context and recompiled it silently on every run, and a developer's `.git`, `bin/`, `data/` and Terraform directories went into the build. `run.sh` (bash 3.2+) checks the port (exit 2 naming `KISSMIRROR_DEMO_PORT`), brings any previous stack down so Act 1 is cold, starts the services, runs the runner as `kissmirror-demo-runner` in the background with its traps set first, forwarding INT and TERM to the runner's container (retried until the container exists; without a TTY compose runs in a process group of its own), so that an interrupted run still reconnects and prints its partial scoreboard, and brings everything down unless `--keep`; `down` removes containers, volumes and networks named `kissmirror-demo*` and carries on past failures. `TestRunShForwardsSignalsToTheRunner` runs `run.sh` offline against a fake `docker` (`testdata/runsh/docker`, from Task 4) whose `compose run` creates the runner container after a delay: a SIGINT to the group or a SIGTERM to run.sh before the container exists must still reach the runner (130, 143), and the runner's exit code must come back. The live test runs `run.sh --quick` (full with `KISSMIRROR_DEMO_FULL=1`) on a free port without a TTY and asserts spec §10's five items on `summary.json`; on its timeout it sends SIGINT to run.sh's process group and always runs `down`.
 
 **Files:**
+- Create: `contrib/docker/Dockerfile.dockerignore`
+- Create: `demo/runner/Dockerfile.dockerignore`
 - Create: `demo/compose.yaml`
 - Create: `demo/kissmirror.yaml`
 - Create: `demo/buildkitd.toml`
@@ -9520,6 +9536,47 @@ func freePort(t *testing.T) string {
 	}
 	defer l.Close()
 	return strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+}
+
+// `./demo/run.sh down` removes what is named kissmirror-demo*, and only that.
+// docker's name filter matches anywhere in a name (it is a regular
+// expression, unanchored), so an unanchored one would also remove a volume
+// someone named my-kissmirror-demo-backup: every filter must be anchored.
+func TestRunShDownFiltersOnThePrefixOnly(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash is not installed")
+	}
+	log := filepath.Join(t.TempDir(), "docker.log")
+	bin, err := filepath.Abs(filepath.Join("testdata", "runsh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", filepath.Join("..", "run.sh"), "down")
+	cmd.Env = append(os.Environ(),
+		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"FAKE_LOG="+log,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("run.sh down: %v\n%s", err, out)
+	}
+	logged, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filters := 0
+	for _, f := range strings.Fields(string(logged)) {
+		if !strings.HasPrefix(f, "name=") {
+			continue
+		}
+		filters++
+		if f != "name=^kissmirror-demo" {
+			t.Errorf("run.sh down filters on %q, want name=^kissmirror-demo", f)
+		}
+	}
+	// ps, volume ls and network ls, then the same three for the check.
+	if filters != 6 {
+		t.Errorf("run.sh down used %d name filters, want 6; the fake's log:\n%s", filters, logged)
+	}
 }
 ```
 
@@ -9769,6 +9826,69 @@ Expected: FAIL, `TestRunShForwardsSignalsToTheRunner` cannot run `../run.sh`, wh
 
 - [ ] **Step 3: Write the implementation**
 
+Create `contrib/docker/Dockerfile.dockerignore`:
+
+```text
+# The build context of contrib/docker/Dockerfile, which is the repository root
+# (`docker build -f contrib/docker/Dockerfile .`, and demo/compose.yaml). The
+# Dockerfile copies the whole context before `go build ./cmd/kissmirror`, so
+# anything in it that changes invalidates the compile: without this file every
+# demo run recompiled KissMirror, because demo/out changes each run, and the
+# daemon was sent .git, local binaries and data, and Terraform's providers.
+# BuildKit reads <Dockerfile>.dockerignore in preference to a .dockerignore at
+# the root of the context, so this applies to this Dockerfile alone.
+#
+# The binary needs go.mod, go.sum, cmd/ and internal/ (its templates and
+# defaults are embedded from internal/, which stays whole). Nothing is
+# embedded from anywhere else, and `go build` of one package reads no other
+# package's directory, so what is left out below is safe to leave out; a
+# package under cmd/ or internal/ that starts importing from one of these
+# directories fails this build at once, which says to change this list.
+
+# Version control, and the agents' and editors' scratch.
+.git
+.claude
+.superpowers
+.idea
+.vscode
+**/.DS_Store
+
+# Local builds and runtime data (.gitignore's).
+bin
+dist
+data
+tmp
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+**/*.test
+**/*.out
+**/coverage.*
+
+# Not part of the binary: the documentation, the demo (its runner has an
+# image of its own, and demo/out changes every run), the tests and the
+# benchmark (bench/scaleway/.terraform holds provider binaries).
+docs
+demo
+test
+bench
+```
+
+Create `demo/runner/Dockerfile.dockerignore`:
+
+```text
+# The build context of demo/runner/Dockerfile is the repository root (the
+# runner is a package of the main module), and the Dockerfile copies only
+# go.mod, go.sum and demo/runner. The rest need not be sent to the daemon at
+# all: .git, local binaries and data, demo/out, Terraform's providers.
+# BuildKit reads <Dockerfile>.dockerignore in preference to a .dockerignore at
+# the root of the context, so this applies to this Dockerfile alone.
+*
+!go.mod
+!go.sum
+!demo/runner
+```
+
 Create `demo/compose.yaml`:
 
 ```yaml
@@ -9782,7 +9902,7 @@ Create `demo/compose.yaml`:
 # runs `docker compose` itself, since compose resolves bind mounts on the
 # client, and inside the runner's container the client's paths are not the
 # host's. Fixed names also make `./demo/run.sh down` and a leftover check
-# (`docker ps -a --filter name=kissmirror-demo`) exact.
+# (`docker ps -a --filter name=^kissmirror-demo`) exact.
 #
 # Rootless Docker is not supported (BuildKit here is privileged). On a host
 # with SELinux or user-namespace remapping, the `z` of the bind mounts and the
@@ -10079,18 +10199,24 @@ compose() {
 # with (which holds that volume while it exists). Containers go first, since
 # a volume or a network in use cannot be removed; each step goes on when one
 # removal fails, and the check at the end says what is left, if anything.
+#
+# docker's name filter is a regular expression matched anywhere in the name:
+# `name=kissmirror-demo` would also take someone's my-kissmirror-demo-backup
+# volume. Anchored, it takes only what starts with the stack's prefix
+# (docker strips a container name's leading slash before matching).
+prefix='^kissmirror-demo'
 down() {
 	compose down --volumes --remove-orphans --timeout 10 >/dev/null 2>&1 || true
-	ids=$(docker ps -aq --filter name=kissmirror-demo)
+	ids=$(docker ps -aq --filter "name=$prefix")
 	# shellcheck disable=SC2086 # word lists on purpose
 	[ -z "$ids" ] || docker rm -f $ids >/dev/null 2>&1 || true
-	vols=$(docker volume ls -q --filter name=kissmirror-demo)
+	vols=$(docker volume ls -q --filter "name=$prefix")
 	# shellcheck disable=SC2086
 	[ -z "$vols" ] || docker volume rm $vols >/dev/null 2>&1 || true
-	nets=$(docker network ls -q --filter name=kissmirror-demo)
+	nets=$(docker network ls -q --filter "name=$prefix")
 	# shellcheck disable=SC2086
 	[ -z "$nets" ] || docker network rm $nets >/dev/null 2>&1 || true
-	left="$(docker ps -aq --filter name=kissmirror-demo)$(docker volume ls -q --filter name=kissmirror-demo)$(docker network ls -q --filter name=kissmirror-demo)"
+	left="$(docker ps -aq --filter "name=$prefix")$(docker volume ls -q --filter "name=$prefix")$(docker network ls -q --filter "name=$prefix")"
 	if [ -n "$left" ]; then
 		echo "run.sh: could not remove everything named kissmirror-demo*; docker ps -a, docker volume ls and docker network ls, filtered on that name, show what is left" >&2
 		return 1
@@ -10117,7 +10243,12 @@ for arg in "$@"; do
 	esac
 done
 
-echo "building the images (KissMirror from this checkout, the runner)…"
+# --quiet, since a build's own output would bury the scoreboard's; but the
+# first build compiles KissMirror and the runner from scratch and pulls their
+# base images, which takes minutes with nothing on the screen, so this says
+# so. Later builds are cached, down to the compile (the ignore files next to
+# the two Dockerfiles keep demo/out and the like out of the build context).
+echo "building the images (KissMirror from this checkout, the runner; the first build takes a few minutes)…"
 compose build --quiet kissmirror demo
 
 # A cold Act 1 needs an empty store: the previous run's stack and volumes go,
@@ -10309,8 +10440,14 @@ changes.
 `make e2e-demo` runs the quick demo as a live acceptance test and asserts on
 `summary.json` (`test/live/demo_test.go`).
 
-The runner is a Go program (`runner/`) that runs in a container of its own;
-`go test ./demo/runner/` tests it with a fake `docker` and `buildctl`. To
+The runner is a Go program (`runner/`) that runs in a container of its own,
+as root and with the host's Docker socket mounted: it stops and starts
+BuildKit, empties its volume and disconnects KissMirror from the network, so
+it has the run of the Docker daemon, as `docker` itself does. It touches only
+what is named `kissmirror-demo*`. A run starts by removing whatever a previous
+run left, a stack kept with `--keep` included (and its cache with it), since
+Act 1 must start cold. `go test ./demo/runner/` tests the runner with a fake
+`docker` and `buildctl`. To
 build it on the host, write the binary where the repository ignores it:
 `go build -o bin/demo-runner ./demo/runner`.
 ````
@@ -10348,7 +10485,7 @@ Sleep 8s
 
 - [ ] **Step 4: Add the Makefile targets**
 
-In `Makefile`, add `demo e2e-demo` at the end of the `.PHONY` list (after `bench-cloud-down`), and insert this block after the `e2e-live` target (before the comment that opens the crash suite):
+In `Makefile`, add `demo e2e-demo` to the `.PHONY` list right after `e2e-live`, and insert this block after the `e2e-live` target (before the comment that opens the crash suite):
 
 ```makefile
 # The demo (demo/README.md): real builds through KissMirror cold, warm and cut
@@ -10380,7 +10517,7 @@ Expected: PASS in one to three minutes on a good connection (the quick run: Act 
 - [ ] **Step 7: Commit**
 
 ```bash
-git add Makefile demo/.gitignore demo/README.md demo/buildkitd.toml demo/compose.yaml demo/demo.tape demo/kissmirror.yaml demo/run.sh demo/runner/Dockerfile demo/runner/runsh_test.go test/live/demo_test.go
+git add Makefile contrib/docker/Dockerfile.dockerignore demo/.gitignore demo/README.md demo/buildkitd.toml demo/compose.yaml demo/demo.tape demo/kissmirror.yaml demo/run.sh demo/runner/Dockerfile demo/runner/Dockerfile.dockerignore demo/runner/runsh_test.go test/live/demo_test.go
 git commit -m "feat(demo): the stack: compose topology with builders cut off from the internet and a relay for the dashboard, KissMirror and BuildKit configuration, run.sh, README, VHS tape, make demo and e2e-demo, the live acceptance test" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
 
