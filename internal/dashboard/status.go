@@ -196,10 +196,10 @@ type RepoDoc struct {
 	Platforms map[string]int64 `json:"platforms,omitempty"`
 	// LastUsed is the latest read of any of the repo's objects, null when it
 	// holds none, the figures are not in, or they cannot be believed (the
-	// document's LastUseKnown is false: the page then says "unknown"). Idle says that the page folds the
-	// repo's card: nobody has read from it for IdleAfter (defaults first-run
-	// spec §5.2). Both were added in the defaults step under the same version:
-	// fields added, none renamed.
+	// document's LastUseKnown is false: the page then says "unknown"). Idle
+	// says that the page folds the repo's card: nobody has read from it for
+	// IdleAfter (defaults first-run spec §5.2). Both were added in the
+	// defaults step under the same version: fields added, none renamed.
 	LastUsed *time.Time `json:"last_used"`
 	Idle     bool       `json:"idle"`
 }
