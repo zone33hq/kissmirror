@@ -3,7 +3,7 @@ export CGO_ENABLED = 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -X github.com/jonhicks/kissmirror/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-live demo e2e-demo crash bench loadgen \
+.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-edge e2e-live demo e2e-demo crash bench loadgen \
 	bench-cloud bench-cloud-up bench-cloud-down
 
 build:
@@ -25,7 +25,8 @@ vet:
 FUZZ_TARGETS = ./internal/glob:FuzzMatch ./internal/config:FuzzMerge ./internal/store:FuzzValidateKey \
 	./internal/format/pypi:FuzzNormalize ./internal/format/pypi:FuzzParseJSON \
 	./internal/format/pypi:FuzzParseHTML ./internal/format/pypi:FuzzNegotiate \
-	./internal/format/npm:FuzzRewrite ./internal/format/npm:FuzzName ./internal/format/npm:FuzzStripLegacy
+	./internal/format/npm:FuzzRewrite ./internal/format/npm:FuzzName ./internal/format/npm:FuzzStripLegacy \
+	./internal/format/apt:FuzzParseInRelease ./internal/format/apt:FuzzParseIndex
 fuzz:
 	@for t in $(FUZZ_TARGETS); do \
 		pkg=$${t%%:*}; name=$${t##*:}; \
@@ -38,11 +39,15 @@ tidy:
 # The offline client matrix (spec §13.1). e2e runs every row of
 # test/e2e/matrix.yaml, e2e-quick the subset every pull request runs (the rows
 # marked `tier: quick`): the oldest and the newest pip rows, one raw row, since
-# step 2 the dockerd mirror row and the Nexus-shaped pypi alias row, and since
+# step 2 the dockerd mirror row and the Nexus-shaped pypi alias row, since
 # step 4 npm on the newest Node LTS (npm-node24) and the Nexus-shaped npm alias
-# row (npm-nexus-alias). Both need docker; without it the suite skips, unless
-# KISSMIRROR_E2E_REQUIRE=1. The timeout leaves room for the image pulls, which
-# are part of a cold run.
+# row (npm-nexus-alias), and since step 5 the Ubuntu 22.04 and 26.04 apt rows.
+# e2e-edge runs the rows of the distributions' development releases alone
+# (`tier: edge`): nightly, never blocking, skipped by the other two. The npm
+# edge column (`edge: true`, a client's nightly build) is a full-tier row that
+# runs only with KISSMIRROR_E2E_EDGE=1. All need docker; without it the suite
+# skips, unless KISSMIRROR_E2E_REQUIRE=1. The timeout leaves room for the
+# image pulls, which are part of a cold run.
 E2E_TIMEOUT ?= 40m
 E2E_QUICK_TIMEOUT ?= 20m
 LIVE_TIMEOUT ?= 90m
@@ -53,6 +58,9 @@ e2e: build
 
 e2e-quick: build
 	KISSMIRROR_E2E_TIER=quick $(GO) test -tags e2e -count=1 -v ./test/e2e/ -timeout $(E2E_QUICK_TIMEOUT)
+
+e2e-edge: build
+	KISSMIRROR_E2E_TIER=edge $(GO) test -tags e2e -count=1 -v ./test/e2e/ -timeout $(E2E_QUICK_TIMEOUT)
 
 # The live suite (spec §13.1, acceptance §13.2 item 1): the real binary with no
 # configuration file against pypi.org, with pip, uv and poetry in the matrix's

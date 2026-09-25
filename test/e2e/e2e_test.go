@@ -7,7 +7,11 @@
 //
 // It is skipped when docker is absent, unless KISSMIRROR_E2E_REQUIRE=1 says
 // that a machine without docker is a failure. KISSMIRROR_E2E_TIER=quick runs
-// the pull-request subset (`make e2e-quick`).
+// the pull-request subset (`make e2e-quick`), KISSMIRROR_E2E_TIER=edge the
+// rows of distributions' development releases alone (`make e2e-edge`),
+// which the other tiers skip: they are nightly and never blocking.
+// KISSMIRROR_E2E_EDGE=1 adds the edge column of npm spec §9.2 (a client's
+// nightly build), which is skipped otherwise.
 package e2e
 
 import (
@@ -19,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/format/apt"
 	"github.com/jonhicks/kissmirror/internal/format/npm"
 	"github.com/jonhicks/kissmirror/internal/format/oci"
 	"github.com/jonhicks/kissmirror/internal/format/pypi"
@@ -95,6 +100,9 @@ func referenceRegistry() (*guides.Registry, map[string]*config.Repo) {
 			{Name: "internal-npm", Names: []string{npmInternalScope + "/*"}},
 			{Name: "registry.npmjs.org", Preset: "registry.npmjs.org", URL: "https://registry.npmjs.org/", Services: true},
 		}},
+		"apt": {Name: "debian", Format: "apt", Upstreams: []*config.Upstream{
+			{Name: "deb.debian.org", Preset: "deb.debian.org", URL: "https://deb.debian.org/debian/"},
+		}},
 	}
 }
 
@@ -113,6 +121,9 @@ func newGuides() *guides.Registry {
 	for _, tpl := range npm.Guides() {
 		reg.Add("npm", tpl)
 	}
+	for _, tpl := range apt.Templates() {
+		reg.Add("apt", tpl)
+	}
 	return reg
 }
 
@@ -130,10 +141,12 @@ func TestE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	quick := os.Getenv("KISSMIRROR_E2E_TIER") == "quick"
+	tier := os.Getenv("KISSMIRROR_E2E_TIER")
+	quick, edge := tier == "quick", tier == "edge"
 	// The edge column runs where it is asked for, the nightly job, and
-	// never blocks anything else (npm spec §9.2).
-	edge := os.Getenv("KISSMIRROR_E2E_EDGE") == "1"
+	// never blocks anything else (npm spec §9.2). It is not the edge tier,
+	// the development releases of apt spec §9.2, which has its own switch.
+	edgeColumn := os.Getenv("KISSMIRROR_E2E_EDGE") == "1"
 	in := start(t, m)
 
 	// Rows that take a fixture down run last and on their own; everything
@@ -141,10 +154,16 @@ func TestE2E(t *testing.T) {
 	var last []*Row
 	t.Run("rows", func(t *testing.T) {
 		for _, r := range m.Rows {
-			if quick && r.Tier != "quick" {
+			if quick && r.Tier != "quick" || edge && r.Tier != "edge" {
 				continue
 			}
-			if r.Edge && !edge {
+			if r.Tier == "edge" && !edge {
+				t.Run(r.ID, func(t *testing.T) {
+					t.Skipf("%s is a development release: its row runs with KISSMIRROR_E2E_TIER=edge, nightly and never blocking", r.TagRef())
+				})
+				continue
+			}
+			if r.Edge && !edgeColumn {
 				t.Run(r.ID, func(t *testing.T) {
 					t.Skipf("%s is the edge column: KISSMIRROR_E2E_EDGE=1 runs it", r.Image)
 				})
@@ -233,6 +252,9 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 		if i == 1 && r.MoveTag != nil {
 			in.moveTag(t, r)
 		}
+		if i == 1 && r.APTGeneration != "" {
+			in.aptPush(t, r)
+		}
 		before := u.Snapshot()
 		out, code := docker(t, fmt.Sprintf("%s#%d", r.ID, i+1), script, in.runArgs(r)...)
 		assertOutput(t, r, v, out, code, i+1)
@@ -251,6 +273,8 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 		in.assertRegistry(t, r, first, last, total, in.otherRegistry(r).Snapshot().Since(otherStart))
 	case "npm":
 		assertNPM(t, r, v, first, last, total, in.npmFor(r).ClientRequests().Since(clientStart))
+	case "apt":
+		assertAPT(t, r, first, last, total)
 	default:
 		assertFixture(t, r, v, first, last, total)
 	}
@@ -283,7 +307,9 @@ func (in *instance) runCI(t *testing.T, r *Row, v vars, snips map[string]guides.
 
 // runBuild is a Dockerfile snippet: the snippet is the Dockerfile, the row
 // supplies the rest of the build context, and nothing of the instance may
-// survive into the image that ships.
+// survive into the image that ships. A row with runs: 2 builds twice with
+// --no-cache, the second build's downloads asserted apart (apt spec §10,
+// criterion 4).
 func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guides.Snippet) {
 	dockerfile, ok := snips[r.Build.Dockerfile]
 	if !ok {
@@ -294,37 +320,60 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 		args[name] = render(t, r.ID+".arg."+name, body, v)
 	}
 	checkBuildArgs(t, r, dockerfile.Body, args)
+	for name, body := range r.Build.OwnArgs {
+		if _, ok := args[name]; ok {
+			t.Fatalf("row %s passes --build-arg %s in both args and own_args", r.ID, name)
+		}
+		args[name] = render(t, r.ID+".own_arg."+name, body, v)
+	}
 	files := map[string]string{}
 	for name, body := range r.Build.Context {
 		files[name] = render(t, r.ID+".context."+name, body, v)
 	}
 	dir := t.TempDir()
-	writeContext(t, dir, dockerfile.Body, files)
+	body := insertAfterFrom(t, dockerfile.Body, render(t, r.ID+".after_from", r.Build.AfterFrom, v))
+	writeContext(t, dir, body, files)
 
 	image := "kissmirror-e2e-" + r.ID + ":test"
 	t.Cleanup(func() { docker(t, r.ID, "", "image", "rm", "-f", image) })
 
 	u := in.countsFor(r)
-	before := u.Snapshot()
+	start := u.Snapshot()
 	var clientsBefore fixture.Counts
 	if r.Format == "npm" {
 		clientsBefore = in.npmFor(r).ClientRequests()
 	}
-	out, code := docker(t, r.ID, "", buildCommand(r, args, dir, image)...)
-	if r.Build.RunAfter != "" && code == 0 {
-		after, rc := docker(t, r.ID+"#run", "",
-			"run", "--rm", "--entrypoint", "/bin/sh", image, "-c", render(t, r.ID+".run_after", r.Build.RunAfter, v))
-		out += after
-		if rc != 0 {
-			code = rc
+	var first, last fixture.Counts
+	for i := 0; i < r.Runs; i++ {
+		tag := fmt.Sprintf("%s#%d", r.ID, i+1)
+		before := u.Snapshot()
+		out, code := docker(t, tag, "", buildCommand(r, args, dir, image)...)
+		if r.Build.RunAfter != "" && code == 0 {
+			after, rc := docker(t, tag+"#run", "",
+				"run", "--rm", "--entrypoint", "/bin/sh", image, "-c", render(t, r.ID+".run_after", r.Build.RunAfter, v))
+			out += after
+			if rc != 0 {
+				code = rc
+			}
 		}
+		assertOutput(t, r, v, out, code, i+1)
+		if i == r.Runs-1 {
+			assertLast(t, r, v, out)
+		}
+		delta := u.Snapshot().Since(before)
+		if i == 0 {
+			first = delta
+		}
+		last = delta
 	}
-	assertOutput(t, r, v, out, code, 1)
-	assertLast(t, r, v, out)
-	delta := u.Snapshot().Since(before)
-	if r.Format == "npm" {
-		assertNPM(t, r, v, delta, delta, delta, in.npmFor(r).ClientRequests().Since(clientsBefore))
+	total := u.Snapshot().Since(start)
+	switch r.Format {
+	case "npm":
+		assertNPM(t, r, v, first, last, total, in.npmFor(r).ClientRequests().Since(clientsBefore))
+		return
+	case "apt":
+		assertAPT(t, r, first, last, total)
 		return
 	}
-	assertFixture(t, r, v, delta, delta, delta)
+	assertFixture(t, r, v, first, last, total)
 }

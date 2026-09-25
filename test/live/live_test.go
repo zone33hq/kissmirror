@@ -50,7 +50,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -273,6 +272,7 @@ func dependencies(t *testing.T, out string) int {
 // instance is the running binary and how a container reaches it.
 type instance struct {
 	addr    string // 127.0.0.1:8080, as the test reaches it
+	admin   string // 127.0.0.1:port of the admin listener
 	host    string // scheme://host:port, as a container reaches it
 	netArgs []string
 }
@@ -305,7 +305,7 @@ func start(t *testing.T) *instance {
 	t.Helper()
 	bin := binary(t)
 	data := t.TempDir()
-	args := []string{"serve", "--data", data, "--allow-case-insensitive-fs"}
+	args := []string{"--data", data}
 	// The binary refuses to start when a listener is taken, and with no
 	// configuration file neither can be moved.
 	for _, addr := range []string{defaultListen, defaultAdminListen} {
@@ -323,8 +323,16 @@ func start(t *testing.T) *instance {
 		ln.Close()
 	}
 
+	return launch(t, bin, args...)
+}
+
+// launch runs `serve` with args and waits for /_health: start's binary with
+// no configuration file (or with its listeners moved), or a case of its own
+// with one (the apt case).
+func launch(t *testing.T, bin string, args ...string) *instance {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := exec.CommandContext(ctx, bin, append(append([]string{"serve"}, args...), "--allow-case-insensitive-fs")...)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -337,7 +345,7 @@ func start(t *testing.T) *instance {
 		mu       sync.Mutex
 		logged   strings.Builder
 		done     = make(chan struct{})
-		listened = make(chan string, 1)
+		listened = make(chan [2]string, 1)
 	)
 	go func() {
 		defer close(done)
@@ -348,10 +356,10 @@ func start(t *testing.T) *instance {
 			mu.Lock()
 			logged.WriteString(line + "\n")
 			mu.Unlock()
-			var rec struct{ Msg, Addr string }
+			var rec struct{ Msg, Addr, Admin string }
 			if json.Unmarshal([]byte(line), &rec) == nil && rec.Msg == "listening" {
 				select {
-				case listened <- rec.Addr:
+				case listened <- [2]string{rec.Addr, rec.Admin}:
 				default:
 				}
 			}
@@ -368,12 +376,15 @@ func start(t *testing.T) *instance {
 
 	in := &instance{}
 	select {
-	case addr := <-listened:
-		_, port, err := net.SplitHostPort(addr)
+	case addrs := <-listened:
+		_, port, err := net.SplitHostPort(addrs[0])
 		if err != nil {
-			t.Fatalf("the listening address %q is not host:port: %v", addr, err)
+			t.Fatalf("the listening address %q is not host:port: %v", addrs[0], err)
 		}
 		in.addr = "127.0.0.1:" + port
+		if _, adminPort, err := net.SplitHostPort(addrs[1]); err == nil {
+			in.admin = "127.0.0.1:" + adminPort
+		}
 		if runtime.GOOS == "linux" {
 			in.netArgs = []string{"--network", "host"}
 			in.host = "http://" + in.addr
@@ -401,11 +412,7 @@ func start(t *testing.T) *instance {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	how := "with no configuration file"
-	if slices.Contains(args, "--config") {
-		how = "with its listeners moved"
-	}
-	t.Logf("kissmirror on %s %s; containers reach it at %s", in.addr, how, in.host)
+	t.Logf("kissmirror on %s (%s); containers reach it at %s", in.addr, strings.Join(args, " "), in.host)
 	return in
 }
 

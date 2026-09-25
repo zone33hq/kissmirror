@@ -1,0 +1,33 @@
+Package: km-data
+Source: km-hello
+Version: 1.0
+Architecture: all
+Maintainer: KissMirror test archive <nobody@invalid>
+Filename: pool/main/k/km-hello/km-data_1.0_all.deb
+Size: 900
+MD5sum: 43cde29e633a135883b001d78a552179
+SHA1: 953d5fad3be7862c685c8d72b24469a7d31741da
+SHA256: 584991ae39b30a00188f31215e3a675536db044036043dc9fec75a538dc847ec
+Section: misc
+Priority: optional
+Description: KissMirror apt fixture: the architecture-independent data km-hello reads
+ A package of the KissMirror offline client matrix. It is a few bytes
+ of shell and data, signed by a test key that nothing else trusts.
+
+Package: km-hello
+Source: km-hello
+Version: 1.0
+Architecture: arm64
+Maintainer: KissMirror test archive <nobody@invalid>
+Depends: km-data (= 1.0)
+Filename: pool/main/k/km-hello/km-hello_1.0_arm64.deb
+Size: 964
+MD5sum: 57c6355e622aa8d0a4d0095389deb243
+SHA1: 79fc4f277ea5f72e287d75e2ed1e7b15fae6fb7c
+SHA256: 943f503b4dd242096c27169759d4a722b742f9a0e58b57ca947b28d3607e1198
+Section: misc
+Priority: optional
+Description: KissMirror apt fixture: prints KM-APT-OK and the archive generation it came from
+ A package of the KissMirror offline client matrix. It is a few bytes
+ of shell and data, signed by a test key that nothing else trusts.
+

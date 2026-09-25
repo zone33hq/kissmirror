@@ -1,0 +1,39 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Acquire-By-Hash: yes
+Architectures: amd64 arm64
+Codename: kmtest
+Components: main
+Date: Thu, 01 Jan 2026 00:00:00 UTC
+Description: KissMirror offline client matrix, generation g1
+Label: KissMirror test archive
+Origin: KissMirror
+Suite: kmtest
+MD5Sum:
+ c683cccfd74726227c448a473191ea98             1233 main/binary-amd64/Packages
+ 96c418dfc0c1f5f9ea68ecc93388102b              602 main/binary-amd64/Packages.gz
+ 02320695d12ce0d4f5cb4daf37539105              688 main/binary-amd64/Packages.xz
+ 6045ab6a552612aa61d1486df3b41e9c             1233 main/binary-arm64/Packages
+ 1c2c774f4bdd191474a4de31935790ab              603 main/binary-arm64/Packages.gz
+ 52f35e6963ce4ed03be34f930f7fd434              692 main/binary-arm64/Packages.xz
+ eebdec611add89872274a714228c5811              810 main/source/Sources
+ 18d8208dcfbb963ab764eb7bcb147058              480 main/source/Sources.gz
+ 8c6cd0cc9ee2997fec4a4b52f57dd21b              560 main/source/Sources.xz
+SHA256:
+ 94e0e9660f986492e1757a1627cd41fcf87667f62321b48f2cb610d91d94ca86             1233 main/binary-amd64/Packages
+ 5d6aab0862d42b0414880ffead5a3f67942967084fcc96587bb8348d5409bd92              602 main/binary-amd64/Packages.gz
+ 162255f410fea7b86fea3652490276b44de50bafa5530d219f47343d0da34465              688 main/binary-amd64/Packages.xz
+ 0ef65dbbd1218954c5c8b8b7820ec948412a72e11205b4bd8cf24ff31d1fabe4             1233 main/binary-arm64/Packages
+ c3dd1d5ee65b21aa05bec148ea59cb467114efa60d33fcdde36e19c4302659cc              603 main/binary-arm64/Packages.gz
+ 64c7aa1407b7a432e9fbe7242d4d09728cb9481076d13035a162621716398199              692 main/binary-arm64/Packages.xz
+ 858890bdffa56c877ebf7864abd3f8257307a1f47afa31d4628d774fe16b1ce6              810 main/source/Sources
+ f77f740d3f01ead66c9d76ed811aa21e878da920a8c97e526fea76166a4e2601              480 main/source/Sources.gz
+ 04e9b97c12af3e01dda61472663b1a65a9ccaaa1c1ea96ae2579df5fa14d8aac              560 main/source/Sources.xz
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYKAB0WIQQtEv86SF8cldaEL8UHlb6H3wwWvAUCaVW5AAAKCRAHlb6H3wwW
+vG0KAQD+eYga/6yF/PqgIRCkmxIWQuIlR4b3jC0BPgFGgfu19AEA3KHr1jopg1sk
+uId4jNakUFRtuKANCJNW70+OkhLkiw0=
+=4R6U
+-----END PGP SIGNATURE-----
