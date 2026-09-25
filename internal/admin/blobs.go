@@ -3,7 +3,6 @@ package admin
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -39,52 +38,60 @@ type BlobsResult struct {
 // silently starts somewhere.
 var afterRE = regexp.MustCompile(`^[0-9a-f]{0,64}$`)
 
-// blobs is GET /blobs: the blobs of the shared tree with their reference
-// counts, from the index, or from a walk of the store's sidecars when the
-// index cannot be believed and the caller accepted the cost (ruling 2).
-func (d Deps) blobs(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	after := q.Get("after")
+// Blobs lists the blobs of the shared tree with their reference counts, one
+// page at a time by digest, from the index, or from a walk of the store's
+// sidecars when the index cannot be believed and the caller accepted the cost
+// (ruling 2).
+func (o *Operations) Blobs(ctx context.Context, after string, limit int, walk bool) (BlobsResult, error) {
 	if !afterRE.MatchString(after) {
-		fail(w, http.StatusBadRequest, fmt.Sprintf("after %.80q is not a sha256 digest in lower-case hexadecimal", after))
-		return
+		return BlobsResult{}, invalid("after %.80q is not a sha256 digest in lower-case hexadecimal", after)
 	}
+	if err := checkLimit(limit); err != nil {
+		return BlobsResult{}, err
+	}
+	if walk {
+		rows, err := o.walkBlobs(ctx, after, limit)
+		if err != nil {
+			return BlobsResult{}, err
+		}
+		return blobsResult("store", rows), nil
+	}
+	if !o.Ready() {
+		return BlobsResult{}, ErrIndexNotReady
+	}
+	rows, err := o.d.Index.Blobs(after, limit)
+	if err != nil {
+		return BlobsResult{}, err
+	}
+	return blobsResult("index", rows), nil
+}
+
+// blobs is GET /blobs: Service.Blobs.
+func (a api) blobs(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
 	limit, err := limitOf(q.Get("limit"))
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if walkAsked(r) {
-		rows, err := d.walkBlobs(r.Context(), after, limit)
-		if err != nil {
-			failErr(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, blobsResult("store", rows))
-		return
-	}
-	if !d.indexReady() {
-		failErr(w, ErrIndexNotReady)
-		return
-	}
-	rows, err := d.Index.Blobs(after, limit)
+	res, err := a.svc.Blobs(r.Context(), q.Get("after"), limit, walkAsked(r))
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, blobsResult("index", rows))
+	writeJSON(w, http.StatusOK, res)
 }
 
 // walkBlobs counts the references of every blob by walking the sidecars,
 // which is the truth the index's figures are a cache of. Unlike the other
 // walks it cannot stop at limit: a blob's count is only known once every
 // sidecar has been read. What it holds is one entry per blob, not per file.
-func (d Deps) walkBlobs(ctx context.Context, after string, limit int) ([]index.BlobRow, error) {
-	if d.Store == nil {
+func (o *Operations) walkBlobs(ctx context.Context, after string, limit int) ([]index.BlobRow, error) {
+	if o.d.Store == nil {
 		return nil, errors.New("admin: this instance has no store")
 	}
 	byHex := map[string]*index.BlobRow{}
-	err := d.Store.Walk(ctx, func(m *store.Meta) error {
+	err := o.d.Store.Walk(ctx, func(m *store.Meta) error {
 		hex, ok := store.IsBlobKey(m.Key)
 		if m.Kind != store.KindBlob || !ok || hex <= after {
 			return nil
