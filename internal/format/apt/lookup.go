@@ -681,9 +681,10 @@ func indexTextBound(budget int64) int64 {
 
 var errIndexTextBound = errors.New("apt: index text past its bound")
 
-// boundedText reads an index's text up to left bytes, then fails with
-// errIndexTextBound, which parseIndex returns without listing the stanza it
-// was reading.
+// boundedText reads an index's text up to left bytes. Once they are read, a
+// byte past them fails with errIndexTextBound, which parseIndex returns
+// without listing the stanza it was reading; a text that ends exactly at the
+// bound ends as it would unbounded.
 type boundedText struct {
 	r    io.Reader
 	left int64
@@ -691,6 +692,10 @@ type boundedText struct {
 
 func (b *boundedText) Read(p []byte) (int, error) {
 	if b.left <= 0 {
+		var one [1]byte
+		if n, err := io.ReadFull(b.r, one[:]); n == 0 {
+			return 0, err
+		}
 		return 0, errIndexTextBound
 	}
 	if int64(len(p)) > b.left {

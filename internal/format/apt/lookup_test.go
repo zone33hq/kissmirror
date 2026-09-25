@@ -454,8 +454,24 @@ func TestAnIndexTextPastTheBoundIsReadNoFurther(t *testing.T) {
 	if _, _, err := parseTable(garbage, packagesIndex, 0, budget); err != nil {
 		t.Fatal(err)
 	}
-	if read := int64(2<<24 - garbage.rest()); read != indexTextBound(budget) {
-		t.Errorf("read %d KiB of garbage", read>>10)
+	// The bound, and the byte past it that shows the text goes on.
+	if read := int64(2<<24 - garbage.rest()); read != indexTextBound(budget)+1 {
+		t.Errorf("read %d bytes of garbage", read)
+	}
+}
+
+// A text of exactly indexTextBound bytes is read whole: only a byte past the
+// bound cuts it, so its table costs what it lists and is kept.
+func TestAnIndexTextOfExactlyTheBoundIsReadWhole(t *testing.T) {
+	const budget = 1 << 10
+	stanza := "Package: p\nFilename: pool/p_1_all.deb\nSHA256: " + hexA + "\n\n"
+	filler := strings.Repeat("x", int(indexTextBound(budget))-len(stanza)-1) + "\n"
+	files, cost, err := parseTable(strings.NewReader(stanza+filler), packagesIndex, 0, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || cost > budget {
+		t.Errorf("%d files, cost %d: a text of the bound was cut", len(files), cost)
 	}
 }
 

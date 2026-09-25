@@ -3,13 +3,15 @@ package apt
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/binary"
+	"hash/crc32"
+	"hash/crc64"
 	"io"
 	"strings"
-
-	"github.com/ulikunitz/xz"
 )
 
-// The two helpers that build archive files in memory: the parsers' tests and
+// The helpers that build archive files in memory: the parsers' tests and
 // the format's fake upstream both use them.
 
 // clearsign wraps a text the way gpg --clearsign does, with a fake
@@ -38,14 +40,109 @@ func compress(text, ext string) string {
 		io.WriteString(w, text)
 		w.Close()
 	case ".xz":
-		w, err := xz.NewWriter(&b)
-		if err != nil {
-			panic(err)
+		// One block, the 8 MiB dictionary of Debian's indexes (code 22), a
+		// CRC64 like xz's default; an empty text is a stream of no blocks,
+		// as xz writes it.
+		if text == "" {
+			return string(xzFile(xzCheckCRC64))
 		}
-		io.WriteString(w, text)
-		w.Close()
+		return string(xzFile(xzCheckCRC64, storedBlock(text, 22)))
 	default:
 		return text
 	}
 	return b.String()
+}
+
+// The xz files of the tests are built by hand (the xz file format, 1.2.1),
+// so that no xz writer is a dependency of the module and so that a header
+// can say what no writer would. An LZMA2 stream of uncompressed chunks is
+// valid xz; real compressed chunks come from fixtures made with the xz
+// command.
+
+// xzBlock is one block of an xz stream: the dictionary size code its LZMA2
+// filter declares, its LZMA2 data with the end marker, and the text that
+// data decodes to (for the check and the index).
+type xzBlock struct {
+	dictCode byte
+	data     []byte
+	text     string
+}
+
+// storedBlock holds a text as uncompressed LZMA2 chunks of at most 64 KiB,
+// the first of which resets the dictionary.
+func storedBlock(text string, dictCode byte) xzBlock {
+	var data []byte
+	control := byte(1)
+	for rest := text; len(rest) > 0; control = 2 {
+		n := min(len(rest), 1<<16)
+		data = append(data, control, byte((n-1)>>8), byte(n-1))
+		data = append(data, rest[:n]...)
+		rest = rest[n:]
+	}
+	return xzBlock{dictCode: dictCode, data: append(data, 0), text: text}
+}
+
+// The check IDs of the stream flags.
+const (
+	xzCheckNone   = 0
+	xzCheckCRC32  = 1
+	xzCheckCRC64  = 4
+	xzCheckSHA256 = 10
+)
+
+// xzCheck is a block's check of its text.
+func xzCheck(id byte, text string) []byte {
+	switch id {
+	case xzCheckCRC32:
+		return binary.LittleEndian.AppendUint32(nil, crc32.ChecksumIEEE([]byte(text)))
+	case xzCheckCRC64:
+		return binary.LittleEndian.AppendUint64(nil, crc64.Checksum([]byte(text), crc64.MakeTable(crc64.ECMA)))
+	case xzCheckSHA256:
+		s := sha256.Sum256([]byte(text))
+		return s[:]
+	}
+	return nil
+}
+
+// xzFile builds one xz stream of the blocks given, each checked with check.
+func xzFile(check byte, blocks ...xzBlock) []byte {
+	le32 := func(v uint32) []byte { return binary.LittleEndian.AppendUint32(nil, v) }
+	pad := func(b []byte) []byte {
+		for len(b)%4 != 0 {
+			b = append(b, 0)
+		}
+		return b
+	}
+	flags := []byte{0, check}
+	out := append([]byte("\xfd7zXZ\x00"), flags...)
+	out = append(out, le32(crc32.ChecksumIEEE(flags))...)
+	index := []byte{0}
+	index = binary.AppendUvarint(index, uint64(len(blocks)))
+	for _, b := range blocks {
+		header := []byte{2, 0, 0x21, 1, b.dictCode, 0, 0, 0}
+		header = append(header, le32(crc32.ChecksumIEEE(header))...)
+		sum := xzCheck(check, b.text)
+		index = binary.AppendUvarint(index, uint64(len(header)+len(b.data)+len(sum)))
+		index = binary.AppendUvarint(index, uint64(len(b.text)))
+		out = append(out, header...)
+		out = append(out, pad(append([]byte(nil), b.data...))...)
+		out = append(out, sum...)
+	}
+	index = pad(index)
+	index = append(index, le32(crc32.ChecksumIEEE(index))...)
+	out = append(out, index...)
+	back := append(le32(uint32(len(index)/4-1)), flags...)
+	out = append(out, le32(crc32.ChecksumIEEE(back))...)
+	out = append(out, back...)
+	return append(out, "YZ"...)
+}
+
+// xzStream is one stream of one stored block per text, each declaring the
+// dictionary size code given; no check.
+func xzStream(texts []string, dictCodes []byte) []byte {
+	blocks := make([]xzBlock, len(texts))
+	for i, text := range texts {
+		blocks[i] = storedBlock(text, dictCodes[i])
+	}
+	return xzFile(xzCheckNone, blocks...)
 }

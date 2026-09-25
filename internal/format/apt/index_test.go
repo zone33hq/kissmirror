@@ -14,7 +14,6 @@ import (
 	"testing/iotest"
 
 	"github.com/jonhicks/kissmirror/internal/store"
-	"github.com/ulikunitz/xz"
 )
 
 // parsed runs parseIndex over a text and returns what it listed, hashes in
@@ -233,41 +232,6 @@ func TestParseSourcesBoundsTheFilesOfAStanza(t *testing.T) {
 	}
 }
 
-// xzStream builds an xz stream by hand, so that its headers can say what no
-// writer would: one block per text, each declaring the LZMA2 dictionary size
-// code given and holding its text as one uncompressed chunk; no check.
-func xzStream(texts []string, dictCodes []byte) []byte {
-	le32 := func(v uint32) []byte { return binary.LittleEndian.AppendUint32(nil, v) }
-	pad := func(b []byte) []byte {
-		for len(b)%4 != 0 {
-			b = append(b, 0)
-		}
-		return b
-	}
-	flags := []byte{0, 0}
-	out := append([]byte("\xfd7zXZ\x00"), flags...)
-	out = append(out, le32(crc32.ChecksumIEEE(flags))...)
-	index := []byte{0}
-	index = binary.AppendUvarint(index, uint64(len(texts)))
-	for i, text := range texts {
-		header := []byte{2, 0, 0x21, 1, dictCodes[i], 0, 0, 0}
-		header = append(header, le32(crc32.ChecksumIEEE(header))...)
-		data := append([]byte{1, byte((len(text) - 1) >> 8), byte(len(text) - 1)}, text...)
-		data = append(data, 0)
-		index = binary.AppendUvarint(index, uint64(len(header)+len(data)))
-		index = binary.AppendUvarint(index, uint64(len(text)))
-		out = append(out, header...)
-		out = append(out, pad(data)...)
-	}
-	index = pad(index)
-	index = append(index, le32(crc32.ChecksumIEEE(index))...)
-	out = append(out, index...)
-	back := append(le32(uint32(len(index)/4-1)), flags...)
-	out = append(out, le32(crc32.ChecksumIEEE(back))...)
-	out = append(out, back...)
-	return append(out, "YZ"...)
-}
-
 // readXZ decompresses an index the way the lookup does.
 func readXZ(b []byte) (string, error) {
 	rd, err := decompress(bytes.NewReader(b), ".xz")
@@ -278,37 +242,67 @@ func readXZ(b []byte) (string, error) {
 	return string(out), err
 }
 
-// Every xz stream a writer makes reads back: one block or many, each check,
-// streams concatenated with padding, dictionaries up to the ceiling.
-func TestDecompressReadsWhatXZWritersMake(t *testing.T) {
-	text := strings.Repeat(packagesText+"\n\n", 200)
-	write := func(c xz.WriterConfig) []byte {
-		var b bytes.Buffer
-		w, err := c.NewWriter(&b)
-		if err != nil {
-			t.Fatal(err)
-		}
-		io.WriteString(w, text)
-		if err := w.Close(); err != nil {
-			t.Fatal(err)
-		}
-		return b.Bytes()
+// lzma2Hello is "hello " 50 times as raw LZMA2 from the xz command, one
+// compressed chunk and the end marker:
+//
+//	printf 'hello %.0s' $(seq 50) | xz --format=raw --lzma2=dict=4KiB -c | xxd -p
+const lzma2Hello = "e0012b000e5d00341949ee8de95fc1f0b21594000000"
+
+// xzHello is the same text as a whole xz file from the xz command: three
+// blocks of compressed chunks, each checked with SHA256:
+//
+//	printf 'hello %.0s' $(seq 50) | xz -c --check=sha256 --block-size=100 --lzma2=dict=4KiB | xxd -p
+const xzHello = "fd377a585a00000ae1fb0ca102c0146421010000f374a306e00063000c5d00341949ee8de959a6c72f000000d8edc0c9aced054e60670a78ab2afde937fd66e3076ef78fbb41027cc08eadf002c0146421010000f374a306e00063000c5d0037880906942300413f53000000d3bd6bcd573e444f2be12ad6e02ee0fa4c56948fba3fa6557f3280b099ab766d02c0146421010000f374a306e00063000c5d003661b840683335eebb000000002de174d0ec90a260ba95618eee48d7616d4e50758e96459bc99fa12d1379f370000340644064406490cf4c59b6e9df1c02000000000a595a"
+
+func unhex(s string) []byte {
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		panic(err)
 	}
-	for name, c := range map[string]xz.WriterConfig{
-		"default":     {},
-		"blocks":      {BlockSize: 1 << 10},
-		"crc32":       {CheckSum: xz.CRC32, BlockSize: 3000},
-		"sha256":      {CheckSum: xz.SHA256},
-		"no check":    {NoCheckSum: true, BlockSize: 5000},
-		"64 MiB dict": {DictCap: maxXZDict},
-	} {
-		b := write(c)
-		if got, err := readXZ(b); err != nil || got != text {
+	return b
+}
+
+// Every xz file the archives publish reads back: one block or many, stored
+// or compressed chunks, each check, streams concatenated with padding,
+// dictionaries up to the ceiling.
+func TestDecompressReadsXZ(t *testing.T) {
+	text := strings.Repeat(packagesText+"\n\n", 400) // past one 64 KiB chunk
+	blocks := func(size int, code byte) []xzBlock {
+		var bs []xzBlock
+		for rest := text; len(rest) > 0; {
+			n := min(len(rest), size)
+			bs = append(bs, storedBlock(rest[:n], code))
+			rest = rest[n:]
+		}
+		return bs
+	}
+	hello := strings.Repeat("hello ", 50)
+	cases := map[string]struct {
+		b    []byte
+		text string
+	}{
+		"xz command":  {unhex(xzHello), hello},
+		"compressed":  {xzFile(xzCheckCRC32, xzBlock{dictCode: 0, data: unhex(lzma2Hello), text: hello}), hello},
+		"64 MiB dict": {xzFile(xzCheckCRC64, storedBlock(text, 28)), text},
+		"empty":       {xzFile(xzCheckCRC64), ""},
+	}
+	for name, check := range map[string]byte{"no check": xzCheckNone, "crc32": xzCheckCRC32, "crc64": xzCheckCRC64, "sha256": xzCheckSHA256} {
+		cases[name] = struct {
+			b    []byte
+			text string
+		}{xzFile(check, blocks(len(text), 22)...), text}
+		cases[name+", blocks"] = struct {
+			b    []byte
+			text string
+		}{xzFile(check, blocks(3000, 22)...), text}
+	}
+	for name, c := range cases {
+		if got, err := readXZ(c.b); err != nil || got != c.text {
 			t.Errorf("%s: %d bytes, %v", name, len(got), err)
 		}
 		// The same stream twice, with stream padding between them.
-		two := append(append(append([]byte(nil), b...), 0, 0, 0, 0), b...)
-		if got, err := readXZ(two); err != nil || got != text+text {
+		two := append(append(append([]byte(nil), c.b...), 0, 0, 0, 0), c.b...)
+		if got, err := readXZ(two); err != nil || got != c.text+c.text {
 			t.Errorf("%s, two streams: %d bytes, %v", name, len(got), err)
 		}
 	}
@@ -320,7 +314,7 @@ func TestDecompressReadsWhatXZWritersMake(t *testing.T) {
 // The dictionary an xz block asks for is allocated whole before a byte is
 // decoded: a stream of a few hundred bytes may ask for 4 GiB. Past maxXZDict
 // (code 28, 64 MiB; code 29 is 96 MiB) the stream is refused before the
-// decoder sees the block, in the first block or any later one.
+// block is decoded, in the first block or any later one.
 func TestDecompressRefusesAHugeXZDictionary(t *testing.T) {
 	good := xzStream([]string{"ok"}, []byte{0})
 	for name, b := range map[string][]byte{
@@ -340,8 +334,102 @@ func TestDecompressRefusesAHugeXZDictionary(t *testing.T) {
 	}
 }
 
-// FuzzParseIndex: whatever the text, the parser returns without panicking,
-// and every file it lists has a path that can be a key.
+// desyncedXZ is a stream whose one LZMA2 chunk declares more compressed
+// bytes than its data takes: a decoder that stops at the uncompressed size
+// without checking the compressed size was consumed reads the rest of the
+// declared bytes as the end of the block's data, block padding and a second
+// block, whose header asks for a 1 GiB dictionary; a reader of the framing
+// alone skips them all as the chunk's payload (the re-review's proof of
+// concept against the framing guard of round 1).
+func desyncedXZ() []byte {
+	le32 := func(v uint32) []byte { return binary.LittleEndian.AppendUint32(nil, v) }
+	l2 := unhex(lzma2Hello)
+	packed := int(l2[3])<<8 | int(l2[4]) + 1
+	body := l2[6 : 6+packed]
+	flags := []byte{0, 0}
+	out := append([]byte("\xfd7zXZ\x00"), flags...)
+	out = append(out, le32(crc32.ChecksumIEEE(flags))...)
+	blockHeader := func(code byte) []byte {
+		h := []byte{2, 0, 0x21, 1, code, 0, 0, 0}
+		return append(h, le32(crc32.ChecksumIEEE(h))...)
+	}
+	out = append(out, blockHeader(0)...)
+	// What the chunk's declared size hides: the end marker, block padding,
+	// a block asking for 1 GiB and its data.
+	hidden := []byte{0}
+	for (6+packed+len(hidden))%4 != 0 {
+		hidden = append(hidden, 0)
+	}
+	hidden = append(hidden, blockHeader(36)...)
+	hidden = append(hidden, 1, 0, 0, 'x', 0, 0, 0, 0)
+	chunk := append([]byte(nil), l2[:6]...)
+	p := packed + len(hidden) - 1
+	chunk[3], chunk[4] = byte(p>>8), byte(p)
+	out = append(out, chunk...)
+	out = append(out, body...)
+	out = append(out, hidden...)
+	// Past the declared bytes: the end marker, padding, an empty index and
+	// a footer's worth of zeros.
+	out = append(out, 0)
+	for n := 6 + packed + len(hidden) + 1; n%4 != 0; n++ {
+		out = append(out, 0)
+	}
+	out = append(out, 0, 0)
+	return append(out, make([]byte, 2+4+12)...)
+}
+
+// A chunk that declares more compressed bytes than it takes is refused,
+// and nothing it hides is decoded: no dictionary past the first.
+func TestDecompressRefusesADesyncedXZChunk(t *testing.T) {
+	var err error
+	if n := allocated(func() { _, err = readXZ(desyncedXZ()) }); n > 32<<20 {
+		t.Errorf("allocated %d MiB", n>>20)
+	}
+	if err == nil {
+		t.Error("no error")
+	}
+}
+
+// A reader allocates one dictionary, not one per block: 200 one-byte blocks
+// that each declare 64 MiB, a stream of a few KiB, read in one allocation
+// of the dictionary at most (the re-review's second proof of concept: a
+// dictionary per block allocated 12 808 MiB).
+func TestDecompressAllocatesOneDictionaryPerReader(t *testing.T) {
+	const k = 200
+	texts := make([]string, k)
+	codes := make([]byte, k)
+	for i := range texts {
+		texts[i], codes[i] = "x", 28
+	}
+	b := xzStream(texts, codes)
+	var got string
+	var err error
+	if n := allocated(func() { got, err = readXZ(b) }); n > maxXZDict+32<<20 {
+		t.Errorf("%d bytes of xz allocated %d MiB", len(b), n>>20)
+	}
+	if err != nil || got != strings.Repeat("x", k) {
+		t.Errorf("%d bytes, %v", len(got), err)
+	}
+}
+
+// FuzzDecompressXZ: whatever the bytes, decompressing them returns without
+// panicking. Each input's text is read up to 1 MiB.
+func FuzzDecompressXZ(f *testing.F) {
+	f.Add(unhex(xzHello))
+	f.Add(xzFile(xzCheckCRC32, xzBlock{dictCode: 0, data: unhex(lzma2Hello), text: strings.Repeat("hello ", 50)}))
+	f.Add(xzFile(xzCheckSHA256, storedBlock("a", 0), storedBlock("bc", 1)))
+	f.Add([]byte(compress(packagesText, ".xz")))
+	f.Add(desyncedXZ())
+	f.Add(xzStream([]string{"x"}, []byte{40}))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		rd, err := decompress(bytes.NewReader(b), ".xz")
+		if err != nil {
+			return
+		}
+		io.Copy(io.Discard, io.LimitReader(rd, 1<<20))
+	})
+}
+
 // A parse whose add says stop reads no further: the lookup's budget
 // (apt.index_cache) bounds what a huge index costs, not only what is kept.
 func TestParseIndexStopsWhenAskedTo(t *testing.T) {
@@ -358,6 +446,8 @@ func TestParseIndexStopsWhenAskedTo(t *testing.T) {
 	}
 }
 
+// FuzzParseIndex: whatever the text, the parser returns without panicking,
+// and every file it lists has a path that can be a key.
 func FuzzParseIndex(f *testing.F) {
 	f.Add(packagesText, false)
 	f.Add(sourcesText, true)

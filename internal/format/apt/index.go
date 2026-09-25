@@ -4,17 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"path"
 	"strings"
 
 	"github.com/jonhicks/kissmirror/internal/store"
-	"github.com/ulikunitz/xz"
+	"github.com/xi2/xz"
 )
 
 // indexKind says which index a file is, and so which fields name its files.
@@ -49,12 +47,27 @@ func splitCompression(p string) (base, ext string) {
 	return p, ""
 }
 
-// decompress returns a reader of an index's text, by its compression. An xz
-// index is read through xzGuard, which refuses a dictionary past maxXZDict.
+// decompress returns a reader of an index's text, by its compression.
+//
+// An xz index is read by github.com/xi2/xz, a port of XZ Embedded, under a
+// dictionary ceiling of maxXZDict: a block whose LZMA2 filter declares more
+// fails the read that brings its header, before anything is allocated for
+// it, in any block of any stream, and the index is unreadable (§4.4 step 2:
+// skipped, with an event). The reader keeps one dictionary for all the
+// blocks and streams of a file, grown only when a block asks for a larger
+// one, so a file of many small blocks costs one dictionary, not one per
+// block; and it refuses an LZMA2 chunk whose declared compressed size is
+// not exactly what it decodes, so no bytes hide inside a chunk. Streams
+// concatenated, stream padding and every check (none, CRC32, CRC64, SHA256)
+// are read as xz does.
 func decompress(r io.Reader, ext string) (io.Reader, error) {
 	switch ext {
 	case ".xz":
-		return xz.NewReader(bufio.NewReader(&xzGuard{r: r}))
+		rd, err := xz.NewReader(r, maxXZDict)
+		if err != nil {
+			return nil, fmt.Errorf("apt: cannot read an xz index: %w", err)
+		}
+		return rd, nil
 	case ".gz":
 		return gzip.NewReader(r)
 	case "":
@@ -258,209 +271,3 @@ func parseSHA256(s string) ([32]byte, bool) {
 // few hundred bytes would reserve that much, once per concurrent load. 64 MiB
 // is what xz -9 uses; Debian's and Ubuntu's indexes use 8 MiB.
 const maxXZDict = 64 << 20
-
-// xzGuard reads an xz file under the decoder and walks its framing — stream
-// headers, block headers, LZMA2 chunk headers, block padding and checks, the
-// index, the footer, stream padding — without decoding anything, so that it
-// reads every block header, of every stream, before the decoder does. A
-// block whose LZMA2 filter declares a dictionary past maxXZDict fails the
-// read that brings it, and the index is unreadable (§4.4 step 2: skipped,
-// with an event). The decoder checks everything else; the guard only refuses
-// what it cannot walk, which the decoder refuses too.
-type xzGuard struct {
-	r     io.Reader
-	state xzState
-	buf   []byte // the bytes of the structure being read
-	want  int    // how many bytes that structure has, so far as known
-	skip  int64  // bytes to pass over before reading the next structure
-	check int64  // the size of a block's check, from the stream flags
-	n     int64  // the bytes of the current block's data, or of the index
-	left  uint64 // the index's varints still to read, once counted
-	count bool   // whether the index's number of records is read
-	err   error
-}
-
-type xzState int
-
-const (
-	xzAtStream xzState = iota // a stream header, or 4 bytes of stream padding
-	xzAtBlock                 // a block header, or the index indicator
-	xzAtChunk                 // an LZMA2 chunk header, or the end of the block's data
-	xzAtIndex                 // one varint of the index
-)
-
-// xzCheckSize is the size of a block's check by the check ID of the stream
-// flags (the xz file format, §3.4).
-var xzCheckSize = [16]int64{0, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64}
-
-func (g *xzGuard) Read(p []byte) (int, error) {
-	if g.err != nil {
-		return 0, g.err
-	}
-	if g.want == 0 {
-		g.want = 4 // the stream starts with a header
-	}
-	n, err := g.r.Read(p)
-	if ferr := g.feed(p[:n]); ferr != nil {
-		g.err = ferr
-		return 0, ferr
-	}
-	return n, err
-}
-
-// feed walks the bytes read.
-func (g *xzGuard) feed(p []byte) error {
-	for len(p) > 0 {
-		if g.skip > 0 {
-			k := int(min(g.skip, int64(len(p))))
-			g.skip -= int64(k)
-			p = p[k:]
-			continue
-		}
-		k := min(g.want-len(g.buf), len(p))
-		g.buf = append(g.buf, p[:k]...)
-		p = p[k:]
-		if len(g.buf) < g.want {
-			return nil
-		}
-		if err := g.step(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// next starts reading the next structure, of want bytes, after skip bytes.
-func (g *xzGuard) next(s xzState, want int, skip int64) {
-	g.state, g.want, g.skip, g.buf = s, want, skip, g.buf[:0]
-}
-
-// step reads the structure whose want bytes are in buf.
-func (g *xzGuard) step() error {
-	b := g.buf
-	switch g.state {
-	case xzAtStream:
-		if len(b) == 4 {
-			if bytes.Equal(b, []byte{0, 0, 0, 0}) {
-				g.next(xzAtStream, 4, 0) // stream padding
-			} else {
-				g.want = 12
-			}
-			return nil
-		}
-		if !bytes.Equal(b[:6], []byte("\xfd7zXZ\x00")) || b[6] != 0 || b[7]&0xf0 != 0 {
-			return errors.New("apt: not an xz stream header")
-		}
-		g.check = xzCheckSize[b[7]]
-		g.next(xzAtBlock, 1, 0)
-	case xzAtBlock:
-		if len(b) == 1 {
-			if b[0] == 0 { // the index indicator
-				g.n, g.left, g.count = 1, 0, false
-				g.next(xzAtIndex, 1, 0)
-				return nil
-			}
-			g.want = (int(b[0]) + 1) * 4
-			return nil
-		}
-		if err := checkXZBlockHeader(b); err != nil {
-			return err
-		}
-		g.n = 0
-		g.next(xzAtChunk, 1, 0)
-	case xzAtChunk:
-		c := b[0]
-		switch {
-		case len(b) == 1 && c == 0: // the end of the block's data
-			g.n++
-			g.next(xzAtBlock, 1, (4-g.n%4)%4+g.check)
-		case len(b) == 1 && (c == 1 || c == 2): // an uncompressed chunk
-			g.want = 3
-		case len(b) == 1 && c >= 0xc0: // an LZMA chunk with properties
-			g.want = 6
-		case len(b) == 1 && c >= 0x80: // an LZMA chunk
-			g.want = 5
-		case len(b) == 1:
-			return errors.New("apt: not an LZMA2 chunk in an xz block")
-		case c < 0x80:
-			g.n += int64(len(b)) + int64(b[1])<<8 + int64(b[2]) + 1
-			g.next(xzAtChunk, 1, int64(b[1])<<8+int64(b[2])+1)
-		default:
-			g.n += int64(len(b)) + int64(b[3])<<8 + int64(b[4]) + 1
-			g.next(xzAtChunk, 1, int64(b[3])<<8+int64(b[4])+1)
-		}
-	case xzAtIndex:
-		if len(b) > 9 {
-			return errors.New("apt: xz index varint too long")
-		}
-		if b[len(b)-1]&0x80 != 0 {
-			g.want++
-			return nil
-		}
-		g.n += int64(len(b))
-		if !g.count { // the number of records, two varints each
-			g.count = true
-			v, _ := binary.Uvarint(b)
-			if v > math.MaxUint64/2 {
-				return errors.New("apt: xz index too long")
-			}
-			g.left = 2 * v
-		} else {
-			g.left--
-		}
-		if g.left > 0 {
-			g.next(xzAtIndex, 1, 0)
-			return nil
-		}
-		// The index padding, its CRC32 and the stream footer.
-		g.next(xzAtStream, 4, (4-g.n%4)%4+4+12)
-	}
-	return nil
-}
-
-// checkXZBlockHeader reads the filters of an xz block header (the xz file
-// format, §3.1) and refuses an LZMA2 dictionary past maxXZDict.
-func checkXZBlockHeader(b []byte) error {
-	flags := b[1]
-	if flags&0x3c != 0 {
-		return errors.New("apt: reserved xz block header flags")
-	}
-	r := bytes.NewReader(b[2 : len(b)-4])
-	// The compressed and uncompressed sizes, when present.
-	for _, bit := range []byte{0x40, 0x80} {
-		if flags&bit != 0 {
-			if _, err := binary.ReadUvarint(r); err != nil {
-				return errors.New("apt: bad xz block header")
-			}
-		}
-	}
-	for range int(flags&3) + 1 {
-		id, err := binary.ReadUvarint(r)
-		if err != nil {
-			return errors.New("apt: bad xz block header")
-		}
-		size, err := binary.ReadUvarint(r)
-		if err != nil || size > uint64(r.Len()) {
-			return errors.New("apt: bad xz block header")
-		}
-		props := make([]byte, size)
-		r.Read(props)
-		if id != 0x21 { // not LZMA2: the decoder refuses what it cannot run
-			continue
-		}
-		if size != 1 || props[0] > 40 {
-			return errors.New("apt: bad xz LZMA2 properties")
-		}
-		// The dictionary size code of LZMA2: 2 or 3, shifted by 11 + code/2;
-		// 40 is 4 GiB - 1.
-		c := props[0]
-		dict := int64(2|c&1) << (11 + c/2)
-		if c == 40 {
-			dict = 1<<32 - 1
-		}
-		if dict > maxXZDict {
-			return fmt.Errorf("apt: an xz block asks for a %d MiB dictionary, past the %d MiB allowed", dict>>20, maxXZDict>>20)
-		}
-	}
-	return nil
-}
