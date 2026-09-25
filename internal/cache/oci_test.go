@@ -210,7 +210,7 @@ func TestBlobMissThenHit(t *testing.T) {
 
 	m, err := g.st.Stat(ctx, id)
 	if err != nil || m.Kind != store.KindBlob || m.Name != "library/nginx" || m.SHA256 != hex || m.Size != int64(len(body)) ||
-		!strings.HasSuffix(m.URL, blobPath("library/nginx", hex)) {
+		m.Verified != "sha256" || !strings.HasSuffix(m.URL, blobPath("library/nginx", hex)) {
 		t.Fatalf("sidecar %+v, %v", m, err)
 	}
 	if row, ok, _ := g.ix.Get("docker", "hub", id.Key); !ok || row.Size != int64(len(body)) {

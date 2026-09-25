@@ -56,7 +56,8 @@ func (h *repoHandler) file(w http.ResponseWriter, r *http.Request, upstreamName,
 }
 
 // resolve is step 3 and step 5 of spec §8.4: where the upstream keeps the
-// file, and the hash its page gives for it.
+// file, and the hash its page gives for it, in the engine's "sha256:<hex>"
+// form (npm spec §4.4).
 func (h *repoHandler) resolve(ctx context.Context, up *config.Upstream, project, filename string, metadata bool) (string, string, error) {
 	f, err := h.findFile(ctx, up, project, filename)
 	if err != nil {
@@ -92,15 +93,15 @@ func metadataURL(fileURL string) string {
 	return u.String()
 }
 
-// sha256Of is the digest the engine checks a download against: the same value
-// the rendered page advertises, and only when it is really a sha256. The page
-// falls back to another hash when the upstream's sha256 is not a token, and
-// handing the engine that value anyway would make every download mismatch —
-// the file would never become cacheable, quietly, for as long as the upstream
-// writes it that way.
+// sha256Of is the digest the engine checks a download against, as
+// "sha256:<hex>": the same value the rendered page advertises, and only when
+// it is really a sha256. The page falls back to another hash when the
+// upstream's sha256 is not a token, and handing the engine that value anyway
+// would make every download mismatch: the file would never become
+// cacheable, quietly, for as long as the upstream writes it that way.
 func sha256Of(hashes map[string]string) string {
 	if name, value := (File{Hashes: hashes}).Hash(); name == "sha256" {
-		return value
+		return "sha256:" + value
 	}
 	return ""
 }
