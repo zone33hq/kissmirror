@@ -1,6 +1,6 @@
 # KissMirror bench: the OCI scenario
 
-Date: 2026-09-25. Status: awaiting review.
+Date: 2026-09-25. Status: approved; amended after the draft's review (§5.1, §5.2, §5.3, §5.4, §6).
 
 ## 1. Why
 
@@ -164,7 +164,8 @@ The registry listens on `--listen` (default `:9080`, as raw's seed).
 
 Generates the tree (§3.2), serves it (§4), and fills the mirror's cache with
 every warm image: for each image, a full pull (§5.4) through
-`--mirror`/`--prefix`, `--concurrency` pulls at a time (default 8, as raw).
+`--mirror`/`--prefix`, `--concurrency` pulls at a time (default 16, raw's). Every platform of every
+image is filled, so that `run --platform any` is warm too.
 Then it pulls a sample again and requires the mirror's `X-KissMirror-Cache:
 hit` on every blob, as raw's fill verifies. It prints the fill report (pulls,
 blobs, bytes, seconds) and exits, which stops the registry.
@@ -183,14 +184,18 @@ tree, and runs one of two shapes (`--shape`):
 Each client does a full pull (§5.4). The phase reports, per shape:
 
 - the time of each pull, as p50, p95 and max, and the wall time of the phase;
+- the requested and the effective number of clients: `spread` uses at most
+  one client per image of the round, and says so when that is fewer;
 - the bytes delivered to clients and the bytes the registry sent, and both as
   MB/s over the wall time;
 - **upstream fetches per blob**: from `/_seed/counts`, the number of `GET`s the
-  registry answered for each blob of the round. Anything above 1 is reported
-  per blob and fails the phase (exit 1): a pull storm that fetched a layer
-  twice is a deduplication bug, not a slow run. Manifests by tag are allowed
-  one `GET` and any number of `HEAD`s (the mirror revalidates tags with a
-  HEAD, OCI spec §6.3).
+  registry answered for each path of the round (blobs, manifests by digest,
+  tags). Anything above 1 is reported per path and fails the phase (exit 1): a
+  pull storm that fetched a layer twice is a deduplication bug, not a slow
+  run. Tags may also see `HEAD`s (the mirror revalidates tags with a HEAD, OCI
+  spec §6.3). **Zero** `GET`s also fails the phase: the round was already
+  cached, and its figures would be warm ones. `--round` therefore defaults to
+  one more than the highest round already in the tree.
 - the mirror's `/_metrics` deltas over the phase, as `run` already scrapes.
 
 A client that fails (non-2xx, wrong length or digest) is counted and reported;
@@ -210,7 +215,15 @@ The report has the table raw has, with two rows named for what they are:
 - **`blob`**: every config and layer: requests/s, MB/s, latency p50/p95/p99,
   errors;
 
-and a line of **pulls/s** (complete pulls over the duration). The mirror's
+and, per image, the completed pulls, the mean and p95 pull time and the
+bytes. The headline is **pull-equivalents/s**: blob bytes/s divided by the
+mean bytes of one pull of the profile (config and layers, images weighted
+equally, for the platforms the run used). It does not depend on the duration,
+where complete pulls/s does: with many clients sharing a link, a large image
+may finish no pull in a short window, and pulls/s then counts only the small
+ones. Complete pulls/s is reported as a secondary line. The run warns (in the
+table and the JSON, without failing) when an image completed no pull and when
+the bytes cut at the deadline exceed 10 % of the blob bytes. The mirror's
 `/_metrics` deltas and the JSON output (`--out`) are as raw's, with the format
 and the profile's name in the JSON so that results of different scenarios are
 never compared by mistake.
@@ -225,7 +238,8 @@ through `--mirror` (the base URL) and `--prefix` (the repo's segment, empty for
 the mirror's default OCI repo, OCI spec §4.1):
 
 1. `GET /v2/<prefix>/<repo>/manifests/v1` with the `Accept` list dockerd sends
-   (OCI index, OCI manifest, Docker manifest list, Docker manifest v2);
+   (OCI index, OCI manifest, Docker manifest list, Docker manifest v2, as one
+   comma-separated header);
 2. if it is an index, `GET` the platform's manifest by digest;
 3. `GET` the config blob, then the layers, **three at a time** (dockerd's
    default `max-concurrent-downloads`), each read to the end.
@@ -235,6 +249,16 @@ digest (SHA-256 of the body) for manifests and indexes always and for blobs in
 `seed`'s verification and in `cold`. The warm `run` checks blob lengths only,
 because hashing every byte on the client would make the client the bottleneck
 of a throughput figure; the mirror verifies digests on fill (OCI spec §6.2).
+
+This is dockerd's own pull. Docker Engine with the containerd image store,
+and containerd itself, resolve a tag with a `HEAD` and then `GET` the index by
+digest; the mirror serves both from the same objects, so the figures differ by
+one small request per pull. The bench keeps dockerd's form.
+
+A `--mirror` with a path (a raw-style `…/bench/`) is refused with
+`--format oci`: the oci base is the mirror's root, and the repo is chosen by
+`--prefix`. A first manifest request answered 404 or 502 names both causes:
+an image not seeded, or a request that did not reach the bench repo.
 
 Connections: one keep-alive `http.Client` per client with at most three
 connections, so that the three parallel layer downloads do not queue.
@@ -248,6 +272,9 @@ connections, so that the three parallel layer downloads do not queue.
   `cold` (storm), `run`. Tunables: `COPIES` (1), `CLIENTS` (50), `DURATION`
   (30s), `COLD_CLIENTS` (20), `PROFILE` (`profiles/oci-small.json`). A smoke
   figure, as today.
+- **Cloud bench** defaults for oci: `CLIENTS=50`, `DURATION=300s` (raw keeps
+  200 and 60s), so that the heavy image completes pulls within the window.
+  Each cold round adds about 3.9 GB on both machines with `oci.json`.
 - **Cloud bench:** `bench/scaleway/run.sh` takes the same `SCENARIO`; the
   server's configuration gains the same repo, the client runs the three
   phases, and the results land in `bench/results/<version>-<date>-oci.md`.
