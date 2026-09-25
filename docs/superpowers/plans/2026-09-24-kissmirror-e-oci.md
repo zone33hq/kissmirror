@@ -187,11 +187,13 @@ Create `internal/upstream/registry_test.go`:
 package upstream
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -789,41 +791,240 @@ func TestFetchBlobRefusesAMethodThatIsNotARead(t *testing.T) {
 	}
 }
 
-// The token request that a blob fetch triggers is not a blob fetch (review
-// 1, F11): a realm that redirects follows step 1's rule, which keeps the
-// basic credentials on the host they were sent to, and not the blob rule,
-// which drops them on every hop. OCI spec §7.2: "manifests and tokens follow
-// step 1's rule".
-func TestTheTokenRequestOfABlobFollowsStepOnesRedirectRule(t *testing.T) {
-	var realmAuth atomic.Value
-	realm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// dialNames makes the client reach host names that do not resolve at the
+// listeners of the test servers: an address is looked up as "host:port"
+// first, then as the host alone, which then stands for any port. A name that
+// is not in the map fails to dial. The redirect rules compare host names, and
+// two httptest servers share 127.0.0.1, so a test of those rules must give
+// its servers names that genuinely differ. Nothing of the production client
+// changes: the test replaces the dialer of the transport New built, and
+// turns the proxy off so that the environment cannot reroute the names.
+func dialNames(t *testing.T, c *Client, names map[string]string) {
+	t.Helper()
+	tr, ok := c.http.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("the client's transport is a %T", c.http.Transport)
+	}
+	tr.Proxy = nil
+	var d net.Dialer
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		to, ok := names[addr]
+		if !ok {
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if to, ok = names[host]; !ok {
+				return nil, fmt.Errorf("test dialer: %s is not a test host", addr)
+			}
+		}
+		return d.DialContext(ctx, network, to)
+	}
+}
+
+// addr is the listening address of a test server, for dialNames.
+func addr(srv *httptest.Server) string { return srv.Listener.Addr().String() }
+
+// testRealm is a token realm whose /token redirects where route says, and
+// which records the Authorization header of every request it gets, by path.
+// Past the redirect it hands out tok-1 only to the basic credentials
+// ci:s3cret, as the realm of an account does.
+type testRealm struct {
+	*httptest.Server
+	mu   sync.Mutex
+	seen map[string][]string
+}
+
+func newRealm(t *testing.T, route func(r *http.Request) string) *testRealm {
+	t.Helper()
+	rl := &testRealm{seen: map[string][]string{}}
+	rl.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rl.mu.Lock()
+		rl.seen[r.URL.Path] = append(rl.seen[r.URL.Path], r.Header.Get("Authorization"))
+		rl.mu.Unlock()
 		if r.URL.Path == "/token" {
-			http.Redirect(w, r, "/v2/token?"+r.URL.RawQuery, http.StatusTemporaryRedirect)
+			http.Redirect(w, r, route(r), http.StatusTemporaryRedirect)
 			return
 		}
-		user, pass, _ := r.BasicAuth()
-		realmAuth.Store(user + ":" + pass)
-		if user != "ci" || pass != "s3cret" {
+		if user, pass, ok := r.BasicAuth(); !ok || user != "ci" || pass != "s3cret" {
 			http.Error(w, "no", http.StatusUnauthorized)
 			return
 		}
 		io.WriteString(w, `{"token":"tok-1"}`)
 	}))
-	defer realm.Close()
-	reg := newRegistry(t, realm.URL+"/token", "tok-1")
+	t.Cleanup(rl.Close)
+	return rl
+}
+
+func (rl *testRealm) authorizations(path string) []string {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	return append([]string(nil), rl.seen[path]...)
+}
+
+// wantBasic fails unless at least one header was seen and every one of them
+// is the basic credentials ci:s3cret.
+func wantBasic(t *testing.T, what string, seen []string) {
+	t.Helper()
+	if len(seen) == 0 {
+		t.Errorf("%s was never asked", what)
+	}
+	for _, h := range seen {
+		r := &http.Request{Header: http.Header{"Authorization": {h}}}
+		if user, pass, ok := r.BasicAuth(); !ok || user != "ci" || pass != "s3cret" {
+			t.Errorf("%s saw %q, want the basic credentials", what, h)
+		}
+	}
+}
+
+// The token request that a blob fetch triggers is not a blob fetch (review
+// 1, F11): a realm that redirects follows step 1's rule, which keeps the
+// basic credentials on the host they were sent to, and not the blob rule,
+// which drops them on every hop. OCI spec §7.2: "manifests and tokens follow
+// step 1's rule". The realm and the registry have names that differ, as
+// auth.docker.io and registry-1.docker.io do: the host the credentials are
+// held to is the realm's, the one that was asked, and not the upstream's.
+func TestTheTokenRequestOfABlobFollowsStepOnesRedirectRule(t *testing.T) {
+	realm := newRealm(t, func(r *http.Request) string { return "/v2/token?" + r.URL.RawQuery })
+	reg := newRegistry(t, "http://realm.test/token", "tok-1")
 	reg.extra = func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "layer bytes") }
 	auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "s3cret"})
-	c, _ := clockedClient(t, newDeps(), reg.URL, auth, config.Egress{})
+	c, _ := clockedClient(t, newDeps(), "http://registry.test", auth, config.Egress{})
+	dialNames(t, c, map[string]string{"registry.test": addr(reg.Server), "realm.test": addr(realm.Server)})
 
-	resp, err := c.FetchBlob(ctx, http.MethodGet, reg.URL+"/v2/library/nginx/blobs/sha256:abc", nil)
+	resp, err := c.FetchBlob(ctx, http.MethodGet, "http://registry.test/v2/library/nginx/blobs/sha256:abc", nil)
 	if err != nil {
-		t.Fatalf("FetchBlob = %v (the realm saw %q)", err, realmAuth.Load())
+		t.Fatalf("FetchBlob = %v (the realm saw %q after its redirect)", err, realm.authorizations("/v2/token"))
 	}
 	if got := body(t, resp); got != "layer bytes" {
 		t.Errorf("body %q", got)
 	}
-	if v := realmAuth.Load(); v != "ci:s3cret" {
-		t.Errorf("the redirected realm saw %q, want the basic credentials", v)
+	wantBasic(t, "the realm before its redirect", realm.authorizations("/token"))
+	wantBasic(t, "the realm after its redirect", realm.authorizations("/v2/token"))
+}
+
+// A realm that normalises its own path (/token to /token/) keeps the basic
+// credentials: the redirect does not leave the host that was asked, although
+// that host is not the upstream's.
+func TestARealmThatRedirectsOnItsOwnHostKeepsTheCredentials(t *testing.T) {
+	realm := newRealm(t, func(r *http.Request) string { return "/token/?" + r.URL.RawQuery })
+	reg := newRegistry(t, "http://realm.test/token", "tok-1")
+	auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "s3cret"})
+	c, _ := clockedClient(t, newDeps(), "http://registry.test", auth, config.Egress{})
+	dialNames(t, c, map[string]string{"registry.test": addr(reg.Server), "realm.test": addr(realm.Server)})
+
+	resp, err := c.Fetch(ctx, http.MethodGet, "http://registry.test/v2/myco/app/manifests/v1", nil)
+	if err != nil {
+		t.Fatalf("Fetch = %v (the realm saw %q after its redirect)", err, realm.authorizations("/token/"))
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("status %d", resp.StatusCode)
+	}
+	body(t, resp)
+	wantBasic(t, "the realm after its redirect", realm.authorizations("/token/"))
+	if got := reg.authorizations(); len(got) != 2 || got[1] != "Bearer tok-1" {
+		t.Errorf("the registry saw %q", got)
+	}
+}
+
+// A realm that redirects to another host, even to one of its own sub-domains
+// (which Go alone would let the header follow), does not hand that host the
+// basic credentials.
+func TestARealmThatRedirectsToAnotherHostDropsTheCredentials(t *testing.T) {
+	var mu sync.Mutex
+	var elsewhere []string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		elsewhere = append(elsewhere, r.Header.Get("Authorization"))
+		mu.Unlock()
+		io.WriteString(w, `{"token":"tok-1"}`)
+	}))
+	defer other.Close()
+	realm := newRealm(t, func(r *http.Request) string { return "http://tokens.realm.test/token?" + r.URL.RawQuery })
+	reg := newRegistry(t, "http://realm.test/token", "tok-1")
+	auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "s3cret"})
+	c, _ := clockedClient(t, newDeps(), "http://registry.test", auth, config.Egress{})
+	dialNames(t, c, map[string]string{
+		"registry.test": addr(reg.Server), "realm.test": addr(realm.Server), "tokens.realm.test": addr(other),
+	})
+
+	resp, err := c.Fetch(ctx, http.MethodGet, "http://registry.test/v2/myco/app/manifests/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body(t, resp)
+	wantBasic(t, "the realm", realm.authorizations("/token"))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(elsewhere) != 1 || elsewhere[0] != "" {
+		t.Errorf("the host the realm redirected to saw %q, want no credentials", elsewhere)
+	}
+}
+
+// An ordinary fetch keeps step 1's rule under distinct host names: a
+// manifest redirected on the upstream's own host keeps the credentials, and
+// one redirected to another host (its sub-domain cdn.example.com, which Go
+// alone would let the header follow) or to plain http loses them. The
+// upstream is https for the downgrade case, so its names are example.com and
+// *.example.com, the ones the certificate of every httptest TLS server
+// covers.
+func TestAManifestRedirectFollowsStepOnesRule(t *testing.T) {
+	for _, tc := range []struct {
+		name, to string
+		keep     bool
+	}{
+		{"same host", "https://example.com/v2/x/manifests/sha256:abc", true},
+		{"another host", "https://cdn.example.com/v2/x/manifests/sha256:abc", false},
+		{"plain http", "http://example.com:8080/v2/x/manifests/sha256:abc", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var first, target []string
+			record := func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				target = append(target, r.Header.Get("Authorization"))
+				mu.Unlock()
+				io.WriteString(w, "manifest")
+			}
+			front := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/latest") {
+					mu.Lock()
+					first = append(first, r.Header.Get("Authorization"))
+					mu.Unlock()
+					http.Redirect(w, r, tc.to, http.StatusTemporaryRedirect)
+					return
+				}
+				record(w, r)
+			}))
+			defer front.Close()
+			cdn := httptest.NewTLSServer(http.HandlerFunc(record))
+			defer cdn.Close()
+			plain := httptest.NewServer(http.HandlerFunc(record))
+			defer plain.Close()
+
+			auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "s3cret"})
+			c := newClient(t, newDeps(), "https://example.com", auth, trustTLS(t, front))
+			dialNames(t, c, map[string]string{
+				"example.com:443":  addr(front),
+				"example.com:8080": addr(plain),
+				"cdn.example.com":  addr(cdn),
+			})
+			resp, err := c.Fetch(ctx, http.MethodGet, "https://example.com/v2/x/manifests/latest", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := body(t, resp); got != "manifest" {
+				t.Fatalf("body %q", got)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			wantBasic(t, "the upstream", first)
+			if tc.keep {
+				wantBasic(t, "the redirect on the upstream's own host", target)
+			} else if len(target) != 1 || target[0] != "" {
+				t.Errorf("the redirect target saw %q, want no credentials", target)
+			}
+		})
 	}
 }
 
@@ -1163,14 +1364,24 @@ func New(repo string, up *config.Upstream, egress config.Egress, o Options) (*Cl
 }
 
 // checkRedirect keeps Go's limit of ten redirects and holds the credentials
-// to the upstream's own host name and scheme. Go is not strict enough on
-// either count: it keeps the Authorization header for any sub-domain of the
-// host that was asked, so a redirect to a storage host under the same domain
-// would carry the upstream's password, and it decides from the host name
-// alone, so a redirect to plain http on the same name would send it in clear.
-// The scheme half is deliberately downgrade-only — an upstream configured as
-// http:// that redirects to https keeps working — and the host is compared
-// without its port, so a redirect between two ports of one name keeps them.
+// to the host name and scheme that were asked (step 1's rule, restated by
+// OCI spec §7.2). Go is not strict enough on either count: it keeps the
+// Authorization header for any sub-domain of the host that was asked, so a
+// redirect to a storage host under the same domain would carry the upstream's
+// password, and it decides from the host name alone, so a redirect to plain
+// http on the same name would send it in clear. The scheme half is
+// deliberately downgrade-only, so that an upstream configured as http:// that
+// redirects to https keeps working, and the host is compared without its
+// port, so that a redirect between two ports of one name keeps them.
+//
+// The anchor is the first hop of the request, via[0], and not the upstream's
+// URL, because the same client asks two kinds of host. An ordinary request
+// starts on the upstream (checkURL sees to that, and send only sets
+// credentials for the upstream's own scheme and host), so there the two are
+// the same. A token request starts on the realm, whose host is by design
+// another one (auth.docker.io for registry-1.docker.io): held to the
+// upstream's host, a realm that redirects on its own host would lose its own
+// basic credentials and answer 401.
 //
 // A blob download (FetchBlob) has a rule of its own, in blobRedirect.
 func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
@@ -1180,8 +1391,9 @@ func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 	if isBlobFetch(req.Context()) {
 		return c.blobRedirect(req)
 	}
-	if !strings.EqualFold(req.URL.Hostname(), c.base.Hostname()) ||
-		(c.base.Scheme == "https" && req.URL.Scheme != "https") {
+	asked := via[0].URL
+	if !strings.EqualFold(req.URL.Hostname(), asked.Hostname()) ||
+		(asked.Scheme == "https" && req.URL.Scheme != "https") {
 		req.Header.Del("Authorization")
 	}
 	return nil
@@ -35168,4 +35380,5 @@ Plan F and later: npm, apt, RPM, apk, Maven, each with its guides and rows; the 
 |---|---|
 | F and after (more formats) | `format.WithPrefix`/`Prefix` for any format that needs the client's own path; `cache.ServeBlob`/`ServeManifest`/`ResolveTag` as the model for a format whose objects are named by digest (npm tarballs by integrity, apt by-hash); `store.LinkBlob` for any content that several repos share; the per-repo `listen` for any format whose clients need a host root; `aliases` for every Nexus shape; the fixture registry's mode switches (Bearer, Basic, redirect, rate limit, slow, cut) as the pattern for the next fixtures; the `privileged` row and the second fixture in the matrix harness. |
 | Amendments after the drafting and the review (already in the code above, and written into spec §15) | The drafting's rulings: sha256 only; the last-reference check is the store's bounded directory read; `LinkBlob` (the brief's Store interface could not express "refill a reference without downloading"); the sidecar's kind, not the key, decides the blobs-tree mapping; the distribution spec's name grammar; BuildKit's mirror path without `/v2`; containerd's plain HTTP by an `http://` host line; buildx `--buildkitd-config`; token life 300 s; a negative cache for manifests, none for blobs; every fill with an expected hash withholds its last byte until verified. The review's (Fable, with a live probe against Docker Hub, ghcr.io and public.ecr.aws) findings, all fixed in one wave: **Critical**, the built-in repo name `docker` collided with Docker Hub's `docker/` namespace under rule 1 so that `docker/dockerfile` bypassed the mirror (the default repo is now exempt from rule 1); **Important**, Docker Hub answers 401 for an unknown image and the tag lookup made it a 502 (a 401 with a Bearer challenge, or a 403, is now not found; a Basic refusal stays an upstream error), `LinkBlob` with an unknown size blessed a truncated blob (the size now comes from a sibling reference, an orphan is hashed), tag requests logged the manifest's result and duration (`ManifestRequest.Result`/`Started`), the rate-limit figures never reached `/_status` or the page (three fields and a line per upstream), the tag key `tags/<name>/<tag>` collided with longer image names (`tags/<name>/-/<tag>`, `manifests/<name>/-/sha256/<hex>`, and a fuzz target that no key nests another); **Minor**, a manifest 404 obtained with a client's own Accept was remembered for everyone (now only with the fixed list), `builtin_repos: false` with a repo of one's own named a key the operator never wrote, a blob HEAD on a miss followed the wrong redirect rule (`FetchBlob` takes HEAD), the token request inherited the blob redirect rule, the containerd guide claimed 2.0 reads `certs.d` by default, one em-dash. Two decisions the review asked for and the integrator took: the exemption rather than a rename (no frozen name changes; the named form for the default repo, which no client needs, goes away; a Docker Hub namespace named like a non-default repo is unreachable through the main listener and the guides say so), and the separator key layout. Also from the fix list: aliases are refused on oci repos at validation; the guides know the default repo (`Data.DefaultRepo`, the bare form everywhere for it); the Grafana coverage shim is gone. |
+| Amendments after the execution (already in the code above) | The plan was executed task by task with a review after each; the code blocks above are the repository after every fix. Task 1's review found that `checkRedirect` anchored its credential-keeping host check to the upstream's host, so a token realm (a different host, `auth.docker.io` for Docker Hub) that redirects on itself lost its own Basic credentials and the token fetch failed 401 (fail-safe, no leak), and the test meant to catch it passed only because both fixtures shared the loopback address; the fix anchors the check to the request's own first hop (`via[0]`), which is the upstream for ordinary fetches and the realm for token fetches, and the realm tests use distinct hostnames through a test-only dialer; one stricter side effect: an https realm redirecting to plain http drops credentials even when the upstream itself is plain http. The per-task reviews also asked for the three-pass race gate the Global Constraints name, which the green steps' `-count=1` did not run: the controller ran it on store, workers, cache and server. |
 | Deferred minors (the review's and the lanes' polish list, none blocking) | A manifest or blob by digest is asked from the origin upstream else the first candidate, with no fall-through on 404 (spec §15 says so; the pins are the model); `TopPackages` counts files, so an oci repo shows platforms and dedup and no "most downloaded" list; error bodies are plain text, not the distribution JSON envelope (dockerd, containerd and podman all print a plain body); the `X-KissMirror-Cache` header of a tag request carries the manifest's result while the log carries the tag's; a blob of the right size with wrong bytes and a sibling that describes it is served until purged (`index verify` is where a full hash belongs); a bad orphan is downloaded around until reconcile removes it; orphan hashing holds a digest stripe for one read; the cold scope costs two upstream requests (the 401 challenge counts as `4xx`); token requests bypass the breaker; `Delete` of a raw object whose key looks like a blob key takes the stripe; the tags-list body keeps the upstream's `name` spelling while `Link` is rewritten; the `/v2/` probe answers 200 unconditionally; a cut upstream body yields no response at all; a platform on an existing manifest is never rewritten; `FuzzKeysNeverNest` copies the key layout because `tagKey`/`manifestKey` are unexported; no dashboard test covers `DefaultRepo`; the privileged rows reach the instance through `host.docker.internal`, which plain Linux Docker does not resolve inside the buildx row's nested builder (an OS gate for CI); the containerd row drives `ctr`, not `nerdctl`; registry 1 of the fixture is always in Bearer mode with CDN redirects; `ratelimit_remaining` is a pointer so that a spent budget shows 0; the page stamps "seen" in RFC 3339; the cleanup deleted-bytes counter can count one layer twice when a purge and cleanup remove its two references at the same moment. |
