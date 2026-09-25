@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"math"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,13 +25,6 @@ var pageTmpl string
 // page as everyone else.
 var page = template.Must(template.New("page").Parse(pageTmpl))
 
-// contentSecurityPolicy is the machine-readable form of "works in an air
-// gap": the page's own inline style, and nothing else. It is what would catch
-// an external font, image or script slipping into the template. Inline SVG is
-// part of the document, not a fetch, so nothing has to allow it.
-const contentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; " +
-	"form-action 'none'; frame-ancestors 'none'"
-
 // refreshSeconds is the meta refresh of spec §11.3. It matches the aggregates
 // worker's period: refreshing faster would only redraw the same figures.
 const refreshSeconds = 30
@@ -42,14 +36,21 @@ func Handler(d Deps) http.Handler {
 		if !allowGetHead(w, r) {
 			return
 		}
+		p := build(d, r)
 		var b strings.Builder
-		if err := page.Execute(&b, build(d, r)); err != nil {
+		if err := page.Execute(&b, p); err != nil {
 			http.Error(w, "the dashboard could not be rendered", http.StatusInternalServerError)
 			return
 		}
 		h := w.Header()
 		h.Set("Content-Type", "text/html; charset=utf-8")
-		h.Set("Content-Security-Policy", contentSecurityPolicy)
+		// The signed-in page posts its sign-out form to this instance; the
+		// public page posts nothing anywhere (step-3 spec §5).
+		if p.Operator != nil {
+			h.Set("Content-Security-Policy", CSPForms)
+		} else {
+			h.Set("Content-Security-Policy", CSP)
+		}
 		h.Set("Cache-Control", "no-store")
 		if r.Method == http.MethodHead {
 			w.WriteHeader(http.StatusOK)
@@ -64,6 +65,7 @@ func Handler(d Deps) http.Handler {
 // here rather than in the template: a figure that is hard to read is a bug in
 // Go code, where it can be tested, not in an expression buried in HTML.
 type pageData struct {
+	CSS             template.CSS
 	Version         string
 	Uptime          string
 	IndexRebuilding bool
@@ -75,6 +77,19 @@ type pageData struct {
 	GuidesURL       string
 	Repos           []pageRepo
 	Events          []pageEvent
+	// SignIn is the "Sign in" link of a signed-out page when the instance
+	// has an admin UI, "" without one: the page is then exactly step 1's.
+	SignIn string
+	// Operator is the signed-in page's top bar, nil on the public page.
+	Operator *pageOperator
+}
+
+// pageOperator is what the signed-in variant adds at the top (step-3 spec
+// §5): the operator's pages and the sign-out form with its token.
+type pageOperator struct {
+	Links  []NavLink
+	Logout string
+	Token  string
 }
 
 type storeLine struct {
@@ -103,6 +118,10 @@ type pageRepo struct {
 	Platforms                string // "" for a repo that holds no image manifest
 	Guide                    *pageGuide
 	Links                    []pageLink
+	// ObjectsURL and GuidesURL are the repo's links on the signed-in page:
+	// its objects in the admin UI, and its entry of the guides index there.
+	// Both are "" on the public page.
+	ObjectsURL, GuidesURL string
 }
 
 type pageUpstream struct {
@@ -142,7 +161,7 @@ func build(d Deps, r *http.Request) pageData {
 		host = guides.HostFrom(r, d.Trusted)
 	}
 	p := pageData{
-		Version: doc.Version, Uptime: humanDuration(time.Duration(doc.UptimeSeconds) * time.Second),
+		CSS: template.CSS(CSS), Version: doc.Version, Uptime: humanDuration(time.Duration(doc.UptimeSeconds) * time.Second),
 		IndexRebuilding: !doc.IndexReady, LowDisk: doc.LowDisk,
 		Downloads: doc.DownloadsInFlight, RefreshSeconds: refreshSeconds, GuidesURL: guides.Path,
 		Store: storeLine{
@@ -164,6 +183,9 @@ func build(d Deps, r *http.Request) pageData {
 	}
 	if doc.FiguresAt != nil {
 		p.FiguresAt = doc.FiguresAt.Format(time.RFC3339)
+	}
+	if r != nil {
+		p.SignIn, p.Operator = operatorOf(d, r)
 	}
 
 	for _, rd := range doc.Repos {
@@ -213,10 +235,20 @@ func build(d Deps, r *http.Request) pageData {
 		pr.PeakRequests = count(int64(peak))
 		pr.HoursShown = strconv.Itoa(len(rd.Hourly))
 		pr.Guide, pr.Links = guideFor(d, rd.Name, host)
+		if p.Operator != nil {
+			pr.ObjectsURL = "/_admin/objects?" + url.Values{"repo": {rd.Name}}.Encode()
+			pr.GuidesURL = "/_admin/guides#repo-" + rd.Name
+		}
 		p.Repos = append(p.Repos, pr)
 	}
 
 	for _, e := range doc.Events {
+		if p.Operator == nil && e.Message == AdminUIPlainHTTP {
+			// An operator's finding, which the public page does not
+			// advertise (step-3 spec §4); /_status, a document for
+			// monitoring, keeps it.
+			continue
+		}
 		where := e.Repo
 		if e.Upstream != "" {
 			where = strings.TrimPrefix(where+"/"+e.Upstream, "/")
@@ -227,6 +259,28 @@ func build(d Deps, r *http.Request) pageData {
 		})
 	}
 	return p
+}
+
+// operatorOf decides between the public page and the signed-in one (step-3
+// spec §5). Without an admin UI there is neither a link nor a bar. When the
+// UI hands out form tokens, the token is the answer: one lookup, so that
+// "signed in" and "the token" cannot disagree about a session that expired
+// between two questions.
+func operatorOf(d Deps, r *http.Request) (string, *pageOperator) {
+	if d.Operator == nil {
+		return "", nil
+	}
+	token, signedIn := "", false
+	if ft, ok := d.Operator.(FormTokens); ok {
+		token = ft.FormToken(r)
+		signedIn = token != ""
+	} else {
+		signedIn = d.Operator.SignedIn(r)
+	}
+	if !signedIn {
+		return LoginPath, nil
+	}
+	return "", &pageOperator{Links: OperatorNav(), Logout: LogoutPath, Token: token}
 }
 
 // guideFor is the repo's default guide — its format's first environment — and
