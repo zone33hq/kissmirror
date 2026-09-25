@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-09-25-kissmirror-apt-design.md`, with its §15 (the amendments made by the drafting and the review, authoritative where the sections above it differ). It extends the step-1 spec (store, engine, upstream client, guides §11.7, matrix §13.1) and the OCI spec (aliases §4.4), and is amended by `2026-09-25-kissmirror-defaults-first-run-design.md` (§7, §8: the ten repos are catalogue entries).
 
-**Base and landing (read first):** the plan is drafted against main at `0a28283` and re-verified task by task against `16c2be3` (the demo step merged in between; the Makefile block keeps its targets). It lands **after** Plan G (npm) and after the defaults-first-run step, in that order. Before execution, the controller rebases the draft onto that main, re-runs the verifier and re-assembles this document; the section "Rebase onto Plan G and the defaults step" in the footer lists every line that changes. Do not execute this plan against a main that does not contain both.
+**Base and landing:** drafted against `0a28283`, re-verified against `16c2be3`, executed on the branch `worktree-plan-h-apt`, then rebased onto `7985ec3` (main with Plan G, npm) and verified again task by task against it: the blocks below are the rebased code. By the user's decision of 2026-09-25 it merges before the defaults-first-run step, which adds the ten apt catalogue entries (the footer gives them).
 
 **How this plan was made:** as Plans B to G: the code was written and tested first in a scratch copy, by three drafting agents in parallel (the engine and the configuration; the format; the signed fixture archive), merged, integrated by a fourth against the real apt clients of the matrix and the ten live repos, reviewed whole with a live probe against deb.debian.org, archive.ubuntu.com and download.docker.com, fixed in one wave, re-reviewed on the fixes and fixed once more, verified task by task on a clean checkout (each task's tests fail before its code and pass after; the end state equals the draft), race-run on macOS and on Linux as root and as uid 1000, and only then assembled: every code block below is a tested file, byte for byte, and the fixture archive is one base64 block of the tested files.
 
@@ -151,7 +151,8 @@ import (
 var indexID = store.ID{Repo: "tools", Upstream: "up", Key: "files/pkg/Packages.xz"}
 
 // openRequest is the FileRequest of an apt index held at /files/Packages.xz
-// upstream, verified against want ("" for no check). resolved counts the
+// upstream, verified against want, written as Resolve writes it
+// ("sha256:<hex>", or "" for no check; npm spec §4.4). resolved counts the
 // calls to Resolve.
 func openRequest(g *rig, want string, resolved *atomic.Int32) FileRequest {
 	up := g.upstream("up")
@@ -194,21 +195,21 @@ func TestOpenFileMissThenHit(t *testing.T) {
 	g.ups["up"].serve("/files/Packages.xz", body)
 	var resolved atomic.Int32
 
-	obj, m, err := g.eng.OpenFile(ctx, openRequest(g, sum(body), &resolved))
+	obj, m, err := g.eng.OpenFile(ctx, openRequest(g, "sha256:"+sum(body), &resolved))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := readAll(t, obj); got != body {
 		t.Fatalf("the object reads %d bytes, want %d", len(got), len(body))
 	}
-	if m.SHA256 != sum(body) || m.Size != int64(len(body)) || m.Kind != store.KindFile || m.Name != "pkg" {
+	if m.SHA256 != sum(body) || m.Verified != "sha256" || m.Size != int64(len(body)) || m.Kind != store.KindFile || m.Name != "pkg" {
 		t.Errorf("meta %+v", m)
 	}
 	if !g.held(indexID) {
 		t.Fatal("the fill must be committed")
 	}
 
-	obj, _, err = g.eng.OpenFile(ctx, openRequest(g, sum(body), &resolved))
+	obj, _, err = g.eng.OpenFile(ctx, openRequest(g, "sha256:"+sum(body), &resolved))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +289,7 @@ func TestOpenFileJoinsAServeFile(t *testing.T) {
 func TestOpenFileHashMismatch(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
 	g.ups["up"].serve("/files/Packages.xz", "not what InRelease named")
-	obj, _, err := g.eng.OpenFile(ctx, openRequest(g, sum("what InRelease named"), new(atomic.Int32)))
+	obj, _, err := g.eng.OpenFile(ctx, openRequest(g, "sha256:"+sum("what InRelease named"), new(atomic.Int32)))
 	if err == nil {
 		obj.Close()
 		t.Fatal("a hash mismatch must fail the open")
@@ -301,6 +302,29 @@ func TestOpenFileHashMismatch(t *testing.T) {
 	}
 	if n := g.eng.m.hashMismatch.Value("tools", "up"); n != 1 {
 		t.Errorf("a mismatch is counted: %v", n)
+	}
+}
+
+// A hash that does not read, such as a bare hex with no algorithm, fetches
+// nothing, as in serveFile: bytes nothing could check are never stored
+// (npm spec §4.4).
+func TestOpenFileUnreadableHash(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	body := "Package: km-hello\n"
+	g.ups["up"].serve("/files/Packages.xz", body)
+	obj, _, err := g.eng.OpenFile(ctx, openRequest(g, sum(body), new(atomic.Int32)))
+	if err == nil {
+		obj.Close()
+		t.Fatal("a hash that does not read must fail the open")
+	}
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrDenied) || errors.Is(err, ErrUnavailable) {
+		t.Errorf("err %v: an unreadable hash is a failure", err)
+	}
+	if n := g.ups["up"].hitsOf("/files/Packages.xz"); n != 0 {
+		t.Errorf("%d downloads, want none", n)
+	}
+	if g.held(indexID) {
+		t.Error("nothing may enter the store")
 	}
 }
 
@@ -369,7 +393,7 @@ func TestOpenFileCannotHold(t *testing.T) {
 			g := newRig(t, upstreamSpec{name: "up"})
 			g.ups["up"].serve("/files/Packages.xz", body)
 			setup(g)
-			obj, _, err := g.eng.OpenFile(ctx, openRequest(g, sum(body), new(atomic.Int32)))
+			obj, _, err := g.eng.OpenFile(ctx, openRequest(g, "sha256:"+sum(body), new(atomic.Int32)))
 			if !errors.Is(err, ErrUnavailable) {
 				if obj != nil {
 					obj.Close()
@@ -422,7 +446,7 @@ func TestHeld(t *testing.T) {
 	if n := g.ups["up"].hitsOf("/files/Packages.xz"); n != 0 {
 		t.Errorf("Held asked the upstream %d times", n)
 	}
-	obj, _, err := g.eng.OpenFile(ctx, openRequest(g, sum(body), new(atomic.Int32)))
+	obj, _, err := g.eng.OpenFile(ctx, openRequest(g, "sha256:"+sum(body), new(atomic.Int32)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +505,8 @@ var ErrUnavailable = errors.New("cache: cannot hold the file now")
 // or 410), ErrDenied (the deny list or the pin check, as ServeFile checks
 // them), ErrUnavailable (the file cannot be held now), the caller's context
 // error, and any other error for an upstream or store failure: a hash
-// mismatch is one of those, and it stores nothing.
+// mismatch is one of those, and it stores nothing, and so is a hash from
+// Resolve that does not read as "<algo>:<hex>", which fetches nothing.
 //
 // It answers no client, so nothing is counted as a request here; the
 // object's access stamp is recorded, since an index that lookups read is an
@@ -504,7 +529,8 @@ func (e *Engine) OpenFile(ctx context.Context, q FileRequest) (store.Object, *st
 	if c == nil {
 		return nil, nil, fmt.Errorf("cache: unknown upstream %s of %s", q.Upstream.Name, q.Repo.Name)
 	}
-	var rawurl, want string
+	var rawurl string
+	var want expected
 	resolved := false
 	// A second round only happens when an object appeared, or vanished,
 	// between two looks at the store, as in serveFile.
@@ -518,7 +544,15 @@ func (e *Engine) OpenFile(ctx context.Context, q FileRequest) (store.Object, *st
 			return nil, nil, err
 		}
 		if !resolved {
-			if rawurl, want, err = q.Resolve(ctx); err != nil {
+			var hash string
+			if rawurl, hash, err = q.Resolve(ctx); err != nil {
+				return nil, nil, err
+			}
+			// The hash is read as serveFile reads it (npm spec §4.4): one
+			// that does not read fetches nothing, since nothing could check
+			// the bytes.
+			if want, err = parseHash(hash); err != nil {
+				e.log.Warn("file not fetched", "id", id.String(), "err", err)
 				return nil, nil, err
 			}
 			resolved = true
@@ -527,7 +561,7 @@ func (e *Engine) OpenFile(ctx context.Context, q FileRequest) (store.Object, *st
 			return nil, nil, fmt.Errorf("%w: %s", ErrUnavailable, id.Key)
 		}
 		src := source{
-			client: c, url: rawurl, sha256: want,
+			client: c, url: rawurl, want: want,
 			meta: store.Meta{Kind: q.Kind, Name: q.Package, ContentType: q.ContentType},
 		}
 		f, err := e.startFill(id, src)
@@ -738,8 +772,8 @@ func TestAPTValidation(t *testing.T) {
 		{"apt preset on raw", "data: /d\nrepos: { tools: { format: raw, upstreams: [ { preset: deb.debian.org } ] } }\n", "is for format"},
 		{"library_prefix on apt", apt(`{ name: a, url: "https://x/", library_prefix: true }`), "library_prefix only applies to oci repos"},
 		{"listen on apt", "data: /d\nrepos: { corp: { format: apt, listen: \":8082\", upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", "repos.corp.listen: only an oci repo"},
-		{"file_hosts on raw", "data: /d\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\", file_hosts: [y] } ] } }\n", "file_hosts only applies to pypi and apt repos"},
-		{"unknown format", "data: /d\nrepos: { tools: { format: maven, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi", "raw", "oci" or "apt", not "maven"`},
+		{"file_hosts on raw", "data: /d\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\", file_hosts: [y] } ] } }\n", "file_hosts only applies to pypi, npm and apt repos"},
+		{"unknown format", "data: /d\nrepos: { tools: { format: maven, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi", "raw", "oci", "npm" or "apt", not "maven"`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -821,8 +855,8 @@ func TestValidationFailures(t *testing.T) {
 		{"presets in a user file", "data: /d\npresets: { x: { format: raw, url: \"https://x/\" } }\n", "presets cannot be defined"},
 		{"bad repo name", "data: /d\nrepos: { Bad_Name: { format: raw, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", "repos.Bad_Name: invalid repo name"},
 		{"empty repo", "data: /d\nrepos: { tools: ~ }\n", "repos.tools: empty definition"},
-		{"no format", "data: /d\nrepos: { tools: { upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi", "raw", "oci" or "apt"`},
-		{"unknown format", "data: /d\nrepos: { tools: { format: maven, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi", "raw", "oci" or "apt"`},
+		{"no format", "data: /d\nrepos: { tools: { upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi", "raw", "oci", "npm" or "apt"`},
+		{"unknown format", "data: /d\nrepos: { tools: { format: maven, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi", "raw", "oci", "npm" or "apt"`},
 		{"no upstreams", "data: /d\nrepos: { tools: { format: raw } }\n", "at least one upstream"},
 		{"empty deny glob", "data: /d\nrepos: { tools: { format: raw, deny: [\"\"], upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", "empty pattern"},
 		{"unknown preset", raw(`{ preset: nope }`), `unknown preset "nope"`},
@@ -1018,8 +1052,8 @@ func TestBuiltinOCIRepos(t *testing.T) {
 			t.Errorf("%s: ttl %v, not_found_ttl %v, max_downloads %d", name, up.TTL, up.NotFoundTTL, up.MaxDownloads)
 		}
 	}
-	if len(cfg.Repos) != len(want)+1 {
-		t.Errorf("repos: %d, want the seven oci repos and pypi", len(cfg.Repos))
+	if len(cfg.Repos) != len(want)+2 {
+		t.Errorf("repos: %d, want the seven oci repos, pypi and npm", len(cfg.Repos))
 	}
 	if cfg.OCI.DefaultRepo != "docker" {
 		t.Errorf("oci.default_repo = %q, want docker", cfg.OCI.DefaultRepo)
@@ -1130,7 +1164,7 @@ func TestOCIValidationFailures(t *testing.T) {
 		{"library_prefix on raw", "data: /d\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\", library_prefix: true } ] } }\n", "library_prefix only applies to oci repos"},
 		{"library_prefix on pypi", "data: /d\nrepos: { pypi: { upstreams: [ { preset: pypi.org, library_prefix: true } ] } }\n", "library_prefix only applies to oci repos"},
 		{"blob_hosts on raw", "data: /d\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\", blob_hosts: [cdn] } ] } }\n", "blob_hosts only applies to oci repos"},
-		{"file_hosts on oci", "data: /d\nrepos: { docker: { upstreams: [ { preset: docker.io, file_hosts: [cdn] } ] } }\n", "file_hosts only applies to pypi and apt repos"},
+		{"file_hosts on oci", "data: /d\nrepos: { docker: { upstreams: [ { preset: docker.io, file_hosts: [cdn] } ] } }\n", "file_hosts only applies to pypi, npm and apt repos"},
 		{"forever on oci", "data: /d\nrepos: { docker: { upstreams: [ { preset: docker.io, ttl: forever } ] } }\n", `"forever" is only allowed for raw`},
 		{"oci preset on pypi", "data: /d\nrepos: { pypi: { upstreams: [ { preset: docker.io } ] } }\n", "is for format"},
 		// aliases (§4.4)
@@ -1286,6 +1320,7 @@ const (
 	FormatPyPI = "pypi"
 	FormatRaw  = "raw"
 	FormatOCI  = "oci"
+	FormatNPM  = "npm"
 	FormatAPT  = "apt"
 )
 
@@ -1451,8 +1486,9 @@ type Repo struct {
 	UnusedDays int      `yaml:"unused_days"`
 	Deny       []string `yaml:"deny,omitempty"`
 	// Aliases are URL prefixes routed to this repo as if they were /<name>
-	// (OCI spec §4.4: Nexus-shaped paths). Each starts with "/". Only a pypi
-	// or raw repo has one: an oci repo has no /<name> path to stand for.
+	// (OCI spec §4.4: Nexus-shaped paths). Each starts with "/". A repo of
+	// any format but oci may have them: an oci repo has no /<name> path to
+	// stand for.
 	Aliases []string `yaml:"aliases,omitempty"`
 	// Listen is an oci repo's own listener (OCI spec §4.4: Nexus's connector
 	// port), on which bare /v2/<name> is always this repo. Empty: none.
@@ -1488,6 +1524,11 @@ type Upstream struct {
 	// BlobHosts (oci) lists the hosts blob downloads are known to redirect
 	// to. Informational (OCI spec §7.2): blob redirects follow any HTTPS host.
 	BlobHosts []string `yaml:"blob_hosts,omitempty"`
+	// Services (npm) marks the upstream that audit and search requests are
+	// forwarded to (npm spec §4.5, §5.2): the first upstream with it set. The
+	// public registry's preset sets it; a private registry does not, so that a
+	// lockfile's package list is not sent where it does not belong.
+	Services bool `yaml:"services,omitempty"`
 }
 
 // Auth holds where a credential comes from and, unexported, its value. YAML
@@ -1695,6 +1736,7 @@ type rawPreset struct {
 	MaxDownloads  *int      `yaml:"max_downloads"`
 	LibraryPrefix *bool     `yaml:"library_prefix"`
 	BlobHosts     []string  `yaml:"blob_hosts"`
+	Services      *bool     `yaml:"services"`
 }
 
 type rawRepo struct {
@@ -1722,6 +1764,10 @@ type rawUpstream struct {
 	// preset's, as file_hosts does.
 	LibraryPrefix *bool    `yaml:"library_prefix"`
 	BlobHosts     []string `yaml:"blob_hosts"`
+	// Services (npm) is a pointer for the same reason as LibraryPrefix: an
+	// upstream on the registry.npmjs.org preset can keep its lockfiles'
+	// package lists to itself with an explicit false (npm spec §5.2).
+	Services *bool `yaml:"services"`
 }
 
 type rawAuth struct {
@@ -1761,14 +1807,19 @@ const (
 	defaultMaxDownloads = 32
 )
 
-// defaultTTL is the freshness of pages (pypi), files (raw) or tags (oci)
-// when neither the upstream entry nor its preset sets one (spec §5.3, OCI
-// spec §5.2). An oci tag gets the same 30 seconds as a pypi page, for the
-// same reason: a CI job pulls what the previous job has just pushed.
+// defaultTTL is the freshness of pages (pypi), files (raw), tags (oci) or
+// documents (npm) when neither the upstream entry nor its preset sets one
+// (spec §5.3, OCI spec §5.2, npm spec §5.2). An oci tag gets the same 30
+// seconds as a pypi page, for the same reason: a CI job pulls what the
+// previous job has just pushed. An npm document gets the public registry's
+// 10 minutes on every upstream: a private registry's documents are no
+// fresher a thing to ask for, and the not-found default is the same 10
+// minutes for every format (defaultNotFoundTTL).
 var defaultTTL = map[string]TTL{
 	FormatPyPI: {D: 30 * time.Second},
 	FormatRaw:  {D: 24 * time.Hour},
 	FormatOCI:  {D: 30 * time.Second},
+	FormatNPM:  {D: 10 * time.Minute},
 	// apt revalidates only its release files (InRelease) and the files
 	// beside the archive; everything under InRelease is content-addressed
 	// (apt spec §5.2).
@@ -1936,8 +1987,8 @@ func resolveProxyAuth(proxy string, ra *rawAuth, getenv func(string) (string, bo
 
 func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Repo, error) {
 	where := "repos." + name
-	if rr.Format != FormatPyPI && rr.Format != FormatRaw && rr.Format != FormatOCI && rr.Format != FormatAPT {
-		return nil, fmt.Errorf("%s: format must be %q, %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, FormatAPT, rr.Format)
+	if !slices.Contains([]string{FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT}, rr.Format) {
+		return nil, fmt.Errorf("%s: format must be %q, %q, %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, rr.Format)
 	}
 	if len(rr.Upstreams) == 0 {
 		return nil, fmt.Errorf("%s: at least one upstream is required", where)
@@ -1984,7 +2035,7 @@ func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]ra
 
 func resolveUpstream(where string, ru *rawUpstream, format string, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Upstream, error) {
 	u := &Upstream{Preset: ru.Preset, Name: ru.Name, URL: ru.URL, Names: ru.Names, FileHosts: ru.FileHosts, BlobHosts: ru.BlobHosts}
-	ttl, notFound, maxDownloads, libraryPrefix := ru.TTL, ru.NotFoundTTL, ru.MaxDownloads, ru.LibraryPrefix
+	ttl, notFound, maxDownloads, libraryPrefix, services := ru.TTL, ru.NotFoundTTL, ru.MaxDownloads, ru.LibraryPrefix, ru.Services
 	if ru.Preset != "" {
 		p, ok := presets[ru.Preset]
 		if !ok {
@@ -2017,6 +2068,9 @@ func resolveUpstream(where string, ru *rawUpstream, format string, presets map[s
 		if u.BlobHosts == nil {
 			u.BlobHosts = p.BlobHosts
 		}
+		if services == nil {
+			services = p.Services
+		}
 	}
 	if u.Name == "" {
 		return nil, fmt.Errorf("%s: name is required (or use a preset)", where)
@@ -2048,18 +2102,27 @@ func resolveUpstream(where string, ru *rawUpstream, format string, presets map[s
 	if u.MaxDownloads < 1 {
 		return nil, fmt.Errorf("%s: max_downloads must be at least 1", where)
 	}
-	if len(u.FileHosts) > 0 && format != FormatPyPI && format != FormatAPT {
-		return nil, fmt.Errorf("%s: file_hosts only applies to pypi and apt repos", where)
+	// An npm document names its tarballs by absolute URL, like a pypi page,
+	// and a private registry may serve them from another host (npm spec
+	// §5.2); a private apt archive may send its package files from another
+	// host too (apt spec §5.2). The egress fence needs the list for all.
+	if len(u.FileHosts) > 0 && format != FormatPyPI && format != FormatNPM && format != FormatAPT {
+		return nil, fmt.Errorf("%s: file_hosts only applies to pypi, npm and apt repos", where)
 	}
 	// Only true is refused elsewhere: Show writes library_prefix and
-	// blob_hosts for oci upstreams alone, and a false or an empty list says
-	// nothing a pypi or raw upstream could misread (OCI spec §5.2).
+	// blob_hosts for oci upstreams alone, services for npm upstreams alone,
+	// and a false or an empty list says nothing an upstream of another
+	// format could misread (OCI spec §5.2, npm spec §5.2).
 	u.LibraryPrefix = libraryPrefix != nil && *libraryPrefix
 	if u.LibraryPrefix && format != FormatOCI {
 		return nil, fmt.Errorf("%s: library_prefix only applies to oci repos", where)
 	}
 	if len(u.BlobHosts) > 0 && format != FormatOCI {
 		return nil, fmt.Errorf("%s: blob_hosts only applies to oci repos", where)
+	}
+	u.Services = services != nil && *services
+	if u.Services && format != FormatNPM {
+		return nil, fmt.Errorf("%s: services only applies to npm repos", where)
 	}
 	if err := checkGlobs(where+".names", u.Names); err != nil {
 		return nil, err
@@ -2212,8 +2275,13 @@ func (c *Config) Show(w io.Writer) error {
 		if err := value.Encode(r); err != nil {
 			return err
 		}
-		if r.Format == FormatOCI {
+		switch r.Format {
+		case FormatOCI:
 			if err := showOCIUpstreams(&value, r.Upstreams); err != nil {
+				return err
+			}
+		case FormatNPM:
+			if err := showNPMUpstreams(&value, r.Upstreams); err != nil {
 				return err
 			}
 		}
@@ -2264,6 +2332,30 @@ func showOCIUpstreams(repo *yaml.Node, ups []*Upstream) error {
 			hosts.Content = append(hosts.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: h})
 		}
 		node.Content = append(node.Content, scalarKey("library_prefix"), &prefix, scalarKey("blob_hosts"), hosts)
+	}
+	return nil
+}
+
+// showNPMUpstreams writes services on every upstream of an npm repo, false
+// included, for the reason showOCIUpstreams gives: the Upstream field omits a
+// false, so that no other format carries the key, and an explicit false on
+// the registry.npmjs.org preset would come back true from a reload of Show's
+// output (npm spec §5.2).
+func showNPMUpstreams(repo *yaml.Node, ups []*Upstream) error {
+	list := mapGet(repo, "upstreams")
+	if list == nil || len(list.Content) != len(ups) {
+		return errors.New("config: show: the upstreams of an npm repo did not encode as a list")
+	}
+	for i, up := range ups {
+		node := list.Content[i]
+		// Removed and written again, so that the key is in the same place
+		// on every npm upstream whether it was true or false.
+		mapDelete(node, "services")
+		var services yaml.Node
+		if err := services.Encode(up.Services); err != nil {
+			return err
+		}
+		node.Content = append(node.Content, scalarKey("services"), &services)
 	}
 	return nil
 }
@@ -2335,6 +2427,15 @@ presets:
     format: oci
     url: https://public.ecr.aws/
     blob_hosts: []
+  # The public npm registry (npm spec §5.1). It serves its tarballs from its
+  # own host, so it needs no file_hosts. services sends audit and search here
+  # (§4.5): the package list of a lockfile goes to the public registry, which
+  # is where npm itself would send it.
+  registry.npmjs.org:
+    format: npm
+    url: https://registry.npmjs.org/
+    services: true
+    ttl: 10m
   # apt archives (apt spec §5.1): one preset per host a sources file names.
   # ttl is the freshness of InRelease and of the files beside the archive;
   # everything InRelease names is content-addressed. None of these hosts
@@ -2417,6 +2518,10 @@ repos:
     format: oci
     upstreams:
       - preset: public.ecr.aws
+  npm:
+    format: npm
+    upstreams:
+      - preset: registry.npmjs.org
 
 # The oci repo that owns bare /v2/<name>, which is what dockerd's
 # registry-mirrors sends (OCI spec §4.1, rule 2).
@@ -2468,6 +2573,11 @@ type Deps struct {
 	Logger *slog.Logger
 	Events *metrics.Events
 	Now    func() time.Time
+	// Trusted says whose X-Forwarded-Proto and X-Forwarded-Host are believed
+	// when a format writes an absolute URL for the client, as npm's tarball
+	// URLs are (npm spec §4.3): config.Config.TrustsProxy, the rule of the
+	// guides (spec §11.5). nil trusts nobody.
+	Trusted guides.Trusted
 	// Config is the resolved configuration, for the format-wide settings
 	// a format reads at start (apt.index_cache); nil in client-config.
 	Config *config.Config
@@ -5774,10 +5884,10 @@ func isLowerHex(s string) bool {
 	return true
 }
 
-// engineHash is the sha256 as the engine's Resolve takes it: bare lowercase
-// hex today. It is the one place that says so (brief §C): the npm step makes
-// Resolve take "<algo>:<hex>", and the rebase changes this line only.
-func engineHash(hex string) string { return hex }
+// engineHash is the sha256 as the engine's Resolve takes it: "<algo>:<hex>",
+// the algorithm named, the hex in lower case (npm spec §4.4). It is the one
+// place that says so (brief §C).
+func engineHash(hex string) string { return "sha256:" + hex }
 
 // Content types, used when the upstream sends none (brief §C).
 const (
@@ -11444,6 +11554,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/buildinfo"
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/format/apt"
+	"github.com/jonhicks/kissmirror/internal/format/npm"
 	"github.com/jonhicks/kissmirror/internal/format/oci"
 	"github.com/jonhicks/kissmirror/internal/format/pypi"
 	"github.com/jonhicks/kissmirror/internal/format/raw"
@@ -11462,6 +11573,7 @@ func newFormats(deps format.Deps) map[string]format.Format {
 		pypi.New(deps),
 		raw.New(deps),
 		oci.New(deps),
+		npm.New(deps),
 		apt.New(deps),
 	} {
 		out[f.Name()] = f
@@ -11507,6 +11619,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -11629,7 +11742,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	}
 	defer eng.Close()
 
-	formats := newFormats(format.Deps{Engine: eng, Index: ix, Logger: log, Events: events, Now: time.Now, Config: cfg})
+	formats := newFormats(format.Deps{Engine: eng, Index: ix, Logger: log, Events: events, Now: time.Now, Trusted: cfg.TrustsProxy, Config: cfg})
 	guideReg := newGuides(formats)
 
 	background, stopBackground := context.WithCancel(context.Background())
@@ -11762,6 +11875,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		events.Add(metrics.Event{Level: "warn", Message: server.AdminNotLoopback})
 	}
 	warnAdminUIOverPlainHTTP(cfg, log)
+	warnNPMWithoutServices(cfg, log, events)
 	if hooks.ready != nil {
 		hooks.ready(srv.Addr(), srv.AdminAddr())
 	}
@@ -11825,6 +11939,27 @@ func warnAdminUIOverPlainHTTP(cfg *config.Config, log *slog.Logger) {
 		return
 	}
 	log.Warn(adminUIPlainHTTPStart)
+}
+
+// warnNPMWithoutServices logs one warning line and records one event for
+// each npm repo that has no upstream with services (npm spec §5.2). Such a
+// repo installs normally, but its audit and search requests have nowhere to
+// be forwarded and answer 404 (§4.5); the operator who turned services off,
+// or listed only private registries, learns it at start rather than from a
+// developer's `npm audit`. It is a warning and not a refusal, because keeping
+// a lockfile's package list inside the network is a legitimate choice.
+func warnNPMWithoutServices(cfg *config.Config, log *slog.Logger, events *metrics.Events) {
+	for _, repo := range cfg.Repos {
+		if repo.Format != config.FormatNPM {
+			continue
+		}
+		if slices.ContainsFunc(repo.Upstreams, func(u *config.Upstream) bool { return u.Services }) {
+			continue
+		}
+		msg := "the npm repo " + repo.Name + " has no upstream with services: audit and search will answer 404"
+		log.Warn(msg, "repo", repo.Name)
+		events.Add(metrics.Event{Level: "warn", Repo: repo.Name, Message: msg})
+	}
 }
 
 // writable probes the store the way /_health promises: a temporary file that
@@ -14759,6 +14894,8 @@ Replace `test/e2e/e2e_test.go`:
 // the pull-request subset (`make e2e-quick`), KISSMIRROR_E2E_TIER=edge the
 // rows of distributions' development releases alone (`make e2e-edge`),
 // which the other tiers skip: they are nightly and never blocking.
+// KISSMIRROR_E2E_EDGE=1 adds the edge column of npm spec §9.2 (a client's
+// nightly build), which is skipped otherwise.
 package e2e
 
 import (
@@ -14771,6 +14908,7 @@ import (
 
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/format/apt"
+	"github.com/jonhicks/kissmirror/internal/format/npm"
 	"github.com/jonhicks/kissmirror/internal/format/oci"
 	"github.com/jonhicks/kissmirror/internal/format/pypi"
 	"github.com/jonhicks/kissmirror/internal/format/raw"
@@ -14842,6 +14980,10 @@ func referenceRegistry() (*guides.Registry, map[string]*config.Repo) {
 		"oci": {Name: "docker", Format: "oci", Listen: ":8082", Upstreams: []*config.Upstream{
 			{Name: "docker.io", Preset: "docker.io", URL: "https://registry-1.docker.io/", LibraryPrefix: true},
 		}},
+		"npm": {Name: "npm", Format: "npm", Upstreams: []*config.Upstream{
+			{Name: "internal-npm", Names: []string{npmInternalScope + "/*"}},
+			{Name: "registry.npmjs.org", Preset: "registry.npmjs.org", URL: "https://registry.npmjs.org/", Services: true},
+		}},
 		"apt": {Name: "debian", Format: "apt", Upstreams: []*config.Upstream{
 			{Name: "deb.debian.org", Preset: "deb.debian.org", URL: "https://deb.debian.org/debian/"},
 		}},
@@ -14859,6 +15001,9 @@ func newGuides() *guides.Registry {
 	}
 	for _, tpl := range oci.Guides() {
 		reg.Add("oci", tpl)
+	}
+	for _, tpl := range npm.Guides() {
+		reg.Add("npm", tpl)
 	}
 	for _, tpl := range apt.Templates() {
 		reg.Add("apt", tpl)
@@ -14882,6 +15027,10 @@ func TestE2E(t *testing.T) {
 	}
 	tier := os.Getenv("KISSMIRROR_E2E_TIER")
 	quick, edge := tier == "quick", tier == "edge"
+	// The edge column runs where it is asked for, the nightly job, and
+	// never blocks anything else (npm spec §9.2). It is not the edge tier,
+	// the development releases of apt spec §9.2, which has its own switch.
+	edgeColumn := os.Getenv("KISSMIRROR_E2E_EDGE") == "1"
 	in := start(t, m)
 
 	// Rows that take a fixture down run last and on their own; everything
@@ -14895,6 +15044,12 @@ func TestE2E(t *testing.T) {
 			if r.Tier == "edge" && !edge {
 				t.Run(r.ID, func(t *testing.T) {
 					t.Skipf("%s is a development release: its row runs with KISSMIRROR_E2E_TIER=edge, nightly and never blocking", r.TagRef())
+				})
+				continue
+			}
+			if r.Edge && !edgeColumn {
+				t.Run(r.ID, func(t *testing.T) {
+					t.Skipf("%s is the edge column: KISSMIRROR_E2E_EDGE=1 runs it", r.Image)
 				})
 				continue
 			}
@@ -14919,6 +15074,7 @@ func TestE2E(t *testing.T) {
 	}
 
 	assertPinsHeld(t, in)
+	assertNPMPinsHeld(t, in)
 }
 
 // assertPinsHeld is acceptance criterion 5: a pinned name never reaches
@@ -14965,9 +15121,12 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 	script := in.prelude(t, r, v, snips) + body
 	u := in.countsFor(r)
 	start := u.Snapshot()
-	var otherStart fixture.Counts
-	if r.Format == "oci" {
+	var otherStart, clientStart fixture.Counts
+	switch r.Format {
+	case "oci":
 		otherStart = in.otherRegistry(r).Snapshot()
+	case "npm":
+		clientStart = in.npmFor(r).ClientRequests()
 	}
 	var first, last fixture.Counts
 	for i := 0; i < r.Runs; i++ {
@@ -14996,6 +15155,8 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 	switch r.Format {
 	case "oci":
 		in.assertRegistry(t, r, first, last, total, in.otherRegistry(r).Snapshot().Since(otherStart))
+	case "npm":
+		assertNPM(t, r, v, first, last, total, in.npmFor(r).ClientRequests().Since(clientStart))
 	case "apt":
 		assertAPT(t, r, first, last, total)
 	default:
@@ -15062,6 +15223,10 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 
 	u := in.countsFor(r)
 	start := u.Snapshot()
+	var clientsBefore fixture.Counts
+	if r.Format == "npm" {
+		clientsBefore = in.npmFor(r).ClientRequests()
+	}
 	var first, last fixture.Counts
 	for i := 0; i < r.Runs; i++ {
 		tag := fmt.Sprintf("%s#%d", r.ID, i+1)
@@ -15086,7 +15251,11 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 		last = delta
 	}
 	total := u.Snapshot().Since(start)
-	if r.Format == "apt" {
+	switch r.Format {
+	case "npm":
+		assertNPM(t, r, v, first, last, total, in.npmFor(r).ClientRequests().Since(clientsBefore))
+		return
+	case "apt":
 		assertAPT(t, r, first, last, total)
 		return
 	}
@@ -15144,6 +15313,11 @@ type instance struct {
 	public   *fixture.Upstream // the JSON index, unpinned
 	internal *fixture.Upstream // the HTML-only, basic-auth, relative-link index, pinned to internal-*
 
+	// npmPublic stands for registry.npmjs.org behind the npm repo, and
+	// npmInternal for a company registry, behind a token, pinned to
+	// @km-internal (npm spec §9.2).
+	npmPublic, npmInternal *fixture.NPMRegistry
+
 	// registries are the two fixture registries of the oci rows, by the name
 	// a row gives them: "1" behind the docker repo, "2" behind ghcr.
 	registries map[string]*fixture.Registry
@@ -15178,11 +15352,15 @@ func start(t *testing.T, m *Matrix) *instance {
 
 	// Every row owns a project family, so that two rows running at the same
 	// time never see each other's downloads in the fixture's counters.
-	var public, internalFamilies, images []string
+	var public, internalFamilies, images, npmPublic, npmInternal []string
 	for _, r := range m.Rows {
 		switch {
 		case r.Format == "oci":
 			images = append(images, r.Family)
+		case r.Format == "npm" && r.Upstream == "internal":
+			npmInternal = append(npmInternal, r.Family)
+		case r.Format == "npm":
+			npmPublic = append(npmPublic, r.Family)
 		case r.Format != "pypi": // raw is served by the public fixture, apt below
 		case r.Upstream == "internal":
 			internalFamilies = append(internalFamilies, r.Family)
@@ -15195,6 +15373,8 @@ func start(t *testing.T, m *Matrix) *instance {
 		Mode: fixture.ModeNexus, Families: internalFamilies,
 		Username: internalUser, Password: internalPassword,
 	})
+	in.npmPublic = fixture.StartNPM(t, fixture.NPMOptions{Families: npmPublic})
+	in.npmInternal = fixture.StartNPM(t, fixture.NPMOptions{Families: npmInternal, Scope: npmInternalScope, Token: npmToken})
 	// Registry 1 is Docker Hub as a mirror meets it: the library/ namespace,
 	// the Docker media types, anonymous Bearer tokens from a realm, blobs
 	// redirected to a CDN on another host, and the pull budget in headers.
@@ -15230,6 +15410,8 @@ func start(t *testing.T, m *Matrix) *instance {
 			return internalPassword, true
 		case registryEnv:
 			return registryPassword, true
+		case npmTokenEnv:
+			return npmToken, true
 		}
 		return os.LookupEnv(name)
 	}})
@@ -15276,7 +15458,7 @@ func start(t *testing.T, m *Matrix) *instance {
 // rendered for docker.io and ghcr.io, as users read them, and a client that
 // fell back to the real registry would find none of the fixture's images.
 // The docker repo has a listener of its own and the pypi repo an alias, which
-// are the two Nexus shapes of §4.4.
+// are the two Nexus shapes of §4.4. The npm repo of npm spec §9.2 follows.
 //
 // Each apt row adds a repo of its own (apt_test.go), with its preset pointed
 // at the row's family on the apt fixture.
@@ -15337,8 +15519,8 @@ repos:
         auth:
           username: %q
           password_env: %s
-%s`, data, in.internal.SimpleURL(), internalUser, passwordEnv, in.public.SimpleURL(), in.public.RawURL(),
-		in.registries["1"].URL(), in.registries["2"].URL(), registryUser, registryEnv, in.aptConfig())
+`, data, in.internal.SimpleURL(), internalUser, passwordEnv, in.public.SimpleURL(), in.public.RawURL(),
+		in.registries["1"].URL(), in.registries["2"].URL(), registryUser, registryEnv) + in.npmRepoConfig() + in.aptConfig()
 }
 
 // serve runs the real binary and waits for its health endpoint. The port is
@@ -15352,7 +15534,7 @@ func (in *instance) serve(t *testing.T, cfgPath string) {
 	// machine, which is exactly what the flag is for; the store's own tests
 	// are what guard the rule.
 	cmd := exec.CommandContext(ctx, bin, "serve", "--config", cfgPath, "--allow-case-insensitive-fs")
-	cmd.Env = append(os.Environ(), passwordEnv+"="+internalPassword, registryEnv+"="+registryPassword)
+	cmd.Env = append(os.Environ(), passwordEnv+"="+internalPassword, registryEnv+"="+registryPassword, npmTokenEnv+"="+npmToken)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -15560,6 +15742,8 @@ Replace `test/e2e/matrix.yaml`:
 # and `build.run_after`:
 #   .Host .HostPort .Hostname .Index .RawBase .Example .Large .LargeLen .Work
 #   .Family .App .Lib .Core .AppMod .LibMod .CoreMod .AppVersion
+# and, for the npm rows (npm spec §9.2):
+#   .Registry .NPMApp .NPMLib .NPMCore .NPMUtil .NPMAppVersion .PackageJSON .Lockfile
 
 rows:
   # ---------------------------------------------------------------- pip, distributions
@@ -16659,6 +16843,374 @@ rows:
         wheels_last: 0
         pages_min: 1
 
+  # ---------------------------------------------------------------- npm (npm spec §9.2)
+  #
+  # Every npm row installs its family's app, whose tree is a library, a core
+  # package and a scoped util. The rows with `lockfile: true` install from a
+  # package-lock.json whose resolved URLs name https://registry.npmjs.org/,
+  # as a developer outside the network commits it: npm replaces that host by
+  # its configured registry, and the harness asserts that no request reached
+  # the fixture registry but through the mirror. Every row runs twice, in a
+  # fresh container: the second run is served from the mirror's store
+  # alone.
+  #
+  # Node 20 reached its end of life on 2026-04-30 and is not a row (step-1
+  # spec §11.7); RHEL 9's oldest supported stream is nodejs:22.
+
+  - id: npm-node24
+    title: "npm 11.19 on node:24-slim: the npmjs lockfile through the mirror, npm view, dist-tag ls, audit; the three npm snippets"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: quick
+    format: npm
+    guide: npm
+    snippets: [npmrc, npm.env, npm.check]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    script: |
+      npm --version
+      sh -e {{.Work}}/snippets/npm.check
+      grep -q '"resolved": "https://registry.npmjs.org/' package-lock.json
+      npm ci --no-fund --cache {{.Work}}/npm-cache
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo "KM-VIEW=$(npm view {{.NPMApp}} version --cache {{.Work}}/npm-cache --prefer-online)"
+      npm dist-tag ls {{.NPMApp}} --cache {{.Work}}/npm-cache
+      npm audit --cache {{.Work}}/npm-cache && echo KM-AUDIT-OK
+      # The environment-variable form reaches the same registry, with no
+      # .npmrc left anywhere.
+      rm -rf /root/.npmrc node_modules {{.Work}}/npm-cache
+      . {{.Work}}/snippets/npm.env
+      echo "KM-REGISTRY=$(npm config get registry)"
+      npm ci --no-fund --cache {{.Work}}/npm-cache
+      node -e "console.log('KM-ENV-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains:
+        - PONG
+        - "KM-REQUIRE-OK {{.NPMAppVersion}}"
+        - "KM-VIEW={{.NPMAppVersion}}"
+        - "latest: {{.NPMAppVersion}}"
+        - KM-AUDIT-OK
+        - "KM-REGISTRY={{.Registry}}"
+        - "KM-ENV-OK {{.NPMAppVersion}}"
+        - KM-OK
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+        documents_last: 0
+
+  - id: npm-node22
+    title: "npm 10.9 on node:22-slim: the npmjs lockfile through the mirror, cold then warm"
+    image: node
+    tag: 22-slim
+    digest: sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627ce1ddfe4238355d3a30b772c
+    tier: full
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    script: &npm-ci-script |
+      npm --version
+      npm ci --no-fund --cache {{.Work}}/npm-cache
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert: &npm-ci-assert
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+
+  - id: npm-debian-stable
+    title: "Debian 13 (trixie, stable) npm: npm 9.2.0 on Node.js 20.19"
+    image: debian
+    tag: "13"
+    digest: sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c
+    tier: full
+    network: "apt-get install npm needs the Debian repositories"
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    setup: &npm-apt |
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get -qq update >/dev/null 2>&1
+      apt-get -qq install -y npm >/dev/null 2>&1
+    script: *npm-ci-script
+    assert: *npm-ci-assert
+
+  - id: npm-ubuntu-2404
+    title: "Ubuntu 24.04 LTS npm: npm 9.2.0 on Node.js 18.19"
+    image: ubuntu
+    tag: "24.04"
+    digest: sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
+    tier: full
+    network: "apt-get install npm needs the Ubuntu repositories"
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    setup: *npm-apt
+    script: *npm-ci-script
+    assert: *npm-ci-assert
+
+  - id: npm-ubuntu-2604
+    title: "Ubuntu 26.04 LTS npm: npm 9.2.0 on Node.js 22.22"
+    image: ubuntu
+    tag: "26.04"
+    digest: sha256:da6fc2be547864451aa253836dd926da33623312df4a9a243e35dc877c378a78
+    tier: full
+    network: "apt-get install npm needs the Ubuntu repositories"
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    setup: *npm-apt
+    script: *npm-ci-script
+    assert: *npm-ci-assert
+
+  - id: npm-rhel9
+    title: "RHEL 9 nodejs:22 module: npm 10.9.8, the oldest stream under standard support"
+    image: registry.access.redhat.com/ubi9/ubi
+    tag: "9.6"
+    digest: sha256:dec374e05cc13ebbc0975c9f521f3db6942d27f8ccdf06b180160490eef8bdbc
+    tier: full
+    network: "dnf module install nodejs:22 needs the RHEL 9 repositories"
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    setup: |
+      dnf -y -q module enable nodejs:22 >/dev/null 2>&1
+      dnf -y -q install nodejs npm >/dev/null 2>&1
+    script: *npm-ci-script
+    assert: *npm-ci-assert
+
+  - id: npm-pinned
+    title: "the pinned scope, @km-internal from the private registry, behind its token, from an npmjs lockfile"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    family: pinned
+    upstream: internal
+    lockfile: true
+    runs: 2
+    script: |
+      npm ci --no-fund --cache {{.Work}}/npm-cache
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo "KM-VIEW=$(npm view {{.NPMUtil}} version --cache {{.Work}}/npm-cache)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-VIEW=1.0.0", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+
+  - id: npm-nexus-alias
+    title: "npm through the Nexus-shaped URL /repository/npm-group/: an existing client configuration, unchanged, and tarball URLs that keep it"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: quick
+    format: npm
+    guide: npm
+    lockfile: true
+    runs: 2
+    setup: |
+      # What a machine configured for Nexus already has (OCI spec §4.4).
+      echo "registry={{.Host}}/repository/npm-group/" > /root/.npmrc
+    script: |
+      npm ci --no-fund --cache {{.Work}}/npm-cache
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo "KM-TARBALL=$(npm view {{.NPMApp}} dist.tarball --cache {{.Work}}/npm-cache)"
+      echo KM-OK
+    assert:
+      stdout_contains:
+        - "KM-REQUIRE-OK {{.NPMAppVersion}}"
+        - "KM-TARBALL={{.Host}}/repository/npm-group/{{.NPMApp}}/-/{{.NPMApp}}-{{.NPMAppVersion}}.tgz"
+        - KM-OK
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+
+  - id: yarn-classic
+    title: "Yarn 1.22.22 through corepack on node:24-slim: a yarn.lock made behind the mirror, then a frozen install from it"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    network: "corepack downloads Yarn itself from registry.npmjs.org"
+    env: &corepack-env ["COREPACK_ENABLE_DOWNLOAD_PROMPT=0", "COREPACK_ENABLE_AUTO_PIN=0"]
+    format: npm
+    guide: yarn
+    snippets: [yarn.config]
+    runs: 2
+    setup: |
+      corepack enable
+      corepack prepare yarn@1.22.22 --activate >/dev/null
+    script: |
+      yarn --version
+      sh -e {{.Work}}/snippets/yarn.config
+      yarn install --non-interactive --no-progress --cache-folder {{.Work}}/yarn-cache
+      grep -q '{{.Registry}}' yarn.lock && echo KM-LOCK-NAMES-THE-MIRROR
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      rm -rf node_modules {{.Work}}/yarn-cache
+      yarn install --frozen-lockfile --non-interactive --no-progress --cache-folder {{.Work}}/yarn-cache
+      node -e "console.log('KM-FROZEN-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-LOCK-NAMES-THE-MIRROR", "KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-FROZEN-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+
+  - id: yarn-berry
+    title: "Yarn 4.18.1 through corepack on node:24-slim: .yarnrc.yml with the plain-HTTP whitelist, then an immutable install"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    network: "corepack downloads Yarn itself from registry.npmjs.org"
+    env: ["COREPACK_ENABLE_DOWNLOAD_PROMPT=0", "COREPACK_ENABLE_AUTO_PIN=0", "YARN_ENABLE_GLOBAL_CACHE=false", "YARN_ENABLE_TELEMETRY=0"]
+    format: npm
+    guide: yarn-berry
+    snippets: [yarnrc.yml]
+    place:
+      yarnrc.yml: /tmp/km/.yarnrc.yml
+    runs: 2
+    setup: |
+      corepack enable
+      corepack prepare yarn@4.18.1 --activate >/dev/null
+    script: |
+      yarn --version
+      yarn install
+      yarn node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      rm -rf .yarn/cache .pnp.cjs .pnp.loader.mjs
+      yarn install --immutable
+      yarn node -e "console.log('KM-FROZEN-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-FROZEN-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+
+  - id: pnpm
+    title: "pnpm 12.6.0 through corepack on node:24-slim: a lockfile made behind the mirror, then a frozen install into an empty store"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    network: "corepack downloads pnpm itself from registry.npmjs.org"
+    env: *corepack-env
+    format: npm
+    guide: pnpm
+    snippets: [pnpm.npmrc]
+    place:
+      pnpm.npmrc: /tmp/km/.npmrc
+    runs: 2
+    setup: |
+      corepack enable
+      corepack prepare pnpm@12.6.0 --activate >/dev/null
+    script: |
+      pnpm --version
+      pnpm install --reporter=append-only --store-dir {{.Work}}/store-1
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      rm -rf node_modules
+      pnpm install --frozen-lockfile --reporter=append-only --store-dir {{.Work}}/store-2
+      node -e "console.log('KM-FROZEN-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-FROZEN-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+
+  - id: bun
+    title: "bun canary (nightly), the edge column: bunfig.toml, then a frozen install into an empty cache; never blocking"
+    image: oven/bun
+    tag: canary
+    digest: sha256:dc9c512cd22ab5ff20ff7db32c7b3d19ce212873442d176ef7f43352993d310a
+    tier: full
+    edge: true
+    format: npm
+    guide: bun
+    snippets: [bunfig.toml]
+    place:
+      bunfig.toml: /tmp/km/bunfig.toml
+    runs: 2
+    script: |
+      bun --version
+      bun install --cache-dir {{.Work}}/bun-cache-1
+      bun -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      rm -rf node_modules
+      bun install --frozen-lockfile --cache-dir {{.Work}}/bun-cache-2
+      bun -e "console.log('KM-FROZEN-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-FROZEN-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+
+  - id: npm-dockerfile
+    title: "the Dockerfile guide on node:24-slim: docker build, npm ci from the npmjs lockfile, ARG never ENV"
+    kind: build
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    format: npm
+    guide: docker
+    snippets: [dockerfile.node]
+    bases:
+      - ref: node:24-slim # 2026-09-25
+        digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    build:
+      dockerfile: dockerfile.node
+      args:
+        NPM_CONFIG_REGISTRY: "{{.Registry}}"
+      context:
+        package.json: "{{.PackageJSON}}"
+        package-lock.json: "{{.Lockfile}}"
+      run_after: |
+        node -e "console.log('KM-REQUIRE-OK ' + require('/app/node_modules/{{.NPMApp}}').version)"
+        if env | grep -qi NPM_CONFIG_REGISTRY; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-NO-LEAK"]
+      stdout_absent: ["KM-LEAKED"]
+      fixture:
+        tarballs_first_min: 4
+
   # ---------------------------------------------------------------- apt (apt spec §9.3)
   #
   # The apt rows install from the signed archive of test/e2e/fixture/apt/
@@ -17316,12 +17868,17 @@ type Row struct {
 	// Privileged is docker run --privileged: the rows that start a daemon of
 	// their own inside the container (dockerd, containerd, podman, BuildKit).
 	Privileged bool `yaml:"privileged"`
+	// Edge marks the edge column (npm spec §9.2): a client's nightly build,
+	// which runs only when KISSMIRROR_E2E_EDGE=1 says so and never blocks
+	// anything else. It is never quick, and it is not the tier "edge" of
+	// the distributions' development releases (apt spec §9.2).
+	Edge bool `yaml:"edge"`
 	// Arch, when set, is the only architecture the row runs on ("amd64" or
 	// "arm64"): a client published for one architecture only. Elsewhere the
 	// harness skips it and says why, rather than the row being deleted.
 	Arch string `yaml:"arch"`
 
-	Format   string `yaml:"format"` // "pypi", "raw", "oci" or "apt"
+	Format   string `yaml:"format"` // "pypi", "raw", "oci", "npm" or "apt"
 	GuideEnv string `yaml:"guide"`  // the guide environment
 	// Snippets are the snippet identifiers this row runs, from the row's
 	// guide, or "<env>/<id>" for a snippet of another guide of the same
@@ -17363,8 +17920,13 @@ type Row struct {
 	// their own client made the fixture serve.
 	Family string `yaml:"family"`
 	// Upstream is which fixture holds the family: "public" (the default) or
-	// "internal" (the pinned, Nexus-like one).
+	// "internal" (the pinned, Nexus-like one; for npm, the registry pinned to
+	// the @km-internal scope).
 	Upstream string `yaml:"upstream"`
+	// Lockfile (npm) writes the family's package-lock.json beside its
+	// package.json, with every resolved URL on registry.npmjs.org: the
+	// lockfile a developer outside the network commits (npm spec §4.3).
+	Lockfile bool `yaml:"lockfile"`
 	// StopInternal stops the internal fixture after the first run: the
 	// pinning test of spec §13.1 asserts that a warm install still succeeds
 	// and that the public fixture is never asked for a pinned name.
@@ -17497,6 +18059,18 @@ type Fixture struct {
 	// fixture must have served: the client used them.
 	MetadataMin int `yaml:"metadata_min"`
 	PagesMin    int `yaml:"pages_min"`
+
+	// The npm rows' counterparts, over the row's own packages (npm spec
+	// §9.2): the tarballs the first run made the registry serve, the
+	// tarballs the last run may make it serve (zero is "hits only"), the
+	// documents it served in all, and the documents the last run may make
+	// it serve (zero is criterion 4: npm view and dist-tag ls answered from
+	// the cache).
+	TarballsFirstMin int  `yaml:"tarballs_first_min"`
+	TarballsLast     *int `yaml:"tarballs_last"`
+	DocumentsMin     int  `yaml:"documents_min"`
+	DocumentsLast    *int `yaml:"documents_last"`
+
 	// The apt rows' keys, counted over the row's family on the apt fixture:
 	// apt_packages_min, apt_packages_last, apt_package_repeats_max and
 	// apt_indexes_min.
@@ -17564,6 +18138,17 @@ func (r *Row) normalise() error {
 	}
 	if r.Tier == "quick" && r.Network != "" {
 		return fmt.Errorf("a row that needs the network at run time cannot be quick")
+	}
+	if r.Tier == "quick" && r.Edge {
+		return fmt.Errorf("the edge column cannot be quick")
+	}
+	if r.Lockfile && r.Format != "npm" {
+		return fmt.Errorf("lockfile is for npm rows")
+	}
+	switch r.Upstream {
+	case "public", "internal":
+	default:
+		return fmt.Errorf("upstream %q is not public or internal", r.Upstream)
 	}
 	switch r.Arch {
 	case "", "amd64", "arm64":
@@ -17700,6 +18285,8 @@ func (in *instance) countsFor(r *Row) snapshotter {
 	switch r.Format {
 	case "oci":
 		return in.registries[r.Registry]
+	case "npm":
+		return in.npmFor(r)
 	case "apt":
 		return in.apt
 	}
@@ -18127,6 +18714,15 @@ type vars struct {
 	IndexDigest, MovedDigest        string
 	Platform, OtherPlatform         string
 
+	// The npm rows' registry, the repo's URL with its slash as the guides
+	// write it, and the row's packages (npm spec §9.2): the app, the
+	// library it depends on, the core and the scoped util below that, the
+	// app's newest version, and the project a row installs them into.
+	Registry                         string
+	NPMApp, NPMLib, NPMCore, NPMUtil string
+	NPMAppVersion                    string
+	PackageJSON, Lockfile            string
+
 	// The apt rows': the fixture archive's public key, ASCII-armored (a
 	// build row puts it in its context), where the prelude of a run row
 	// puts it, and the row's repo as a client names it.
@@ -18149,6 +18745,14 @@ func (in *instance) varsFor(r *Row) vars {
 		App:      app, Lib: lib, Core: core,
 		AppMod: mod(app), LibMod: mod(lib), CoreMod: mod(core),
 		Work: workDir,
+	}
+	if r.Format == "npm" {
+		reg, n := in.npmFor(r), npmNames(r)
+		v.Registry = host + "/npm/"
+		v.NPMApp, v.NPMLib, v.NPMCore, v.NPMUtil = n.App, n.Lib, n.Core, n.Util
+		v.NPMAppVersion = reg.Package(n.App).Latest().Version
+		v.PackageJSON, v.Lockfile = reg.PackageJSON(r.Family), reg.Lockfile(r.Family)
+		return v
 	}
 	if r.Format == "apt" {
 		v.APTKey, v.APTKeyFile, v.Mirror = string(fixture.APTKey()), aptKeyFile, host+"/"+r.Repo
@@ -18254,6 +18858,12 @@ func (in *instance) prelude(t *testing.T, r *Row, v vars, snips map[string]guide
 	if r.Format == "pypi" {
 		heredoc(&b, workDir+"/requirements.txt", v.App+"\n")
 		heredoc(&b, workDir+"/requirements-hashes.txt", in.hashedRequirements(t, r, v))
+	}
+	if r.Format == "npm" {
+		heredoc(&b, workDir+"/package.json", v.PackageJSON)
+		if r.Lockfile {
+			heredoc(&b, workDir+"/package-lock.json", v.Lockfile)
+		}
 	}
 	if r.Format == "apt" {
 		aptPrelude(&b)
@@ -18724,9 +19334,11 @@ Replace `test/live/live_test.go`:
 //
 // No configuration file is the point, so the binary is started with `--data`
 // alone: the built-in pypi repo and its pypi.org preset are what answer, and
-// the listener is the default `:8080` of internal/config/defaults.yaml. A
-// machine where that port is taken is a machine this suite skips — inventing a
-// port would need a configuration file and would test something else.
+// the listener is the default `:8080` of internal/config/defaults.yaml. On a
+// machine where a default port is taken, the binary is given a configuration
+// file that moves the two listeners to free ports, as the e2e harness does,
+// and sets nothing else: the built-in repos and their presets still answer,
+// and the log says which of the two ways the run went.
 //
 // The clients run the environment variables the guides publish (§11.7,
 // internal/format/pypi/guides): PIP_INDEX_URL and PIP_TRUSTED_HOST, and
@@ -18993,28 +19605,46 @@ func (in *instance) hostname() string {
 	return h
 }
 
+// movedListeners is the whole configuration file of a run on a machine where
+// a default listener is taken: the listeners of the e2e harness, on ports the
+// system picks, and nothing else, so that the built-in repos and their
+// presets are still what answer.
+const movedListeners = `listen: "0.0.0.0:0"
+admin_listen: "127.0.0.1:0"
+`
+
 // start runs the real binary with no configuration file, on the default
-// listener, and waits for /_health.
+// listener, and waits for /_health. When a default listener is taken, the
+// binary is given movedListeners instead; the port it took is read from its
+// log either way.
 func start(t *testing.T) *instance {
 	t.Helper()
 	bin := binary(t)
-	// Both default listeners must be free: with no configuration file neither
-	// can be moved, and the binary refuses to start when one is taken.
+	data := t.TempDir()
+	args := []string{"--data", data}
+	// The binary refuses to start when a listener is taken, and with no
+	// configuration file neither can be moved.
 	for _, addr := range []string{defaultListen, defaultAdminListen} {
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
-			skipOrFail(t, fmt.Sprintf("%s is taken (%v), and the suite runs the binary with no "+
-				"configuration file, so it cannot move", addr, err))
-			return nil
+			t.Logf("%s is taken (%v): the listeners move to free ports through a configuration file "+
+				"that sets nothing else", addr, err)
+			cfg := filepath.Join(t.TempDir(), "kissmirror.yaml")
+			if err := os.WriteFile(cfg, []byte(movedListeners), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args = append(args, "--config", cfg)
+			break
 		}
 		ln.Close()
 	}
 
-	return launch(t, bin, "--data", t.TempDir())
+	return launch(t, bin, args...)
 }
 
 // launch runs `serve` with args and waits for /_health: start's binary with
-// no configuration file, or a case of its own with one (the apt case).
+// no configuration file (or with its listeners moved), or a case of its own
+// with one (the apt case).
 func launch(t *testing.T, bin string, args ...string) *instance {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -19370,6 +20000,7 @@ vet:
 FUZZ_TARGETS = ./internal/glob:FuzzMatch ./internal/config:FuzzMerge ./internal/store:FuzzValidateKey \
 	./internal/format/pypi:FuzzNormalize ./internal/format/pypi:FuzzParseJSON \
 	./internal/format/pypi:FuzzParseHTML ./internal/format/pypi:FuzzNegotiate \
+	./internal/format/npm:FuzzRewrite ./internal/format/npm:FuzzName ./internal/format/npm:FuzzStripLegacy \
 	./internal/format/apt:FuzzParseInRelease ./internal/format/apt:FuzzParseIndex
 fuzz:
 	@for t in $(FUZZ_TARGETS); do \
@@ -19381,13 +20012,17 @@ tidy:
 	$(GO) mod tidy
 
 # The offline client matrix (spec §13.1). e2e runs every row of
-# test/e2e/matrix.yaml, e2e-quick the subset every pull request runs: the
-# oldest and the newest pip rows, one raw row, and since step 2 the dockerd
-# mirror row and the Nexus-shaped pypi alias row, since step 5 the Ubuntu 22.04
-# and 26.04 apt rows. e2e-edge runs the rows of the distributions' development
-# releases alone: nightly, never blocking, skipped by the other two. All need
-# docker; without it the suite skips, unless KISSMIRROR_E2E_REQUIRE=1. The
-# timeout leaves room for the image pulls, which are part of a cold run.
+# test/e2e/matrix.yaml, e2e-quick the subset every pull request runs (the rows
+# marked `tier: quick`): the oldest and the newest pip rows, one raw row, since
+# step 2 the dockerd mirror row and the Nexus-shaped pypi alias row, since
+# step 4 npm on the newest Node LTS (npm-node24) and the Nexus-shaped npm alias
+# row (npm-nexus-alias), and since step 5 the Ubuntu 22.04 and 26.04 apt rows.
+# e2e-edge runs the rows of the distributions' development releases alone
+# (`tier: edge`): nightly, never blocking, skipped by the other two. The npm
+# edge column (`edge: true`, a client's nightly build) is a full-tier row that
+# runs only with KISSMIRROR_E2E_EDGE=1. All need docker; without it the suite
+# skips, unless KISSMIRROR_E2E_REQUIRE=1. The timeout leaves room for the
+# image pulls, which are part of a cold run.
 E2E_TIMEOUT ?= 40m
 E2E_QUICK_TIMEOUT ?= 20m
 LIVE_TIMEOUT ?= 90m
@@ -19404,9 +20039,11 @@ e2e-edge: build
 
 # The live suite (spec §13.1, acceptance §13.2 item 1): the real binary with no
 # configuration file against pypi.org, with pip, uv and poetry in the matrix's
-# own images. Nightly in CI, never blocking; skipped without the network or
-# docker unless KISSMIRROR_E2E_REQUIRE=1. It listens on the default :8080,
-# because "no configuration file" is the thing being tested.
+# own images, and against registry.npmjs.org with npm (npm spec §10). Nightly
+# in CI, never blocking; skipped without the network or docker unless
+# KISSMIRROR_E2E_REQUIRE=1. It listens on the default :8080, because "no
+# configuration file" is the thing being tested; where that port is taken, a
+# configuration file moves the two listeners and sets nothing else.
 e2e-live: build
 	$(GO) test -tags live -count=1 -v ./test/live/ -timeout $(LIVE_TIMEOUT)
 
@@ -20318,19 +20955,19 @@ git commit -m "test(apt): signed fixture archive and server, seventeen matrix ro
 
 ---
 
-## Rebase onto Plan G and the defaults step (before execution)
+## Rebase onto Plan G (done) and the defaults step (its own)
 
-This plan was verified against `16c2be3`. Plan G (npm) and the defaults-first-run step (`2026-09-25-kissmirror-defaults-first-run-design.md`) land first. The controller then rebases the draft, re-runs the verifier and re-assembles this document. What changes:
+The branch was rebased onto `7985ec3` after Plan G merged. What changed in the rebase:
 
 | Where | Change |
 |---|---|
-| `internal/format/apt/paths.go` `engineHash` | Plan G makes `FileRequest.Resolve` return `"<algo>:<hex>"`: `return "sha256:" + hex`. The one line. |
-| `internal/cache/open.go` | Plan G's hash choice changes `source`/`fill` fields; `OpenFile` builds its `source` like `serveFile` then does. |
-| `internal/config/resolve.go` | The format-check line and its message list `npm` and `apt`; `file_hosts` allowed for pypi, npm and apt; `defaultTTL` has both entries. One-line merges. |
-| `internal/config/defaults.yaml` | The ten apt repos go under `catalogue:` with a `note:` each (below); `repos:` stays the demo set. |
-| `internal/config/apt_test.go` | A catalogue test: each of the ten exists only when listed under `repos:` (a bare name takes the tested definition, fields override); unlisted, absent. No `builtin_repos` anywhere. |
-| `test/live/apt_test.go`, `test/e2e/instance_test.go` | Drop `builtin_repos: false`; the apt repos are already listed explicitly. |
-| `cmd/kissmirror/formats.go`, `serve_cmd.go`, `test/e2e/matrix.yaml`, harness | Added lines next to npm's. |
+| `internal/format/apt/paths.go` `engineHash` | returns `"sha256:" + hex`: Plan G's `FileRequest.Resolve` gives `"<algo>:<hex>"`; every apt `Resolve` goes through it |
+| `internal/cache/open.go` | `OpenFile` builds its fill as Plan G's `serveFile` does (the hash read by `parseHash`, `Meta.Verified` recorded by the fill); an unreadable hash fetches nothing (`TestOpenFileUnreadableHash`) |
+| `internal/config/resolve.go` | the format check lists pypi, raw, oci, npm and apt; `file_hosts` is allowed on pypi, npm and apt; `defaultTTL` has both entries |
+| `internal/format/format.go`, `cmd/kissmirror` | `Deps` carries Plan G's `Trusted` and this plan's `Config`; both formats registered |
+| `test/e2e`, `test/live`, `Makefile` | npm's rows, fixture and fuzz targets beside apt's; apt's `tier: edge` (`KISSMIRROR_E2E_TIER=edge`) and npm's edge column (`KISSMIRROR_E2E_EDGE=1`) coexist |
+
+The defaults-first-run step, which lands after this plan, moves the built-in repos to `catalogue:`; it adds the ten apt entries below and drops `builtin_repos: false` from `test/live/apt_test.go` and the e2e instance configuration.
 
 The catalogue entries and their notes:
 
