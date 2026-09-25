@@ -504,6 +504,10 @@ cold_leg() {
     --mirror '$url' --profile '$PROFILE' --seed $SEED $round --clients $COLD_CLIENTS \
     --shape $COLD_SHAPE --label http --out /root/bench/results-cold.json" | tee "$dir/cold.log"; then
     COLD_FAILED=1
+    # Recorded in the run's own run.env, so that the report names the failure
+    # even when loadgen died before writing results-cold.json (a full disk
+    # while the round was generated, a port still held).
+    echo "cold_failed=1" >> "$dir/run.env"
     log "cold: loadgen reported a failure (see $dir/cold.log); the warm legs run anyway"
   fi
   trap - EXIT

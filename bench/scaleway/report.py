@@ -533,15 +533,37 @@ def print_oci_leg(run, name, res):
     print_server_side(run, name, res)
 
 
+def print_cold_lost(run):
+    """The cold phase failed before writing its results: say so, with the end
+    of its log, rather than leave a record that looks complete without a cold
+    figure."""
+    print('## Cold phase\n')
+    print('**The cold phase failed before writing its results**: this run has no cold figure. '
+          'The end of `cold.log`:\n')
+    lines = []
+    p = os.path.join(run, 'cold.log')
+    if os.path.exists(p):
+        with open(p, errors='replace') as f:
+            lines = f.read().splitlines()[-20:]
+    print('```')
+    print('\n'.join(lines) if lines else '(no cold.log)')
+    print('```\n')
+
+
 def main_oci(run, env, seed, all_legs):
     cold = load_json(run, 'results-cold.json')
     print_oci_header(run, env, seed, cold)
-    if not all_legs and not cold:
+    # run.sh writes cold_failed=1 when loadgen cold exited non-zero; with no
+    # results file, the log is all there is to say why.
+    cold_lost = env.get('cold_failed') == '1' and not cold
+    if not all_legs and not cold and not cold_lost:
         print('No phase produced results: the run failed before the measurement.')
         return
     print_oci_summary(env, all_legs, cold)
     if cold:
         print_cold(run, cold)
+    elif cold_lost:
+        print_cold_lost(run)
     for name, res in all_legs:
         print_oci_leg(run, name, res)
     if env.get('https') == '0':
