@@ -131,7 +131,8 @@ blob whose file already has the right size, as raw's tree already does.
 
 `cold` needs images the mirror has never seen, every time it runs. It generates
 them itself, into the same tree, from the same profile with `--round R`
-(default 1) mixed into the seed: round `R` is repository `cold<R>/<name>-<c>`,
+(default: one more than the highest round already in the tree, §5.2) mixed
+into the seed: round `R` is repository `cold<R>/<name>-<c>`,
 with digests no other round shares. A second measurement on the same mirror is
 `--round 2`; nothing needs wiping. `--cold-copies` sizes the set (default 1).
 
@@ -272,7 +273,7 @@ connections, so that the three parallel layer downloads do not queue.
   `cold` (storm), `run`. Tunables: `COPIES` (1), `CLIENTS` (50), `DURATION`
   (30s), `COLD_CLIENTS` (20), `PROFILE` (`profiles/oci-small.json`). A smoke
   figure, as today.
-- **Cloud bench** defaults for oci: `CLIENTS=50`, `DURATION=300s` (raw keeps
+- **Cloud bench** defaults for oci: `CLIENTS=50`, `DURATION=600s` (raw keeps
   200 and 60s), so that the heavy image completes pulls within the window.
   Each cold round adds about 3.9 GB on both machines with `oci.json`.
 - **Cloud bench:** `bench/scaleway/run.sh` takes the same `SCENARIO`; the
