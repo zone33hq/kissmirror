@@ -1,6 +1,6 @@
 # KissMirror bench: the npm, pypi and apt scenarios
 
-Date: 2026-09-25. Status: awaiting review.
+Date: 2026-09-25. Status: approved; drafted code first as Plan M and amended after its review (§10, which wins over the sections above where they differ).
 
 ## 1. Why
 
@@ -250,3 +250,70 @@ answered 304 (CI caches usually start empty); xz, bz2 or zstd indexes; real
 `npm`, `pip`, `uv` or `apt` clients as the load (the e2e matrix runs them);
 render-cache counters in the mirror; pypi HTML pages as the load; source
 packages and `Sources` indexes for apt.
+
+## 10. Amendments after the draft and its review (2026-09-25)
+
+The draft (Plan M; letters K and L belong to the auth and apk plans) was
+reviewed whole; these amendments record what it settled. They win over §1–§9.
+
+- **§2, the interface as built.** `generate(g, profile, set, copies) →
+  (packages, shared objects)`; `handler(tree, manifest)`, wrapped by a counting
+  upstream the driver owns; `prepare(ctx, client, shared)`; plus
+  `defaultProfile`, `repoYAML`, `renderCache`, `lockfile`, `readProfile`;
+  formats register from an `init()`. The driver is split by responsibility
+  (`pkg.go`, `pkg_gen.go`, `pkg_upstream.go`, `pkg_client.go`, `pkg_seed.go`,
+  `pkg_cold.go`, `pkg_run.go`, `pkg_report.go`). `loadgen repo-config` (and
+  `--entry`, the entry alone for a `repos:` map) is the scripts' single source
+  of the bench repo; `seed --working-set fit|overflow` computes the copies.
+  `report.py` renders package runs in code of their own.
+- **§3.1, profiles as recorded.** npm: twelve packages; `npm-small` = lodash,
+  express, chalk, @babel/core, @angular/core. pypi: ten projects including
+  certifi; the torch wheel is 554.6 MB; fields `versions`, `wheel_tag` and
+  `metadata`. apt: noble `main` amd64, 6099 stanzas, `Packages` 7165069 bytes
+  (1808488 gzipped), `InRelease` 255850 bytes, 51 quantile samples of `.deb`
+  sizes without the extreme tail (largest sampled 22 MB); `apt-small` = 300
+  stanzas, 15 samples and the full-size `InRelease`.
+- **§3.2, generation.** npm names `bench<c>-<p>` and `@bench<c>-<scope>/<name>`
+  (so two scoped packages of one scope stay distinct), `cold<R>-bench<c>-…` in
+  round R; the abbreviated document is padded with dependencies, the full one
+  with descriptions; `dist.tarball` carries a placeholder the upstream replaces
+  with the host it was asked at. pypi pages are compact with sorted keys,
+  padded through provenance strings, with relative links; the tree also holds
+  the page as the mirror renders it (`served.json`), which installs compare
+  byte for byte. apt stanzas also carry SHA1 and SHA512; `InRelease` reaches
+  its size through an MD5Sum section of padding; the gzipped index is within
+  about 1 % of the recorded size. Copies of a set share their files through
+  hard links (content keyed by package and size, not copy), so an overflow
+  tree costs documents, not files, on the client; the mirror still stores one
+  file per package. Generation checks free space first (estimate plus 10 %)
+  and writes `manifest.json` and the reports atomically.
+- **§4.** Metadata is hashed on every request, warm runs included; files in
+  seed and cold only. **§4.2:** pip's `Accept` has `v1+html; q=0.1`; the order
+  is page, `.metadata`, wheel; `.metadata` counts as metadata. **§4.3:** an
+  install is `InRelease`, the `Packages.gz` by-hash index, then three `.deb`s
+  (small, middling, large), all measured; `prepare` is the same update for
+  every suite of the set, once per client per phase, unmeasured.
+- **§5, figures.** The headline is a **metadata-only** warm measurement
+  (`run --metadata-only`: each client loops the install's metadata requests
+  only); whole installs give installs/s and file throughput. The report states
+  the link ceiling of each figure and warns when a figure is within 10 % of
+  it; the share of the link counts metadata and file bytes. A cold round is
+  "already cached" only when none of its upstream paths was fetched; a partial
+  fetch, or a fetch outside the round, fails and lists the paths.
+- **§6, overflow.** The fewest copies whose rendered documents reach twice the
+  cache, by count or bytes: npm.json 6 copies (bytes), pypi.json 52 (count),
+  the small profiles 103. Under uniform choice about `1 − cache/working set` of
+  the hits re-render, not all of them. "--copies 2" and "--copies 30" are
+  dropped.
+- **§7, where it runs.** Laptop and cloud run metadata-only then whole
+  installs, each for `DURATION` (cloud 300 s each). `bench` takes the profile
+  and working set from what was seeded and stops if the environment names
+  others. After Plan I the cloud server's config lists the demo repos beside
+  the bench repo; for `SCENARIO=pypi` the bench entry replaces the demo
+  `pypi`. The scaleway README gives the disk each profile and working set
+  needs, client and server. On the cloud the full npm and apt profiles are
+  link-bound even metadata-only; run the small profiles too for a request-rate
+  figure.
+- **§8.** `TestRunOCIRefuses` uses an unregistered name instead of `apt`; the
+  integration test restarts the mirror between cold and run for every format;
+  apt adds a test of the update-first rule across a restart.
