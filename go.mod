@@ -3,7 +3,6 @@ module github.com/jonhicks/kissmirror
 go 1.26
 
 require (
-	github.com/xi2/xz v0.0.0-20171230120015-48954b6210f8
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.59.0
 )

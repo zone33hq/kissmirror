@@ -133,8 +133,12 @@ func TestDecompressRefusesWhatItCannotRead(t *testing.T) {
 			t.Errorf("%s: no error", ext)
 		}
 	}
-	if _, err := decompress(strings.NewReader("not xz"), ".xz"); err == nil {
-		t.Error("bad xz: no error")
+	if _, err := decompress(strings.NewReader("not xz"), ".xz"); err == nil || !strings.HasPrefix(err.Error(), "apt: ") {
+		t.Errorf("bad xz: %v", err)
+	}
+	// A header the decoder refuses is the package's error, as xz's is.
+	if _, err := decompress(strings.NewReader("not gzip at all"), ".gz"); err == nil || !strings.HasPrefix(err.Error(), "apt: ") {
+		t.Errorf("bad gzip header: %v", err)
 	}
 	rd, err := decompress(strings.NewReader("not gzip at all"), ".gz")
 	if err == nil {
@@ -413,10 +417,10 @@ func TestDecompressAllocatesOneDictionaryPerReader(t *testing.T) {
 }
 
 // Compressed bytes that decode to nothing are refused once they outrun the
-// text by maxIndexOverhead: xz blocks of delta filters around an empty LZMA2,
-// whose filter states the decoder keeps for the whole stream (the
-// re-review's probe: 100 000 blocks, 2.4 MB, held 91 MB and decoded to no
-// text without an error), and gzip members of no text, which cost only time.
+// text by maxIndexOverhead: xz blocks of delta filters around an empty LZMA2
+// (the re-review's probe: 100 000 blocks, 2.4 MB, held 91 MB and decoded to
+// no text without an error, when upstream xi2/xz kept every block's filter
+// states), and gzip members of no text, which cost only time.
 func TestDecompressRefusesCompressedBytesThatOutrunTheText(t *testing.T) {
 	emptyGz := compress("", ".gz")
 	for name, c := range map[string]struct {
@@ -444,6 +448,49 @@ func TestDecompressRefusesCompressedBytesThatOutrunTheText(t *testing.T) {
 	b := append(deltaBlocks(1000), compress(packagesText, ".xz")...)
 	if got, err := readXZ(b); err != nil || got != packagesText {
 		t.Errorf("a few delta blocks: %d bytes, %v", len(got), err)
+	}
+}
+
+// lzma2A200 is "a" 200 times as raw LZMA2 from the xz command, one
+// compressed chunk and the end marker:
+//
+//	printf 'a%.0s' $(seq 200) | xz --format=raw -c | xxd -p
+const lzma2A200 = "e000c700065d0030ef6600000000"
+
+// A reader holds one filter state per filter of a block, reused from block
+// to block, not one per filter of every block read: 50 000 blocks of three
+// delta filters, each carrying 200 bytes of text (so the overhead guard
+// never trips), held 42 MiB and allocated 55 MiB until the reader was
+// dropped when every block's delta states were kept (upstream xi2/xz; the
+// re-review's third probe: 170 MiB live for 200 000 blocks); now about
+// 40 KiB held and 9 MiB allocated, the closures of each block's chain.
+func TestDecompressReusesFilterStatesPerBlock(t *testing.T) {
+	const k = 50_000
+	text := strings.Repeat("a", 200)
+	blocks := make([]xzBlock, k)
+	for i := range blocks {
+		blocks[i] = xzBlock{dictCode: 0, data: unhex(lzma2A200), text: text, deltas: 3}
+	}
+	b := xzFile(xzCheckNone, blocks...)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	rd, err := decompress(bytes.NewReader(b), ".xz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := io.Copy(io.Discard, rd)
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	runtime.KeepAlive(rd)
+	if err != nil || n != int64(k*len(text)) {
+		t.Fatalf("%d bytes, %v", n, err)
+	}
+	if held := int64(after.HeapAlloc) - int64(before.HeapAlloc); held > 4<<20 {
+		t.Errorf("%d bytes of xz in %d blocks held %d MiB", len(b), k, held>>20)
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 24<<20 {
+		t.Errorf("%d bytes of xz in %d blocks allocated %d MiB", len(b), k, alloc>>20)
 	}
 }
 

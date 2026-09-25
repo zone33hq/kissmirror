@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/jonhicks/kissmirror/internal/store"
-	"github.com/xi2/xz"
+	"github.com/jonhicks/kissmirror/internal/xz"
 )
 
 // indexKind says which index a file is, and so which fields name its files.
@@ -30,9 +30,9 @@ const (
 
 // The compressions an index is read through, in the order the lookup
 // prefers them when none is held (apt spec §4.4 step 2: the smallest first).
-// Only what the standard library and the one allowed dependency decode is
-// here: an archive that publishes nothing else (bz2, lzma or zstd only) has
-// its indexes skipped as candidates, and its package files proxied.
+// Only what the standard library and internal/xz decode is here: an
+// archive that publishes nothing else (bz2, lzma or zstd only) has its
+// indexes skipped as candidates, and its package files proxied.
 var readableCompressions = []string{".xz", ".gz", ""}
 
 // splitCompression splits an index path into the index it names and the
@@ -49,14 +49,14 @@ func splitCompression(p string) (base, ext string) {
 
 // decompress returns a reader of an index's text, by its compression.
 //
-// An xz index is read by github.com/xi2/xz, a port of XZ Embedded, under a
-// dictionary ceiling of maxXZDict: a block whose LZMA2 filter declares more
-// fails the read that brings its header, before anything is allocated for
-// it, in any block of any stream, and the index is unreadable (§4.4 step 2:
-// skipped, with an event). The reader keeps one dictionary for all the
-// blocks and streams of a file, grown only when a block asks for a larger
-// one, so a file of many small blocks costs one dictionary, not one per
-// block; and it refuses an LZMA2 chunk whose declared compressed size is
+// An xz index is read by internal/xz (github.com/xi2/xz, a port of XZ
+// Embedded, vendored and patched), under a dictionary ceiling of maxXZDict:
+// a block whose LZMA2 filter declares more fails the read that brings its
+// header, before anything is allocated for it, in any block of any stream,
+// and the index is unreadable (§4.4 step 2: skipped, with an event). The
+// reader keeps one dictionary for all the blocks and streams of a file,
+// grown only when a block asks for a larger one, so a file of many small
+// blocks costs one dictionary, not one per block; and it refuses an LZMA2 chunk whose declared compressed size is
 // not exactly what it decodes, so no bytes hide inside a chunk. Streams
 // concatenated, stream padding and every check (none, CRC32, CRC64, SHA256)
 // are read as xz does.
@@ -64,11 +64,12 @@ func splitCompression(p string) (base, ext string) {
 // A compressed index, xz or gz, is also read under an overhead guard: once
 // the compressed bytes read outrun the text produced by maxIndexOverhead,
 // the read fails with errIndexOverhead and the index is unreadable (skipped,
-// with an event). Past the dictionary, what an xz reader holds grows with
-// the blocks it reads — one filter state per BCJ or delta filter of every
-// block, kept until the stream ends — and a block that decodes to nothing
-// costs a few bytes; the guard stops that, and the time spent on empty
-// blocks or gzip members, within the first MiB of such an index.
+// with an event). Past the dictionary, an xz reader holds one filter state
+// per BCJ or delta filter of a block, reused by the next block (the patch
+// to xi2/xz: upstream kept those of every block until the stream ended),
+// so what it holds does not grow with the blocks; a block that decodes to
+// nothing still costs time and a few bytes of garbage, which the guard
+// stops, like empty gzip members, within the first MiB of such an index.
 func decompress(r io.Reader, ext string) (io.Reader, error) {
 	g := &overheadGuard{}
 	g.in.g, g.in.r = g, r
@@ -83,7 +84,7 @@ func decompress(r io.Reader, ext string) (io.Reader, error) {
 	case ".gz":
 		rd, err := gzip.NewReader(&g.in)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("apt: cannot read a gzip index: %w", err)
 		}
 		g.text = rd
 		return g, nil
@@ -99,8 +100,8 @@ func decompress(r io.Reader, ext string) (io.Reader, error) {
 // never trips on a genuine archive; even a text stored uncompressed costs
 // only a few bytes per 64 KiB. An index of blocks or members that decode to
 // nothing fails within this many bytes: xz blocks of three delta filters
-// around an empty LZMA2 cost about 36 bytes of decoder state per byte read
-// (48 MiB allocated, garbage included), once per load at most.
+// around an empty LZMA2 cost about 7 bytes of garbage per byte read (7 MiB
+// allocated, none of it held), once per load at most.
 const maxIndexOverhead = 1 << 20
 
 // maxTextRead is the most text one read of a compressed index asks the
