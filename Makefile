@@ -25,7 +25,7 @@ vet:
 FUZZ_TARGETS = ./internal/glob:FuzzMatch ./internal/config:FuzzMerge ./internal/store:FuzzValidateKey \
 	./internal/format/pypi:FuzzNormalize ./internal/format/pypi:FuzzParseJSON \
 	./internal/format/pypi:FuzzParseHTML ./internal/format/pypi:FuzzNegotiate \
-	./internal/format/npm:FuzzRewrite ./internal/format/npm:FuzzName
+	./internal/format/npm:FuzzRewrite ./internal/format/npm:FuzzName ./internal/format/npm:FuzzStripLegacy
 fuzz:
 	@for t in $(FUZZ_TARGETS); do \
 		pkg=$${t%%:*}; name=$${t##*:}; \

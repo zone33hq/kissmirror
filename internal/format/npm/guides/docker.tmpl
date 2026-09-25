@@ -24,9 +24,11 @@ CMD ["node", "server.js"]
 
 {{define "check"}}
 `docker history <image>` and `docker inspect <image>` show what shipped: neither
-should mention {{.HostPort}}. During the build, `npm ci --loglevel=http` prints every
-URL it fetches, and a second build of the same lockfile should be much faster:
-that is the cache doing its work.
+should mention {{.HostPort}}. To see where the install went, build with
+`docker build --no-cache --progress=plain` and look at `npm ci --loglevel=http`:
+every URL it fetches starts with {{.Host}}/npm/. A faster second build proves
+nothing about the mirror: Docker's layer cache skips the install step when the
+lockfile has not changed.
 {{end}}
 
 {{define "pitfalls"}}
