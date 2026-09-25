@@ -1,6 +1,7 @@
 package upstream
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -215,8 +216,12 @@ func New(repo string, up *config.Upstream, egress config.Egress, o Options) (*Cl
 // upstream's host, a realm that redirects on its own host would lose its own
 // basic credentials and answer 401.
 //
-// A blob download (FetchBlob) has a rule of its own, in blobRedirect.
+// A blob download (FetchBlob) has a rule of its own, in blobRedirect, and a
+// POST follows none at all (post.go).
 func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
+	if isPost(req.Context()) {
+		return http.ErrUseLastResponse
+	}
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
 	}
@@ -345,7 +350,7 @@ func (c *Client) Fetch(ctx context.Context, method, rawurl string, header http.H
 	if method != http.MethodGet && method != http.MethodHead {
 		return nil, fmt.Errorf("upstream %s/%s: %s is not a method an upstream is asked", c.Repo, c.Upstream.Name, method)
 	}
-	return c.do(ctx, method, rawurl, header, true)
+	return c.do(ctx, method, rawurl, header, true, nil)
 }
 
 // redactURL returns a URL without its query string, its fragment or a
@@ -410,13 +415,16 @@ func (c *Client) checkURL(rawurl string) error {
 // its body (refusedAnswer), rather than an error: for ghcr.io that refusal is
 // the only "not found" there is, and the tag lookup must see a status to
 // read it as one (OCI spec §7.1).
-func (c *Client) do(ctx context.Context, method, rawurl string, header http.Header, identity bool) (*http.Response, error) {
+//
+// body is the body of a POST, nil for none. It is a slice rather than a
+// reader so that the retry after a challenge sends it whole a second time.
+func (c *Client) do(ctx context.Context, method, rawurl string, header http.Header, identity bool, body []byte) (*http.Response, error) {
 	if err := c.checkURL(rawurl); err != nil {
 		return nil, err
 	}
 	scope := scopeOf(rawurl)
 	bearer := c.tokens.get(scope, c.now())
-	resp, err := c.send(ctx, method, rawurl, header, identity, bearer)
+	resp, err := c.send(ctx, method, rawurl, header, identity, bearer, body)
 	if err != nil || resp.StatusCode != http.StatusUnauthorized {
 		return resp, err
 	}
@@ -444,20 +452,27 @@ func (c *Client) do(ctx context.Context, method, rawurl string, header http.Head
 	if err != nil {
 		return nil, err
 	}
-	return c.send(ctx, method, rawurl, header, identity, token)
+	return c.send(ctx, method, rawurl, header, identity, token, body)
 }
 
 // send sends one request through the breaker, counts it, and wraps the body
 // so that it is counted and fails when it stays idle. bearer is a registry
-// token to send instead of the credentials of auth, "" for none.
-func (c *Client) send(ctx context.Context, method, rawurl string, header http.Header, identity bool, bearer string) (*http.Response, error) {
+// token to send instead of the credentials of auth, "" for none; body is the
+// body of a POST, nil for none.
+func (c *Client) send(ctx context.Context, method, rawurl string, header http.Header, identity bool, bearer string, body []byte) (*http.Response, error) {
 	allowed, probe := c.breaker.Allow()
 	if !allowed {
 		return nil, ErrBreakerOpen
 	}
 	caller := ctx
 	ctx, cancel := context.WithCancel(ctx)
-	req, err := http.NewRequestWithContext(ctx, method, rawurl, nil)
+	// A fresh reader per attempt: a bytes.Reader also gives the request its
+	// Content-Length.
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawurl, rd)
 	if err != nil {
 		cancel()
 		c.breaker.Report(Abandoned)
