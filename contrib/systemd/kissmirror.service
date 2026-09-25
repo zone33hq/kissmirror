@@ -12,8 +12,9 @@ Type=simple
 #   install -d -o kissmirror -g kissmirror -m 0750 /var/lib/kissmirror
 User=kissmirror
 Group=kissmirror
-# No --config: the built-in defaults serve /pypi/ from pypi.org, and a unit
-# that names a file which does not exist fails at start. To configure the
+# No --config: the built-in defaults serve the demo set, /pypi/ from pypi.org
+# and /v2/ from Docker Hub, and a unit that names a file which does not exist
+# fails at start (`kissmirror init` prints a starter). To configure the
 # instance, write /etc/kissmirror/kissmirror.yaml and add the flag with a
 # drop-in, which survives an upgrade of this file:
 #

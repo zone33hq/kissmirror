@@ -10,7 +10,6 @@ type rawConfig struct {
 	TLS           TLS      `yaml:"tls"`
 	Dashboard     bool     `yaml:"dashboard"`
 	ShutdownDrain Duration `yaml:"shutdown_drain"`
-	BuiltinRepos  bool     `yaml:"builtin_repos"`
 	// TrustedProxies replaces whole, like every list: an operator who names
 	// one proxy is not adding to a default set, because there is none.
 	TrustedProxies []string             `yaml:"trusted_proxies"`
@@ -28,6 +27,11 @@ type rawConfig struct {
 	// it never wrote (OCI spec §5.2); a value the user wrote is always
 	// checked. load sets it, from the user's text before the merge.
 	userDefaultRepo bool
+
+	// catalogue is the names of the built-in repo catalogue, in its order: a
+	// repo of that name is built-in, and a new name close to one gets a hint.
+	// load sets it, from the embedded defaults.
+	catalogue []string
 }
 
 // rawAdminUI is the `admin_ui` block of the step-3 spec §4. Only the names

@@ -14,9 +14,9 @@ import (
 )
 
 // The built-in oci repos are served by the binary as it ships (OCI spec
-// §5.1): the default configuration starts, /v2/ answers as a registry does
-// on the main listener, and a repo's own listener (§4.4) is bound, logged
-// and served.
+// §5.1) once listed by name: the configuration starts, /v2/ answers as a
+// registry does on the main listener, and a repo's own listener (§4.4) is
+// bound, logged and served.
 func TestServeOCI(t *testing.T) {
 	data := t.TempDir()
 	cfg := filepath.Join(t.TempDir(), "kissmirror.yaml")
@@ -25,8 +25,11 @@ admin_listen: "127.0.0.1:0"
 data: %q
 shutdown_drain: 0s
 repos:
+  pypi:
   docker:
     listen: "127.0.0.1:0"
+  ghcr:
+  k8s:
 `, data)
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)

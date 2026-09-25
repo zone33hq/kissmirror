@@ -55,6 +55,12 @@ func load(defaults, user []byte, opts Options) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkRemovedKeys(uroot); err != nil {
+		return nil, err
+	}
+	if err := checkReposShape(uroot); err != nil {
+		return nil, err
+	}
 	// Unknown keys are caught on the user's own text, so that the line
 	// numbers of the error are the lines of the user's file.
 	if err := strictCheck(user); err != nil {
@@ -63,14 +69,19 @@ func load(defaults, user []byte, opts Options) (*Config, error) {
 	if mapIndex(uroot, "presets") >= 0 {
 		return nil, errors.New("presets: presets cannot be defined in a configuration file")
 	}
-	if v := mapGet(uroot, "builtin_repos"); v != nil {
-		var builtin bool
-		if err := v.Decode(&builtin); err == nil && !builtin {
-			mapDelete(droot, "repos")
-		}
+	cat := mapGet(droot, "catalogue")
+	mapDelete(droot, "catalogue")
+	// The user's repos: is the list of repos that exist, so it replaces the
+	// demo set whole instead of merging into it (defaults first-run spec
+	// §2.1). A null keeps the demo set, as a null never overrides.
+	if v := mapGet(uroot, "repos"); v != nil && !isNull(v) {
+		mapDelete(droot, "repos")
 	}
 	var raw rawConfig
 	if merged := mergeNodes(droot, uroot); merged != nil {
+		if raw.catalogue, err = expandCatalogue(mapGet(merged, "repos"), cat); err != nil {
+			return nil, err
+		}
 		if err := merged.Decode(&raw); err != nil {
 			return nil, err
 		}

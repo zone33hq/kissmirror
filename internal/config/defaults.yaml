@@ -4,7 +4,6 @@ listen: ":8080"
 admin_listen: "127.0.0.1:8081"
 dashboard: true
 shutdown_drain: 10s
-builtin_repos: true
 # Networks whose X-Forwarded-For and X-Forwarded-Host are believed. Empty
 # trusts nobody: the listener is anonymous, so a header from an untrusted
 # peer must never decide what the log or a guide says.
@@ -69,47 +68,69 @@ presets:
     services: true
     ttl: 10m
 
-# Built-in repos, enabled by default. Names are frozen once released, because
-# they appear in client URLs.
-repos:
+# The built-in repo catalogue (defaults first-run spec §2.2): the tested
+# definition of each built-in repo. A catalogue entry exists on an instance
+# only once its name is listed under repos:, so that an upgrade which adds an
+# entry never opens a new path to the internet on its own. note is the one
+# line `kissmirror presets`, `kissmirror init` and the dashboard print; it is
+# not a repo setting. Names are frozen once released, because they appear in
+# client URLs and in users' files. A configuration file cannot define this key.
+catalogue:
   pypi:
     format: pypi
+    note: the Python Package Index
     upstreams:
       - preset: pypi.org
   docker:
     format: oci
+    note: Docker Hub; the default repo for bare /v2/ paths
     upstreams:
       - preset: docker.io
   ghcr:
     format: oci
+    note: GitHub Container Registry
     upstreams:
       - preset: ghcr.io
   quay:
     format: oci
+    note: Red Hat Quay (quay.io)
     upstreams:
       - preset: quay.io
   gcr:
     format: oci
+    note: Google Container Registry (gcr.io)
     upstreams:
       - preset: gcr.io
   mcr:
     format: oci
+    note: Microsoft Container Registry
     upstreams:
       - preset: mcr.microsoft.com
   k8s:
     format: oci
+    note: Kubernetes images (registry.k8s.io)
     upstreams:
       - preset: registry.k8s.io
   ecr-public:
     format: oci
+    note: Amazon ECR Public Gallery
     upstreams:
       - preset: public.ecr.aws
   npm:
     format: npm
+    note: the public npm registry
     upstreams:
       - preset: registry.npmjs.org
 
+# The repos of an instance with no configuration file, or with a file that
+# has no repos: of its own: a working demo. A user's repos: replaces this map
+# whole; a bare catalogue name there takes the entry above.
+repos:
+  pypi:
+  docker:
+
 # The oci repo that owns bare /v2/<name>, which is what dockerd's
-# registry-mirrors sends (OCI spec §4.1, rule 2).
+# registry-mirrors sends (OCI spec §4.1, rule 2). When docker is not listed,
+# this value counts as unset (defaults first-run spec §2.4).
 oci:
   default_repo: docker

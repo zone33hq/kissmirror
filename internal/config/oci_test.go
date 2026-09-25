@@ -8,10 +8,10 @@ import (
 )
 
 // The seven built-in oci repos of the OCI spec §5.1, each on the preset that
-// carries its registry, all enabled by default, with docker as the repo that
-// owns bare /v2/<name>.
+// carries its registry, all present once listed by name (defaults first-run
+// spec §2.1), with docker as the repo that owns bare /v2/<name>.
 func TestBuiltinOCIRepos(t *testing.T) {
-	cfg, err := Load(Options{Data: "/d"})
+	cfg, err := loadString(t, "data: /d\nrepos: { pypi: , docker: , ghcr: , quay: , gcr: , mcr: , k8s: , ecr-public: }\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestBuiltinOCIRepos(t *testing.T) {
 			t.Errorf("%s: not enabled", name)
 			continue
 		}
-		if repo.Format != FormatOCI || len(repo.Upstreams) != 1 || repo.Listen != "" || len(repo.Aliases) != 0 {
+		if !repo.Builtin || repo.Format != FormatOCI || len(repo.Upstreams) != 1 || repo.Listen != "" || len(repo.Aliases) != 0 {
 			t.Errorf("%s: %+v", name, repo)
 			continue
 		}
@@ -51,8 +51,8 @@ func TestBuiltinOCIRepos(t *testing.T) {
 			t.Errorf("%s: ttl %v, not_found_ttl %v, max_downloads %d", name, up.TTL, up.NotFoundTTL, up.MaxDownloads)
 		}
 	}
-	if len(cfg.Repos) != len(want)+2 {
-		t.Errorf("repos: %d, want the seven oci repos, pypi and npm", len(cfg.Repos))
+	if len(cfg.Repos) != len(want)+1 {
+		t.Errorf("repos: %d, want the seven oci repos and pypi", len(cfg.Repos))
 	}
 	if cfg.OCI.DefaultRepo != "docker" {
 		t.Errorf("oci.default_repo = %q, want docker", cfg.OCI.DefaultRepo)
@@ -104,14 +104,16 @@ repos:
 	}
 }
 
-// builtin_repos: false leaves no oci repo, and an instance without one needs
-// no default: bare /v2/<name> then has no owner and answers 404.
+// A file that lists no oci repo, or lists them all disabled, has none, and an
+// instance without one needs no default: bare /v2/<name> then has no owner
+// and answers 404.
 func TestDefaultRepoWithoutOCIRepos(t *testing.T) {
 	for name, text := range map[string]string{
-		"builtin_repos false": "data: /d\nbuiltin_repos: false\n",
+		"no repo":    "data: /d\nrepos: {}\n",
+		"pypi alone": "data: /d\nrepos: { pypi: }\n",
 		"every oci repo off": "data: /d\nrepos: { docker: { enabled: false }, ghcr: { enabled: false }, quay: { enabled: false }, " +
 			"gcr: { enabled: false }, mcr: { enabled: false }, k8s: { enabled: false }, ecr-public: { enabled: false } }\n",
-		"explicitly empty": "data: /d\nbuiltin_repos: false\noci: { default_repo: \"\" }\n",
+		"explicitly empty": "data: /d\nrepos: {}\noci: { default_repo: \"\" }\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := loadString(t, text, nil)
@@ -124,7 +126,7 @@ func TestDefaultRepoWithoutOCIRepos(t *testing.T) {
 		})
 	}
 	// Another enabled oci repo can be named instead of the built-in one.
-	cfg, err := loadString(t, "data: /d\noci: { default_repo: ghcr }\nrepos: { docker: { enabled: false } }\n", nil)
+	cfg, err := loadString(t, "data: /d\noci: { default_repo: ghcr }\nrepos: { docker: { enabled: false }, ghcr: }\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,17 +141,19 @@ func TestOCIValidationFailures(t *testing.T) {
 	oci := func(extra string) string {
 		return "data: /d\nrepos:\n  hub:\n    format: oci\n" + extra + "    upstreams: [ { name: a, url: \"https://r.example/\" } ]\n"
 	}
-	// alias gives the built-in pypi repo one alias, written as YAML.
+	// alias gives the built-in pypi repo one alias, written as YAML, beside
+	// the built-in docker repo.
 	alias := func(a string) string {
-		return "data: /d\nrepos: { pypi: { aliases: [" + a + "] } }\n"
+		return "data: /d\nrepos: { docker: , pypi: { aliases: [" + a + "] } }\n"
 	}
 	cases := []struct{ name, yaml, want string }{
 		// oci.default_repo
 		{"default repo unknown", "data: /d\noci: { default_repo: nope }\n", `oci.default_repo: "nope" is not an enabled oci repo`},
 		{"default repo not oci", "data: /d\noci: { default_repo: pypi }\n", `oci.default_repo: "pypi" is not an enabled oci repo`},
-		{"default repo disabled", "data: /d\nrepos: { docker: { enabled: false } }\n", "oci.default_repo: required while an oci repo is enabled"},
+		{"default repo disabled", "data: /d\nrepos: { docker: { enabled: false }, ghcr: }\n", "oci.default_repo: required while an oci repo is enabled"},
+		{"default repo not listed", "data: /d\nrepos: { ghcr: }\n", "oci.default_repo: required while an oci repo is enabled; name the repo that serves bare /v2/<name>, such as ghcr"},
 		{"default repo empty with oci repos", "data: /d\noci: { default_repo: \"\" }\n", "oci.default_repo: required"},
-		{"default repo missing without builtins", "data: /d\nbuiltin_repos: false\n" + strings.TrimPrefix(oci(""), "data: /d\n"), "oci.default_repo: required while an oci repo is enabled"},
+		{"default repo missing with an own oci repo alone", oci(""), "oci.default_repo: required while an oci repo is enabled"},
 		{"default repo named and disabled", "data: /d\noci: { default_repo: docker }\nrepos: { docker: { enabled: false } }\n", `oci.default_repo: "docker" is not an enabled oci repo`},
 		{"unknown oci key", "data: /d\noci: { default: docker }\n", "default"},
 		// listen
@@ -196,12 +200,12 @@ func TestOCIValidationFailures(t *testing.T) {
 	}
 }
 
-// With builtin_repos: false and one oci repo of the user's own, the built-in
+// With one oci repo of the user's own and docker not listed, the built-in
 // default names a repo that does not exist. The user never wrote it, so the
 // start says what is missing and names a repo that could be it, instead of
 // refusing a key the file does not hold (OCI spec §5.2).
 func TestDefaultRepoRequiredForOwnOCIRepos(t *testing.T) {
-	_, err := loadString(t, "data: /d\nbuiltin_repos: false\nrepos:\n  hub:\n    format: oci\n    upstreams: [ { name: a, url: \"https://r.example/\" } ]\n", nil)
+	_, err := loadString(t, "data: /d\nrepos:\n  hub:\n    format: oci\n    upstreams: [ { name: a, url: \"https://r.example/\" } ]\n", nil)
 	if err == nil {
 		t.Fatal("want an error")
 	}
@@ -248,6 +252,7 @@ func TestShowWritesTheOCIKeys(t *testing.T) {
 data: /d
 oci: { default_repo: hub }
 repos:
+  docker:
   hub:
     format: oci
     listen: ":8082"

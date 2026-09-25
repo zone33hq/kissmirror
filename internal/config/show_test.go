@@ -20,8 +20,12 @@ func TestShowRoundTrips(t *testing.T) {
 	texts := map[string]string{
 		"company":  companyFile,
 		"defaults": "data: /d\n",
-		"nothing":  "data: /d\nbuiltin_repos: false\n",
+		"nothing":  "data: /d\nrepos: {}\n",
 		"disabled": "data: /d\nrepos: { pypi: { enabled: false }, tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\", ttl: forever } ] } }\n",
+		// A built-in repo overridden, one taken as it is, and one of the
+		// user's own: each is restated in full, and keeps its kind.
+		"override": "data: /d\noci: { default_repo: ghcr }\nrepos: { ghcr: { upstreams: [ { preset: ghcr.io, ttl: 5m, blob_hosts: [] } ] }, quay: , " +
+			"tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n",
 	}
 	for name, text := range texts {
 		t.Run(name, func(t *testing.T) {
@@ -37,8 +41,8 @@ func TestShowRoundTrips(t *testing.T) {
 			if second := show(t, again); second != first {
 				t.Fatalf("Show is not stable:\n%s\n---\n%s", first, second)
 			}
-			if len(again.Repos) != len(cfg.Repos) {
-				t.Fatalf("repos: %d, then %d", len(cfg.Repos), len(again.Repos))
+			if got, want := again.ReposLine(), cfg.ReposLine(); got != want {
+				t.Fatalf("repos: %s, then %s", want, got)
 			}
 		})
 	}
@@ -84,12 +88,17 @@ func TestShowNeverPrintsSecrets(t *testing.T) {
 	if err != nil || again.Egress.ProxyAuth == nil || again.Egress.ProxyAuth.Password() != "hunter2" {
 		t.Fatalf("proxy_auth did not survive Show: %v, %v", again, err)
 	}
+	// The key is gone (defaults first-run spec §2.5): writing it would make
+	// the output fail to load.
+	if strings.Contains(out, "builtin_repos") {
+		t.Errorf("Show wrote builtin_repos:\n%s", out)
+	}
 	for _, secret := range []string{"s3cret", "hunter2"} {
 		if strings.Contains(out, secret) {
 			t.Fatalf("Show printed the secret %q:\n%s", secret, out)
 		}
 	}
-	for _, want := range []string{"password_env: NEXUS_PASSWORD", "password_env: PROXY_PASSWORD", "username: svc", "builtin_repos: false", "proxy.corp:3128", "preset: pypi.org", "max_size: 500GiB"} {
+	for _, want := range []string{"password_env: NEXUS_PASSWORD", "password_env: PROXY_PASSWORD", "username: svc", "proxy.corp:3128", "preset: pypi.org", "max_size: 500GiB"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("Show output lacks %q:\n%s", want, out)
 		}

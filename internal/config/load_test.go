@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // loadString writes text to a temporary file and loads it with a fake
@@ -24,8 +27,13 @@ func loadString(t *testing.T, text string, env map[string]string) (*Config, erro
 	}})
 }
 
+// The embedded defaults are a configuration file plus the catalogue, and
+// hold no key either does not know.
 func TestEmbeddedDefaultsAreStrict(t *testing.T) {
-	if err := strictCheck(defaultsYAML); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(defaultsYAML))
+	dec.KnownFields(true)
+	var raw rawDefaults
+	if err := dec.Decode(&raw); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -38,7 +46,7 @@ func TestDefaultsOnly(t *testing.T) {
 	if cfg.Listen != ":8080" || cfg.AdminListen != "127.0.0.1:8081" || cfg.Data != "/srv/kissmirror" {
 		t.Errorf("listeners or data: %+v", cfg)
 	}
-	if !cfg.Dashboard || !cfg.BuiltinRepos || cfg.TLS.Enabled() || cfg.ShutdownDrain != Duration(10*time.Second) {
+	if !cfg.Dashboard || cfg.TLS.Enabled() || cfg.ShutdownDrain != Duration(10*time.Second) {
 		t.Errorf("flags: %+v", cfg)
 	}
 	if cfg.Log != (Log{Level: "info", Format: "json", Requests: LogRequestsAll}) {
@@ -48,12 +56,12 @@ func TestDefaultsOnly(t *testing.T) {
 	if cfg.Cleanup != wantCleanup {
 		t.Errorf("cleanup: %+v", cfg.Cleanup)
 	}
-	// pypi, the seven oci repos of the OCI spec §5.1 and npm (npm spec
-	// §5.1); the oci ones are checked in oci_test.go, npm in npm_test.go.
-	if len(cfg.Repos) != 9 || cfg.Repo("pypi") == nil {
+	// The demo set, pypi and docker (defaults first-run spec §2.1); the
+	// catalogue's oci entries are checked in oci_test.go.
+	if len(cfg.Repos) != 2 || cfg.Repo("pypi") == nil || cfg.Repo("docker") == nil {
 		t.Fatalf("repos: %+v", cfg.Repos)
 	}
-	want := &Repo{Name: "pypi", Format: FormatPyPI, UnusedDays: 90, Upstreams: []*Upstream{{
+	want := &Repo{Name: "pypi", Builtin: true, Format: FormatPyPI, UnusedDays: 90, Upstreams: []*Upstream{{
 		Preset: "pypi.org", Name: "pypi.org", URL: "https://pypi.org/simple/",
 		TTL: TTL{D: 10 * time.Minute}, NotFoundTTL: Duration(10 * time.Minute),
 		FileHosts: []string{"files.pythonhosted.org"}, MaxDownloads: 32,
@@ -73,6 +81,7 @@ func TestUnusedDaysPerRepo(t *testing.T) {
 data: /d
 cleanup: { unused_days: 30 }
 repos:
+  pypi:
   tools:
     format: raw
     unused_days: 0
@@ -142,23 +151,13 @@ func TestCompanyFile(t *testing.T) {
 	}
 }
 
-func TestBuiltinReposFalse(t *testing.T) {
-	cfg, err := loadString(t, "data: /d\nbuiltin_repos: false\n", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cfg.Repos) != 0 || cfg.BuiltinRepos {
-		t.Fatalf("repos: %+v", cfg.Repos)
-	}
-}
-
 func TestDisableBuiltinRepo(t *testing.T) {
-	cfg, err := loadString(t, "data: /d\nrepos: { pypi: { enabled: false } }\n", nil)
+	cfg, err := loadString(t, "data: /d\nrepos: { pypi: { enabled: false }, docker: }\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Repo("pypi") != nil || len(cfg.Repos) != 8 {
-		t.Fatalf("repos: %+v", cfg.Repos)
+	if cfg.Repo("pypi") != nil || len(cfg.Repos) != 1 || !reflect.DeepEqual(cfg.Disabled, []string{"pypi"}) {
+		t.Fatalf("repos: %+v, disabled %v", cfg.Repos, cfg.Disabled)
 	}
 }
 
@@ -276,7 +275,7 @@ func TestDataOptional(t *testing.T) {
 		t.Errorf("data = %q, want it left empty", cfg.Data)
 	}
 	if cfg.Repo("pypi") == nil || cfg.Repo("docker") == nil {
-		t.Errorf("the built-in repos are still resolved: %+v", cfg.Repos)
+		t.Errorf("the demo set is still resolved: %+v", cfg.Repos)
 	}
 	// `data` is still honoured when something does set it.
 	cfg, err = Load(Options{DataOptional: true, Data: "relative/dir"})

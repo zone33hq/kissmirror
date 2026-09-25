@@ -33,7 +33,7 @@ const npmProject = "express@4.21.2"
 func TestLiveNPM(t *testing.T) {
 	requireDocker(t)
 	requireNPMRegistry(t)
-	in := start(t)
+	in := start(t, "npm")
 	node := matrixImage(t, npmRow)
 	pull(t, "node", node)
 	registry := in.host + "/npm/"

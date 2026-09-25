@@ -57,7 +57,6 @@ listen: "127.0.0.1:$MIRROR_PORT"
 admin_listen: "127.0.0.1:0"
 data: "$WORK/data"
 dashboard: false
-builtin_repos: false
 shutdown_drain: 0s
 log: { level: warn, format: json }
 repos:

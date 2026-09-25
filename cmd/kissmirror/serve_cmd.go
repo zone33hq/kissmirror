@@ -113,6 +113,10 @@ func newLogger(c config.Log, w io.Writer) (*slog.Logger, error) {
 // thing to go — and the workers stop before the index and the store, because
 // their last flush writes to both.
 func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hooks serveHooks) error {
+	// The repos this instance serves, each built-in or own (defaults
+	// first-run spec §5.4): after an upgrade, this line is what shows that
+	// nothing new was switched on.
+	log.Info("repos", "active", cfg.ReposLine())
 	st, err := store.OpenFS(cfg.Data, store.FSOptions{AllowCaseInsensitive: allowCaseInsensitive})
 	if err != nil {
 		return err

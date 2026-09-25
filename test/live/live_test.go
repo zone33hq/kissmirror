@@ -298,14 +298,19 @@ admin_listen: "127.0.0.1:0"
 `
 
 // start runs the real binary with no configuration file, on the default
-// listener, and waits for /_health. When a default listener is taken, the
-// binary is given movedListeners instead; the port it took is read from its
-// log either way.
-func start(t *testing.T) *instance {
+// listener, and waits for /_health: the demo set, pypi and docker, is what
+// answers. A test of another built-in repo names it in listed, and the binary
+// is then given a file that lists those repos by their bare names and sets
+// nothing else, which is how a user turns one on (defaults first-run spec
+// §2.1): the catalogue's definitions and their presets still answer. When a
+// default listener is taken, the file also carries movedListeners; the port
+// the binary took is read from its log either way.
+func start(t *testing.T, listed ...string) *instance {
 	t.Helper()
 	bin := binary(t)
 	data := t.TempDir()
 	args := []string{"serve", "--data", data, "--allow-case-insensitive-fs"}
+	var file strings.Builder
 	// The binary refuses to start when a listener is taken, and with no
 	// configuration file neither can be moved.
 	for _, addr := range []string{defaultListen, defaultAdminListen} {
@@ -313,14 +318,23 @@ func start(t *testing.T) *instance {
 		if err != nil {
 			t.Logf("%s is taken (%v): the listeners move to free ports through a configuration file "+
 				"that sets nothing else", addr, err)
-			cfg := filepath.Join(t.TempDir(), "kissmirror.yaml")
-			if err := os.WriteFile(cfg, []byte(movedListeners), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			args = append(args, "--config", cfg)
+			file.WriteString(movedListeners)
 			break
 		}
 		ln.Close()
+	}
+	if len(listed) > 0 {
+		file.WriteString("repos:\n")
+		for _, name := range listed {
+			file.WriteString("  " + name + ":\n")
+		}
+	}
+	if file.Len() > 0 {
+		cfg := filepath.Join(t.TempDir(), "kissmirror.yaml")
+		if err := os.WriteFile(cfg, []byte(file.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, "--config", cfg)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

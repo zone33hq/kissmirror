@@ -200,9 +200,10 @@ cmd_up() {
 # server_config <leg>: the configuration the server runs with. The bench repo's
 # upstream is the load generator's seed tree on the client, with a ttl of a
 # year: the seed server is gone by the time the measurement starts, and a
-# revalidation in the middle of a run would measure the upstream. builtin_repos
-# stays on, so the default pypi repo is configured too — the bench instance is
-# the instance users would run, not a stripped one.
+# revalidation in the middle of a run would measure the upstream. The demo
+# set, pypi and docker, is listed beside it, as an instance with no repos: of
+# its own would have it: the bench instance is the instance users would run,
+# not a stripped one.
 server_config() {
   local leg="$1" listen tls=""
   if [ "$leg" = https ]; then
@@ -222,6 +223,8 @@ shutdown_drain: 0s
 log: { level: info, format: json }
 $tls
 repos:
+  pypi:
+  docker:
   bench:
     format: raw
     upstreams:

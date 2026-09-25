@@ -17,27 +17,27 @@ func writeConfig(t *testing.T, text string) string {
 }
 
 func TestConfigCheck(t *testing.T) {
+	// No repos: of its own: the demo set.
 	code, out, _ := runCLI("config", "check", writeConfig(t, "data: /d\n"))
-	if code != 0 || out != "ok: 9 repos enabled: docker, ecr-public, gcr, ghcr, k8s, mcr, npm, pypi, quay\n" {
+	if code != 0 || out != "ok: 2 repos enabled: docker, pypi\n" {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 	code, out, _ = runCLI("config", "check", "--data", "/d")
 	if code != 0 || !strings.HasPrefix(out, "ok: ") {
 		t.Fatalf("defaults only: code %d, out %q", code, out)
 	}
-	code, out, _ = runCLI("config", "check", writeConfig(t, "data: /d\nbuiltin_repos: false\n"))
+	code, out, _ = runCLI("config", "check", writeConfig(t, "data: /d\nrepos: {}\n"))
 	if code != 0 || out != "ok: no repo enabled\n" {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 	// Two or more repos: the count and the names, in order.
-	// One repo: the singular. builtin_repos: false leaves the one named here.
-	code, out, _ = runCLI("config", "check", writeConfig(t, "data: /d\nbuiltin_repos: false\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n"))
+	// One repo: the singular. The file's repos: is the whole list.
+	code, out, _ = runCLI("config", "check", writeConfig(t, "data: /d\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n"))
 	if code != 0 || out != "ok: 1 repo enabled: tools\n" {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 	code, out, _ = runCLI("config", "check", writeConfig(t, `
 data: /d
-builtin_repos: false
 repos:
   tools: { format: raw, upstreams: [ { name: a, url: "https://x/" } ] }
   alpha: { format: raw, upstreams: [ { name: a, url: "https://x/" } ] }
@@ -78,6 +78,7 @@ repos:
     upstreams:
       - { name: internal, url: "https://nexus.corp/simple/", auth: { username: ci, password_env: NEXUS_PASSWORD } }
       - { preset: pypi.org }
+  npm:
 `)
 	code, out, errs := runCLI("config", "show", path)
 	if code != 0 {
@@ -86,8 +87,9 @@ repos:
 	if strings.Contains(out, "s3cret") || !strings.Contains(out, "https://pypi.org/simple/") {
 		t.Fatalf("out:\n%s", out)
 	}
-	// The built-in npm repo is listed in full, services included, so that
-	// the output stands on its own (npm spec §5.1).
+	// The built-in npm repo, listed by its bare name, is written in full,
+	// services included, so that the output stands on its own (npm spec
+	// §5.1, defaults first-run spec §2.5).
 	if !strings.Contains(out, "  npm:\n    format: npm\n") || !strings.Contains(out, "url: https://registry.npmjs.org/") ||
 		!strings.Contains(out, "services: true") {
 		t.Fatalf("out:\n%s", out)

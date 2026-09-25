@@ -92,8 +92,7 @@ func TestServeNPMWithoutServices(t *testing.T) {
 	}))
 	t.Cleanup(up.Close)
 	data := t.TempDir()
-	in := startServeConfig(t, data, fmt.Sprintf(`builtin_repos: false
-listen: "127.0.0.1:0"
+	in := startServeConfig(t, data, fmt.Sprintf(`listen: "127.0.0.1:0"
 admin_listen: "127.0.0.1:0"
 data: %q
 shutdown_drain: 0s
@@ -134,7 +133,7 @@ repos:
 	}
 }
 
-// The default configuration's built-in npm repo is on the npmjs preset,
+// The built-in npm repo, listed by its bare name, is on the npmjs preset,
 // which has services (npm spec §5.1), so the start says nothing about them.
 // Nothing here reaches the public registry: the ping is the mirror's own.
 func TestServeBuiltinNPMHasServices(t *testing.T) {
@@ -143,6 +142,8 @@ func TestServeBuiltinNPMHasServices(t *testing.T) {
 admin_listen: "127.0.0.1:0"
 data: %q
 shutdown_drain: 0s
+repos:
+  npm:
 `, data))
 	if resp, body := in.get("/npm/-/ping"); resp.StatusCode != http.StatusOK || body != "{}" {
 		t.Errorf("the ping: %d %q", resp.StatusCode, body)

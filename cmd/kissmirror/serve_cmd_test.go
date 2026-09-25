@@ -66,8 +66,7 @@ func startServe(t *testing.T, data, upURL string, extra ...string) *instance {
 // so that a test can turn the dashboard off or move the admin listener.
 func startServeWith(t *testing.T, data, upURL, extraYAML string, extra ...string) *instance {
 	t.Helper()
-	body := fmt.Sprintf(`builtin_repos: false
-listen: "127.0.0.1:0"
+	body := fmt.Sprintf(`listen: "127.0.0.1:0"
 admin_listen: "127.0.0.1:0"
 data: %q
 shutdown_drain: 0s
@@ -203,7 +202,7 @@ func TestServe(t *testing.T) {
 		t.Fatalf("exit code %d, log: %s", code, in.log.String())
 	}
 	log := in.log.String()
-	for _, want := range []string{`"msg":"listening"`, in.addr, `"msg":"shutting down"`, `"msg":"stopped"`} {
+	for _, want := range []string{`"msg":"repos","active":"tools (own)"`, `"msg":"listening"`, in.addr, `"msg":"shutting down"`, `"msg":"stopped"`} {
 		if !strings.Contains(log, want) {
 			t.Errorf("the log does not contain %q:\n%s", want, log)
 		}
@@ -256,8 +255,7 @@ func TestServeSecondSignalSkipsTheDrain(t *testing.T) {
 	up := upstreamServing(t, nil)
 	data := t.TempDir()
 	cfg := filepath.Join(t.TempDir(), "kissmirror.yaml")
-	body := fmt.Sprintf(`builtin_repos: false
-listen: "127.0.0.1:0"
+	body := fmt.Sprintf(`listen: "127.0.0.1:0"
 data: %q
 shutdown_drain: 10m
 repos:

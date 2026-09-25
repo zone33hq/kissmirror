@@ -1,7 +1,10 @@
 # KissMirror's configuration for the demo (demo/compose.yaml mounts it at
-# /etc/kissmirror.yaml). It is the built-in configuration plus one raw repo:
-# the built-in pypi and oci repos are what the pypi and oci workloads use, as
-# they are, because the demo shows the product as it ships.
+# /etc/kissmirror.yaml). It lists the built-in repos the workloads use, by
+# name and with nothing changed, because the demo shows the product as it
+# ships, plus one raw repo of its own: pypi for the pypi workload, and for the
+# oci workload docker, then ghcr, quay, gcr and ecr-public, which
+# demo/buildkitd.toml mirrors. A built-in repo exists only once it is listed
+# here (`kissmirror presets` shows them all).
 #
 # The admin listener stays on the container's loopback (the default); the
 # runner reaches it with `docker exec` to invalidate the repos before Act 3.
@@ -11,6 +14,12 @@
 log: { level: info, format: json, requests: errors }
 
 repos:
+  pypi:
+  docker:
+  ghcr:
+  quay:
+  gcr:
+  ecr-public:
   # The Go toolchain, for the raw workload. dl.google.com answers the file
   # itself, with no redirect (checked on 2026-09-25); the raw format follows
   # redirects anyway, so a move to a CDN host would not break the row. The

@@ -59,7 +59,8 @@ EXPOSE 8080
 # effect (spec §10, rule 3).
 USER 65532:65532
 
-# No configuration file: the built-in defaults serve /pypi/ from pypi.org.
-# Mount one over /etc/kissmirror.yaml and add --config to override.
+# No configuration file: the built-in defaults serve the demo set, /pypi/ from
+# pypi.org and /v2/ from Docker Hub. Mount one over /etc/kissmirror.yaml and
+# add --config to override (`kissmirror init` prints a starter).
 ENTRYPOINT ["/kissmirror"]
 CMD ["serve", "--data", "/data"]

@@ -93,21 +93,22 @@ func TestNullNeverOverridesTheDefaults(t *testing.T) {
 	if cfg.Listen != ":8080" {
 		t.Errorf("listen: %q", cfg.Listen)
 	}
-	// The built-in repos: pypi, the seven oci ones and npm.
-	if len(cfg.Repos) != 9 || cfg.Repo("pypi") == nil {
+	// A null repos: keeps the demo set, pypi and docker.
+	if len(cfg.Repos) != 2 || cfg.Repo("pypi") == nil {
 		t.Errorf("repos: %+v", cfg.Repos)
 	}
-	// A null for a repo the defaults define keeps the built-in repo.
+	// A null for a catalogue name is the catalogue's definition as it is.
 	cfg, err = loadString(t, "data: /d\nrepos: { pypi: ~ }\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Repos) != 9 || cfg.Repo("pypi") == nil {
+	if len(cfg.Repos) != 1 || cfg.Repo("pypi") == nil || cfg.Repo("pypi").Upstreams[0].URL != "https://pypi.org/simple/" {
 		t.Fatalf("repos: %+v", cfg.Repos)
 	}
-	// A null for a key the defaults do not have is still an empty definition.
+	// A null for a name the catalogue does not have is a new repo without
+	// its definition.
 	if _, err := loadString(t, "data: /d\nrepos: { tools: ~ }\n", nil); err == nil ||
-		!strings.Contains(err.Error(), "repos.tools: empty definition") {
+		!strings.Contains(err.Error(), "repos.tools: a new repo needs format and upstreams") {
 		t.Fatalf("repos: { tools: ~ }: %v", err)
 	}
 }
