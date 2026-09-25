@@ -4,7 +4,7 @@
 
 **Goal:** Step 3 of KissMirror: an operator does the daily work in a browser with one password, on the main listener, without SSH and without the loopback socket: sign in, find objects and purge or invalidate them through a confirmation page, run cleanup, read the events and the upstreams' health, the blobs, the effective configuration and the guides, and the figures the dashboard already shows. The dashboard stays public; signed in, it grows the actions. Users come later behind one interface.
 
-**Architecture:** The configuration gains an `admin_ui` block whose secret is read like an upstream's credentials and never printed. The admin API's handlers become thin wrappers over one `admin.Service` (`Operations`), which the new `internal/adminui` package calls too, so a purge from a browser and from the CLI are one code path; exact-key selections (`Keys`) join the glob and whole-repo forms. `adminui` holds the constant-time password authenticator behind an `Authenticator` interface, in-memory sessions with an opaque cookie, a per-address rate limiter, CSRF tokens and the cross-site refusal, and one `html/template` per page over the dashboard's CSS with the dashboard's CSP (`form-action 'self'` on signed-in pages). The dashboard renders a signed-in variant when the UI reports an operator. The server mounts `/_admin/` on the main listener only. `serve` wires it all and warns at start when the UI runs over plain HTTP.
+**Architecture:** The configuration gains an `admin_ui` block whose secret is read like an upstream's credentials and never printed. The admin API's handlers become thin wrappers over one `admin.Service` (`Operations`), which the new `internal/adminui` package calls too, so a purge from a browser and from the CLI are one code path; exact-key selections (`Keys`) join the glob and whole-repo forms. `adminui` holds the constant-time password authenticator behind an `Authenticator` interface, in-memory sessions with an opaque cookie, a per-address rate limiter, CSRF tokens and the cross-site refusal, and one `html/template` per page over the dashboard's CSS with the dashboard's CSP (`form-action 'self'` on signed-in pages). The dashboard renders a signed-in variant when the UI reports an operator. The server mounts `/_admin/` on the main listener only. `serve` wires it all, warns at start when the UI runs over plain HTTP with no trusted proxy, and the UI records an event at the first sign-in that travelled in clear.
 
 **Tech Stack:** Go 1.26, standard library only for the new code (`crypto/rand`, `crypto/sha256`, `crypto/subtle`, `html/template`, `net/http`); `gopkg.in/yaml.v3` and `modernc.org/sqlite` as before. No new Go dependency.
 
@@ -4268,7 +4268,7 @@ git commit -m "feat(server): /_admin mounted on the main listener only, never on
 
 ### Task 4: adminui: the authenticator, sessions, the rate limiter, CSRF
 
-The four mechanisms of spec §6, each in its own file with its own tests, none of them knowing about pages. `PasswordAuthenticator` implements `Authenticator` (`Authenticate(ctx, password) bool`): it keeps a SHA-256 digest of the secret, never the secret, compares digests in constant time, refuses everything when the secret is empty, and prints neither in `String` or `GoString`; the later user store replaces it behind the interface. Sessions are opaque 256-bit identifiers from `crypto/rand`, kept in memory with the idle limit of `session_hours`, an absolute limit of seven days, a cap of 100 with the oldest evicted, and explicit invalidation on sign-out; the cookie is `kissmirror_admin` with `HttpOnly`, `SameSite=Strict`, `Path=/`, `Secure` when the listener has TLS, no `Max-Age`; a restart ends every session. Two calls the dashboard makes on every refresh, `SignedIn` and `FormToken`, do not count as activity, or a dashboard tab refreshing every 30 seconds would keep a session alive for its seven days. The rate limiter is per client address: after five failures within ten minutes, every attempt from that address is answered only after `LimiterWait` (ten seconds, shortened by tests through `Deps`), parallel attempts from a penalised address get successive slots one wait apart (a hundred connections must not buy a hundred guesses per wait), at most five attempts wait per address and the next gets 429, the address table is capped at 10,000 entries, and the wait happens outside the lock so that another address is never slowed. CSRF: a per-session token in every form, checked on POST; every `/_admin/` request refused (403) when `Sec-Fetch-Site` is cross-site or same-site, or when `Origin` names a host other than `Host` or the host a trusted proxy forwards (browsers send `Origin` on every form POST, so the admin API's rule of refusing any `Origin` cannot be copied verbatim); the login form has no token, because there is no session yet, and the cross-site check with `SameSite=Strict` covers it.
+The four mechanisms of spec §6, each in its own file with its own tests, none of them knowing about pages. `PasswordAuthenticator` implements `Authenticator` (`Authenticate(ctx, password) bool`): it keeps a SHA-256 digest of the secret, never the secret, compares digests in constant time, refuses everything when the secret is empty, and prints neither in `String` or `GoString`; the later user store replaces it behind the interface. Sessions are opaque 256-bit identifiers from `crypto/rand`, kept in memory with the idle limit of `session_hours`, an absolute limit of seven days, a cap of 100 with the oldest evicted, and explicit invalidation on sign-out; the cookie is `kissmirror_admin` with `HttpOnly`, `SameSite=Strict`, `Path=/`, `Secure` when the request arrived over TLS (the listener's own, or `X-Forwarded-Proto: https` from a peer in `trusted_proxies`), no `Max-Age`; a restart ends every session. Two calls the dashboard makes on every refresh, `SignedIn` and `FormToken`, do not count as activity, or a dashboard tab refreshing every 30 seconds would keep a session alive for its seven days. The rate limiter is per client address: after five failures within ten minutes, every attempt from that address is answered only after `LimiterWait` (ten seconds, shortened by tests through `Deps`), parallel attempts from a penalised address get successive slots one wait apart (a hundred connections must not buy a hundred guesses per wait), at most five attempts wait per address and the next gets 429, the address table is capped at 10,000 entries, and the wait happens outside the lock so that another address is never slowed. CSRF: a per-session token in every form, checked on POST; every `/_admin/` request refused (403) when `Sec-Fetch-Site` is cross-site or same-site, or when `Origin` names a host other than `Host` or the host a trusted proxy forwards (browsers send `Origin` on every form POST, so the admin API's rule of refusing any `Origin` cannot be copied verbatim); the login form has no token, because there is no session yet, and the cross-site check with `SameSite=Strict` covers it.
 
 **Files:**
 - Create: `internal/adminui/doc.go`
@@ -5573,6 +5573,7 @@ package adminui
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -5901,6 +5902,9 @@ type request struct {
 	// host is the Host header, "mirror.test:8080" when empty: a reverse
 	// proxy that rewrites it sends another one.
 	host string
+	// tls makes the request arrive over the listener's own TLS, as
+	// net/http marks it with a connection state.
+	tls bool
 }
 
 func (g *rig) do(q request) *httptest.ResponseRecorder {
@@ -5919,6 +5923,9 @@ func (g *rig) do(q request) *httptest.ResponseRecorder {
 	r.RemoteAddr = "192.0.2.7:51000"
 	if q.from != "" {
 		r.RemoteAddr = q.from + ":51000"
+	}
+	if q.tls {
+		r.TLS = &tls.ConnectionState{}
 	}
 	if q.session != nil {
 		r.AddCookie(q.session)
@@ -6045,6 +6052,7 @@ import (
 
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/dashboard"
+	"github.com/jonhicks/kissmirror/internal/metrics"
 )
 
 // operatorPages are the GET pages of §5 that need a session.
@@ -6145,32 +6153,117 @@ func TestWrongPasswordSaysNoMore(t *testing.T) {
 	}
 }
 
+// The cookie is Secure when the request arrived over TLS: the listener's
+// own, or a trusted reverse proxy's that says so in X-Forwarded-Proto (§6).
+// The same header from anyone else is a stranger's claim and changes nothing.
 func TestSessionCookieFlags(t *testing.T) {
-	for _, tlsOn := range []bool{false, true} {
-		g := newRig(t, func(d *Deps) {
-			if tlsOn {
-				d.Config.TLS = config.TLS{Cert: "/etc/kissmirror/cert.pem", Key: "/etc/kissmirror/key.pem"}
+	proxy := func(remote string) bool { return strings.HasPrefix(remote, "192.0.2.1:") }
+	https := map[string]string{"X-Forwarded-Proto": "https"}
+	for _, tc := range []struct {
+		name    string
+		tls     bool
+		from    string
+		headers map[string]string
+		secure  bool
+		signOut bool
+	}{
+		{name: "plain HTTP"},
+		{name: "the listener's TLS", tls: true, secure: true},
+		{name: "a trusted proxy forwarding https", from: "192.0.2.1", headers: https, secure: true, signOut: true},
+		{name: "an untrusted peer claiming https", from: "198.51.100.9", headers: https},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, func(d *Deps) { d.Trusted = proxy })
+			w := g.do(request{method: http.MethodPost, target: "/_admin/login", tls: tc.tls, from: tc.from, headers: tc.headers,
+				form: url.Values{"password": {testPassword}}})
+			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
+				t.Fatalf("sign-in: status %d, location %q", w.Code, w.Header().Get("Location"))
+			}
+			raw := w.Header().Get("Set-Cookie")
+			c := w.Result().Cookies()[0]
+			if c.Name != "kissmirror_admin" || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" {
+				t.Errorf("cookie %q: want kissmirror_admin, HttpOnly, SameSite=Strict, Path=/", raw)
+			}
+			if c.Secure != tc.secure {
+				t.Errorf("cookie %q has Secure %v, want %v", raw, c.Secure, tc.secure)
+			}
+			// A browser session: no lifetime, so that closing the browser ends it.
+			if strings.Contains(raw, "Max-Age") || strings.Contains(raw, "Expires") {
+				t.Errorf("cookie %q has a lifetime", raw)
+			}
+			if strings.Contains(raw, testPassword) {
+				t.Error("the cookie carries the password")
+			}
+			if !tc.signOut {
+				return
+			}
+			// The cookie that clears the session on sign-out follows the
+			// same rule, so that the browser replaces the Secure one.
+			page := g.do(request{method: http.MethodGet, target: "/_admin/events", session: c, from: tc.from, headers: tc.headers})
+			token := tokenOf(page.Body.String())
+			if token == "" {
+				t.Fatalf("no form token on a signed-in page:\n%s", page.Body.String())
+			}
+			w = g.do(request{method: http.MethodPost, target: "/_admin/logout", session: c, from: tc.from, headers: tc.headers,
+				form: url.Values{"csrf": {token}}})
+			cleared := w.Result().Cookies()
+			if w.Code != http.StatusSeeOther || len(cleared) != 1 || cleared[0].MaxAge >= 0 || cleared[0].Secure != tc.secure {
+				t.Errorf("sign-out: status %d, cookie %q; want a clearing cookie with Secure %v", w.Code, w.Header().Get("Set-Cookie"), tc.secure)
 			}
 		})
-		w := g.post("/_admin/login", nil, url.Values{"password": {testPassword}})
-		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
-			t.Fatalf("sign-in: status %d, location %q", w.Code, w.Header().Get("Location"))
-		}
-		raw := w.Header().Get("Set-Cookie")
-		c := w.Result().Cookies()[0]
-		if c.Name != "kissmirror_admin" || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" {
-			t.Errorf("cookie %q: want kissmirror_admin, HttpOnly, SameSite=Strict, Path=/", raw)
-		}
-		if c.Secure != tlsOn {
-			t.Errorf("TLS %v: cookie %q has Secure %v", tlsOn, raw, c.Secure)
-		}
-		// A browser session: no lifetime, so that closing the browser ends it.
-		if strings.Contains(raw, "Max-Age") || strings.Contains(raw, "Expires") {
-			t.Errorf("cookie %q has a lifetime", raw)
-		}
-		if strings.Contains(raw, testPassword) {
-			t.Error("the cookie carries the password")
-		}
+	}
+}
+
+// A sign-in that did not arrive over TLS sent the password in clear: the UI
+// logs it and records the event once per instance, not once per attempt,
+// whether the password was right or wrong (§4). A sign-in that arrived over
+// TLS, the listener's or a trusted proxy's, records nothing.
+func TestPlainHTTPSignInIsRecordedOnce(t *testing.T) {
+	proxy := func(remote string) bool { return strings.HasPrefix(remote, "192.0.2.1:") }
+	warning := `level=WARN msg="` + dashboard.AdminUIPlainHTTP + `"`
+	for _, tc := range []struct {
+		name    string
+		tls     bool
+		from    string
+		headers map[string]string
+		warned  bool
+	}{
+		{name: "plain HTTP", warned: true},
+		{name: "a trusted proxy forwarding https", from: "192.0.2.1", headers: map[string]string{"X-Forwarded-Proto": "https"}},
+		{name: "the listener's TLS", tls: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := metrics.NewEvents()
+			g := newRig(t, func(d *Deps) { d.Trusted = proxy; d.Events = events })
+			for _, pw := range []string{"not the password", testPassword} {
+				g.do(request{method: http.MethodPost, target: "/_admin/login", tls: tc.tls, from: tc.from, headers: tc.headers,
+					form: url.Values{"password": {pw}}})
+			}
+			recent := events.Recent()
+			logs := g.logs.String()
+			warns := strings.Count(logs, dashboard.AdminUIPlainHTTP)
+			if !tc.warned {
+				if len(recent) != 0 || warns != 0 {
+					t.Fatalf("recorded: events %+v, %d warnings in the log:\n%s", recent, warns, logs)
+				}
+				return
+			}
+			if len(recent) != 1 || recent[0].Level != "warn" || recent[0].Message != dashboard.AdminUIPlainHTTP {
+				t.Fatalf("events: %+v", recent)
+			}
+			if warns != 1 || !strings.Contains(logs, warning) {
+				t.Fatalf("%d warnings in the log, want one at WARN:\n%s", warns, logs)
+			}
+			if strings.Contains(logs, testPassword) {
+				t.Error("the log carries the password")
+			}
+		})
+	}
+	// Without an event ring the log line is still written.
+	g := newRig(t)
+	g.post("/_admin/login", nil, url.Values{"password": {testPassword}})
+	if !strings.Contains(g.logs.String(), warning) {
+		t.Errorf("no warning in the log without an event ring:\n%s", g.logs.String())
 	}
 }
 
@@ -7913,13 +8006,15 @@ const (
 	TokenField = "csrf"
 )
 
-// AdminUIPlainHTTP is the warning of step-3 spec §4: `serve` logs it and
-// records it as an event when the admin UI is enabled on a listener without
-// TLS. It lives here, like server.AdminNotLoopback lives in the server, so
+// AdminUIPlainHTTP is the warning of step-3 spec §4: the admin UI logs it and
+// records it as an event, once per instance, when a sign-in arrived without
+// TLS, neither the listener's nor that of a trusted proxy forwarding
+// X-Forwarded-Proto: https, so that a password really crossed the network in
+// clear. It lives here, like server.AdminNotLoopback lives in the server, so
 // that the one sentence is written once: the signed-out page leaves this event
 // out ("the dashboard's signed-out page carries no hint of it"), and it can
 // only recognise the event by its text.
-const AdminUIPlainHTTP = "the admin UI is enabled over plain HTTP: the password travels in clear on the network; put TLS on the listener"
+const AdminUIPlainHTTP = "the admin UI was signed in to over plain HTTP: the password travelled in clear on the network; put TLS on the listener, or in front of it with the proxy in trusted_proxies forwarding X-Forwarded-Proto"
 
 // NavLink is one entry of the operator's top bar.
 type NavLink struct {
@@ -7977,6 +8072,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/dashboard"
 	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/jonhicks/kissmirror/internal/metrics"
 )
 
 // Paths of the UI (§5). The server mounts the handler at /_admin and
@@ -8037,8 +8133,12 @@ type Deps struct {
 	// must not import the server, which mounts it. Nil: the connection's
 	// own address.
 	ClientAddr func(*http.Request) string
-	Logger     *slog.Logger
-	Now        func() time.Time
+	// Events is the ring /_status and the events page read. A sign-in that
+	// sent the password in clear is recorded there, once (§4); nil records
+	// nothing, and the log line is still written.
+	Events *metrics.Events
+	Logger *slog.Logger
+	Now    func() time.Time
 	// LimiterWait is the wait after five failures; 10 s by default, tests shorten it (spec §10).
 	LimiterWait time.Duration
 }
@@ -8056,6 +8156,12 @@ type UI struct {
 
 	mu          sync.Mutex
 	lastCleanup *cleanupRun
+
+	// plainHTTP makes the warning of a sign-in over plain HTTP one log line
+	// and one event per instance: the finding is that it happens, and
+	// fifty attempts would otherwise push every other event out of the
+	// ring (§4).
+	plainHTTP sync.Once
 }
 
 // New builds the UI. It never fails: a UI without a password is a UI that
@@ -8471,8 +8577,11 @@ package adminui
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/jonhicks/kissmirror/internal/dashboard"
+	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/jonhicks/kissmirror/internal/metrics"
 )
 
 // loginPage is the sign-in form. Refused is the one line a failure gets:
@@ -8497,6 +8606,9 @@ func (u *UI) login(w http.ResponseWriter, r *http.Request) {
 		u.render(w, http.StatusBadRequest, "login", view{Title: "Sign in", Page: loginPage{Refused: "The form could not be read."}})
 		return
 	}
+	if r.PostForm.Has("password") && !u.overTLS(r) {
+		u.warnPlainHTTP()
+	}
 	addr := u.clientAddr(r)
 	// The wait comes before the check and whatever the password: an
 	// address past the limit learns nothing faster by guessing right (§6).
@@ -8519,7 +8631,7 @@ func (u *UI) login(w http.ResponseWriter, r *http.Request) {
 	}
 	u.limiter.succeeded(addr)
 	s := u.sessions.create()
-	http.SetCookie(w, u.cookie(s.id, false))
+	http.SetCookie(w, u.cookie(r, s.id, false))
 	u.log.Info("an operator signed in to the admin UI", "client", addr)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -8530,25 +8642,50 @@ func (u *UI) logout(w http.ResponseWriter, r *http.Request, _ string) {
 	if c, err := r.Cookie(cookieName); err == nil {
 		u.sessions.end(c.Value)
 	}
-	http.SetCookie(w, u.cookie("", true))
+	http.SetCookie(w, u.cookie(r, "", true))
 	u.log.Info("an operator signed out of the admin UI", "client", u.clientAddr(r))
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 // cookie is the session cookie of §6: HttpOnly, SameSite=Strict, Path=/,
-// Secure when the listener has TLS, and no Max-Age, so that it ends with the
-// browser. Path is / rather than /_admin/ because the dashboard at / asks
-// for the session too. clear makes the cookie that deletes it.
-func (u *UI) cookie(value string, clear bool) *http.Cookie {
+// Secure when the request arrived over TLS, and no Max-Age, so that it ends
+// with the browser. Path is / rather than /_admin/ because the dashboard at /
+// asks for the session too. clear makes the cookie that deletes it.
+func (u *UI) cookie(r *http.Request, value string, clear bool) *http.Cookie {
 	c := &http.Cookie{
 		Name: cookieName, Value: value, Path: "/",
 		HttpOnly: true, SameSite: http.SameSiteStrictMode,
-		Secure: u.d.Config != nil && u.d.Config.TLS.Enabled(),
+		Secure: u.overTLS(r),
 	}
 	if clear {
 		c.MaxAge = -1
 	}
 	return c
+}
+
+// overTLS reports whether the request arrived over TLS: the listener's own,
+// or a reverse proxy's in `trusted_proxies` that says so in
+// X-Forwarded-Proto. Behind a proxy that terminates TLS the listener itself
+// speaks plain HTTP while the browser's leg is encrypted, so the listener's
+// configuration cannot answer (§6). The scheme is the one the guides are
+// written for, derived in one place.
+func (u *UI) overTLS(r *http.Request) bool {
+	return strings.HasPrefix(guides.HostFrom(r, u.d.Trusted), "https://")
+}
+
+// warnPlainHTTP logs and records, once per instance, that a password was
+// sent in clear (§4). It is called for every sign-in that carried one and did
+// not arrive over TLS, whether the password was right or wrong, because it
+// crossed the network either way; and only then, so that an instance behind
+// a proxy that terminates TLS never shows it. The sentence is the
+// dashboard's, which leaves the event off its signed-out page.
+func (u *UI) warnPlainHTTP() {
+	u.plainHTTP.Do(func() {
+		u.log.Warn(dashboard.AdminUIPlainHTTP)
+		if u.d.Events != nil {
+			u.d.Events.Add(metrics.Event{Level: "warn", Message: dashboard.AdminUIPlainHTTP})
+		}
+	})
 }
 
 // The dashboard asks the UI through these two interfaces.
@@ -10646,7 +10783,6 @@ import (
 
 	"github.com/jonhicks/kissmirror/internal/admin"
 	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/metrics"
 )
 
 // uiPassword is the admin UI's secret in these tests. It is distinctive, so
@@ -10654,10 +10790,15 @@ import (
 // a plain substring test (step-3 spec §9).
 const uiPassword = "kiss-mirror-admin-secret-4711"
 
-// plainHTTPSentence is the warning of step-3 spec §4, written out here rather
-// than taken from the code, so that a change to the sentence is a change to
-// the spec that this test notices.
-const plainHTTPSentence = "the admin UI is enabled over plain HTTP: the password travels in clear on the network; put TLS on the listener"
+// plainHTTPSentence is the event of step-3 spec §4, recorded when a sign-in
+// arrived over plain HTTP, and plainHTTPStartSentence the start-up log line
+// for an instance where no sign-in can arrive protected. They are written out
+// here rather than taken from the code, so that a change to a sentence is a
+// change to the spec that this test notices.
+const (
+	plainHTTPSentence      = "the admin UI was signed in to over plain HTTP: the password travelled in clear on the network; put TLS on the listener, or in front of it with the proxy in trusted_proxies forwarding X-Forwarded-Proto"
+	plainHTTPStartSentence = "the admin UI is enabled over plain HTTP: every sign-in will send the password in clear on the network; put TLS on the listener, or in front of it with the proxy in trusted_proxies forwarding X-Forwarded-Proto"
+)
 
 // countingUpstream serves fixed files and counts the requests for each path,
 // so that a test can tell a purged or invalidated object, which is fetched or
@@ -10825,8 +10966,9 @@ func wantRedirect(t *testing.T, what string, resp *http.Response, location strin
 }
 
 // startServeWithUI runs `serve` with the admin UI on, its password in a
-// file, every request logged and the limiter's wait shortened.
-func startServeWithUI(t *testing.T, upURL string) *instance {
+// file, every request logged and the limiter's wait shortened; extraYAML is
+// added to the configuration.
+func startServeWithUI(t *testing.T, upURL string, extraYAML ...string) *instance {
 	t.Helper()
 	pw := filepath.Join(t.TempDir(), "admin-password")
 	// The trailing newline is what an editor leaves; the loader strips it
@@ -10840,7 +10982,11 @@ func startServeWithUI(t *testing.T, upURL string) *instance {
 	saved := adminLimiterWait
 	t.Cleanup(func() { adminLimiterWait = saved })
 	adminLimiterWait = 10 * time.Millisecond
-	return startServeWith(t, t.TempDir(), upURL, fmt.Sprintf("log: { requests: all }\nadmin_ui: { password_file: %q }", pw))
+	yaml := fmt.Sprintf("log: { requests: all }\nadmin_ui: { password_file: %q }", pw)
+	for _, y := range extraYAML {
+		yaml += "\n" + y
+	}
+	return startServeWith(t, t.TempDir(), upURL, yaml)
 }
 
 // The operator's routine against the real binary (step-3 spec §10, the
@@ -10880,9 +11026,15 @@ func TestServeAdminUI(t *testing.T) {
 		resp.Header.Get("Location") != "/_admin/login" {
 		t.Fatalf("objects signed out: %d to %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
+	// Nobody has signed in yet, so no password has crossed the network: the
+	// start-up only logs its reminder, and records no event (§4).
+	if _, status := in.get("/_status"); strings.Contains(status, "admin UI") {
+		t.Fatalf("/_status has an admin UI event before any sign-in:\n%s", status)
+	}
 
-	// Sign in: the cookie of §6, then the dashboard's signed-in variant, whose
-	// events include the warning.
+	// Sign in over plain HTTP: the cookie of §6, then the dashboard's
+	// signed-in variant, whose events include the warning that sign-in
+	// recorded.
 	resp = op.signIn(uiPassword)
 	wantRedirect(t, "sign in", resp, "/")
 	var session *http.Cookie
@@ -11070,18 +11222,22 @@ func TestServeAdminUI(t *testing.T) {
 		t.Errorf("objects after the late sign-in: %d", resp.StatusCode)
 	}
 
-	// The plain-HTTP warning (§4, acceptance 6): an event in /_status.
+	// The plain-HTTP warning (§4, acceptance 6): one event in /_status, for
+	// the first sign-in, however many followed it.
 	_, status := in.get("/_status")
-	if !strings.Contains(status, plainHTTPSentence) {
-		t.Errorf("/_status has no plain-HTTP event:\n%s", status)
+	if n := strings.Count(status, plainHTTPSentence); n != 1 {
+		t.Errorf("/_status has %d plain-HTTP events, want 1:\n%s", n, status)
 	}
 
 	if code := in.stop(); code != 0 {
 		t.Fatalf("exit code %d: %s", code, in.log.String())
 	}
 	log := in.log.String()
+	if n := strings.Count(log, plainHTTPSentence); n != 1 {
+		t.Errorf("the log has %d plain-HTTP sign-in warnings, want 1", n)
+	}
 	for _, want := range []string{
-		plainHTTPSentence,
+		plainHTTPStartSentence,
 		// §8: the UI's requests are logged like the other non-repo paths.
 		`"path":"/_admin/login"`, `"path":"/_admin/confirm"`,
 		// §6: failures are logged with the address.
@@ -11155,36 +11311,97 @@ func TestServeWithoutTheAdminUI(t *testing.T) {
 	}
 }
 
-// The warning of §4 is for the UI over plain HTTP only: with TLS on the
-// listener, or without the UI, nothing is logged and nothing is recorded.
+// Behind a reverse proxy in trusted_proxies that terminates TLS (step-3 spec
+// §4, §6, §13): the start-up does not warn, since a sign-in may well arrive
+// protected; a sign-in the proxy forwards as https gets a Secure cookie and
+// records nothing; a sign-in that did come over plain HTTP gets a cookie
+// without Secure and records the event, once however many follow.
+func TestServeAdminUIBehindATrustedProxy(t *testing.T) {
+	up := upstreamServing(t, nil)
+	in := startServeWithUI(t, up.URL, `trusted_proxies: ["127.0.0.1/32"]`)
+	sessionCookie := func(resp *http.Response) *http.Cookie {
+		t.Helper()
+		for _, c := range resp.Cookies() {
+			if c.Name == "kissmirror_admin" {
+				return c
+			}
+		}
+		t.Fatalf("no session cookie: %v", resp.Header.Values("Set-Cookie"))
+		return nil
+	}
+
+	proxied := newBrowser(t, in)
+	resp, _ := proxied.post("/_admin/login", url.Values{"password": {uiPassword}}, "X-Forwarded-Proto", "https")
+	wantRedirect(t, "the sign-in through the proxy", resp, "/")
+	if c := sessionCookie(resp); !c.Secure {
+		t.Errorf("the cookie of a sign-in forwarded as https is not Secure: %v", resp.Header.Values("Set-Cookie"))
+	}
+	if _, status := in.get("/_status"); strings.Contains(status, plainHTTPSentence) {
+		t.Fatalf("a sign-in forwarded as https recorded the plain-HTTP event:\n%s", status)
+	}
+
+	for i := range 2 {
+		plain := newBrowser(t, in)
+		resp := plain.signIn(uiPassword)
+		wantRedirect(t, "a sign-in over plain HTTP", resp, "/")
+		if c := sessionCookie(resp); c.Secure {
+			t.Errorf("the cookie of a sign-in over plain HTTP is Secure: %v", resp.Header.Values("Set-Cookie"))
+		}
+		if _, status := in.get("/_status"); strings.Count(status, plainHTTPSentence) != 1 {
+			t.Fatalf("after %d sign-ins over plain HTTP, /_status has %d plain-HTTP events, want 1:\n%s",
+				i+1, strings.Count(status, plainHTTPSentence), status)
+		}
+	}
+
+	if code := in.stop(); code != 0 {
+		t.Fatalf("exit code %d: %s", code, in.log.String())
+	}
+	log := in.log.String()
+	if strings.Contains(log, plainHTTPStartSentence) {
+		t.Errorf("the start-up warned about plain HTTP behind trusted proxies:\n%s", log)
+	}
+	if n := strings.Count(log, plainHTTPSentence); n != 1 {
+		t.Errorf("the log has %d plain-HTTP sign-in warnings, want 1:\n%s", n, log)
+	}
+	if strings.Contains(log, uiPassword) {
+		t.Error("the password is in the log")
+	}
+}
+
+// The start-up warning of §4 is a log line for the one configuration where
+// no sign-in can arrive protected: the UI on, no TLS on the listener and no
+// trusted proxy that could be terminating it. It records no event; the event
+// is for a sign-in that did travel in clear. With TLS, with trusted proxies,
+// or without the UI, nothing is logged.
 func TestWarnAdminUIOverPlainHTTP(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		password string
 		tls      config.TLS
+		proxies  []string
 		warned   bool
 	}{
-		{"the UI over plain HTTP", uiPassword, config.TLS{}, true},
-		{"the UI over TLS", uiPassword, config.TLS{Cert: "/c.pem", Key: "/k.pem"}, false},
-		{"no UI", "", config.TLS{}, false},
+		{"the UI over plain HTTP", uiPassword, config.TLS{}, nil, true},
+		{"the UI over TLS", uiPassword, config.TLS{Cert: "/c.pem", Key: "/k.pem"}, nil, false},
+		{"the UI over plain HTTP behind trusted proxies", uiPassword, config.TLS{}, []string{"10.0.0.0/8"}, false},
+		{"no UI", "", config.TLS{}, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{TLS: tc.tls}
+			if err := cfg.SetTrustedProxies(tc.proxies); err != nil {
+				t.Fatal(err)
+			}
 			cfg.AdminUI.SetPassword(tc.password)
 			var logged syncBuffer
-			events := metrics.NewEvents()
-			warnAdminUIOverPlainHTTP(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), events)
-			recent := events.Recent()
+			warnAdminUIOverPlainHTTP(cfg, slog.New(slog.NewJSONHandler(&logged, nil)))
+			log := logged.String()
 			if !tc.warned {
-				if len(recent) != 0 || logged.String() != "" {
-					t.Fatalf("warned: events %v, log %q", recent, logged.String())
+				if log != "" {
+					t.Fatalf("warned: %q", log)
 				}
 				return
 			}
-			if len(recent) != 1 || recent[0].Level != "warn" || recent[0].Message != plainHTTPSentence {
-				t.Fatalf("events: %+v", recent)
-			}
-			if log := logged.String(); !strings.Contains(log, `"level":"WARN"`) || !strings.Contains(log, plainHTTPSentence) ||
+			if !strings.Contains(log, `"level":"WARN"`) || !strings.Contains(log, plainHTTPStartSentence) ||
 				strings.Contains(log, uiPassword) {
 				t.Fatalf("log: %s", log)
 			}
@@ -11412,7 +11629,10 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 			Trusted: cfg.TrustsProxy,
 			// The limiter counts failures by the address the request log
 			// writes, `trusted_proxies` honoured (§6).
-			ClientAddr:  func(r *http.Request) string { return server.ClientAddr(r, cfg.TrustsProxy) },
+			ClientAddr: func(r *http.Request) string { return server.ClientAddr(r, cfg.TrustsProxy) },
+			// A sign-in that sent the password in clear is recorded in the
+			// ring /_status and the events pages read (§4).
+			Events:      events,
 			Logger:      log,
 			LimiterWait: adminLimiterWait,
 		})
@@ -11467,7 +11687,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		// condition would eventually disagree.
 		events.Add(metrics.Event{Level: "warn", Message: server.AdminNotLoopback})
 	}
-	warnAdminUIOverPlainHTTP(cfg, log, events)
+	warnAdminUIOverPlainHTTP(cfg, log)
 	if hooks.ready != nil {
 		hooks.ready(srv.Addr(), srv.AdminAddr())
 	}
@@ -11515,19 +11735,22 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	return err
 }
 
-// warnAdminUIOverPlainHTTP logs the warning of step-3 spec §4 and records it
-// as an event, which /_status, the admin UI's events page and the signed-in
-// dashboard show, when the admin UI is enabled on a listener without TLS: the
-// trusted network is then the only protection the password has (§9). The
-// sentence is the dashboard's, which leaves the event off its signed-out
-// page. With TLS, or without the UI, it does nothing. The log line names
-// neither the password nor its file.
-func warnAdminUIOverPlainHTTP(cfg *config.Config, log *slog.Logger, events *metrics.Events) {
-	if !cfg.AdminUI.Enabled() || cfg.TLS.Enabled() {
+// adminUIPlainHTTPStart is the start-up warning of step-3 spec §4.
+const adminUIPlainHTTPStart = "the admin UI is enabled over plain HTTP: every sign-in will send the password in clear on the network; put TLS on the listener, or in front of it with the proxy in trusted_proxies forwarding X-Forwarded-Proto"
+
+// warnAdminUIOverPlainHTTP logs the start-up warning of step-3 spec §4 when
+// the admin UI is enabled with neither TLS on the listener nor a trusted
+// proxy: no sign-in can then arrive protected, and the trusted network is the
+// only protection the password has (§9). With a trusted proxy the instance
+// may well sit behind one that terminates TLS, which the configuration cannot
+// tell, so it says nothing; the UI itself records the event when a sign-in
+// does arrive in clear, which is the finding, rather than at every start. The
+// log line names neither the password nor its file.
+func warnAdminUIOverPlainHTTP(cfg *config.Config, log *slog.Logger) {
+	if !cfg.AdminUI.Enabled() || cfg.TLS.Enabled() || len(cfg.TrustedProxies) > 0 {
 		return
 	}
-	log.Warn(dashboard.AdminUIPlainHTTP)
-	events.Add(metrics.Event{Level: "warn", Message: dashboard.AdminUIPlainHTTP})
+	log.Warn(adminUIPlainHTTPStart)
 }
 
 // writable probes the store the way /_health promises: a temporary file that
@@ -11560,7 +11783,7 @@ git commit -m "feat(cmd): serve builds the admin service once for the API and th
 ## Done criteria for Plan F
 
 - `make vet`, `make test`, `make build`, `make e2e-quick`, `make crash` pass on macOS and Linux; `make e2e` and `make e2e-live` are unchanged by this plan.
-- Spec §10's acceptance criteria 1 to 6 hold on the unit, handler and integration tests: nothing changes without a password; a browser and the CLI observe the same purge; the rate limit bites and releases; every page carries the CSP with no script and the public endpoints stay public; a cross-site POST is refused; the plain-HTTP warning and event appear, and under TLS the cookie is `Secure`.
+- Spec §10's acceptance criteria 1 to 6 hold on the unit, handler and integration tests: nothing changes without a password; a browser and the CLI observe the same purge; the rate limit bites and releases; every page carries the CSP with no script and the public endpoints stay public; a cross-site POST is refused; the plain-HTTP warning appears at start and the event at the first clear-text sign-in, and over TLS, the listener's own or a trusted proxy's, the cookie is `Secure`.
 - Criterion 7 (the operator's daily routine on the internal instance needs neither SSH nor the CLI) is the roll-out's: the private deployment repository adds the password file to `make deploy`, and the operator signs in at the instance's address.
 
 ## What comes after
@@ -11574,4 +11797,5 @@ The remaining formats (npm, apt, RPM, apk, Maven), each with its guides and matr
 | G and after | `admin.Service` for any new operator action (add a method, both fronts get it); `adminui.Authenticator` for the user store; the session store, the limiter and the CSRF helpers as they are; `dashboard.CSS`/`CSP`/`CSPForms` and `OperatorNav` for any new page; `admin_ui` as the model for a block whose secret is read at load and never printed. |
 | Amendments after the drafting and the review (already in the code above, and written into spec §13) | The drafting's rulings: walk rides on the purge and invalidate requests (`Walk`, `json:"-"`) rather than as a separate argument; `Keys` are exact, per (repo, upstream), found by one `List` over the longest common prefix; objects and search are bounded by `limit` (200 default, 5000 max, 0 refused) rather than paged, blobs paged with `after`; a search's "everything matching" is an exact selection of the first 5000 matches; the cleanup page's "last report" is the last pass run from the page since start; penalised attempts are queued one wait apart with at most five waiting and then 429; `SignedIn` and `FormToken` do not extend a session; `Origin` is accepted when its host equals `Host` or a trusted proxy's `X-Forwarded-Host`; `Sec-Fetch-Site: same-site` is refused; the login form carries no token; a wrong password is 403; `/_admin` is 301, `/_admin/` 303; the dashboard's sign-out form takes its token through the optional `FormTokens` interface; the signed-out dashboard hides the plain-HTTP event while `/_status` keeps it. The review's (Fable, with a live probe over curl and a cookie jar) findings, fixed in one wave: **Important**, behind a reverse proxy that rewrites `Host` without `X-Forwarded-Host` every POST was refused with a message that did not say why (the refusal now names the two hosts and the remedy, the log line carries both); **Minor**, refusal pages carried the session's CSRF token in their top bar (now none), the limiter counted failures rather than attempts in flight (a same-instant burst could get more than five checks; attempts are now counted when admitted), `ErrUnavailable` rendered 500 from the UI (exported, 503 from both fronts), a cross-site GET navigation answered 403 instead of the login page (a GET is now refused only when it is a non-navigation request from another site, `Sec-Fetch-Site` cross-site or same-site with a `Sec-Fetch-Mode` other than `navigate`, which closes the sibling-host subresource case `SameSite=Strict` leaves open; navigations reach the login page; POST unchanged), and the template blocks left blank lines in the signed-out page (trimmed). Three review notes became spec text: the queue on a shared address, the cleanup page's scope, the review-time count versus the Confirm-time action of a glob. |
 | Amendments after the execution (already in the code above) | The plan was executed task by task with a review after each; the code blocks above are the repository after every fix. Task 4's review found that the navigation exemption let a sibling-host iframe through: browsers send `Sec-Fetch-Mode: navigate` for iframe loads too, with `Sec-Fetch-Dest: iframe`, so an embedded `/_admin/objects?walk=1` would have run the walk with the `SameSite=Strict` cookie before `frame-ancestors 'none'` stopped the display; the exemption now applies to a top-level document only (`Sec-Fetch-Dest` absent or `document`), any other destination from another site is refused, and Task 5's `nested-navigate` test case (a mode value browsers no longer send) was replaced with real headers. The per-task reviews asked for the three-pass race gate the Global Constraints name, which the controller ran on admin, server, adminui, dashboard and cmd. |
+| Amendment after the final review (already in the code above) | The final whole-branch review (a live probe of the built binary) found that behind a TLS-terminating reverse proxy the session cookie was never `Secure` and the start-up plain-HTTP warning and event were a permanent false alarm. Now `Secure` is derived per request from the scheme `guides.HostFrom` computes (the listener's TLS, or `X-Forwarded-Proto: https` from a peer in `trusted_proxies`), on the sign-in cookie and on the clearing cookie; the start-up warning is a log line only, and only when `tls` is empty and `trusted_proxies` is empty; the event, and one warning line, fire once per instance at the first sign-in form that carried a password and arrived in clear, so the event means a password travelled in clear. Spec §4, §6, §9, §10 criterion 6 corrected in place, §13 amended. |
 | Deferred minors (none blocking) | `config check` and `client-config` read the admin password file like an upstream's `auth`, so they fail on a machine without it (a `--no-secrets` check is a later option); `admin.Handler(deps)` is unused by `serve` and kept for the API's test harness; a 5000-row objects page is about 1.7 MB rendered in memory; HEAD answers 405 on admin pages while the dashboard allows it; `/_admin` answers a cacheable 301; the `Secure` flag under real TLS is unit-tested, not probed; the walk offer under a genuinely rebuilding index is unit-tested, not reproduced live; a peer inside a wide `trusted_proxies` range can invent client addresses for the limiter (the known cost of trusting a range); a per-address limit does not model an IPv6 /64. |
