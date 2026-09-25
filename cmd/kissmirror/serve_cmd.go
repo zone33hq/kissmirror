@@ -175,6 +175,9 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	deps := dashboard.Deps{
 		Config: cfg, Source: work, Engine: eng, Events: events, Tallies: tallies, Guides: guideReg,
 		IndexReady: ix.Ready, Trusted: cfg.TrustsProxy, Started: time.Now(), Now: time.Now,
+		// The built-in repos not listed, which the page offers with the line
+		// to add (defaults first-run spec §5.3).
+		Catalogue: config.Catalogue(),
 	}
 
 	// One service under the admin API and the admin UI (step-3 spec §7): a

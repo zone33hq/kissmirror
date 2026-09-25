@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/guides"
 )
 
@@ -75,8 +76,18 @@ type pageData struct {
 	FiguresAt       string
 	RefreshSeconds  int
 	GuidesURL       string
-	Repos           []pageRepo
-	Events          []pageEvent
+	// Repos is every repo in the order of the document: the rows of the
+	// summary table (defaults first-run spec §5.1). Cards are the ones drawn
+	// in full, Idle the ones folded into one closed <details> after them,
+	// and IdleSummary that element's line (§5.2).
+	Repos       []pageRepo
+	Cards, Idle []pageRepo
+	IdleSummary string
+	// Available is the catalogue's repos that the configuration does not
+	// list, and AvailableSummary the line of their closed <details> (§5.3).
+	Available        []pageAvailable
+	AvailableSummary string
+	Events           []pageEvent
 	// SignIn is the "Sign in" link of a signed-out page when the instance
 	// has an admin UI, "" without one: the page is then exactly step 1's.
 	SignIn string
@@ -122,11 +133,18 @@ type pageRepo struct {
 	// its objects in the admin UI, and its entry of the guides index there.
 	// Both are "" on the public page.
 	ObjectsURL, GuidesURL string
+	// LastUsed is the summary table's "3h 12m ago", and Warn marks the row
+	// of a repo with a bad upstream or gone from the configuration.
+	LastUsed string
+	Warn     bool
 }
 
 type pageUpstream struct {
 	Name, State, Detail string
-	Bad                 bool
+	// Health is the state without the last error: the one word per
+	// upstream of the summary table, where a timestamp would not fit.
+	Health string
+	Bad    bool
 	// Budget is Docker Hub's pull budget as the upstream last announced it
 	// (OCI spec §7.3), "" for an upstream that announced none.
 	Budget string
@@ -147,6 +165,20 @@ type pageGuide struct {
 }
 
 type pageLink struct{ Env, Title, URL string }
+
+// pageAvailable is one built-in repo the configuration does not list: its
+// note, and the line that adds it, or the edit that switches it back on when
+// it is listed with enabled: false (defaults first-run spec §5.3). Also is
+// the oci.default_repo line an oci repo needs when it would be the only one
+// on, "" otherwise. There is no guide link: guides exist for listed repos
+// only.
+type pageAvailable struct {
+	Name, Format, Note, Line, Also string
+	// Where says where Line goes when Also is set: the two lines go in
+	// different places, and pasted together under repos: the second would
+	// read as a repo named oci.
+	Where string
+}
 
 type pageEvent struct {
 	When, Level, Where, Message string
@@ -188,12 +220,17 @@ func build(d Deps, r *http.Request) pageData {
 		p.SignIn, p.Operator = operatorOf(d, r)
 	}
 
+	// Before the last uses are known, "never" would be a claim the page
+	// cannot make; Build decides when they are, for /_status as for here.
+	now := d.now()
+	var idle []string
 	for _, rd := range doc.Repos {
 		pr := pageRepo{
 			Name: rd.Name, Format: rd.Format, Unconfigured: !rd.Configured, Downloads: rd.DownloadsInFlight,
 			Size: humanBytes(rd.Bytes), Objects: count(rd.Objects), Packages: count(rd.Packages),
 			Day: countersLine(rd.Day), Total: countersLine(rd.Total), Top: rd.TopPackages,
 			Platforms: platformsLine(rd.Platforms),
+			LastUsed:  lastUsedString(rd.LastUsed, doc.LastUseKnown, now), Warn: !rd.Configured,
 		}
 		for _, up := range rd.Upstreams {
 			// "up" is the state, and a past failure is said as a past failure.
@@ -203,8 +240,9 @@ func build(d Deps, r *http.Request) pageData {
 			// badges of a repo with several upstreams off the line.
 			pu := pageUpstream{Name: up.Name, State: "up"}
 			if up.BreakerOpen {
-				pu.State, pu.Bad = "breaker open", true
+				pu.State, pu.Bad, pr.Warn = "breaker open", true, true
 			}
+			pu.Health = pu.State
 			if up.LastError != "" {
 				pu.Detail = up.LastError
 				when := ""
@@ -240,6 +278,19 @@ func build(d Deps, r *http.Request) pageData {
 			pr.GuidesURL = "/_admin/guides#repo-" + rd.Name
 		}
 		p.Repos = append(p.Repos, pr)
+		if rd.Idle {
+			p.Idle = append(p.Idle, pr)
+			idle = append(idle, rd.Name)
+		} else {
+			p.Cards = append(p.Cards, pr)
+		}
+	}
+	if len(idle) > 0 {
+		p.IdleSummary = plural(len(idle), "idle repo", "idle repos") + ": " + strings.Join(idle, ", ")
+	}
+	p.Available = available(d)
+	if len(p.Available) > 0 {
+		p.AvailableSummary = plural(len(p.Available), "more built-in repo available", "more built-in repos available")
 	}
 
 	for _, e := range doc.Events {
@@ -259,6 +310,52 @@ func build(d Deps, r *http.Request) pageData {
 		})
 	}
 	return p
+}
+
+// available is the catalogue less the repos the configuration lists, in
+// catalogue order: `kissmirror presets` on the page (defaults first-run spec
+// §5.3). It edits nothing; it says which line to write.
+func available(d Deps) []pageAvailable {
+	listed, disabled := map[string]bool{}, map[string]bool{}
+	if d.Config != nil {
+		for _, r := range d.Config.Repos {
+			listed[r.Name] = true
+		}
+		for _, name := range d.Config.Disabled {
+			disabled[name] = true
+		}
+	}
+	var out []pageAvailable
+	for _, e := range d.Catalogue {
+		if listed[e.Name] {
+			continue
+		}
+		a := pageAvailable{Name: e.Name, Format: e.Format, Note: e.Note, Line: "  " + e.Name + ":"}
+		if disabled[e.Name] {
+			a.Line = "remove enabled: false from repos." + e.Name
+		}
+		// The configuration fills default_repo whenever an oci repo is on,
+		// so an empty one means this repo would be the first; it then does
+		// not load without naming the repo that owns bare /v2/ (spec §2.4),
+		// unless it is docker, which the defaults name. The line is the one
+		// `kissmirror init` writes.
+		if d.Config != nil && d.Config.OCI.DefaultRepo == "" && e.Format == config.FormatOCI && e.Name != "docker" {
+			a.Also = "oci: { default_repo: " + e.Name + " }"
+			if !disabled[e.Name] {
+				a.Where = " under repos:"
+			}
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// plural is "1 idle repo" or "3 idle repos".
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + many
 }
 
 // operatorOf decides between the public page and the signed-in one (step-3
@@ -451,6 +548,24 @@ func percentString(r float64) string {
 		return "—"
 	}
 	return fmt.Sprintf("%.1f %%", r*100)
+}
+
+// lastUsedString is the summary table's last use: how long ago, "never" for
+// a repo that holds nothing, and "unknown" when the figures are not in or
+// the index is rebuilding. A last use a moment ahead of the clock (a clock
+// that stepped back) is "just now", not a negative duration.
+func lastUsedString(at *time.Time, known bool, now time.Time) string {
+	switch {
+	case !known:
+		return "unknown"
+	case at == nil:
+		return "never"
+	}
+	d := now.Sub(*at)
+	if d < time.Minute {
+		return "just now"
+	}
+	return humanDuration(d) + " ago"
 }
 
 // humanDuration is an uptime: the two largest units, which is what an
