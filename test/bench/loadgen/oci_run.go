@@ -69,18 +69,7 @@ func runnable(images []ociImage, platform string) ([]ociImage, error) {
 	if len(images) == 0 {
 		return nil, errNoWarm
 	}
-	if platform == "any" {
-		return images, nil
-	}
-	var out []ociImage
-	for _, im := range images {
-		for _, p := range im.Platforms {
-			if p.Platform == platform {
-				out = append(out, im)
-				break
-			}
-		}
-	}
+	out := withPlatform(images, platform)
 	if len(out) == 0 {
 		return nil, fmt.Errorf("loadgen: no warm image has the platform %s (--platform any takes each image's own)", platform)
 	}
