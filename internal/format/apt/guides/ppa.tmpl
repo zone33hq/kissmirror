@@ -28,7 +28,8 @@ EOF
 
 {{define "pitfalls"}}
 The key comes from keyserver.ubuntu.com, the one host this guide needs besides the mirror: fetch it once where that host is reachable and keep the file beside your images. `add-apt-repository` would write the PPA's own host into the sources, not the mirror's.
-{{template "pitfall:curl" .}}
+{{template "pitfall:curl-keyserver" .}}
 {{template "pitfall:codename" .}}
+{{template "pitfall:republished" .}}
 {{template "pitfalls:common" .}}
 {{end}}

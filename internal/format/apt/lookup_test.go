@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/jonhicks/kissmirror/internal/cache"
 	"github.com/jonhicks/kissmirror/internal/config"
@@ -106,29 +107,37 @@ func TestAHitRecordsOneAccessStamp(t *testing.T) {
 }
 
 // §4.4 step 1: the candidates are restricted by architecture ("_all" going
-// to every one), and an index that is not held is fetched by hash — the
-// case of an index evicted by cleanup — before the file is served.
+// to every one), and an index a client was served that the store no longer
+// holds is fetched again by hash — the case of an index evicted by cleanup —
+// before the file is served.
 func TestLookupNarrowsByArchitecture(t *testing.T) {
 	g := newRig(t, rigOptions{})
 	s := g1()
 	files := s.files()
 	u := g.ups["up"]
 	u.publish(files)
-	g.want(indexPath("InRelease"), http.StatusOK, "", "") // no index fetched: an update through another route
+	g.want(indexPath("InRelease"), http.StatusOK, "", "")
+	// Every index served, then the arm64 one evicted by cleanup.
+	for _, rel := range []string{"main/binary-amd64/Packages.xz", "main/binary-arm64/Packages.xz", "main/source/Sources.xz"} {
+		g.want(byHashOf(files, rel), http.StatusOK, files[indexPath(rel)], cache.Miss)
+		if err := g.st.Delete(ctx, g.id("up", byHashOf(files, rel))); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	g.want(helloArm64.path(), http.StatusOK, helloArm64.body, cache.Miss)
-	if n := u.hitsOf(byHashOf(files, "main/binary-arm64/Packages.xz")); n != 1 {
-		t.Errorf("the arm64 index, xz first, was asked %d times", n)
+	if n := u.hitsOf(byHashOf(files, "main/binary-arm64/Packages.xz")); n != 2 {
+		t.Errorf("the arm64 index, served then evicted, was asked %d times, want 2", n)
 	}
 	for _, rel := range []string{"main/binary-amd64/Packages.xz", "main/source/Sources.xz"} {
-		if n := u.hitsOf(byHashOf(files, rel)); n != 0 {
+		if n := u.hitsOf(byHashOf(files, rel)); n != 1 {
 			t.Errorf("%s was read for an arm64 package", rel)
 		}
 	}
 	// _all: every architecture's index lists it, and the one already in the
 	// LRU (arm64, read above) answers, without reading another (§4.4 step 1).
 	g.want(dataAll.path(), http.StatusOK, dataAll.body, cache.Miss)
-	if n := u.hitsOf(byHashOf(files, "main/binary-amd64/Packages.xz")); n != 0 {
+	if n := u.hitsOf(byHashOf(files, "main/binary-amd64/Packages.xz")); n != 1 {
 		t.Errorf("binary-amd64 was read for an _all package the arm64 index lists: %d", n)
 	}
 
@@ -141,7 +150,7 @@ func TestLookupNarrowsByArchitecture(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.want(dataAll.path(), http.StatusOK, dataAll.body, cache.Miss)
-	if n := u.hitsOf(byHashOf(files, "main/binary-amd64/Packages.xz")); n != 0 {
+	if n := u.hitsOf(byHashOf(files, "main/binary-amd64/Packages.xz")); n != 1 {
 		t.Errorf("binary-amd64 was read for an _all package the served arm64 index lists: %d", n)
 	}
 
@@ -150,7 +159,7 @@ func TestLookupNarrowsByArchitecture(t *testing.T) {
 	one := g1()
 	one.archs = []string{"arm64"}
 	g2.ups["up"].publish(one.files())
-	g2.want(indexPath("InRelease"), http.StatusOK, "", "")
+	g2.update(one)
 	g2.want(dataAll.path(), http.StatusOK, dataAll.body, cache.Miss)
 }
 
@@ -168,14 +177,15 @@ func TestLookupNarrowsByComponent(t *testing.T) {
 	files := s.files()
 	u := g.ups["up"]
 	u.publish(files)
-	g.want(indexPath("InRelease"), http.StatusOK, "", "")
+	g.update(s)
 
 	g.want(extra.path(), http.StatusOK, extra.body, cache.Miss)
-	if u.hitsOf(byHashOf(files, "contrib/binary-amd64/Packages.xz")) != 1 || u.hitsOf(byHashOf(files, "main/binary-amd64/Packages.xz")) != 0 {
+	if !g.fmt.lookups.has(sum(files[indexPath("contrib/binary-amd64/Packages.xz")])) ||
+		g.fmt.lookups.has(sum(files[indexPath("main/binary-amd64/Packages.xz")])) {
 		t.Error("a contrib file read main's index, or not contrib's")
 	}
 	g.want(sec.path(), http.StatusOK, sec.body, cache.Miss)
-	if u.hitsOf(byHashOf(files, "main/binary-amd64/Packages.xz")) != 1 {
+	if !g.fmt.lookups.has(sum(files[indexPath("main/binary-amd64/Packages.xz")])) {
 		t.Error("pool/updates/main/ is main's")
 	}
 	if g.fmt.PackageName(sec.path()) != "km-sec" {
@@ -195,12 +205,12 @@ func TestLookupDockerLayout(t *testing.T) {
 				filename: "dists/" + name + "/pool/stable/amd64/containerd.io_1.7_amd64.deb"}}}
 		u.publish(s.files())
 		all = append(all, s)
-		g.want("ubuntu/dists/"+name+"/InRelease", http.StatusOK, "", "")
+		g.update(s)
 	}
 	p := "ubuntu/dists/noble/pool/stable/amd64/containerd.io_1.7_amd64.deb"
 	g.want(p, http.StatusOK, "containerd for noble", cache.Miss)
 	jammy := all[0].files()
-	if n := u.hitsOf("ubuntu/dists/jammy/stable/binary-amd64/by-hash/SHA256/" + sum(jammy["ubuntu/dists/jammy/stable/binary-amd64/Packages.xz"])); n != 0 {
+	if g.fmt.lookups.has(sum(jammy["ubuntu/dists/jammy/stable/binary-amd64/Packages.xz"])) {
 		t.Error("the jammy index was read for a noble file")
 	}
 	if g.fmt.PackageName(p) != "containerd.io" {
@@ -222,8 +232,8 @@ func TestLookupFirstMatchAcrossUpstreams(t *testing.T) {
 	g.ups["first"].publish(a.files())
 	g.ups["second"].publish(b.files())
 	// The second upstream's pool file of km-shared is at the same path.
-	g.want("dists/one/InRelease", http.StatusOK, "", cache.Miss)
-	g.want("dists/two/InRelease", http.StatusOK, "", cache.Miss) // the first answers 404: failover
+	g.update(a)
+	g.update(b) // the first answers 404: failover
 
 	g.want(shared.path(), http.StatusOK, "from first", cache.Miss)
 	g.want(only.path(), http.StatusOK, "only in second", cache.Miss)
@@ -313,6 +323,203 @@ func TestAnUnlistedFileIsProxiedNotStored(t *testing.T) {
 	g.want(helloAmd64.path(), http.StatusOK, helloAmd64.body, cache.Passthrough)
 	if g.held("up", helloAmd64.path()) {
 		t.Error("stored without a verified hash")
+	}
+}
+
+// §4.4 step 1: a lookup reads only the indexes a client was served or the
+// store holds. A package file no index lists — a superseded "_all" package,
+// a name made up — walks the served indexes and fetches no other one: not
+// another architecture's, not the installer's, not the Sources. The mirror
+// fetches for a lookup nothing its clients did not ask for first.
+func TestAnUnlistedFileFetchesNoIndexNoClientWasServed(t *testing.T) {
+	g := newRig(t, rigOptions{})
+	s := g1()
+	udeb := deb{name: "km-udeb", version: "1.0", arch: "amd64", component: "main", body: "an installer package",
+		filename: "pool/main/k/km-udeb/km-udeb_1.0_amd64.udeb"}
+	s.debs = append(s.debs, udeb)
+	files := s.files()
+	u := g.ups["up"]
+	u.publish(files)
+	stray := "pool/main/s/stray/stray_0.0.1_all.deb"
+	u.publish(map[string]string{stray: "listed nowhere"})
+	// A client on amd64: the InRelease and the amd64 index only.
+	g.want(indexPath("InRelease"), http.StatusOK, files[indexPath("InRelease")], "")
+	g.want(byHashOf(files, "main/binary-amd64/Packages.xz"), http.StatusOK, "", cache.Miss)
+
+	before := u.totalHits()
+	g.want(stray, http.StatusOK, "listed nowhere", cache.Passthrough)
+	if n := u.totalHits() - before; n != 1 {
+		t.Errorf("an unlisted file asked the upstream %d times, want 1 (the file)", n)
+	}
+	for _, rel := range []string{"main/binary-arm64/Packages.xz", "main/debian-installer/binary-amd64/Packages.xz", "main/source/Sources.xz"} {
+		if n := u.hitsOf(byHashOf(files, rel)); n != 0 {
+			t.Errorf("%s, which no client was served, was fetched %d times", rel, n)
+		}
+	}
+	// A listed file of an architecture no client was served is proxied too.
+	g.want(helloArm64.path(), http.StatusOK, helloArm64.body, cache.Passthrough)
+	if n := u.hitsOf(byHashOf(files, "main/binary-arm64/Packages.xz")); n != 0 {
+		t.Errorf("the arm64 index was fetched %d times", n)
+	}
+
+	// After a start the served set is empty, but an index the store holds
+	// is read from it: a listed file is verified, nothing else is fetched.
+	g.restart()
+	g.want(indexPath("InRelease"), http.StatusOK, files[indexPath("InRelease")], cache.Hit)
+	before = u.totalHits()
+	g.want(helloAmd64.path(), http.StatusOK, helloAmd64.body, cache.Miss)
+	if n := u.totalHits() - before; n != 1 {
+		t.Errorf("a file the held index lists asked the upstream %d times, want 1 (the file)", n)
+	}
+}
+
+// indexReads counts the index objects read from the store since the last
+// call: each read records an access stamp (cache.Engine.OpenFile), and a
+// lookup that parses no index records none.
+func indexReads(g *rig) int {
+	n := 0
+	for _, a := range g.eng.Stamps().Drain() {
+		if strings.Contains(a.Key, "/by-hash/") {
+			n++
+		}
+	}
+	return n
+}
+
+// §4.4 step 4: a file no index lists is remembered as unlisted until one of
+// the repo's suites has a new generation, or a client is served an index it
+// was not before: asked again, it is proxied with no lookup at all. An
+// anonymous client cannot make the mirror parse its indexes over and over
+// with one name.
+func TestAnUnlistedFileIsLookedUpOnceUntilANewGeneration(t *testing.T) {
+	// A bound of 10 bytes keeps no table in the LRU: every lookup reads
+	// the held indexes from the store, and indexReads sees it.
+	g := newRig(t, rigOptions{indexCache: config.Size(10)})
+	s := g1()
+	u := g.ups["up"]
+	u.publish(s.files())
+	stray := deb{name: "km-stray", version: "0.0.1", arch: "all", component: "main", body: "listed in the next push"}
+	u.publish(map[string]string{stray.path(): stray.body})
+	g.update(s)
+	indexReads(g)
+
+	g.want(stray.path(), http.StatusOK, stray.body, cache.Passthrough)
+	if n := indexReads(g); n == 0 {
+		t.Fatal("the first request read no index")
+	}
+	g.want(stray.path(), http.StatusOK, stray.body, cache.Passthrough)
+	if n := indexReads(g); n != 0 {
+		t.Errorf("the second request for an unlisted file read %d indexes", n)
+	}
+
+	// A push lists it: the new generation is looked up, and the file is
+	// verified and stored. It comes first in its index, which the bound of
+	// 10 bytes reads no further than.
+	next := g2()
+	next.debs = append([]deb{stray}, next.debs...)
+	u.publish(next.files())
+	g.clock.advance(10 * time.Minute) // past the ttl: the InRelease is revalidated
+	g.update(next)
+	g.want(stray.path(), http.StatusOK, stray.body, cache.Miss)
+	if !g.held("up", stray.path()) {
+		t.Error("a file the new generation lists was not stored")
+	}
+}
+
+// An index served for the first time is new to the lookups as a generation
+// is: a client on another architecture runs apt-get update, and the files
+// only its index lists, proxied until then, are verified and stored.
+func TestANewlyServedIndexEndsTheUnlistedMemory(t *testing.T) {
+	g := newRig(t, rigOptions{})
+	s := g1()
+	files := s.files()
+	g.ups["up"].publish(files)
+	g.want(indexPath("InRelease"), http.StatusOK, "", "")
+	g.want(byHashOf(files, "main/binary-amd64/Packages.xz"), http.StatusOK, "", cache.Miss)
+	g.want(helloArm64.path(), http.StatusOK, helloArm64.body, cache.Passthrough)
+	g.want(byHashOf(files, "main/binary-arm64/Packages.xz"), http.StatusOK, "", cache.Miss)
+	g.want(helloArm64.path(), http.StatusOK, helloArm64.body, cache.Miss)
+}
+
+// A .deb is looked up outside debian-installer and a .udeb only inside it
+// (§4.4 step 1): the installer's indexes list no .deb, and the others no
+// .udeb, so neither is read for the other.
+func TestLookupSplitsTheInstallerIndexes(t *testing.T) {
+	g := newRig(t, rigOptions{})
+	s := g1()
+	s.archs = []string{"amd64"}
+	udeb := deb{name: "km-udeb", version: "1.0", arch: "amd64", component: "main", body: "an installer package",
+		filename: "pool/main/k/km-udeb/km-udeb_1.0_amd64.udeb"}
+	s.debs = append(s.debs, udeb)
+	files := s.files()
+	u := g.ups["up"]
+	u.publish(files)
+	regular, installer := "main/binary-amd64/Packages.xz", "main/debian-installer/binary-amd64/Packages.xz"
+	g.want(indexPath("InRelease"), http.StatusOK, "", "")
+	g.want(byHashOf(files, regular), http.StatusOK, "", cache.Miss)
+	g.want(byHashOf(files, installer), http.StatusOK, "", cache.Miss)
+	regularHex, installerHex := sum(files[indexPath(regular)]), sum(files[indexPath(installer)])
+
+	strayDeb, strayUdeb := "pool/main/s/stray/stray_1_all.deb", "pool/main/s/stray/stray-udeb_1_all.udeb"
+	u.publish(map[string]string{strayDeb: "a deb", strayUdeb: "a udeb"})
+	g.want(strayDeb, http.StatusOK, "a deb", cache.Passthrough)
+	if g.fmt.lookups.has(installerHex) || !g.fmt.lookups.has(regularHex) {
+		t.Errorf("a .deb read the installer's index (%v) or not the regular one (%v)",
+			g.fmt.lookups.has(installerHex), g.fmt.lookups.has(regularHex))
+	}
+	g.restart()
+	g.want(indexPath("InRelease"), http.StatusOK, "", "")
+	g.want(strayUdeb, http.StatusOK, "a udeb", cache.Passthrough)
+	if g.fmt.lookups.has(regularHex) || !g.fmt.lookups.has(installerHex) {
+		t.Errorf("a .udeb read the regular index (%v) or not the installer's (%v)",
+			g.fmt.lookups.has(regularHex), g.fmt.lookups.has(installerHex))
+	}
+	g.want(udeb.path(), http.StatusOK, udeb.body, cache.Miss)
+	g.want(helloAmd64.path(), http.StatusOK, helloAmd64.body, cache.Miss)
+}
+
+// The served set is bounded, and past its bound it forgets the index served
+// longest ago, one at a time: not every index at once, which would send the
+// lookups back to fetching.
+func TestServedSetEvictsInOrder(t *testing.T) {
+	g := newRegistry()
+	for i := range maxServed + 1 {
+		g.markServed("r", fmt.Sprintf("%064x", i))
+	}
+	if g.wasServed(fmt.Sprintf("%064x", 0)) {
+		t.Error("the index served first was kept past the bound")
+	}
+	for _, i := range []int{1, maxServed / 2, maxServed} {
+		if !g.wasServed(fmt.Sprintf("%064x", i)) {
+			t.Errorf("index %d was forgotten", i)
+		}
+	}
+	// Served again, an index is the newest: the next one out is another.
+	g.markServed("r", fmt.Sprintf("%064x", 1))
+	g.markServed("r", "new")
+	if !g.wasServed(fmt.Sprintf("%064x", 1)) || g.wasServed(fmt.Sprintf("%064x", 2)) {
+		t.Error("the served set is not evicted in order of use")
+	}
+}
+
+// The memory of unlisted files is bounded, evicted in order, and an entry
+// holds only for the epoch it was recorded in.
+func TestUnlistedMemoryIsBounded(t *testing.T) {
+	c := newUnlisted()
+	for i := range maxUnlisted + 1 {
+		c.add(fmt.Sprint(i), 1)
+	}
+	if c.has("0", 1) {
+		t.Error("the entry recorded first was kept past the bound")
+	}
+	if !c.has("1", 1) || !c.has(fmt.Sprint(maxUnlisted), 1) {
+		t.Error("an entry within the bound was forgotten")
+	}
+	if c.has("1", 2) {
+		t.Error("an entry holds past its epoch")
+	}
+	if n := len(c.items); n != maxUnlisted {
+		t.Errorf("%d entries", n)
 	}
 }
 

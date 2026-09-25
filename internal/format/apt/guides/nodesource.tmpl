@@ -24,5 +24,6 @@ EOF
 {{define "pitfalls"}}
 {{template "pitfall:curl" .}}
 NodeSource publishes one repository per Node.js line, `node_<major>.x`, each with the single suite `nodistro` for every distribution: the codename plays no part.
+{{template "pitfall:republished" .}}
 {{template "pitfalls:common" .}}
 {{end}}

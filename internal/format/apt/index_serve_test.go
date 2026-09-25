@@ -108,7 +108,8 @@ func TestAnIndexThatDoesNotMatchIsRefused(t *testing.T) {
 }
 
 // A path the suite's release file does not list is a 404 that asks nothing
-// upstream; so is a by-hash name of an algorithm the format does not key.
+// upstream; so is a by-hash name of an algorithm the format does not key. A
+// name with no "." is a directory, a listing (TestDirectoriesAreListings).
 func TestUnlistedIndexPathsAreNotFound(t *testing.T) {
 	g := newRig(t, rigOptions{})
 	s := g1()
@@ -120,7 +121,7 @@ func TestUnlistedIndexPathsAreNotFound(t *testing.T) {
 	before := u.totalHits()
 	for _, p := range []string{
 		indexPath("main/binary-amd64/Packages.bz2"),
-		indexPath("main/i18n/Translation-en"),
+		indexPath("main/i18n/Translation-en.xz"),
 		indexPath("main/binary-amd64/by-hash/MD5Sum/0123456789abcdef0123456789abcdef"),
 		indexPath("main/binary-amd64/by-hash/SHA256/not-a-hash"),
 		indexPath("main/binary-amd64/by-hash/SHA512/" + sum512("not listed")),

@@ -25,5 +25,6 @@ EOF
 {{template "pitfall:codename" .}}
 Debian testing and unstable have no `VERSION_ID` in `/etc/os-release`: there the line names `debian//prod`, which the mirror refuses with a 400, and the codename is one Microsoft does not publish. Write the stable release's instead, such as `debian/13/prod` with the suite `trixie`.
 Microsoft publishes one repository per distribution and version, `<distribution>/<version>/prod`, and a few per product under `repos/<name>`: each is the same path under {{.Mirror}} as under packages.microsoft.com.
+{{template "pitfall:republished" .}}
 {{template "pitfalls:common" .}}
 {{end}}

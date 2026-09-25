@@ -94,6 +94,16 @@ func TestDirectoriesAreListings(t *testing.T) {
 	g.update(s)
 	in := indexPath("InRelease")
 	g.want(in, http.StatusOK, files[in], cache.Hit)
+	// A directory of a suite whose table is held, asked without its slash:
+	// the table does not list it, and it is a listing all the same, not a
+	// 404 (§15 row 4.1).
+	for _, d := range []string{indexPath("main"), indexPath("main/binary-amd64")} {
+		u.publish(map[string]string{d: "<html>a listing of " + d + "</html>"})
+		g.want(d, http.StatusOK, "<html>a listing of "+d+"</html>", cache.Passthrough)
+		if g.held("up", d) {
+			t.Errorf("%s was stored", d)
+		}
+	}
 	g.want(helloAmd64.path(), http.StatusOK, helloAmd64.body, cache.Miss)
 	g.want(helloAmd64.path(), http.StatusOK, helloAmd64.body, cache.Hit)
 	for _, k := range []string{in, byHashOf(files, "main/binary-amd64/Packages.xz"), helloAmd64.path()} {
@@ -329,6 +339,15 @@ func TestDenyList(t *testing.T) {
 	g.want(indexPath("main/source/Sources.gz"), http.StatusForbidden, "", cache.Refused)
 	g.want(flat.path(), http.StatusForbidden, "", cache.Refused)
 	g.want(dataAll.path(), http.StatusOK, dataAll.body, cache.Miss)
+	// A suite with no release file serves what is under its dists/ as it
+	// comes, a package name included: the deny list matches its package
+	// there too, not only its path.
+	untabled := "dists/flat/km-flat_1_amd64.deb"
+	g.ups["up"].publish(map[string]string{untabled: "a flat package of a suite with no release file"})
+	g.want(untabled, http.StatusForbidden, "", cache.Refused)
+	if g.held("up", untabled) {
+		t.Errorf("%s was stored", untabled)
+	}
 }
 
 func TestNewReadsTheIndexCacheSize(t *testing.T) {

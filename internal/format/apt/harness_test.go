@@ -102,16 +102,26 @@ func (s suite) files() map[string]string {
 	indexes := map[string]string{} // relative to dists/<suite>/
 	for _, comp := range s.components {
 		for _, arch := range s.archs {
-			var b strings.Builder
+			// A .udeb goes to the installer's index, as Debian publishes it:
+			// <component>/debian-installer/binary-<arch>/Packages, which
+			// exists only when the component has one.
+			var b, udebs strings.Builder
 			for _, d := range s.debs {
 				if d.component != comp || (d.arch != arch && d.arch != "all") {
 					continue
 				}
-				fmt.Fprintf(&b, "Package: %s\nVersion: %s\nArchitecture: %s\nFilename: %s\nSize: %d\nSHA256: %s\n"+
+				to := &b
+				if strings.HasSuffix(d.path(), ".udeb") {
+					to = &udebs
+				}
+				fmt.Fprintf(to, "Package: %s\nVersion: %s\nArchitecture: %s\nFilename: %s\nSize: %d\nSHA256: %s\n"+
 					"Description: the %s test package\n a continuation line\n .\n Filename: not/a/field.deb\n\n",
 					d.name, d.version, d.arch, d.path(), len(d.body), sum(d.body), d.name)
 			}
 			indexes[comp+"/binary-"+arch+"/Packages"] = b.String()
+			if udebs.Len() > 0 {
+				indexes[comp+"/debian-installer/binary-"+arch+"/Packages"] = udebs.String()
+			}
 		}
 		var b strings.Builder
 		for _, src := range s.srcs {

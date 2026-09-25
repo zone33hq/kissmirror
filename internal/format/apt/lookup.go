@@ -108,8 +108,10 @@ func groupIndexes(rf *releaseFile) []indexGroup {
 // forgotten, and its next package miss is proxied until the next update.
 const maxHeldSuites = 1024
 
-// maxServed bounds the memory of which index files were served, which the
-// lookup prefers to read (§4.4 step 2: the variant held).
+// maxServed bounds the memory of which index files were served: the ones
+// the lookup may read, and fetch again by hash once cleanup evicted them
+// (§4.4 step 2). Past it, the index served longest ago is forgotten; one
+// the store still holds is read all the same.
 const maxServed = 4096
 
 // registry is the in-memory table of held suites of brief §A.4. It is empty
@@ -123,16 +125,35 @@ const maxServed = 4096
 // a push asks for the by-hash names of that generation; a SHA256 name is
 // taken as it is, but a SHA512 name can only be found in the table that
 // lists it.
+//
+// Each repo has an epoch, which moves whenever what its lookups could find
+// grows: a suite noted for the first time or with another generation, an
+// index served for the first time. A file found unlisted is remembered as
+// such for the epoch it was looked up in (unlisted).
 type registry struct {
 	mu     sync.Mutex
 	seq    uint64
 	suites map[suiteKey]*heldSuite
 	older  map[suiteKey]*heldSuite // the generation before suites[k]
-	served map[string]bool
+	// served is the set of index files served, by sha256, in the order of
+	// their last serve: front is the most recent.
+	served      map[string]*list.Element
+	servedOrder *list.List
+	epochs      map[string]uint64 // repo → epoch
 }
 
 func newRegistry() *registry {
-	return &registry{suites: map[suiteKey]*heldSuite{}, older: map[suiteKey]*heldSuite{}, served: map[string]bool{}}
+	return &registry{
+		suites: map[suiteKey]*heldSuite{}, older: map[suiteKey]*heldSuite{},
+		served: map[string]*list.Element{}, servedOrder: list.New(), epochs: map[string]uint64{},
+	}
+}
+
+// epoch returns a repo's epoch.
+func (g *registry) epoch(repo string) uint64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.epochs[repo]
 }
 
 // note records the release file a suite was just served or read with. The
@@ -161,6 +182,7 @@ func (g *registry) note(k suiteKey, sum string, parse func() (*releaseFile, erro
 		g.seq++
 		hs.seq = g.seq
 		g.older[k], g.suites[k] = g.suites[k], hs
+		g.epochs[k.repo]++
 		g.mu.Unlock()
 		return hs
 	}
@@ -191,14 +213,20 @@ func (g *registry) note(k suiteKey, sum string, parse func() (*releaseFile, erro
 	case prev != nil && prev.sum == sum:
 		prev.seq = g.seq
 		g.older[k], g.suites[k] = cur, prev
+		g.epochs[k.repo]++
 		return prev
 	case cur != nil && cur.gen == hs.gen:
-		// The newest generation, from other bytes: replaced in place.
+		// The newest generation, from other bytes: replaced in place. The
+		// lookups find what they found: the epoch stays.
 	case prev != nil && prev.gen == hs.gen:
 		// The generation before, from other bytes: it becomes the newest.
 		g.older[k] = cur
+		g.epochs[k.repo]++
 	case cur != nil:
 		g.older[k] = cur
+		g.epochs[k.repo]++
+	default:
+		g.epochs[k.repo]++ // a suite noted for the first time
 	}
 	hs.seq = g.seq
 	g.suites[k] = hs
@@ -305,21 +333,81 @@ func (g *registry) of(repo, upstream string) []*heldSuite {
 	return out
 }
 
-// markServed notes that an index file was served: it is held, and the
-// lookup reads it rather than fetch another variant.
-func (g *registry) markServed(hex string) {
+// markServed notes that a repo served an index file: a client uses it, so
+// the lookup may read it, and fetch it again by hash once cleanup evicted
+// it. An index served for the first time moves the repo's epoch: files
+// looked up before it may be listed there. Past maxServed, the index served
+// longest ago is forgotten, one at a time.
+func (g *registry) markServed(repo, hex string) {
 	g.mu.Lock()
-	if len(g.served) >= maxServed {
-		clear(g.served)
+	defer g.mu.Unlock()
+	if el, ok := g.served[hex]; ok {
+		g.servedOrder.MoveToFront(el)
+		return
 	}
-	g.served[hex] = true
-	g.mu.Unlock()
+	g.served[hex] = g.servedOrder.PushFront(hex)
+	g.epochs[repo]++
+	if g.servedOrder.Len() > maxServed {
+		last := g.servedOrder.Back()
+		g.servedOrder.Remove(last)
+		delete(g.served, last.Value.(string))
+	}
 }
 
 func (g *registry) wasServed(hex string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.served[hex]
+	_, ok := g.served[hex]
+	return ok
+}
+
+// maxUnlisted bounds the memory of unlisted package files.
+const maxUnlisted = 4096
+
+// unlisted remembers the package files a lookup found in no index, per repo
+// and path, with the repo's epoch then (§4.4 step 4): asked again in the
+// same epoch, such a file is proxied with no lookup. Without it, every
+// request for a name no index lists — a superseded package, a made-up one —
+// would parse every index read for the last. Past maxUnlisted, the entry
+// recorded longest ago is forgotten, one at a time.
+type unlisted struct {
+	mu    sync.Mutex
+	order *list.List // values are *unlistedEntry, front is the newest
+	items map[string]*list.Element
+}
+
+type unlistedEntry struct {
+	key   string
+	epoch uint64
+}
+
+func newUnlisted() *unlisted {
+	return &unlisted{order: list.New(), items: map[string]*list.Element{}}
+}
+
+// has reports whether a file was found unlisted in that epoch.
+func (c *unlisted) has(key string, epoch uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.items[key]
+	return ok && el.Value.(*unlistedEntry).epoch == epoch
+}
+
+// add records a file found unlisted in an epoch.
+func (c *unlisted) add(key string, epoch uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[key]; ok {
+		el.Value.(*unlistedEntry).epoch = epoch
+		c.order.MoveToFront(el)
+		return
+	}
+	c.items[key] = c.order.PushFront(&unlistedEntry{key: key, epoch: epoch})
+	if c.order.Len() > maxUnlisted {
+		last := c.order.Back()
+		c.order.Remove(last)
+		delete(c.items, last.Value.(*unlistedEntry).key)
+	}
 }
 
 // lookupTable maps the path of each file an index lists, from the archive
@@ -438,14 +526,18 @@ type match struct {
 
 // lookup is steps 1 to 3 of §4.4: the first candidate index, over the
 // upstreams in order, that lists the file. The candidates of an upstream are
-// those of every suite held for it, ranked together by what reading them
-// costs (byCost): an "_all" package only bookworm-updates lists is found in
-// the bookworm-updates index the clients were served, not after every
-// architecture's index of bookworm is fetched and parsed (§15 row 4.4). Which
-// suite answers does not matter: a file of an archive has one sha256,
-// whichever of its suites lists it.
-func (h *repoHandler) lookup(ctx context.Context, l location) (match, bool) {
+// those of every suite held for it that a client uses (readable), ranked
+// together by what reading them costs: an "_all" package only
+// bookworm-updates lists is found in the bookworm-updates index the clients
+// were served, not after every architecture's index of bookworm is fetched
+// and parsed (§15 row 4.4). Which suite answers does not matter: a file of
+// an archive has one sha256, whichever of its suites lists it.
+//
+// complete is false when a candidate could not be read: a file not found
+// then is not known to be unlisted, only not found this time.
+func (h *repoHandler) lookup(ctx context.Context, l location) (m match, found, complete bool) {
 	name := lastSegment(l.path)
+	complete = true
 	for _, up := range h.repo.Upstreams {
 		var all []candidate
 		for _, hs := range h.f.suites.of(h.repo.Name, up.Name) {
@@ -454,42 +546,47 @@ func (h *repoHandler) lookup(ctx context.Context, l location) (match, bool) {
 				all = append(all, candidate{hs: hs, rest: rest, g: g})
 			}
 		}
-		for _, c := range h.byCost(all) {
+		for _, c := range h.readable(ctx, up, all) {
 			hs, g := c.hs, c.g
-			files, err := h.indexFiles(ctx, up, hs, g)
+			files, err := h.indexFiles(ctx, up, c)
 			if err != nil {
+				complete = false
 				if !errors.Is(err, cache.ErrUnavailable) {
-					h.f.events.add("index\x00"+h.repo.Name+"\x00"+g.variants[0].hex, "warn", h.repo.Name, up.Name,
+					h.f.events.add("index\x00"+h.repo.Name+"\x00"+c.v.hex, "warn", h.repo.Name, up.Name,
 						"the index %sdists/%s/%s could not be read for package lookups (%v): the files it lists are proxied, not cached",
-						hs.key.root, hs.key.suite, g.rel(g.variants[0]), err)
+						hs.key.root, hs.key.suite, g.rel(c.v), err)
 				}
 				continue
 			}
 			if sum, ok := files[c.rest]; ok {
-				return match{up: up, url: up.URL + escapePath(l.path), hex: hex.EncodeToString(sum[:])}, true
+				return match{up: up, url: up.URL + escapePath(l.path), hex: hex.EncodeToString(sum[:])}, true, true
 			}
 		}
 	}
-	return match{}, false
+	return match{}, false, complete
 }
 
 // candidate is one index that could list a package file: the held suite it
-// is an index of, and the file's path from that suite's archive root.
+// is an index of, the file's path from that suite's archive root, and the
+// variant readable chose to read.
 type candidate struct {
 	hs   *heldSuite
 	rest string
 	g    indexGroup
+	v    indexVariant
 }
 
 // candidates is step 1 of §4.4 for one held suite: the indexes that could
 // list the file, and the file's path from the suite's archive root, which is
 // how those indexes name it. Packages indexes for a binary package,
 // restricted to the architecture of its file name (every architecture for
-// "_all"); Sources indexes for a source file. A path under <root>pool/ is
-// restricted to its component; one under <root>dists/<suite>/pool/ (Docker's
-// layout) to that suite and its component; one elsewhere under
-// <root>dists/<suite>/ (a flat repository's, handed over by serveIndex) to
-// that suite and the first segment below it.
+// "_all"), and to the installer's indexes (<component>/debian-installer/)
+// for a .udeb and to the others for a .deb or .ddeb: neither lists the
+// other's files. Sources indexes for a source file. A path under
+// <root>pool/ is restricted to its component; one under
+// <root>dists/<suite>/pool/ (Docker's layout) to that suite and its
+// component; one elsewhere under <root>dists/<suite>/ (a flat repository's,
+// handed over by serveIndex) to that suite and the first segment below it.
 //
 // The component is the first segment after "pool/", or the second: Debian's
 // security archive keeps main's files under pool/updates/main/. A narrowing
@@ -520,6 +617,7 @@ func candidates(hs *heldSuite, p, name string) (string, []indexGroup) {
 		comps = append(comps, segs[1])
 	}
 	binary, arch := isBinaryPackage(name), packageArch(name)
+	udeb := strings.HasSuffix(name, ".udeb")
 	var out []indexGroup
 	for _, g := range hs.indexes {
 		if binary != (g.kind == packagesIndex) {
@@ -531,6 +629,8 @@ func candidates(hs *heldSuite, p, name string) (string, []indexGroup) {
 			if last != "source" {
 				continue
 			}
+		case udeb != slices.Contains(strings.Split(g.dir, "/"), "debian-installer"):
+			continue
 		case arch == "" || arch == "all":
 			if !strings.HasPrefix(last, "binary-") {
 				continue
@@ -548,31 +648,51 @@ func candidates(hs *heldSuite, p, name string) (string, []indexGroup) {
 	return rest, out
 }
 
-// byCost orders the candidates of an upstream, over all its suites, by what
-// reading them costs: an index already in the LRU, then one a client was
-// served (held, only to be parsed), then the rest (to be fetched), each rank
-// in the order given — suite by suite, then by directory. It matters for an
-// "_all" package, which every architecture's index of every suite lists: the
-// ones the clients use are read, not binary-all or an architecture no client
-// asked for, and not in an earlier suite before the served index of the one
-// that lists the file.
-func (h *repoHandler) byCost(cands []candidate) []candidate {
-	rank := func(g indexGroup) int {
-		r := 2
-		for _, v := range g.variants {
-			switch {
-			case h.f.lookups.has(v.hex):
+// readable keeps, of the candidates of an upstream over all its suites, the
+// ones a client uses, and orders them by what reading them costs (§4.4 step
+// 2): an index already in the LRU; then one the store holds, to be parsed
+// only; then one a client was served that cleanup has since evicted, to be
+// fetched again by hash; each rank in the order given — suite by suite, then
+// by directory. An index no client was served and the store does not hold
+// is not read: a lookup never fetches what no client asked for, so a name
+// no index lists costs the parse of the indexes the clients use and no
+// download (§15 row 4.4). It matters most for an "_all" package, which every
+// architecture's index of every suite lists: the ones the clients use are
+// read, not binary-all or an architecture no client asked for.
+//
+// Each candidate gets the variant it is read from: the one in the LRU, else
+// the first held (xz, gz, plain), else the first served.
+func (h *repoHandler) readable(ctx context.Context, up *config.Upstream, cands []candidate) []candidate {
+	held := func(c candidate, v indexVariant) bool {
+		k := c.hs.key
+		return h.f.deps.Engine.Held(ctx, store.ID{Repo: h.repo.Name, Upstream: up.Name, Key: indexKey(k.root, k.suite, c.g.dir, v.hex)})
+	}
+	rank := func(c *candidate) int {
+		for _, v := range c.g.variants {
+			if h.f.lookups.has(v.hex) {
+				c.v = v
 				return 0
-			case h.f.suites.wasServed(v.hex):
-				r = 1
 			}
 		}
-		return r
+		for _, v := range c.g.variants {
+			if held(*c, v) {
+				c.v = v
+				return 1
+			}
+		}
+		for _, v := range c.g.variants {
+			if h.f.suites.wasServed(v.hex) {
+				c.v = v
+				return 2
+			}
+		}
+		return -1
 	}
-	// Ranked once each: the LRU and the served set move under other requests.
+	// Ranked once each: the LRU, the store and the served set move under
+	// other requests.
 	ranks := make([]int, len(cands))
-	for i, c := range cands {
-		ranks[i] = rank(c.g)
+	for i := range cands {
+		ranks[i] = rank(&cands[i])
 	}
 	out := make([]candidate, 0, len(cands))
 	for r := range 3 {
@@ -585,28 +705,18 @@ func (h *repoHandler) byCost(cands []candidate) []candidate {
 	return out
 }
 
-// indexFiles returns the table of one index: from the LRU under any of its
-// variants, else parsed from the variant held (one the format served), else
-// from the first readable one — xz, gz, plain — fetched by hash (§4.4 step
-// 2, which is also how an index evicted by cleanup is read again).
-func (h *repoHandler) indexFiles(ctx context.Context, up *config.Upstream, hs *heldSuite, g indexGroup) (lookupTable, error) {
-	for _, v := range g.variants {
-		if files, ok := h.f.lookups.get(v.hex); ok {
-			return files, nil
-		}
-	}
-	v := g.variants[0]
-	for _, c := range g.variants {
-		if h.f.suites.wasServed(c.hex) {
-			v = c
-			break
-		}
+// indexFiles returns the table of one index: from the LRU, else parsed from
+// the variant readable chose, held or fetched by hash (§4.4 step 2, which is
+// also how an index evicted by cleanup is read again).
+func (h *repoHandler) indexFiles(ctx context.Context, up *config.Upstream, c candidate) (lookupTable, error) {
+	if files, ok := h.f.lookups.get(c.v.hex); ok {
+		return files, nil
 	}
 	// The load is shared by every request that needs this index: one that
 	// leaves must not fail the others.
 	ctx = context.WithoutCancel(ctx)
-	return h.f.lookups.load(v.hex, func() (lookupTable, int64, error) {
-		return h.readIndex(ctx, up, hs, g, v)
+	return h.f.lookups.load(c.v.hex, func() (lookupTable, int64, error) {
+		return h.readIndex(ctx, up, c.hs, c.g, c.v)
 	})
 }
 

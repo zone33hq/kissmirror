@@ -2,6 +2,7 @@ package apt
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -347,5 +348,53 @@ func TestAptCheckSaysWhatItsExitStatusMeans(t *testing.T) {
 		if body := all[env]["apt.check"]; !strings.Contains(body, "# grep exits 1") {
 			t.Errorf("%s apt.check does not say what its exit status means:\n%s", env, body)
 		}
+	}
+}
+
+// The third-party guides fetch their key with curl. From the mirror over
+// plain http it needs no ca-certificates, and the pitfall does not send the
+// reader to install it; over https, or from keyserver.ubuntu.com (ppa), it
+// does. They also say what a republished file costs: a "Hash Sum mismatch"
+// until the stored copy is purged, and the command that purges it.
+func TestThirdPartyPitfalls(t *testing.T) {
+	for _, host := range []string{"http://mirror.example:8080", "https://mirror.example"} {
+		for _, tpl := range Templates() {
+			env := tpl.Env()
+			if !slices.Contains([]string{"docker-ce", "microsoft", "postgresql", "nodesource", "ppa"}, env) {
+				continue
+			}
+			g, err := tpl.Render(guides.DataForHost(host, aptRepo(env, "", "http://x/"), ""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var curl string
+			for _, p := range g.Pitfalls {
+				if strings.Contains(p, "fetched with curl") {
+					curl = p
+				}
+			}
+			needsCA := env == "ppa" || strings.HasPrefix(host, "https://")
+			if strings.Contains(curl, "install `curl` and `ca-certificates`") != needsCA || curl == "" {
+				t.Errorf("%s over %s: the curl pitfall, ca-certificates needed %v:\n%s", env, host, needsCA, curl)
+			}
+			p := strings.Join(g.Pitfalls, "\n")
+			for _, want := range []string{"Hash Sum mismatch", "kissmirror admin purge " + env + " '"} {
+				if !strings.Contains(p, want) {
+					t.Errorf("%s over %s: the pitfalls never say %q:\n%s", env, host, want, p)
+				}
+			}
+		}
+	}
+}
+
+// Over https, the plain-http pitfall says what serving http as well takes:
+// the main listener speaks one or the other.
+func TestHTTPSPitfallNamesASecondListener(t *testing.T) {
+	g, err := Templates()[0].Render(guides.DataForHost("https://mirror.example", aptRepo("debian", "", "http://x/"), ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := strings.Join(g.Pitfalls, "\n"); !strings.Contains(p, "second instance") {
+		t.Errorf("the https pitfall does not say what serving http as well takes:\n%s", p)
 	}
 }

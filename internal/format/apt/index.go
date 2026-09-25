@@ -56,10 +56,10 @@ func splitCompression(p string) (base, ext string) {
 // and the index is unreadable (§4.4 step 2: skipped, with an event). The
 // reader keeps one dictionary for all the blocks and streams of a file,
 // grown only when a block asks for a larger one, so a file of many small
-// blocks costs one dictionary, not one per block; and it refuses an LZMA2 chunk whose declared compressed size is
-// not exactly what it decodes, so no bytes hide inside a chunk. Streams
-// concatenated, stream padding and every check (none, CRC32, CRC64, SHA256)
-// are read as xz does.
+// blocks costs one dictionary, not one per block; and it refuses an LZMA2
+// chunk whose declared compressed size is not exactly what it decodes, so
+// no bytes hide inside a chunk. Streams concatenated, stream padding and
+// every check (none, CRC32, CRC64, SHA256) are read as xz does.
 //
 // A compressed index, xz or gz, is also read under an overhead guard: once
 // the compressed bytes read outrun the text produced by maxIndexOverhead,

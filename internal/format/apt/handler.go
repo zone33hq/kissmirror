@@ -26,11 +26,12 @@ import (
 
 // Format is the apt repository format (format.Format).
 type Format struct {
-	deps    format.Deps
-	now     func() time.Time
-	events  *onceEvents
-	suites  *registry
-	lookups *lookups
+	deps     format.Deps
+	now      func() time.Time
+	events   *onceEvents
+	suites   *registry
+	lookups  *lookups
+	unlisted *unlisted
 }
 
 // New builds the format. The size of the lookup LRU is apt.index_cache
@@ -50,7 +51,7 @@ func New(d format.Deps) *Format {
 	}
 	return &Format{
 		deps: d, now: now, events: newOnceEvents(d.Events, now),
-		suites: newRegistry(), lookups: newLookups(int64(size)),
+		suites: newRegistry(), lookups: newLookups(int64(size)), unlisted: newUnlisted(),
 	}
 }
 
@@ -263,9 +264,18 @@ func (c *countingWriter) Write(b []byte) (int, error) {
 // serveIndex answers an index file (§4.3): the suite's release file gives
 // its sha256, and the file is served as the immutable object of that hash,
 // so that a plain path and its by-hash name are one stored object and a
-// client gets exactly the bytes its InRelease named.
+// client gets exactly the bytes its InRelease named. A name the table does
+// not list answers 404, except a package name, which the package path
+// answers, and a name with no "." — a directory asked without its slash —
+// which is a listing (§15 row 4.1).
 func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l location, start time.Time) {
-	if cache.Denied(h.repo, l.path) {
+	// A package name here is matched by its package too, whichever branch
+	// serves it: the package path, or serveUntabled, which stores it.
+	names := []string{l.path}
+	if pkg := packageName(l.path); pkg != "" {
+		names = append(names, pkg)
+	}
+	if cache.Denied(h.repo, names...) {
 		h.fail(w, r, http.StatusForbidden, cache.Refused, "blocked by the deny list", start)
 		return
 	}
@@ -311,6 +321,12 @@ func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l locat
 		// path finds it in a held index, or proxies it.
 		h.servePackage(w, r, l, start)
 		return
+	} else if !strings.Contains(lastSegment(l.path), ".") {
+		// A directory of the suite asked without its slash (main,
+		// main/binary-amd64): a listing, passed through and never stored, as
+		// serveUntabled answers it (§15 row 4.1).
+		h.f.deps.Engine.ServePassthrough(w, r, h.otherRequest(l))
+		return
 	}
 	if want == "" {
 		// Not in this suite: apt takes a 404 for an optional file that is
@@ -326,7 +342,7 @@ func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l locat
 		},
 	})
 	if out.Status == http.StatusOK {
-		h.f.suites.markServed(want)
+		h.f.suites.markServed(h.repo.Name, want)
 	}
 }
 
@@ -398,8 +414,10 @@ func (h *repoHandler) readRelease(ctx context.Context, rl location) (*heldSuite,
 
 // servePackage answers a package file (§4.4). A file held under one of the
 // repo's upstreams is served from the store with no index read. On a miss
-// the held indexes say which upstream lists it and with which sha256; a
-// file none of them lists is proxied from the first upstream, not stored.
+// the indexes the clients use (readable) say which upstream lists it and
+// with which sha256; a file none of them lists is proxied from the first
+// upstream, not stored, and remembered as unlisted until the repo's epoch
+// moves (registry).
 func (h *repoHandler) servePackage(w http.ResponseWriter, r *http.Request, l location, start time.Time) {
 	pkg := packageName(l.path)
 	if cache.Denied(h.repo, pkg, lastSegment(l.path)) {
@@ -411,7 +429,7 @@ func (h *repoHandler) servePackage(w http.ResponseWriter, r *http.Request, l loc
 			h.serveFile(w, r, l, pkg, up, func(ctx context.Context) (string, string, error) {
 				// The copy went between the look and the serve: the lookup
 				// decides, for this upstream only.
-				if m, ok := h.lookup(ctx, l); ok && m.up == up {
+				if m, ok, _ := h.lookup(ctx, l); ok && m.up == up {
 					return m.url, engineHash(m.hex), nil
 				}
 				return "", "", cache.ErrNotFound
@@ -419,18 +437,28 @@ func (h *repoHandler) servePackage(w http.ResponseWriter, r *http.Request, l loc
 			return
 		}
 	}
-	if m, ok := h.lookup(r.Context(), l); ok {
-		h.serveFile(w, r, l, pkg, m.up, func(context.Context) (string, string, error) {
-			return m.url, engineHash(m.hex), nil
-		})
-		return
+	// A file found unlisted in this epoch is not looked up again (§4.4 step
+	// 4): the indexes that could list it are the ones already read.
+	key, epoch := h.repo.Name+"\x00"+l.path, h.f.suites.epoch(h.repo.Name)
+	if !h.f.unlisted.has(key, epoch) {
+		m, ok, complete := h.lookup(r.Context(), l)
+		if ok {
+			h.serveFile(w, r, l, pkg, m.up, func(context.Context) (string, string, error) {
+				return m.url, engineHash(m.hex), nil
+			})
+			return
+		}
+		if complete {
+			h.f.unlisted.add(key, epoch)
+		}
 	}
 	// No match (§4.4 step 4): a client whose lists did not come through the
-	// mirror, an index gone from the store and the upstream, or a start since
-	// the last apt-get update. apt verifies the file against its own lists.
-	// One event per repo per start, naming the first such file: such a client
-	// asks for many, the event ring is small, and one line says what to do
-	// about all of them. Each file is in the request log as a passthrough.
+	// mirror, an index gone from the store and the upstream, an index no
+	// client was served, or a start since the last apt-get update. apt
+	// verifies the file against its own lists. One event per repo per start,
+	// naming the first such file: such a client asks for many, the event ring
+	// is small, and one line says what to do about all of them. Each file is
+	// in the request log as a passthrough.
 	h.f.events.add("unlisted\x00"+h.repo.Name, "info", h.repo.Name, "",
 		"%s is listed in no index the mirror holds: proxied, not cached; so is every other such file of this repo, each in the request log (run apt-get update through the mirror)", l.path)
 	q := h.otherRequest(l)

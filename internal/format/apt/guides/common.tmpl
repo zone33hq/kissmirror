@@ -5,7 +5,7 @@ each, since a pitfall is one line of the guide.
 
 {{define "pitfall:http"}}
 {{- if .Insecure}}This instance is addressed over plain http, which is what a fresh image needs: it has no `ca-certificates` yet. apt checks integrity itself, through the signed `InRelease` and the hashes it names, so http loses nothing apt relies on.
-{{- else}}A fresh image has no `ca-certificates`, so apt cannot reach {{.Host}} over https until that package is installed (with your CA, for a private certificate authority). Serve the mirror over plain http as well and use that URL in images: apt checks integrity itself, through the signed `InRelease` and the hashes it names.
+{{- else}}A fresh image has no `ca-certificates`, so apt cannot reach {{.Host}} over https until that package is installed (with your CA, for a private certificate authority). Serve the mirror over plain http as well and use that URL in images: apt checks integrity itself, through the signed `InRelease` and the hashes it names. The main listener speaks either http or https, so plain http takes a second instance, or a reverse proxy in front of this one.
 {{- end}}
 {{- end}}
 
@@ -18,7 +18,17 @@ A client of the legacy `Release` and `Release.gpg` pair, rather than `InRelease`
 {{end}}
 
 {{define "pitfall:curl"}}
-The key is fetched with curl, which a fresh image does not have: install `curl` and `ca-certificates` from the distribution's archive first, through the Debian or Ubuntu guide.
+{{- if .Insecure}}The key is fetched with curl, which a fresh image does not have: install `curl` from the distribution's archive first, through the Debian or Ubuntu guide. It comes from the mirror over plain http, so it needs no `ca-certificates`.
+{{- else}}The key is fetched with curl, which a fresh image does not have: install `curl` and `ca-certificates` from the distribution's archive first, through the Debian or Ubuntu guide, since it comes from the mirror over https.
+{{- end}}
+{{- end}}
+
+{{define "pitfall:curl-keyserver"}}
+The key is fetched with curl from keyserver.ubuntu.com over https, and a fresh image has neither: install `curl` and `ca-certificates` from the distribution's archive first, through the Ubuntu guide.
+{{- end}}
+
+{{define "pitfall:republished"}}
+A third-party repository sometimes publishes new bytes under a file name it published before, which Debian and Ubuntu never do: while the mirror holds the first copy, apt fails with "Hash Sum mismatch" on that file. Purge the stored copy with `kissmirror admin purge {{.Repo}} '<path>'`, the file's path below {{.Mirror}}, and the next request fetches the new one.
 {{- end}}
 
 {{define "pitfall:codename"}}
