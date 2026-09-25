@@ -317,3 +317,14 @@ reviewed whole; these amendments record what it settled. They win over §1–§9
 - **§8.** `TestRunOCIRefuses` uses an unregistered name instead of `apt`; the
   integration test restarts the mirror between cold and run for every format;
   apt adds a test of the update-first rule across a restart.
+- **§5 and §7, after the re-review: CPU per request on the cloud.** The mirror
+  sends metadata uncompressed, so on a 9.6 Gbit/s link even the metadata-only
+  figure is capped by bytes: about 296 requests/s for npm, 1833 for pypi,
+  1160 for apt, 2855 for npm-small, 4066 for pypi-small and 6960 for
+  apt-small, which the laptop already exceeds. Re-rendering costs server CPU,
+  so the cloud bench captures the server's CPU (`sar -u`) for every measured
+  run, in every scenario, and reports the mean cores busy and, for package
+  formats, **CPU-seconds per 1000 metadata requests** (and per install). That
+  figure, compared between the fit and overflow records, is how the cloud
+  shows a render-cache cliff that the link hides. No fixed-rate mode. (Outside
+  the bench: npm clients ask for gzip and the mirror answers uncompressed.)
