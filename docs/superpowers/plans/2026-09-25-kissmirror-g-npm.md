@@ -11668,6 +11668,38 @@ func TestTheDockerfileLooksLikeARealOne(t *testing.T) {
 		t.Errorf("the final stage:\n%s", df)
 	}
 }
+
+// TestTheDockerGuideNamedRepoShowsItsRegistry checks that the check block
+// names the repo's own registry URL, not a hardcoded /npm/ path.
+func TestTheDockerGuideNamedRepoShowsItsRegistry(t *testing.T) {
+	// Create a repo with a name other than "npm" (e.g., "js")
+	repo := &config.Repo{Name: "js", Format: config.FormatNPM, Upstreams: []*config.Upstream{
+		{Name: "registry.npmjs.org", URL: "https://registry.npmjs.org/", Services: true},
+	}}
+	d := guides.DataForHost("https://m.example", repo, "")
+
+	// Render the docker guide
+	dockerGuide := &guideTemplate{spec: specs[5], tmpl: nil}
+	for _, spec := range specs {
+		if spec.env == "docker" {
+			dockerGuide = newGuideTemplate(spec)
+			break
+		}
+	}
+	guide, err := dockerGuide.Render(d)
+	if err != nil {
+		t.Fatalf("render docker guide: %v", err)
+	}
+
+	// The check text should contain the repo's own registry URL
+	check := guide.Check
+	if !strings.Contains(check, "m.example/js/") {
+		t.Errorf("check does not mention the repo's registry m.example/js/:\n%s", check)
+	}
+	if strings.Contains(check, "/npm/") {
+		t.Errorf("check should not mention /npm/ for a js repo:\n%s", check)
+	}
+}
 ```
 
 Replace `internal/server/oci_test.go`:
@@ -13760,9 +13792,11 @@ CMD ["node", "server.js"]
 
 {{define "check"}}
 `docker history <image>` and `docker inspect <image>` show what shipped: neither
-should mention {{.HostPort}}. During the build, `npm ci --loglevel=http` prints every
-URL it fetches, and a second build of the same lockfile should be much faster:
-that is the cache doing its work.
+should mention {{.HostPort}}. To see where the install went, build with
+`docker build --no-cache --progress=plain` and look at `npm ci --loglevel=http`:
+every URL it fetches starts with {{.Registry}}. A faster second build proves
+nothing about the mirror: Docker's layer cache skips the install step when the
+lockfile has not changed.
 {{end}}
 
 {{define "pitfalls"}}
@@ -22856,7 +22890,7 @@ vet:
 FUZZ_TARGETS = ./internal/glob:FuzzMatch ./internal/config:FuzzMerge ./internal/store:FuzzValidateKey \
 	./internal/format/pypi:FuzzNormalize ./internal/format/pypi:FuzzParseJSON \
 	./internal/format/pypi:FuzzParseHTML ./internal/format/pypi:FuzzNegotiate \
-	./internal/format/npm:FuzzRewrite ./internal/format/npm:FuzzName
+	./internal/format/npm:FuzzRewrite ./internal/format/npm:FuzzName ./internal/format/npm:FuzzStripLegacy
 fuzz:
 	@for t in $(FUZZ_TARGETS); do \
 		pkg=$${t%%:*}; name=$${t##*:}; \
@@ -22945,7 +22979,7 @@ bench-cloud-down:
 
 - [ ] **Step 4: Run the tests**
 
-Run: `gofmt -l . ; go vet -tags e2e,live ./test/... && go test -count=1 ./test/e2e/fixture/ && make build && go test -tags e2e -count=1 -run 'TestMatrixRunsEverySnippet|TestRows' ./test/e2e/ && KISSMIRROR_E2E_EDGE=1 go test -tags e2e -count=1 -timeout 30m -run 'TestE2E/rows/(npm-.*|yarn-.*|pnpm|bun)$' ./test/e2e/`
+Run: `gofmt -l . ; go vet -tags e2e,live ./test/... && go test -count=1 ./test/e2e/fixture/ && make build && go test -tags e2e -count=1 -run 'TestMatrixRunsEverySnippet' ./test/e2e/ && KISSMIRROR_E2E_EDGE=1 go test -tags e2e -count=1 -timeout 30m -run 'TestE2E/rows/(npm-.*|yarn-.*|pnpm|bun)$' ./test/e2e/`
 Expected: `gofmt` prints nothing, `vet` is silent, PASS. The thirteen rows pull their images once (about five minutes warm); the live test is opt-in (`go test -tags live -run TestLiveNPM ./test/live/`) and needs the network.
 
 - [ ] **Step 5: Commit**
@@ -22963,5 +22997,6 @@ git commit -m "test(e2e,live): the npm fixture registry, thirteen matrix rows fo
 |---|---|
 | Amendments after the drafting and the review (already in the code above, and written into spec §14) | The lanes' rulings: names follow npm's rule for existing packages (capitals accepted, `-`, `node_modules`, `favicon.ico` and leading dots refused); the rewriter splices tarball URLs into the upstream's bytes and drops a version whose tarball cannot be served; npm does not rewrite mirror URLs back (probed), so the guides give a search-and-replace; the upstream of a tarball is chosen before the engine's file request, from the abbreviated document, and remembered in an origins cache; no separate not-found entry for an unlisted file; a tarball URL without `.tgz` is named `<name>-<version>.tgz`; gzip audit bodies are decoded in the format; `services: false` loads everywhere and `show` writes it on npm upstreams; the Dockerfile guide is env `docker`; `client-config npm --env`; each guide's pitfalls say what its client does with lockfiles; only the npm rows install from an npmjs-named lockfile; Node 20 rows removed (end of life); the `edge` row field; the live harness moves its listeners when the default ports are taken. The review's (Fable, live probe with a fake pinned registry, the public registry and npm 11 in `node:24`) findings, fixed in one wave and re-reviewed: **Critical**, a document render cost ten times the document, once per host, undeduplicated and unbounded (2.2 GB for 24 concurrent requests) → one sentinel-based copy per document, singleflight, four large renders at a time, a splicing rewrite at 1.2 times the document, 60 MB for the same burst; **Important**, audit bodies sent the pinned scopes' names to the public registry → stripped from both body shapes, `audit=false` in the pitfalls; the read-only 405 body was plain text, which npm never shows → JSON; the operator memory note. **Minor**, fixed: no invented `Content-Type` on relayed answers, a request without `Host` answers 400, SRI `sha256-` verified, the Dockerfile guide's `CMD`. The scoped re-review of that wave found one **Important** of its own: the legacy audit-body stripper cost depth times size (a hostile 7.5 KB gzipped request nested ten thousand levels took 25 s of CPU and 70 GB of allocation) → rewritten as a single pass and capped at 64 levels of nesting (400 beyond); `listed` reads a tarball's `dist` with the same raw scanner instead of decoding the whole document. |
 | Re-based before the execution | The draft was made against main af2c632; by the time execution started, main was at 16c2be3 with other sessions' code (an HTTP/2 health check and an idle-connection close in `internal/upstream/client.go`, a cuttable network in the cache test harness, the demo's Makefile targets and live test). The three files this plan replaces whole that had changed there (`client.go` in Task 1, `internal/cache/harness_test.go` in Task 2, the `Makefile` in Task 6) were merged, every task replayed again on a clean checkout of 16c2be3 (red before its code, green after, end state equal to the draft), and the blocks above are the merged files. |
-| Deferred minors (none blocking) | An upstream document over 64 MiB reaches the format as a plain upstream error with no event naming the package (the engine would have to carry `ErrPageTooLarge`); a repo with several upstreams reads one document per package after a restart until the origins cache warms; the legacy audit body's root `name` is still sent, and a lockfile v1 alias written as a value (`npm:@myco/x@1.0.0`) is not stripped; a hash mismatch found after the headers went out is an aborted transfer, re-fetched on the next request (step-1 engine; a remembered mismatch would spare the upstream); `admin purge` takes a key glob (`'<name>/*'`), a bare package name deletes nothing and could expand; the nightly job must set `KISSMIRROR_E2E_EDGE=1` (no CI exists yet); a version whose last `dist` carries a non-string `integrity` or `shasum` is advertised by the document but refused by the tarball lookup (fail closed, a 404; the rewrite could drop it); a flat audit body of about 8 KB costs about 115 ms and 140 MB of short-lived allocation per request with no concurrency bound on the audit endpoints (linear, a memo of the pin check per name would halve it); the depth cap counts JSON levels, not dependency levels (about 31 nested `node_modules`); one `listed` test case named "escapes are read" carries no escape. |
+| The execution's final review (already in the code above) | The six tasks were transcribed by fresh implementers, byte-identical to the verified draft, each reviewed clean; the final whole-branch review (a live probe of the built binary against registry.npmjs.org, a pinned fake registry and npm 11 in `node:24`, and of the three merged files under an upstream outage) found no Critical or Important issue. Two of its minors were fixed before merge: `make fuzz` now runs `FuzzStripLegacy`, and the Dockerfile guide's check points at the install's own fetched URLs under `docker build --no-cache` instead of at a faster second build, which is Docker's layer cache. |
+| Deferred minors (none blocking) | An upstream document over 64 MiB reaches the format as a plain upstream error with no event naming the package (the engine would have to carry `ErrPageTooLarge`); a repo with several upstreams reads one document per package after a restart until the origins cache warms; the legacy audit body's root `name` is still sent, and a lockfile v1 alias written as a value (`npm:@myco/x@1.0.0`) is not stripped; a hash mismatch found after the headers went out is an aborted transfer, re-fetched on the next request (step-1 engine; a remembered mismatch would spare the upstream); `admin purge` takes a key glob (`'<name>/*'`), a bare package name deletes nothing and could expand; the nightly job must set `KISSMIRROR_E2E_EDGE=1` (no CI exists yet); with two or more open upstreams and a cold origins cache, an outage of an earlier one makes a tarball held under a later one answer 502 (ask the engine whether the key is held under any candidate first, or persist the origins cache); documents are served uncompressed (typescript's full document is 15.7 MB per request); an early 413 on a declared oversized audit body may reach the client as a reset; no concurrency bound on audit forwards; a 3xx answer to a relayed POST loses its Location; `validFile` allows 255-byte names while a store segment holds 250; two client answers carry the `npm:` error prefix; a version whose last `dist` carries a non-string `integrity` or `shasum` is advertised by the document but refused by the tarball lookup (fail closed, a 404; the rewrite could drop it); a flat audit body of about 8 KB costs about 115 ms and 140 MB of short-lived allocation per request with no concurrency bound on the audit endpoints (linear, a memo of the pin check per name would halve it); the depth cap counts JSON levels, not dependency levels (about 31 nested `node_modules`); one `listed` test case named "escapes are read" carries no escape. |
 | Rulings on the review's declined list | The thirteen rows, the fuzzers, the race runs and the live install are the evidence; Artifactory and GitHub Packages stay untested upstreams (§3); the stricter pypi sha256 form is safer than the mismatch-after-download it replaces and is covered by the engine's `parseHash` tests. |
