@@ -4856,6 +4856,60 @@ func TestCrossSiteRequestsAreRefused(t *testing.T) {
 	}
 }
 
+// A GET from another site passes only as a top-level navigation:
+// Sec-Fetch-Mode "navigate" with Sec-Fetch-Dest "document" or absent. Current
+// browsers send "navigate" for a frame too, with Sec-Fetch-Dest "iframe" or
+// "frame"; such a frame on a sibling host carries the SameSite=Strict cookie,
+// so it is refused like any other subresource.
+func TestFromAPageLetsThroughOnlyATopLevelNavigation(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		site, mode, dest string
+		ok               bool
+	}{
+		{name: "no fetch metadata", ok: true},
+		{name: "typed in the address bar", site: "none", mode: "navigate", dest: "document", ok: true},
+		{name: "this instance's own frame", site: "same-origin", mode: "navigate", dest: "iframe", ok: true},
+		{name: "this instance's own fetch", site: "same-origin", mode: "cors", dest: "empty", ok: true},
+		{name: "a link from another site", site: "cross-site", mode: "navigate", dest: "document", ok: true},
+		{name: "a link from a sibling host", site: "same-site", mode: "navigate", dest: "document", ok: true},
+		{name: "a navigation without a destination", site: "same-site", mode: "navigate", ok: true},
+		{name: "a site alone", site: "cross-site", ok: true},
+		{name: "an iframe on a sibling host", site: "same-site", mode: "navigate", dest: "iframe"},
+		{name: "a frame on another site", site: "cross-site", mode: "navigate", dest: "frame"},
+		{name: "an embed on a sibling host", site: "same-site", mode: "navigate", dest: "embed"},
+		{name: "an object on a sibling host", site: "same-site", mode: "navigate", dest: "object"},
+		{name: "an iframe without a mode", site: "same-site", dest: "iframe"},
+		{name: "an image on a sibling host", site: "same-site", mode: "no-cors", dest: "image"},
+		{name: "a fetch from another site", site: "cross-site", mode: "cors", dest: "empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "http://mirror.test:8080/_admin/objects?repo=pypi&walk=1", nil)
+			for k, v := range map[string]string{"Sec-Fetch-Site": tc.site, "Sec-Fetch-Mode": tc.mode, "Sec-Fetch-Dest": tc.dest} {
+				if v != "" {
+					r.Header.Set(k, v)
+				}
+			}
+			reason, ok := fromAPage(r, func(string) bool { return false })
+			if ok != tc.ok {
+				t.Fatalf("fromAPage = %v (%q), want %v", ok, reason, tc.ok)
+			}
+			if ok {
+				return
+			}
+			// The refusal names the site, and the destination when that is
+			// the reason, the mode otherwise.
+			named := tc.mode
+			if tc.mode == "" || tc.mode == "navigate" {
+				named = tc.dest
+			}
+			if s := reason.String(); !strings.Contains(s, tc.site) || !strings.Contains(s, named) {
+				t.Errorf("the refusal %q does not name %q and %q", s, tc.site, named)
+			}
+		})
+	}
+}
+
 func TestFormTokenCheck(t *testing.T) {
 	const token = "Zm9ybS10b2tlbi1vZi10aGlzLXNlc3Npb24tMzJieXQ"
 	for _, tc := range []struct {
@@ -4896,10 +4950,14 @@ Create `internal/adminui/doc.go`:
 // limiter slows down an address that keeps failing; every form carries a
 // per-session token; a POST is refused when its headers say that another
 // site sent it, and so is a GET that another site sent and that is not a
-// navigation (Sec-Fetch-Site "cross-site" or "same-site" with a
-// Sec-Fetch-Mode other than "navigate"). The pages call admin.Service, the same functions the
-// loopback API's handlers call (§7), so this package renders and routes and
-// decides nothing about what a purge means.
+// top-level navigation (Sec-Fetch-Site "cross-site" or "same-site" passes
+// only with Sec-Fetch-Mode "navigate" and a Sec-Fetch-Dest absent or
+// "document"; a destination of "iframe", "frame", "embed", "object" or any
+// other non-document one is refused, since browsers send "navigate" for a
+// frame too). A request with no Sec-Fetch-* headers at all, from an older
+// browser, goes through. The pages call admin.Service, the same functions
+// the loopback API's handlers call (§7), so this package renders and routes
+// and decides nothing about what a purge means.
 //
 // # Why there is no script
 //
@@ -5304,8 +5362,13 @@ type crossSite struct {
 	// sent by another site; "" when Origin is what refused it.
 	Site string
 	// Mode is Sec-Fetch-Mode when a GET was refused for not being a
-	// navigation; "" for a POST.
+	// navigation; "" for a POST, and for a GET refused for its destination
+	// alone.
 	Mode string
+	// Dest is Sec-Fetch-Dest when a GET was refused for not being a
+	// top-level document (a frame, an embed, an object, an image); "" for a
+	// POST, and for a GET refused for its mode alone.
+	Dest string
 	// Origin is the host the Origin header names; the header as it was sent
 	// when it names none ("null", or something unparsable); "" without one.
 	Origin string
@@ -5335,8 +5398,13 @@ func (c crossSite) String() string {
 			origin = fmt.Sprintf("Origin names %q", c.Origin)
 		}
 		mode := ""
-		if c.Mode != "" {
+		switch {
+		case c.Mode != "" && c.Dest != "":
+			mode = fmt.Sprintf(" with Sec-Fetch-Mode %q and Sec-Fetch-Dest %q, which is not a top-level navigation,", c.Mode, c.Dest)
+		case c.Mode != "":
 			mode = fmt.Sprintf(" with Sec-Fetch-Mode %q, which is not a navigation,", c.Mode)
+		case c.Dest != "":
+			mode = fmt.Sprintf(" with Sec-Fetch-Dest %q, which is not a top-level document,", c.Dest)
 		}
 		return fmt.Sprintf("the browser marked it Sec-Fetch-Site %q%s and %s, while %s. Open the admin UI at its own address and use its own pages.",
 			c.Site, mode, origin, reached)
@@ -5364,8 +5432,8 @@ func (c crossSite) String() string {
 //     X-Forwarded-Host from an address in trusted_proxies.
 //
 // The UI applies it whole to POSTs. A GET is refused only when it is not a
-// navigation (see fromAPage): a navigation changes nothing and is let
-// through, so that a link followed from another site (a wiki, a ticket),
+// top-level navigation (see fromAPage): such a navigation changes nothing and
+// is let through, so that a link followed from another site (a wiki, a ticket),
 // which SameSite=Strict sends without the cookie, lands signed out and goes
 // to the login like any other visit (the review's ruling M4). The form token
 // and SameSite=Strict are the other two layers.
@@ -5402,24 +5470,37 @@ func sameOrigin(r *http.Request, trusted guides.Trusted) (crossSite, bool) {
 
 // fromAPage reports whether a GET may reach the UI, and what was compared
 // when it may not. A GET whose Sec-Fetch-Site is "cross-site" or "same-site"
-// and whose Sec-Fetch-Mode is present and not "navigate" is refused: an
-// <img>, a fetch or an iframe's subresource sent by another site's page. From
-// a sibling host such a request carries the SameSite=Strict cookie, and a
-// listing with walk=1 reads every sidecar in the store whether or not the
-// page can read the answer. A navigation (Sec-Fetch-Mode "navigate"), or a
-// request from a browser that sends no Sec-Fetch-* headers at all, goes
-// through, and reaches the login or the operator's page as any visit does.
-// Origin is not compared on a GET: that is the POST rule of sameOrigin.
+// passes only as a top-level navigation: Sec-Fetch-Mode "navigate" and
+// Sec-Fetch-Dest absent or "document". Any other mode (an <img>, a fetch) is
+// refused, and so is any other destination ("iframe", "frame", "embed",
+// "object" or anything that is not a document), because current browsers
+// send Sec-Fetch-Mode "navigate" for a frame too and tell it apart only by
+// its destination. From a sibling host such a request carries the
+// SameSite=Strict cookie, and a listing with walk=1 reads every sidecar in
+// the store whether or not the page can read the answer: frame-ancestors
+// 'none' stops a frame's display only after the server has done the work.
+// A request from a browser that sends no Sec-Fetch-* headers at all goes
+// through (an absent Sec-Fetch-Mode counts as a navigation, as it always
+// has), as does a top-level navigation, and reaches the login or the
+// operator's page as any visit does. Origin is not compared on a GET: that
+// is the POST rule of sameOrigin.
 func fromAPage(r *http.Request, trusted guides.Trusted) (crossSite, bool) {
-	mode := r.Header.Get("Sec-Fetch-Mode")
-	if mode == "" || mode == "navigate" {
+	mode, dest := r.Header.Get("Sec-Fetch-Mode"), r.Header.Get("Sec-Fetch-Dest")
+	navigation := mode == "" || mode == "navigate"
+	document := dest == "" || dest == "document"
+	if navigation && document {
 		return crossSite{}, true
 	}
 	c, _ := sameOrigin(r, trusted)
 	if c.Site == "" {
 		return c, true
 	}
-	c.Mode = mode
+	if !navigation {
+		c.Mode = mode
+	}
+	if !document {
+		c.Dest = dest
+	}
 	return c, false
 }
 
@@ -6421,11 +6502,14 @@ func TestCrossSiteGetIsSentToTheLogin(t *testing.T) {
 		headers: map[string]string{"Sec-Fetch-Site": "cross-site"}}), http.StatusOK)
 }
 
-// A GET that is not a navigation (an <img>, a fetch, an iframe's
-// subresource) from another site is refused: from a sibling host it carries
-// the SameSite=Strict cookie, and a walk costs the instance a read of every
-// sidecar whether or not the page can read the answer. A navigation, or a
-// request from a browser that sends no fetch metadata, goes through.
+// A GET from another site that is not a top-level navigation (an <img>, a
+// fetch, a frame) is refused: from a sibling host it carries the
+// SameSite=Strict cookie, and a walk costs the instance a read of every
+// sidecar whether or not the page can read the answer. Current browsers send
+// Sec-Fetch-Mode "navigate" for a frame too, with Sec-Fetch-Dest "iframe" or
+// "frame", so the destination is what tells a frame from a followed link. A
+// top-level navigation (Sec-Fetch-Dest "document" or absent), or a request
+// from a browser that sends no fetch metadata, goes through.
 func TestNonNavigationGetFromAnotherSiteIsRefused(t *testing.T) {
 	g := newRig(t)
 	s, token := g.signIn()
@@ -6433,30 +6517,40 @@ func TestNonNavigationGetFromAnotherSiteIsRefused(t *testing.T) {
 	for _, h := range []map[string]string{
 		{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors"},
 		{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"},
-		{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "nested-navigate"},
+		{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe"},
+		{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "frame"},
 	} {
 		w := g.do(request{method: http.MethodGet, target: target, session: s, headers: h})
 		body := wantPage(t, w, http.StatusForbidden)
-		if !strings.Contains(body, h["Sec-Fetch-Mode"]) {
-			t.Errorf("%v: the refusal does not name the mode:\n%s", h, body)
+		// The refusal names what refused it: the destination of a frame, the
+		// mode of anything else.
+		named := h["Sec-Fetch-Mode"]
+		if d := h["Sec-Fetch-Dest"]; d != "" {
+			named = d
+		}
+		if !strings.Contains(body, named) {
+			t.Errorf("%v: the refusal does not name %q:\n%s", h, named, body)
 		}
 		if strings.Contains(body, `value="`+token+`"`) {
 			t.Errorf("%v: the refusal carries the session's token", h)
 		}
 	}
 	if len(g.svc.queries) != 0 {
-		t.Fatalf("a subresource from another site reached the service: %v", g.svc.queries)
+		t.Fatalf("a subresource or a frame from another site reached the service: %v", g.svc.queries)
 	}
-	for _, h := range []map[string]string{
+	served := []map[string]string{
 		{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate"},
+		{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
 		{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"},
+		{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
 		{"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "no-cors"},
 		{},
-	} {
+	}
+	for _, h := range served {
 		wantPage(t, g.do(request{method: http.MethodGet, target: target, session: s, headers: h}), http.StatusOK)
 	}
-	if len(g.svc.queries) != 4 {
-		t.Errorf("the navigations reached the service %d times, want 4", len(g.svc.queries))
+	if len(g.svc.queries) != len(served) {
+		t.Errorf("the navigations reached the service %d times, want %d", len(g.svc.queries), len(served))
 	}
 }
 ```
@@ -11479,4 +11573,5 @@ The remaining formats (npm, apt, RPM, apk, Maven), each with its guides and matr
 |---|---|
 | G and after | `admin.Service` for any new operator action (add a method, both fronts get it); `adminui.Authenticator` for the user store; the session store, the limiter and the CSRF helpers as they are; `dashboard.CSS`/`CSP`/`CSPForms` and `OperatorNav` for any new page; `admin_ui` as the model for a block whose secret is read at load and never printed. |
 | Amendments after the drafting and the review (already in the code above, and written into spec §13) | The drafting's rulings: walk rides on the purge and invalidate requests (`Walk`, `json:"-"`) rather than as a separate argument; `Keys` are exact, per (repo, upstream), found by one `List` over the longest common prefix; objects and search are bounded by `limit` (200 default, 5000 max, 0 refused) rather than paged, blobs paged with `after`; a search's "everything matching" is an exact selection of the first 5000 matches; the cleanup page's "last report" is the last pass run from the page since start; penalised attempts are queued one wait apart with at most five waiting and then 429; `SignedIn` and `FormToken` do not extend a session; `Origin` is accepted when its host equals `Host` or a trusted proxy's `X-Forwarded-Host`; `Sec-Fetch-Site: same-site` is refused; the login form carries no token; a wrong password is 403; `/_admin` is 301, `/_admin/` 303; the dashboard's sign-out form takes its token through the optional `FormTokens` interface; the signed-out dashboard hides the plain-HTTP event while `/_status` keeps it. The review's (Fable, with a live probe over curl and a cookie jar) findings, fixed in one wave: **Important**, behind a reverse proxy that rewrites `Host` without `X-Forwarded-Host` every POST was refused with a message that did not say why (the refusal now names the two hosts and the remedy, the log line carries both); **Minor**, refusal pages carried the session's CSRF token in their top bar (now none), the limiter counted failures rather than attempts in flight (a same-instant burst could get more than five checks; attempts are now counted when admitted), `ErrUnavailable` rendered 500 from the UI (exported, 503 from both fronts), a cross-site GET navigation answered 403 instead of the login page (a GET is now refused only when it is a non-navigation request from another site, `Sec-Fetch-Site` cross-site or same-site with a `Sec-Fetch-Mode` other than `navigate`, which closes the sibling-host subresource case `SameSite=Strict` leaves open; navigations reach the login page; POST unchanged), and the template blocks left blank lines in the signed-out page (trimmed). Three review notes became spec text: the queue on a shared address, the cleanup page's scope, the review-time count versus the Confirm-time action of a glob. |
+| Amendments after the execution (already in the code above) | The plan was executed task by task with a review after each; the code blocks above are the repository after every fix. Task 4's review found that the navigation exemption let a sibling-host iframe through: browsers send `Sec-Fetch-Mode: navigate` for iframe loads too, with `Sec-Fetch-Dest: iframe`, so an embedded `/_admin/objects?walk=1` would have run the walk with the `SameSite=Strict` cookie before `frame-ancestors 'none'` stopped the display; the exemption now applies to a top-level document only (`Sec-Fetch-Dest` absent or `document`), any other destination from another site is refused, and Task 5's `nested-navigate` test case (a mode value browsers no longer send) was replaced with real headers. The per-task reviews asked for the three-pass race gate the Global Constraints name, which the controller ran on admin, server, adminui, dashboard and cmd. |
 | Deferred minors (none blocking) | `config check` and `client-config` read the admin password file like an upstream's `auth`, so they fail on a machine without it (a `--no-secrets` check is a later option); `admin.Handler(deps)` is unused by `serve` and kept for the API's test harness; a 5000-row objects page is about 1.7 MB rendered in memory; HEAD answers 405 on admin pages while the dashboard allows it; `/_admin` answers a cacheable 301; the `Secure` flag under real TLS is unit-tested, not probed; the walk offer under a genuinely rebuilding index is unit-tested, not reproduced live; a peer inside a wide `trusted_proxies` range can invent client addresses for the limiter (the known cost of trusting a range); a per-address limit does not model an IPv6 /64. |
