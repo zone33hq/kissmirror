@@ -1,0 +1,29 @@
+{{define "purpose"}}
+{{template "pinned" .}}Point npm at {{.Registry}} as its registry, so that every install, `npm view` and `npm audit` goes through the cache.
+{{end}}
+
+{{define "snippet:npmrc"}}
+# ~/.npmrc (user), .npmrc next to package.json (project)
+registry={{.Registry}}
+{{end}}
+
+{{define "snippet:npm.env"}}
+export NPM_CONFIG_REGISTRY={{.Registry}}
+{{end}}
+
+{{define "snippet:npm.check"}}
+npm ping --registry {{.Registry}}
+{{end}}
+
+{{define "check"}}
+`npm config get registry` prints the registry in force, and `npm ping` answers
+`PONG` from KissMirror. `curl -sI {{.Registry}}lodash | grep -i x-kissmirror-cache`
+shows `hit`, `miss` or `stale` for the document KissMirror just answered with.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "common-pitfalls" .}}
+`npm publish` and `npm login` stop on the client side before reaching the mirror; there is nothing to log in to. A write that reaches it is refused: this mirror is read-only.
+The project's `.npmrc` wins over the user's, which wins over the global one; `npm config ls -l` says where each setting comes from when an install goes somewhere unexpected.
+{{template "insecure-pitfall" .}}
+{{end}}

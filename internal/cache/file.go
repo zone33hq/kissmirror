@@ -13,7 +13,7 @@ import (
 )
 
 // FileRequest names an immutable file (spec §6.2): a pypi distribution file
-// or its metadata.
+// or its metadata, an npm tarball (npm spec §4.3).
 type FileRequest struct {
 	Repo        *config.Repo
 	Upstream    *config.Upstream
@@ -22,10 +22,13 @@ type FileRequest struct {
 	Package     string // the package name, for the index and the pin check
 	ContentType string // used when the upstream sends none
 	// Resolve says where the upstream keeps the file and which hash its index
-	// page gives for it ("" for none). It is called only when the file is not
+	// gives for it: "<algo>:<hex>", algo one of sha256, sha512 or sha1 and hex
+	// in lower case, or "" for none (npm spec §4.4). The fill verifies that
+	// hash, whichever it is. Resolve is called only when the file is not
 	// held, so that a hit never reads a page. Its errors map to answers:
-	// ErrNotFound is a 404, ErrDenied a 403, anything else a 502.
-	Resolve func(ctx context.Context) (url, sha256 string, err error)
+	// ErrNotFound is a 404, ErrDenied a 403, anything else a 502, and so is a
+	// hash that does not read.
+	Resolve func(ctx context.Context) (url, hash string, err error)
 
 	// Set by ServeBlob and ServeManifest, which are ServeFile for an object
 	// named by its digest (OCI spec §12: "a FileRequest whose Resolve returns
@@ -69,7 +72,8 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 	if c == nil {
 		return Fail(w, http.StatusInternalServerError, Failed, id.Upstream, "unknown upstream")
 	}
-	var rawurl, want string
+	var rawurl string
+	var want expected
 	resolved := false
 	// A second round only happens when an object appeared, or vanished,
 	// between two looks at the store.
@@ -86,13 +90,21 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 			return Fail(w, http.StatusNotFound, NotFound, id.Upstream, "not found upstream")
 		}
 		if !resolved {
-			if rawurl, want, err = q.Resolve(r.Context()); err != nil {
+			var hash string
+			if rawurl, hash, err = q.Resolve(r.Context()); err != nil {
 				// Resolving reads a page, which the client can leave in the
 				// middle of: that is a request with no result, not an error.
 				if r.Context().Err() != nil {
 					return Outcome{Status: clientClosedRequest, Upstream: id.Upstream}
 				}
 				return e.unresolved(w, err, id.Upstream)
+			}
+			if want, err = parseHash(hash); err != nil {
+				// A format that hands over a hash the fill cannot read has a
+				// bug, or read something odd in an index: either way nothing
+				// is fetched that could not be checked.
+				e.log.Warn("file not fetched", "id", id.String(), "err", err)
+				return Fail(w, http.StatusBadGateway, Failed, id.Upstream, "the index gives a hash for this file that cannot be checked")
 			}
 			resolved = true
 		}
@@ -104,7 +116,7 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 			// One that went again in between is looked up again.
 			now := e.now()
 			m := &store.Meta{
-				Kind: q.Kind, Name: q.Package, URL: rawurl, SHA256: want,
+				Kind: q.Kind, Name: q.Package, URL: rawurl, SHA256: want.hex,
 				ContentType: q.ContentType, FetchedAt: now, CheckedAt: now,
 			}
 			if e.linkBlob(r.Context(), id, m) {
@@ -115,7 +127,7 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 			}
 		}
 		src := source{
-			client: c, url: rawurl, sha256: want, name: q.negative, narrow: q.narrow,
+			client: c, url: rawurl, want: want, name: q.negative, narrow: q.narrow,
 			meta: store.Meta{Kind: q.Kind, Name: q.Package, ContentType: q.ContentType, Platform: q.platform},
 			blob: q.blob, header: q.header,
 		}
@@ -216,8 +228,8 @@ func (e *Engine) streamFill(w http.ResponseWriter, r *http.Request, f *fill, res
 	if size >= 0 {
 		h.Set("Content-Length", formatInt(size)) // so that the client detects a truncated transfer
 	}
-	if byDigest(f.src.meta.Kind) && f.src.sha256 != "" {
-		setDigest(h, f.src.sha256)
+	if byDigest(f.src.meta.Kind) && f.src.want.algo == "sha256" {
+		setDigest(h, f.src.want.hex)
 	}
 	if !setCaching(h, f.src.meta.Kind, at) {
 		if lm := upstreamHeader.Get("Last-Modified"); lm != "" {

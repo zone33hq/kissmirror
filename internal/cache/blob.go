@@ -37,7 +37,7 @@ func (e *Engine) ServeBlob(w http.ResponseWriter, r *http.Request, q BlobRequest
 	return e.serveFile(w, r, FileRequest{
 		Repo: q.Repo, Upstream: q.Upstream, Key: blobKey(q.Hex), Kind: store.KindBlob,
 		Package: q.Name, ContentType: octetStream,
-		Resolve: func(context.Context) (string, string, error) { return q.URL, q.Hex, nil },
+		Resolve: func(context.Context) (string, string, error) { return q.URL, "sha256:" + q.Hex, nil },
 		blob:    true,
 	})
 }

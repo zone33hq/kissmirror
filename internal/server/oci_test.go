@@ -187,6 +187,28 @@ func TestAliases(t *testing.T) {
 	t.Error("no request line names the path the client used")
 }
 
+// An alias's prefix goes with the request (format.WithPrefix), so that a
+// format that writes absolute URLs for the client, as npm's tarball URLs
+// are (npm spec §4.3), keeps it on the route it chose. Through /<repo>
+// nothing is set, and the format's default is the repo's own prefix.
+func TestAnAliasPassesItsPrefixToTheFormat(t *testing.T) {
+	g := newRig(t, func(o *rigOptions) {
+		o.Configure = func(c *config.Config) { c.Repo("stubs").Aliases = []string{"/repository/npm-group"} }
+	})
+	g.setStub(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, format.Prefix(r, "none")+" "+r.URL.Path)
+	})
+	for path, want := range map[string]string{
+		"/repository/npm-group/lodash":        "/repository/npm-group /lodash",
+		"/repository/npm-group/@types%2fnode": "/repository/npm-group /@types/node",
+		"/stubs/lodash":                       "none /lodash",
+	} {
+		if resp, body := g.get(path); resp.StatusCode != http.StatusOK || body != want {
+			t.Errorf("GET %s: %d %q, want %q", path, resp.StatusCode, body, want)
+		}
+	}
+}
+
 // withRepoListener gives the docker repo a listener of its own.
 func withRepoListener(o *rigOptions) {
 	withOCI(func(c *config.Config) {

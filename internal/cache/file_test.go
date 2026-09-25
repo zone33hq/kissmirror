@@ -26,18 +26,24 @@ import (
 var wheelID = store.ID{Repo: "tools", Upstream: "up", Key: "files/pkg/pkg-1.0.whl"}
 
 // /file/<upstream>/<name>?sha256=<hex> is an immutable file of the package
-// "pkg". resolves counts the calls to Resolve, which a hit must never make.
+// "pkg", and ?hash=<algo>:<hex> hands Resolve's hash over as it is written
+// (npm spec §4.4). resolves counts the calls to Resolve, which a hit must
+// never make.
 var resolves atomic.Int32
 
 func init() {
 	testRoutes["/file/"] = func(g *rig, w http.ResponseWriter, r *http.Request, rest string) {
 		upName, name, _ := strings.Cut(rest, "/")
 		up := g.upstream(upName)
+		hash := r.URL.Query().Get("hash")
+		if hex := r.URL.Query().Get("sha256"); hex != "" {
+			hash = "sha256:" + hex
+		}
 		g.eng.ServeFile(w, r, FileRequest{
 			Repo: g.repo, Upstream: up, Key: "files/pkg/" + name, Kind: store.KindFile, Package: "pkg",
 			Resolve: func(context.Context) (string, string, error) {
 				resolves.Add(1)
-				return up.URL + "files/" + name, r.URL.Query().Get("sha256"), nil
+				return up.URL + "files/" + name, hash, nil
 			},
 		})
 	}

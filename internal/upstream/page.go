@@ -69,7 +69,7 @@ type statusError struct{ page *PageResponse }
 func (e *statusError) Error() string { return fmt.Sprintf("status %d", e.page.Status) }
 
 func (c *Client) pageOnce(ctx context.Context, rawurl string, header http.Header) (page *PageResponse, retry bool, err error) {
-	resp, err := c.do(ctx, http.MethodGet, rawurl, header, false)
+	resp, err := c.do(ctx, http.MethodGet, rawurl, header, false, nil)
 	if err != nil {
 		// An open breaker and a caller who gave up are final.
 		return nil, !errors.Is(err, ErrBreakerOpen) && ctx.Err() == nil, err

@@ -12,6 +12,7 @@ const (
 	FormatPyPI = "pypi"
 	FormatRaw  = "raw"
 	FormatOCI  = "oci"
+	FormatNPM  = "npm"
 )
 
 // Config is the resolved configuration: defaults applied, presets expanded,
@@ -174,8 +175,9 @@ type Repo struct {
 	UnusedDays int      `yaml:"unused_days"`
 	Deny       []string `yaml:"deny,omitempty"`
 	// Aliases are URL prefixes routed to this repo as if they were /<name>
-	// (OCI spec §4.4: Nexus-shaped paths). Each starts with "/". Only a pypi
-	// or raw repo has one: an oci repo has no /<name> path to stand for.
+	// (OCI spec §4.4: Nexus-shaped paths). Each starts with "/". A repo of
+	// any format but oci may have them: an oci repo has no /<name> path to
+	// stand for.
 	Aliases []string `yaml:"aliases,omitempty"`
 	// Listen is an oci repo's own listener (OCI spec §4.4: Nexus's connector
 	// port), on which bare /v2/<name> is always this repo. Empty: none.
@@ -211,6 +213,11 @@ type Upstream struct {
 	// BlobHosts (oci) lists the hosts blob downloads are known to redirect
 	// to. Informational (OCI spec §7.2): blob redirects follow any HTTPS host.
 	BlobHosts []string `yaml:"blob_hosts,omitempty"`
+	// Services (npm) marks the upstream that audit and search requests are
+	// forwarded to (npm spec §4.5, §5.2): the first upstream with it set. The
+	// public registry's preset sets it; a private registry does not, so that a
+	// lockfile's package list is not sent where it does not belong.
+	Services bool `yaml:"services,omitempty"`
 }
 
 // Auth holds where a credential comes from and, unexported, its value. YAML

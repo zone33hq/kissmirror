@@ -59,6 +59,7 @@ type rawPreset struct {
 	MaxDownloads  *int      `yaml:"max_downloads"`
 	LibraryPrefix *bool     `yaml:"library_prefix"`
 	BlobHosts     []string  `yaml:"blob_hosts"`
+	Services      *bool     `yaml:"services"`
 }
 
 type rawRepo struct {
@@ -86,6 +87,10 @@ type rawUpstream struct {
 	// preset's, as file_hosts does.
 	LibraryPrefix *bool    `yaml:"library_prefix"`
 	BlobHosts     []string `yaml:"blob_hosts"`
+	// Services (npm) is a pointer for the same reason as LibraryPrefix: an
+	// upstream on the registry.npmjs.org preset can keep its lockfiles'
+	// package lists to itself with an explicit false (npm spec §5.2).
+	Services *bool `yaml:"services"`
 }
 
 type rawAuth struct {

@@ -46,6 +46,15 @@ type vars struct {
 	NamespaceImage, NamespaceDigest string
 	IndexDigest, MovedDigest        string
 	Platform, OtherPlatform         string
+
+	// The npm rows' registry, the repo's URL with its slash as the guides
+	// write it, and the row's packages (npm spec §9.2): the app, the
+	// library it depends on, the core and the scoped util below that, the
+	// app's newest version, and the project a row installs them into.
+	Registry                         string
+	NPMApp, NPMLib, NPMCore, NPMUtil string
+	NPMAppVersion                    string
+	PackageJSON, Lockfile            string
 }
 
 func (in *instance) varsFor(r *Row) vars {
@@ -64,6 +73,14 @@ func (in *instance) varsFor(r *Row) vars {
 		App:      app, Lib: lib, Core: core,
 		AppMod: mod(app), LibMod: mod(lib), CoreMod: mod(core),
 		Work: workDir,
+	}
+	if r.Format == "npm" {
+		reg, n := in.npmFor(r), npmNames(r)
+		v.Registry = host + "/npm/"
+		v.NPMApp, v.NPMLib, v.NPMCore, v.NPMUtil = n.App, n.Lib, n.Core, n.Util
+		v.NPMAppVersion = reg.Package(n.App).Latest().Version
+		v.PackageJSON, v.Lockfile = reg.PackageJSON(r.Family), reg.Lockfile(r.Family)
+		return v
 	}
 	if r.Format == "oci" {
 		reg := in.registries[r.Registry]
@@ -162,6 +179,12 @@ func (in *instance) prelude(t *testing.T, r *Row, v vars, snips map[string]guide
 	if r.Format == "pypi" {
 		heredoc(&b, workDir+"/requirements.txt", v.App+"\n")
 		heredoc(&b, workDir+"/requirements-hashes.txt", in.hashedRequirements(t, r, v))
+	}
+	if r.Format == "npm" {
+		heredoc(&b, workDir+"/package.json", v.PackageJSON)
+		if r.Lockfile {
+			heredoc(&b, workDir+"/package-lock.json", v.Lockfile)
+		}
 	}
 	for s, where := range r.Place {
 		if _, ok := snips[s]; !ok {

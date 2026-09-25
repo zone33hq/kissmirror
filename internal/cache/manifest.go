@@ -94,7 +94,7 @@ func (e *Engine) ServeManifest(w http.ResponseWriter, r *http.Request, q Manifes
 	return e.serveFile(w, r, FileRequest{
 		Repo: q.Repo, Upstream: q.Upstream, Key: key, Kind: store.KindManifest,
 		Package: q.Name, ContentType: ociManifestType,
-		Resolve:  func(context.Context) (string, string, error) { return q.URL, q.Hex, nil },
+		Resolve:  func(context.Context) (string, string, error) { return q.URL, "sha256:" + q.Hex, nil },
 		header:   http.Header{"Accept": {accept}},
 		negative: key,
 		narrow:   accept != AcceptManifests,

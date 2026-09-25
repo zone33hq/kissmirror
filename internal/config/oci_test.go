@@ -51,8 +51,8 @@ func TestBuiltinOCIRepos(t *testing.T) {
 			t.Errorf("%s: ttl %v, not_found_ttl %v, max_downloads %d", name, up.TTL, up.NotFoundTTL, up.MaxDownloads)
 		}
 	}
-	if len(cfg.Repos) != len(want)+1 {
-		t.Errorf("repos: %d, want the seven oci repos and pypi", len(cfg.Repos))
+	if len(cfg.Repos) != len(want)+2 {
+		t.Errorf("repos: %d, want the seven oci repos, pypi and npm", len(cfg.Repos))
 	}
 	if cfg.OCI.DefaultRepo != "docker" {
 		t.Errorf("oci.default_repo = %q, want docker", cfg.OCI.DefaultRepo)
@@ -163,7 +163,7 @@ func TestOCIValidationFailures(t *testing.T) {
 		{"library_prefix on raw", "data: /d\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\", library_prefix: true } ] } }\n", "library_prefix only applies to oci repos"},
 		{"library_prefix on pypi", "data: /d\nrepos: { pypi: { upstreams: [ { preset: pypi.org, library_prefix: true } ] } }\n", "library_prefix only applies to oci repos"},
 		{"blob_hosts on raw", "data: /d\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\", blob_hosts: [cdn] } ] } }\n", "blob_hosts only applies to oci repos"},
-		{"file_hosts on oci", "data: /d\nrepos: { docker: { upstreams: [ { preset: docker.io, file_hosts: [cdn] } ] } }\n", "file_hosts only applies to pypi repos"},
+		{"file_hosts on oci", "data: /d\nrepos: { docker: { upstreams: [ { preset: docker.io, file_hosts: [cdn] } ] } }\n", "file_hosts only applies to pypi and npm repos"},
 		{"forever on oci", "data: /d\nrepos: { docker: { upstreams: [ { preset: docker.io, ttl: forever } ] } }\n", `"forever" is only allowed for raw`},
 		{"oci preset on pypi", "data: /d\nrepos: { pypi: { upstreams: [ { preset: docker.io } ] } }\n", "is for format"},
 		// aliases (§4.4)

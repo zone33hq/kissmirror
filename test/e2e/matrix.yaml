@@ -25,6 +25,8 @@
 # and `build.run_after`:
 #   .Host .HostPort .Hostname .Index .RawBase .Example .Large .LargeLen .Work
 #   .Family .App .Lib .Core .AppMod .LibMod .CoreMod .AppVersion
+# and, for the npm rows (npm spec §9.2):
+#   .Registry .NPMApp .NPMLib .NPMCore .NPMUtil .NPMAppVersion .PackageJSON .Lockfile
 
 rows:
   # ---------------------------------------------------------------- pip, distributions
@@ -1123,3 +1125,371 @@ rows:
         wheels_first_min: 3
         wheels_last: 0
         pages_min: 1
+
+  # ---------------------------------------------------------------- npm (npm spec §9.2)
+  #
+  # Every npm row installs its family's app, whose tree is a library, a core
+  # package and a scoped util. The rows with `lockfile: true` install from a
+  # package-lock.json whose resolved URLs name https://registry.npmjs.org/,
+  # as a developer outside the network commits it: npm replaces that host by
+  # its configured registry, and the harness asserts that no request reached
+  # the fixture registry but through the mirror. Every row runs twice, in a
+  # fresh container: the second run is served from the mirror's store
+  # alone.
+  #
+  # Node 20 reached its end of life on 2026-04-30 and is not a row (step-1
+  # spec §11.7); RHEL 9's oldest supported stream is nodejs:22.
+
+  - id: npm-node24
+    title: "npm 11.19 on node:24-slim: the npmjs lockfile through the mirror, npm view, dist-tag ls, audit; the three npm snippets"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: quick
+    format: npm
+    guide: npm
+    snippets: [npmrc, npm.env, npm.check]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    script: |
+      npm --version
+      sh -e {{.Work}}/snippets/npm.check
+      grep -q '"resolved": "https://registry.npmjs.org/' package-lock.json
+      npm ci --no-fund --cache {{.Work}}/npm-cache
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo "KM-VIEW=$(npm view {{.NPMApp}} version --cache {{.Work}}/npm-cache --prefer-online)"
+      npm dist-tag ls {{.NPMApp}} --cache {{.Work}}/npm-cache
+      npm audit --cache {{.Work}}/npm-cache && echo KM-AUDIT-OK
+      # The environment-variable form reaches the same registry, with no
+      # .npmrc left anywhere.
+      rm -rf /root/.npmrc node_modules {{.Work}}/npm-cache
+      . {{.Work}}/snippets/npm.env
+      echo "KM-REGISTRY=$(npm config get registry)"
+      npm ci --no-fund --cache {{.Work}}/npm-cache
+      node -e "console.log('KM-ENV-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains:
+        - PONG
+        - "KM-REQUIRE-OK {{.NPMAppVersion}}"
+        - "KM-VIEW={{.NPMAppVersion}}"
+        - "latest: {{.NPMAppVersion}}"
+        - KM-AUDIT-OK
+        - "KM-REGISTRY={{.Registry}}"
+        - "KM-ENV-OK {{.NPMAppVersion}}"
+        - KM-OK
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+        documents_last: 0
+
+  - id: npm-node22
+    title: "npm 10.9 on node:22-slim: the npmjs lockfile through the mirror, cold then warm"
+    image: node
+    tag: 22-slim
+    digest: sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627ce1ddfe4238355d3a30b772c
+    tier: full
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    script: &npm-ci-script |
+      npm --version
+      npm ci --no-fund --cache {{.Work}}/npm-cache
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert: &npm-ci-assert
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+
+  - id: npm-debian-stable
+    title: "Debian 13 (trixie, stable) npm: npm 9.2.0 on Node.js 20.19"
+    image: debian
+    tag: "13"
+    digest: sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c
+    tier: full
+    network: "apt-get install npm needs the Debian repositories"
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    setup: &npm-apt |
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get -qq update >/dev/null 2>&1
+      apt-get -qq install -y npm >/dev/null 2>&1
+    script: *npm-ci-script
+    assert: *npm-ci-assert
+
+  - id: npm-ubuntu-2404
+    title: "Ubuntu 24.04 LTS npm: npm 9.2.0 on Node.js 18.19"
+    image: ubuntu
+    tag: "24.04"
+    digest: sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
+    tier: full
+    network: "apt-get install npm needs the Ubuntu repositories"
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    setup: *npm-apt
+    script: *npm-ci-script
+    assert: *npm-ci-assert
+
+  - id: npm-ubuntu-2604
+    title: "Ubuntu 26.04 LTS npm: npm 9.2.0 on Node.js 22.22"
+    image: ubuntu
+    tag: "26.04"
+    digest: sha256:da6fc2be547864451aa253836dd926da33623312df4a9a243e35dc877c378a78
+    tier: full
+    network: "apt-get install npm needs the Ubuntu repositories"
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    setup: *npm-apt
+    script: *npm-ci-script
+    assert: *npm-ci-assert
+
+  - id: npm-rhel9
+    title: "RHEL 9 nodejs:22 module: npm 10.9.8, the oldest stream under standard support"
+    image: registry.access.redhat.com/ubi9/ubi
+    tag: "9.6"
+    digest: sha256:dec374e05cc13ebbc0975c9f521f3db6942d27f8ccdf06b180160490eef8bdbc
+    tier: full
+    network: "dnf module install nodejs:22 needs the RHEL 9 repositories"
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    lockfile: true
+    runs: 2
+    setup: |
+      dnf -y -q module enable nodejs:22 >/dev/null 2>&1
+      dnf -y -q install nodejs npm >/dev/null 2>&1
+    script: *npm-ci-script
+    assert: *npm-ci-assert
+
+  - id: npm-pinned
+    title: "the pinned scope, @km-internal from the private registry, behind its token, from an npmjs lockfile"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    format: npm
+    guide: npm
+    snippets: [npmrc]
+    place:
+      npmrc: /root/.npmrc
+    family: pinned
+    upstream: internal
+    lockfile: true
+    runs: 2
+    script: |
+      npm ci --no-fund --cache {{.Work}}/npm-cache
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo "KM-VIEW=$(npm view {{.NPMUtil}} version --cache {{.Work}}/npm-cache)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-VIEW=1.0.0", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+
+  - id: npm-nexus-alias
+    title: "npm through the Nexus-shaped URL /repository/npm-group/: an existing client configuration, unchanged, and tarball URLs that keep it"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: quick
+    format: npm
+    guide: npm
+    lockfile: true
+    runs: 2
+    setup: |
+      # What a machine configured for Nexus already has (OCI spec §4.4).
+      echo "registry={{.Host}}/repository/npm-group/" > /root/.npmrc
+    script: |
+      npm ci --no-fund --cache {{.Work}}/npm-cache
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo "KM-TARBALL=$(npm view {{.NPMApp}} dist.tarball --cache {{.Work}}/npm-cache)"
+      echo KM-OK
+    assert:
+      stdout_contains:
+        - "KM-REQUIRE-OK {{.NPMAppVersion}}"
+        - "KM-TARBALL={{.Host}}/repository/npm-group/{{.NPMApp}}/-/{{.NPMApp}}-{{.NPMAppVersion}}.tgz"
+        - KM-OK
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+
+  - id: yarn-classic
+    title: "Yarn 1.22.22 through corepack on node:24-slim: a yarn.lock made behind the mirror, then a frozen install from it"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    network: "corepack downloads Yarn itself from registry.npmjs.org"
+    env: &corepack-env ["COREPACK_ENABLE_DOWNLOAD_PROMPT=0", "COREPACK_ENABLE_AUTO_PIN=0"]
+    format: npm
+    guide: yarn
+    snippets: [yarn.config]
+    runs: 2
+    setup: |
+      corepack enable
+      corepack prepare yarn@1.22.22 --activate >/dev/null
+    script: |
+      yarn --version
+      sh -e {{.Work}}/snippets/yarn.config
+      yarn install --non-interactive --no-progress --cache-folder {{.Work}}/yarn-cache
+      grep -q '{{.Registry}}' yarn.lock && echo KM-LOCK-NAMES-THE-MIRROR
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      rm -rf node_modules {{.Work}}/yarn-cache
+      yarn install --frozen-lockfile --non-interactive --no-progress --cache-folder {{.Work}}/yarn-cache
+      node -e "console.log('KM-FROZEN-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-LOCK-NAMES-THE-MIRROR", "KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-FROZEN-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+
+  - id: yarn-berry
+    title: "Yarn 4.18.1 through corepack on node:24-slim: .yarnrc.yml with the plain-HTTP whitelist, then an immutable install"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    network: "corepack downloads Yarn itself from registry.npmjs.org"
+    env: ["COREPACK_ENABLE_DOWNLOAD_PROMPT=0", "COREPACK_ENABLE_AUTO_PIN=0", "YARN_ENABLE_GLOBAL_CACHE=false", "YARN_ENABLE_TELEMETRY=0"]
+    format: npm
+    guide: yarn-berry
+    snippets: [yarnrc.yml]
+    place:
+      yarnrc.yml: /tmp/km/.yarnrc.yml
+    runs: 2
+    setup: |
+      corepack enable
+      corepack prepare yarn@4.18.1 --activate >/dev/null
+    script: |
+      yarn --version
+      yarn install
+      yarn node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      rm -rf .yarn/cache .pnp.cjs .pnp.loader.mjs
+      yarn install --immutable
+      yarn node -e "console.log('KM-FROZEN-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-FROZEN-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+
+  - id: pnpm
+    title: "pnpm 12.6.0 through corepack on node:24-slim: a lockfile made behind the mirror, then a frozen install into an empty store"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    network: "corepack downloads pnpm itself from registry.npmjs.org"
+    env: *corepack-env
+    format: npm
+    guide: pnpm
+    snippets: [pnpm.npmrc]
+    place:
+      pnpm.npmrc: /tmp/km/.npmrc
+    runs: 2
+    setup: |
+      corepack enable
+      corepack prepare pnpm@12.6.0 --activate >/dev/null
+    script: |
+      pnpm --version
+      pnpm install --reporter=append-only --store-dir {{.Work}}/store-1
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      rm -rf node_modules
+      pnpm install --frozen-lockfile --reporter=append-only --store-dir {{.Work}}/store-2
+      node -e "console.log('KM-FROZEN-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-FROZEN-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+        documents_min: 4
+
+  - id: bun
+    title: "bun canary (nightly), the edge column: bunfig.toml, then a frozen install into an empty cache; never blocking"
+    image: oven/bun
+    tag: canary
+    digest: sha256:dc9c512cd22ab5ff20ff7db32c7b3d19ce212873442d176ef7f43352993d310a
+    tier: full
+    edge: true
+    format: npm
+    guide: bun
+    snippets: [bunfig.toml]
+    place:
+      bunfig.toml: /tmp/km/bunfig.toml
+    runs: 2
+    script: |
+      bun --version
+      bun install --cache-dir {{.Work}}/bun-cache-1
+      bun -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      rm -rf node_modules
+      bun install --frozen-lockfile --cache-dir {{.Work}}/bun-cache-2
+      bun -e "console.log('KM-FROZEN-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-FROZEN-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        tarballs_last: 0
+
+  - id: npm-dockerfile
+    title: "the Dockerfile guide on node:24-slim: docker build, npm ci from the npmjs lockfile, ARG never ENV"
+    kind: build
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    format: npm
+    guide: docker
+    snippets: [dockerfile.node]
+    bases:
+      - ref: node:24-slim # 2026-09-25
+        digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    build:
+      dockerfile: dockerfile.node
+      args:
+        NPM_CONFIG_REGISTRY: "{{.Registry}}"
+      context:
+        package.json: "{{.PackageJSON}}"
+        package-lock.json: "{{.Lockfile}}"
+      run_after: |
+        node -e "console.log('KM-REQUIRE-OK ' + require('/app/node_modules/{{.NPMApp}}').version)"
+        if env | grep -qi NPM_CONFIG_REGISTRY; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-NO-LEAK"]
+      stdout_absent: ["KM-LEAKED"]
+      fixture:
+        tarballs_first_min: 4

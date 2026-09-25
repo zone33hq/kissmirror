@@ -1,0 +1,38 @@
+{{define "purpose"}}
+{{template "pinned" .}}Build on the official `node` image through {{.Registry}}, without the registry setting ever reaching the image you ship.
+{{end}}
+
+{{define "snippet:dockerfile.node"}}
+# Build with:
+#   docker build --build-arg NPM_CONFIG_REGISTRY={{.Registry}} .
+FROM node:24-slim AS build
+# ARG, never ENV: an ARG is not kept in the image that is shipped. npm
+# reads it from the environment of the RUN below.
+ARG NPM_CONFIG_REGISTRY={{.Registry}}
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+COPY . .
+
+# The final stage never sees the registry setting, so nothing of it ships.
+FROM node:24-slim
+WORKDIR /app
+COPY --from=build /app /app
+# Replace with the command that starts your application.
+CMD ["node", "server.js"]
+{{end}}
+
+{{define "check"}}
+`docker history <image>` and `docker inspect <image>` show what shipped: neither
+should mention {{.HostPort}}. To see where the install went, build with
+`docker build --no-cache --progress=plain` and look at `npm ci --loglevel=http`:
+every URL it fetches starts with {{.Registry}}. A faster second build proves
+nothing about the mirror: Docker's layer cache skips the install step when the
+lockfile has not changed.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "common-pitfalls" .}}
+`ENV NPM_CONFIG_REGISTRY=…` ships with the image: it points at a host nobody outside your network can reach. Use `ARG` in a build stage, and keep the build multi-stage: even an `ARG` used in the last stage leaves its value in the image's build history.
+{{template "insecure-pitfall" .}}
+{{end}}

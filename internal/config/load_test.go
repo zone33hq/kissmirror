@@ -48,9 +48,9 @@ func TestDefaultsOnly(t *testing.T) {
 	if cfg.Cleanup != wantCleanup {
 		t.Errorf("cleanup: %+v", cfg.Cleanup)
 	}
-	// pypi and the seven oci repos of the OCI spec §5.1; the oci ones are
-	// checked in oci_test.go.
-	if len(cfg.Repos) != 8 || cfg.Repo("pypi") == nil {
+	// pypi, the seven oci repos of the OCI spec §5.1 and npm (npm spec
+	// §5.1); the oci ones are checked in oci_test.go, npm in npm_test.go.
+	if len(cfg.Repos) != 9 || cfg.Repo("pypi") == nil {
 		t.Fatalf("repos: %+v", cfg.Repos)
 	}
 	want := &Repo{Name: "pypi", Format: FormatPyPI, UnusedDays: 90, Upstreams: []*Upstream{{
@@ -157,7 +157,7 @@ func TestDisableBuiltinRepo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Repo("pypi") != nil || len(cfg.Repos) != 7 {
+	if cfg.Repo("pypi") != nil || len(cfg.Repos) != 8 {
 		t.Fatalf("repos: %+v", cfg.Repos)
 	}
 }

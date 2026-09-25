@@ -49,12 +49,16 @@ type Row struct {
 	// Privileged is docker run --privileged: the rows that start a daemon of
 	// their own inside the container (dockerd, containerd, podman, BuildKit).
 	Privileged bool `yaml:"privileged"`
+	// Edge marks the edge column (npm spec §9.2): a client's nightly build,
+	// which runs only when KISSMIRROR_E2E_EDGE=1 says so and never blocks
+	// anything else. It is never quick.
+	Edge bool `yaml:"edge"`
 	// Arch, when set, is the only architecture the row runs on ("amd64" or
 	// "arm64"): a client published for one architecture only. Elsewhere the
 	// harness skips it and says why, rather than the row being deleted.
 	Arch string `yaml:"arch"`
 
-	Format   string `yaml:"format"` // "pypi", "raw" or "oci"
+	Format   string `yaml:"format"` // "pypi", "raw", "oci" or "npm"
 	GuideEnv string `yaml:"guide"`  // the guide environment
 	// Snippets are the snippet identifiers this row runs, from the row's
 	// guide, or "<env>/<id>" for a snippet of another guide of the same
@@ -83,8 +87,13 @@ type Row struct {
 	// their own client made the fixture serve.
 	Family string `yaml:"family"`
 	// Upstream is which fixture holds the family: "public" (the default) or
-	// "internal" (the pinned, Nexus-like one).
+	// "internal" (the pinned, Nexus-like one; for npm, the registry pinned to
+	// the @km-internal scope).
 	Upstream string `yaml:"upstream"`
+	// Lockfile (npm) writes the family's package-lock.json beside its
+	// package.json, with every resolved URL on registry.npmjs.org: the
+	// lockfile a developer outside the network commits (npm spec §4.3).
+	Lockfile bool `yaml:"lockfile"`
 	// StopInternal stops the internal fixture after the first run: the
 	// pinning test of spec §13.1 asserts that a warm install still succeeds
 	// and that the public fixture is never asked for a pinned name.
@@ -206,6 +215,17 @@ type Fixture struct {
 	// fixture must have served: the client used them.
 	MetadataMin int `yaml:"metadata_min"`
 	PagesMin    int `yaml:"pages_min"`
+
+	// The npm rows' counterparts, over the row's own packages (npm spec
+	// §9.2): the tarballs the first run made the registry serve, the
+	// tarballs the last run may make it serve (zero is "hits only"), the
+	// documents it served in all, and the documents the last run may make
+	// it serve (zero is criterion 4: npm view and dist-tag ls answered from
+	// the cache).
+	TarballsFirstMin int  `yaml:"tarballs_first_min"`
+	TarballsLast     *int `yaml:"tarballs_last"`
+	DocumentsMin     int  `yaml:"documents_min"`
+	DocumentsLast    *int `yaml:"documents_last"`
 }
 
 func loadMatrix(path string) (*Matrix, error) {
@@ -264,6 +284,17 @@ func (r *Row) normalise() error {
 	}
 	if r.Tier == "quick" && r.Network != "" {
 		return fmt.Errorf("a row that needs the network at run time cannot be quick")
+	}
+	if r.Tier == "quick" && r.Edge {
+		return fmt.Errorf("the edge column cannot be quick")
+	}
+	if r.Lockfile && r.Format != "npm" {
+		return fmt.Errorf("lockfile is for npm rows")
+	}
+	switch r.Upstream {
+	case "public", "internal":
+	default:
+		return fmt.Errorf("upstream %q is not public or internal", r.Upstream)
 	}
 	switch r.Arch {
 	case "", "amd64", "arm64":

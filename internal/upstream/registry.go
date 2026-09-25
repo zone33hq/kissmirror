@@ -400,7 +400,7 @@ func (c *Client) FetchBlob(ctx context.Context, method, rawurl string, header ht
 	if method != http.MethodGet && method != http.MethodHead {
 		return nil, fmt.Errorf("upstream %s/%s: %s is not a method an upstream is asked", c.Repo, c.Upstream.Name, method)
 	}
-	return c.do(context.WithValue(ctx, blobFetchKey{}, true), method, rawurl, header, true)
+	return c.do(context.WithValue(ctx, blobFetchKey{}, true), method, rawurl, header, true, nil)
 }
 
 // blobRedirect is checkRedirect for a blob. The Authorization header never

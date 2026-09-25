@@ -138,6 +138,32 @@ func TestClientConfigWithoutAConfigurationFile(t *testing.T) {
 	}
 }
 
+// The built-in npm repo needs no configuration file either (npm spec §5.1):
+// its listing names the six environments of npm spec §9.1, and the npm guide
+// points the registry at the repo's prefix on the default listener.
+func TestClientConfigNPM(t *testing.T) {
+	code, out, errs := runCLI("client-config", "npm", "--env", "npm")
+	if code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	for _, want := range []string{"npm\n===", "registry=http://localhost:8080/npm/", "[npmrc]", "Pitfalls"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the npm guide does not contain %q:\n%s", want, out)
+		}
+	}
+	code, out, errs = runCLI("client-config", "npm")
+	if code != 0 {
+		t.Fatalf("listing: code %d, stderr %q", code, errs)
+	}
+	for _, want := range []string{
+		"Guides for npm (npm)", "\n  npm ", "\n  yarn ", "\n  yarn-berry ", "\n  pnpm ", "\n  bun ", "\n  docker ",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the listing does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
 // The oci guides are written for the configuration's default repo, which
 // takes the bare form of a reference (OCI spec §4.1): with the built-in
 // repos, docker is the default and ghcr is named.

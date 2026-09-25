@@ -1,0 +1,21 @@
+{{define "purpose"}}
+{{template "pinned" .}}Point pnpm at {{.Registry}} as its registry, so that every install goes through the cache.
+{{end}}
+
+{{define "snippet:pnpm.npmrc"}}
+# .npmrc next to package.json, or ~/.npmrc; pnpm reads npm's files
+registry={{.Registry}}
+{{end}}
+
+{{define "check"}}
+`pnpm config get registry` prints the registry in force.
+`curl -sI {{.Registry}}lodash | grep -i x-kissmirror-cache` shows `hit`, `miss` or
+`stale` for the document KissMirror just answered with.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "common-pitfalls" .}}
+pnpm records no registry URL in `pnpm-lock.yaml` for a package of the configured registry, only its integrity: the same lockfile installs through this mirror and outside the network alike.
+pnpm keeps a store of its own: `pnpm store prune` or a new `store-dir` forces a cold install when a warm one tells you nothing.
+{{template "insecure-pitfall" .}}
+{{end}}

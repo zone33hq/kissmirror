@@ -262,7 +262,9 @@ func (e *Engine) receive(f *fill, resp *http.Response) error {
 	f.cond.Broadcast()
 	f.mu.Unlock()
 
-	sum := sha256.New()
+	// The store's content digest is always a sha256; an index that gives
+	// another algorithm has it computed alongside (npm spec §4.4).
+	sum, check := sha256.New(), f.src.want.extra()
 	bufp := buffers.Get().(*[]byte)
 	defer buffers.Put(bufp)
 	var written int64
@@ -274,6 +276,9 @@ func (e *Engine) receive(f *fill, resp *http.Response) error {
 				return e.local(f, werr)
 			}
 			sum.Write((*bufp)[:n])
+			if check != nil {
+				check.Write((*bufp)[:n])
+			}
 			written += int64(n)
 			f.mu.Lock()
 			f.written = written
@@ -293,11 +298,17 @@ func (e *Engine) receive(f *fill, resp *http.Response) error {
 		return fmt.Errorf("cache: %s sent %d bytes of %d for %s", f.id.Upstream, written, resp.ContentLength, f.id.Key)
 	}
 	digest := hex.EncodeToString(sum.Sum(nil))
-	if f.src.sha256 != "" && !strings.EqualFold(f.src.sha256, digest) {
-		store.Discard(tmp)
-		e.m.hashMismatch.Inc(f.id.Repo, f.id.Upstream)
-		e.event("warn", f.id.Repo, f.id.Upstream, "hash mismatch on %s, discarded", f.id.Key)
-		return fmt.Errorf("cache: hash mismatch on %s: got %s, the index says %s", f.id.Key, digest, f.src.sha256)
+	if f.src.want.algo != "" {
+		got := digest
+		if check != nil {
+			got = hex.EncodeToString(check.Sum(nil))
+		}
+		if got != f.src.want.hex {
+			store.Discard(tmp)
+			e.m.hashMismatch.Inc(f.id.Repo, f.id.Upstream)
+			e.event("warn", f.id.Repo, f.id.Upstream, "hash mismatch on %s, discarded", f.id.Key)
+			return fmt.Errorf("cache: hash mismatch on %s: got %s, the index says %s", f.id.Key, got, f.src.want)
+		}
 	}
 	f.mu.Lock()
 	f.verified = true // the readers may have the last byte now, before the commit
@@ -305,7 +316,7 @@ func (e *Engine) receive(f *fill, resp *http.Response) error {
 	f.mu.Unlock()
 
 	m := f.src.meta
-	m.URL, m.Size, m.SHA256 = f.src.url, written, digest
+	m.URL, m.Size, m.SHA256, m.Verified = f.src.url, written, digest, f.src.want.algo
 	m.ContentType = contentType(firstNonEmpty(resp.Header.Get("Content-Type"), m.ContentType))
 	m.ETag, m.LastModified = resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
 	m.FetchedAt = e.now()
@@ -405,7 +416,7 @@ func (f *fill) waitDone(ctx context.Context) error {
 
 // withheld reports whether the last byte of the body is kept from the
 // readers: a hash is expected and has not been checked yet. f.mu is held.
-func (f *fill) withheld() bool { return f.src.sha256 != "" && !f.verified }
+func (f *fill) withheld() bool { return f.src.want.algo != "" && !f.verified }
 
 // servable is how many bytes the readers may be handed. f.mu is held.
 func (f *fill) servable() int64 {

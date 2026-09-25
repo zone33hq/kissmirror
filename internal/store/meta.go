@@ -51,15 +51,23 @@ var platformRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}/[a-z0-9][a-z0-9.
 // needs a bump of MetaVersion, which makes the older version leave the
 // sidecar alone instead.
 type Meta struct {
-	V           int    `json:"v"`
-	Repo        string `json:"repo"`
-	Upstream    string `json:"upstream"`
-	Key         string `json:"key"`
-	Kind        Kind   `json:"kind"`
-	Name        string `json:"name"` // the package name; empty for raw
-	URL         string `json:"url"`
-	Size        int64  `json:"size"`
-	SHA256      string `json:"sha256"`
+	V        int    `json:"v"`
+	Repo     string `json:"repo"`
+	Upstream string `json:"upstream"`
+	Key      string `json:"key"`
+	Kind     Kind   `json:"kind"`
+	Name     string `json:"name"` // the package name; empty for raw
+	URL      string `json:"url"`
+	Size     int64  `json:"size"`
+	SHA256   string `json:"sha256"`
+	// Verified is the algorithm the download was checked against, as the
+	// format named it: sha256, sha512 or sha1 (npm spec §4.4). It is empty
+	// when the format named no hash, and for an object that no file download
+	// brought: a page, a tag and the manifest its lookup commits, a blob
+	// reference linked to bytes another download verified. SHA256 is the
+	// store's own digest whatever this says. An older version that rewrites
+	// the sidecar drops the field, which only loses what it records.
+	Verified    string `json:"verified,omitempty"`
 	ContentType string `json:"content_type"`
 	// Platform is "<os>/<arch>[/<variant>]" for an image manifest whose
 	// platform is known from the index that named it (OCI spec §8); empty

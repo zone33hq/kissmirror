@@ -262,8 +262,9 @@ type rig struct {
 type upstreamSpec struct {
 	name  string
 	names []string
-	tls   bool // served over https, with a certificate the rig trusts
-	h2    bool // and over HTTP/2, which needs tls
+	tls   bool         // served over https, with a certificate the rig trusts
+	h2    bool         // and over HTTP/2, which needs tls
+	auth  *config.Auth // the upstream's own credentials; nil for none
 }
 
 // repoSpec declares one repo of a rig and its upstreams. Upstream names are
@@ -315,7 +316,7 @@ func newRigOf(t *testing.T, repos ...repoSpec) *rig {
 			}
 			g.ups[s.name] = u
 			repo.Upstreams = append(repo.Upstreams, &config.Upstream{
-				Name: s.name, URL: u.URL + "/", Names: s.names,
+				Name: s.name, URL: u.URL + "/", Names: s.names, Auth: s.auth,
 				TTL: config.TTL{D: time.Hour}, NotFoundTTL: config.Duration(10 * time.Minute), MaxDownloads: 8,
 			})
 		}

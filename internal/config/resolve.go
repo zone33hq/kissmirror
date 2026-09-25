@@ -23,14 +23,19 @@ const (
 	defaultMaxDownloads = 32
 )
 
-// defaultTTL is the freshness of pages (pypi), files (raw) or tags (oci)
-// when neither the upstream entry nor its preset sets one (spec §5.3, OCI
-// spec §5.2). An oci tag gets the same 30 seconds as a pypi page, for the
-// same reason: a CI job pulls what the previous job has just pushed.
+// defaultTTL is the freshness of pages (pypi), files (raw), tags (oci) or
+// documents (npm) when neither the upstream entry nor its preset sets one
+// (spec §5.3, OCI spec §5.2, npm spec §5.2). An oci tag gets the same 30
+// seconds as a pypi page, for the same reason: a CI job pulls what the
+// previous job has just pushed. An npm document gets the public registry's
+// 10 minutes on every upstream: a private registry's documents are no
+// fresher a thing to ask for, and the not-found default is the same 10
+// minutes for every format (defaultNotFoundTTL).
 var defaultTTL = map[string]TTL{
 	FormatPyPI: {D: 30 * time.Second},
 	FormatRaw:  {D: 24 * time.Hour},
 	FormatOCI:  {D: 30 * time.Second},
+	FormatNPM:  {D: 10 * time.Minute},
 }
 
 // resolve validates the decoded file and builds the Config.
@@ -191,8 +196,8 @@ func resolveProxyAuth(proxy string, ra *rawAuth, getenv func(string) (string, bo
 
 func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Repo, error) {
 	where := "repos." + name
-	if rr.Format != FormatPyPI && rr.Format != FormatRaw && rr.Format != FormatOCI {
-		return nil, fmt.Errorf("%s: format must be %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, rr.Format)
+	if !slices.Contains([]string{FormatPyPI, FormatRaw, FormatOCI, FormatNPM}, rr.Format) {
+		return nil, fmt.Errorf("%s: format must be %q, %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, FormatNPM, rr.Format)
 	}
 	if len(rr.Upstreams) == 0 {
 		return nil, fmt.Errorf("%s: at least one upstream is required", where)
@@ -239,7 +244,7 @@ func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]ra
 
 func resolveUpstream(where string, ru *rawUpstream, format string, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Upstream, error) {
 	u := &Upstream{Preset: ru.Preset, Name: ru.Name, URL: ru.URL, Names: ru.Names, FileHosts: ru.FileHosts, BlobHosts: ru.BlobHosts}
-	ttl, notFound, maxDownloads, libraryPrefix := ru.TTL, ru.NotFoundTTL, ru.MaxDownloads, ru.LibraryPrefix
+	ttl, notFound, maxDownloads, libraryPrefix, services := ru.TTL, ru.NotFoundTTL, ru.MaxDownloads, ru.LibraryPrefix, ru.Services
 	if ru.Preset != "" {
 		p, ok := presets[ru.Preset]
 		if !ok {
@@ -272,6 +277,9 @@ func resolveUpstream(where string, ru *rawUpstream, format string, presets map[s
 		if u.BlobHosts == nil {
 			u.BlobHosts = p.BlobHosts
 		}
+		if services == nil {
+			services = p.Services
+		}
 	}
 	if u.Name == "" {
 		return nil, fmt.Errorf("%s: name is required (or use a preset)", where)
@@ -303,18 +311,26 @@ func resolveUpstream(where string, ru *rawUpstream, format string, presets map[s
 	if u.MaxDownloads < 1 {
 		return nil, fmt.Errorf("%s: max_downloads must be at least 1", where)
 	}
-	if len(u.FileHosts) > 0 && format != FormatPyPI {
-		return nil, fmt.Errorf("%s: file_hosts only applies to pypi repos", where)
+	// An npm document names its tarballs by absolute URL, like a pypi page,
+	// and a private registry may serve them from another host (npm spec
+	// §5.2); the egress fence needs the list for both.
+	if len(u.FileHosts) > 0 && format != FormatPyPI && format != FormatNPM {
+		return nil, fmt.Errorf("%s: file_hosts only applies to pypi and npm repos", where)
 	}
 	// Only true is refused elsewhere: Show writes library_prefix and
-	// blob_hosts for oci upstreams alone, and a false or an empty list says
-	// nothing a pypi or raw upstream could misread (OCI spec §5.2).
+	// blob_hosts for oci upstreams alone, services for npm upstreams alone,
+	// and a false or an empty list says nothing an upstream of another
+	// format could misread (OCI spec §5.2, npm spec §5.2).
 	u.LibraryPrefix = libraryPrefix != nil && *libraryPrefix
 	if u.LibraryPrefix && format != FormatOCI {
 		return nil, fmt.Errorf("%s: library_prefix only applies to oci repos", where)
 	}
 	if len(u.BlobHosts) > 0 && format != FormatOCI {
 		return nil, fmt.Errorf("%s: blob_hosts only applies to oci repos", where)
+	}
+	u.Services = services != nil && *services
+	if u.Services && format != FormatNPM {
+		return nil, fmt.Errorf("%s: services only applies to npm repos", where)
 	}
 	if err := checkGlobs(where+".names", u.Names); err != nil {
 		return nil, err

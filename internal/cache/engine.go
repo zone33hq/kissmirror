@@ -338,7 +338,7 @@ type source struct {
 	client *upstream.Client
 	url    string
 	name   string      // what the negative cache is keyed on; empty for immutable files
-	sha256 string      // the expected hash, "" when the index page gives none
+	want   expected    // the hash the index gives, the zero value for none
 	held   *store.Meta // the copy held, for a conditional request; nil for none
 	meta   store.Meta  // Kind, Name and the default ContentType of the object
 

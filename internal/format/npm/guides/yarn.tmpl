@@ -1,0 +1,21 @@
+{{define "purpose"}}
+{{template "pinned" .}}Point Yarn 1 at {{.Registry}} as its registry, so that every install goes through the cache.
+{{end}}
+
+{{define "snippet:yarn.config"}}
+yarn config set registry {{.Registry}}
+# or, in .yarnrc next to package.json:
+#   registry "{{.Registry}}"
+{{end}}
+
+{{define "check"}}
+`yarn config get registry` prints the registry in force, and `yarn install --verbose`
+names every URL it downloads from. `curl -sI {{.Registry}}lodash | grep -i x-kissmirror-cache`
+shows `hit`, `miss` or `stale` for the document KissMirror just answered with.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "common-pitfalls" .}}
+Yarn 1 downloads every tarball from the URL its `yarn.lock` records, and rewrites none of them: a `yarn.lock` written against `registry.yarnpkg.com` or `registry.npmjs.org` downloads from there, around this mirror, and one written behind the mirror names {{.HostPort}} and installs elsewhere only after that host is replaced. Regenerate the lockfile behind the mirror, or replace the host in it.
+{{template "insecure-pitfall" .}}
+{{end}}
