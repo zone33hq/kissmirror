@@ -1,0 +1,18 @@
+# KissMirror configuration, written by `kissmirror init` (kissmirror dev).
+# `kissmirror presets` lists every built-in repo, its upstream and the hosts it reaches.
+# A repo exists once it is listed under repos:; remove the # in front of a name to add it.
+listen: ":8080"
+data: /var/lib/kissmirror
+repos:
+  # pypi
+  pypi:          # the Python Package Index
+  # oci
+  docker:        # Docker Hub; the default repo for bare /v2/ paths
+  # ghcr:        # GitHub Container Registry
+  # quay:        # Red Hat Quay (quay.io)
+  # gcr:         # Google Container Registry (gcr.io)
+  # mcr:         # Microsoft Container Registry
+  # k8s:         # Kubernetes images (registry.k8s.io)
+  # ecr-public:  # Amazon ECR Public Gallery
+  # npm
+  # npm:         # the public npm registry
