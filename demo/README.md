@@ -15,6 +15,11 @@ One command, real builds, three times through one KissMirror:
   `docker network disconnect`), every cached tag, page and file is marked for
   revalidation, and the same builds pass anyway, answered from the store.
 
+After the scoreboard, in a terminal, the stack stays up so that the dashboard
+(`http://localhost:8080/`) can still be read: press Enter (or Ctrl-C) to stop
+the demo and remove everything. Without a terminal (CI, a pipe) it is removed
+at once; `--keep` leaves it running until `./demo/run.sh down`.
+
 The builders never have a route to the internet: BuildKit sits on an internal
 network where KissMirror is the only way out (`compose.yaml`). Before every
 act BuildKit is restarted on an empty state volume and builds with

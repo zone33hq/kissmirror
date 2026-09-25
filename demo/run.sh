@@ -8,6 +8,10 @@
 #   ./demo/run.sh --keep     leave KissMirror running afterwards, reconnected to the internet
 #   ./demo/run.sh down       remove the stack, its networks and its volumes
 #
+# In a terminal, the stack stays up after the scoreboard, so that the
+# dashboard can still be read, until Enter (or Ctrl-C) removes it. Without a
+# terminal it is removed at once.
+#
 # KISSMIRROR_DEMO_PORT (default 8080) is where the dashboard is published, on
 # 127.0.0.1 only; it stays reachable through Act 3. The exit code is the
 # runner's: 0 all good, 1 a build failed (in Act 2 or 3 that is a KissMirror
@@ -213,10 +217,28 @@ if [ -n "$keep" ]; then
 	# harmlessly.
 	docker network connect kissmirror-demo-egress kissmirror-demo >/dev/null 2>&1 || true
 	echo "KissMirror is still running: http://localhost:$KISSMIRROR_DEMO_PORT/ (./demo/run.sh down removes it)"
-else
-	# The run's exit code is the runner's; a stack that would not go away
-	# is said, not turned into another code.
-	down || true
+	echo "summary: $here/out/summary.json"
+	exit "$code"
 fi
 echo "summary: $here/out/summary.json"
+
+# In a terminal, the stack stays up until the person says so: the dashboard
+# still shows the run's figures, and a demo that tears itself down the moment
+# the scoreboard appears leaves nothing to look at. Enter, or Ctrl-C, ends it;
+# both remove everything. Without a terminal (CI, a pipe, the live test)
+# nobody could answer, so the stack goes at once, as with no prompt at all.
+if [ -t 0 ] && [ -t 1 ]; then
+	# The runner reconnected KissMirror on its way out; this covers the one way
+	# out it cannot see, being killed outright. Connecting a connected
+	# container fails, harmlessly.
+	docker network connect kissmirror-demo-egress kissmirror-demo >/dev/null 2>&1 || true
+	trap 'echo; echo "stopping the demo…"; down || true; exit "$code"' INT TERM
+	printf '\nThe dashboard is still up: http://localhost:%s/\nPress Enter to stop the demo and remove everything. ' "$KISSMIRROR_DEMO_PORT"
+	read -r _ || true
+	trap - INT TERM
+	echo "stopping the demo…"
+fi
+# The run's exit code is the runner's; a stack that would not go away is
+# said, not turned into another code.
+down || true
 exit "$code"

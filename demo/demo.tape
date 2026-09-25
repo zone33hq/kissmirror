@@ -21,6 +21,9 @@ Show
 Type "./demo/run.sh"
 Sleep 500ms
 Enter
-# The run ends with the summary's path; a slow connection gets its time.
-Wait@30m /summary: /
+# The run ends with the summary's path and the prompt that keeps the
+# dashboard up; a slow connection gets its time. Enter then stops the demo.
+Wait@30m /Press Enter to stop/
 Sleep 8s
+Enter
+Wait@2m /\$ $/
