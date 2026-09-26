@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,7 +16,7 @@ func withStdin(t *testing.T, text string, terminal bool, f func()) {
 	defer func() { stdin, stdinIsTerminal = oldIn, oldTerm }()
 	// The terminal's echo is left alone: the test has none to turn off.
 	oldEcho := echoTerminal
-	echoTerminal = func(bool) {}
+	echoTerminal = func(bool) error { return nil }
 	defer func() { echoTerminal = oldEcho }()
 	f()
 }
@@ -90,6 +91,38 @@ func TestUserPasswords(t *testing.T) {
 			t.Errorf("%v, alice the last admin: %d %s", args, code, errs)
 		}
 	}
+}
+
+// When echo cannot be turned off (restricted pty, odd terminal), readPassword
+// refuses before reading from the user, so nothing is lost. The test uses a
+// fake that fails for the `false` call and verifies nothing is read.
+func TestUserPasswordsWhenEchoFails(t *testing.T) {
+	up := upstreamServing(t, nil)
+	in := startServe(t, t.TempDir(), up.URL)
+	withStdin(t, "a-long-password\n", true, func() {
+		// Capture the echo calls to verify the sequence.
+		var echoCalls []bool
+		oldEcho := echoTerminal
+		echoTerminal = func(on bool) error {
+			echoCalls = append(echoCalls, on)
+			if !on {
+				return errors.New("terminal does not support stty")
+			}
+			return nil
+		}
+		defer func() { echoTerminal = oldEcho }()
+		code, _, errs := authRun(in, "user", "create", "alice")
+		if code != 1 || !strings.Contains(errs, "--password-stdin") {
+			t.Fatalf("should refuse: %d %s", code, errs)
+		}
+		if len(echoCalls) == 0 || echoCalls[0] != false {
+			t.Errorf("should have tried to turn echo off: %v", echoCalls)
+		}
+		// Verify echo was never restored before the failure.
+		if len(echoCalls) > 1 {
+			t.Errorf("echo on should not be called before the error: %v", echoCalls)
+		}
+	})
 }
 
 // Groups, service accounts, tokens and access, as an operator sets up a CI

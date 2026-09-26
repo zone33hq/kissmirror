@@ -12,10 +12,12 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -334,7 +336,28 @@ func readPassword(stderr io.Writer, name string, fromStdin bool) (string, error)
 	in := bufio.NewReader(stdin)
 	ask := func(prompt string) (string, error) {
 		fmt.Fprint(stderr, prompt)
-		echoTerminal(false)
+		// Turn echo off and refuse if the terminal is restricted (task review).
+		if err := echoTerminal(false); err != nil {
+			return "", fmt.Errorf("cannot turn the terminal's echo off (%v): pass --password-stdin to give the password on standard input", err)
+		}
+		// If the user interrupts, turn echo back on before exiting (task review).
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-sig:
+				echoTerminal(true)
+				fmt.Fprintln(stderr)
+				os.Exit(130)
+			case <-done:
+			}
+		}()
+		defer close(done)
+		defer signal.Stop(sig)
+		// Restore echo before leaving, ignoring an error: the terminal was left
+		// in -echo by stty before the password was read (if reading failed), and
+		// restoring it is best-effort when one command already failed.
 		defer func() { echoTerminal(true); fmt.Fprintln(stderr) }()
 		line, err := in.ReadString('\n')
 		if err != nil {
@@ -358,16 +381,16 @@ func readPassword(stderr io.Writer, name string, fromStdin bool) (string, error)
 
 // echoTerminal turns the terminal's echo off or on (see the file comment);
 // the tests replace it.
-var echoTerminal = echo
+var echoTerminal func(on bool) error = echo
 
-func echo(on bool) {
+func echo(on bool) error {
 	arg := "-echo"
 	if on {
 		arg = "echo"
 	}
 	cmd := exec.Command("stty", arg)
 	cmd.Stdin = os.Stdin
-	cmd.Run()
+	return cmd.Run()
 }
 
 func runSA(args []string, stdout, stderr io.Writer) int {
