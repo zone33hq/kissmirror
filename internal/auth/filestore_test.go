@@ -95,6 +95,39 @@ func TestOpenFileStoreCreatesTheLayoutAndTheBuiltinGroups(t *testing.T) {
 
 func sameGrants(a, b map[string]Level) bool { return reflect.DeepEqual(a, b) }
 
+// A store that already has records (users, service accounts, tokens, or groups)
+// reopens with a missing anonymous group that has no grants: closed, never '*:
+// read'. This prevents accidentally reopening access to all repos when anonymous
+// is lost (spec §5.2).
+func TestMissingAnonymousInStoredWithRecords(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	// Add a record: a user.
+	apply(t, s, Change{PutUsers: []User{newUser("alice")}})
+	// Remove the anonymous group file by hand.
+	os.Remove(filepath.Join(dir, "groups", "anonymous.json"))
+	// Reopen: anonymous should come back with no grants.
+	s2 := openStore(t, dir)
+	anon, ok := s2.Snapshot().Group(AnonymousGroup)
+	if !ok {
+		t.Fatal("anonymous group missing after reopen")
+	}
+	if !sameGrants(anon.Grants, map[string]Level{}) {
+		t.Fatalf("anonymous grants are %v, want empty", anon.Grants)
+	}
+	// Bootstrapped() reports the recreated group.
+	if b := s2.Bootstrapped(); len(b) != 1 || b[0].Name != AnonymousGroup {
+		t.Fatalf("bootstrapped: %v, want [anonymous]", b)
+	}
+	// Rights(auth.Anonymous) gives None on every repo.
+	if got := s2.Snapshot().Rights(Anonymous).Level("pypi", false); got != None {
+		t.Fatalf("Anonymous's level on pypi: %v, want None", got)
+	}
+	if got := s2.Snapshot().Rights(Anonymous).Level("*", false); got != None {
+		t.Fatalf("Anonymous's level on *: %v, want None", got)
+	}
+}
+
 // Every kind of change, and the two consequences the store applies itself.
 func TestApplyEveryChange(t *testing.T) {
 	dir := t.TempDir()

@@ -121,7 +121,13 @@ func OpenFileStore(dir string, now func() time.Time) (*FileStore, error) {
 	s.snap.Store(newSnapshot(r))
 	var missing []Group
 	at := now().UTC()
-	for _, g := range builtinGroups(at) {
+	// A store is "fresh" when load found no record at all (auth spec §5.2,
+	// task review): on fresh open, both built-in groups are created with their
+	// normal grants; on a store that already holds records, a missing admins is
+	// recreated as normal, but a missing anonymous is recreated with no grants
+	// — closed, never giving read on every repo.
+	fresh := len(r.users) == 0 && len(r.sas) == 0 && len(r.tokens) == 0
+	for _, g := range builtinGroups(at, fresh) {
 		if _, ok := r.groups[g.Name]; !ok {
 			missing = append(missing, g)
 		}
@@ -135,15 +141,21 @@ func OpenFileStore(dir string, now func() time.Time) (*FileStore, error) {
 	return s, nil
 }
 
-// builtinGroups are the two groups of spec §4.2 as the first start creates
-// them: anonymous reads every repo, so that an upgraded instance changes
-// nothing for its clients (§2); admins has the admin right and delete on
-// every repo, and no members yet.
-func builtinGroups(at time.Time) []Group {
-	return []Group{
-		{Name: AdminsGroup, Description: "administrators", Admin: true, Grants: map[string]Level{AllRepos: Delete}, CreatedAt: at, UpdatedAt: at},
-		{Name: AnonymousGroup, Description: "requests without credentials", Grants: map[string]Level{AllRepos: Read}, CreatedAt: at, UpdatedAt: at},
+// builtinGroups returns the two built-in groups of spec §4.2: admins with the
+// admin right and delete on every repo, and anonymous (auth spec §5.2, task
+// review). On a fresh store (no users, service accounts, or tokens found),
+// anonymous reads every repo, so that an upgraded instance changes nothing for
+// its clients (§2). On a store that already holds records, anonymous is created
+// with no grants — closed, never reopening access to all repos when lost and
+// recreated by hand.
+func builtinGroups(at time.Time, fresh bool) []Group {
+	admins := Group{Name: AdminsGroup, Description: "administrators", Admin: true, Grants: map[string]Level{AllRepos: Delete}, CreatedAt: at, UpdatedAt: at}
+	anonGrants := map[string]Level{}
+	if fresh {
+		anonGrants = map[string]Level{AllRepos: Read}
 	}
+	anon := Group{Name: AnonymousGroup, Description: "requests without credentials", Grants: anonGrants, CreatedAt: at, UpdatedAt: at}
+	return []Group{admins, anon}
 }
 
 // Check reads every record of dir without opening the store, and returns one
@@ -298,7 +310,10 @@ func (g Group) normal() Group {
 // Snapshot returns the current state.
 func (s *FileStore) Snapshot() *Snapshot { return s.snap.Load() }
 
-// Bootstrapped lists the built-in groups this open created.
+// Bootstrapped lists the built-in groups this open created, for authz to
+// audit once (ruling 13): admins if it was missing, and/or anonymous if it
+// was missing. Anonymous is created with no grants if the store already held
+// records (auth spec §5.2, task review).
 func (s *FileStore) Bootstrapped() []Group { return slices.Clone(s.bootstrapped) }
 
 // Tightened lists the directories this open found open to other users and
