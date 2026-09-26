@@ -61,6 +61,93 @@ cached; `bench` still runs the legs and writes the report, then exits non-zero.
 configuration) and for `seed` and `bench`. `RECORD=1` writes
 `bench/results/<version>-<date>-oci.md`.
 
+`SCENARIO=npm`, `pypi` or `apt` benches a package format (bench packages
+spec §7): the server's bench repo is the format's own, named for it (`npm`,
+`pypi`, `apt`), as `loadgen repo-config --entry` writes it — `build` also
+makes a loadgen for this machine for that — listed with the demo set (`pypi`
+and `docker`; for `SCENARIO=pypi` the bench repo takes the demo `pypi`
+entry's place), with the client's upstream for the format and a ttl of a
+year. The client generates `PROFILE` (`profiles/<format>.json`, built into
+loadgen) for the `WORKING_SET`: `fit` (one copy, inside the format's render
+cache) or `overflow` (the fewest copies whose documents are at least twice
+the render cache, by count or by bytes: six copies of `npm.json`, 52 of
+`pypi.json`), and installs every package through the mirror. `bench`
+install-storms a fresh cold round (`COLD_CLIENTS`, 20; `COLD_SHAPE`) on the
+HTTP listener — it fails when an upstream path was fetched more than once, or
+when the mirror fetched other paths than the round's — then runs each leg
+twice, `CLIENTS` (50) for `DURATION` (300s) each, so a leg takes ten minutes:
+
+- **the installs' metadata only** (`loadgen run --metadata-only`): every
+  client loops on the requests an install makes before its files (npm: the
+  packument; pypi: the page and the `.metadata`; apt: `InRelease` and the
+  `Packages.gz` by hash). Its metadata requests per second and their p99 are
+  **the headline**; see below for what it can show on the cloud.
+- **whole installs**: installs/s and the file throughput. On the cloud the
+  files fill the link — with `pypi.json`, torch's 555 MB wheel is about nine
+  tenths of the bytes — so the metadata rate of this run is the link's, not
+  the mirror's. `report.py` computes what the link allows of each figure
+  (its bytes per second over the mean bytes of a request, or of an install)
+  and says *link-bound* when a figure is within a tenth of it.
+
+On the cloud the metadata-only figure is itself link-bound: the mirror
+sends documents uncompressed, and even the small profiles' documents fill
+the link before the mirror runs out of cores (a laptop on loopback already
+serves more than these). What the link allows of metadata requests per
+second at 9.6 Gbit/s, from the committed profiles' mean document size:
+
+| profile | the link allows |
+|---|---:|
+| `npm.json` | ~296 req/s |
+| `pypi.json` | ~1833 req/s |
+| `apt.json` | ~1160 req/s |
+| `npm-small.json` | ~2855 req/s |
+| `pypi-small.json` | ~4066 req/s |
+| `apt-small.json` | ~6960 req/s |
+
+So the figure to compare between the fit and the overflow record of a
+format is **the server's CPU-seconds per 1000 metadata requests**: a
+document re-rendered beyond the render cache costs CPU whatever the link
+does. `run.sh` captures the server's CPU (`sar -u`) during every measured
+run, and `report.py` prints each run's mean cores busy (user + system), the
+CPU-seconds per 1000 metadata requests of the metadata-only run, and the
+CPU-seconds per install of the whole installs. Every run — metadata only,
+whole installs, the cold phase, and the raw and oci legs — has its own
+network, disk and CPU capture.
+
+The profile and the working set of `bench` are the seed's: `bench` reads them
+from the client's seed report, and stops when `PROFILE` or `WORKING_SET` is
+given and names something else. `RECORD=1` writes
+`bench/results/<version>-<date>-<format>.md`, with `-overflow` appended for
+an overflow working set; run both to see the render-cache cliff, if there is
+one. apt has no render cache, and `WORKING_SET=overflow` is refused for it.
+`apt-small.json` is no lighter per install than `apt.json` (its fifteen
+samples keep a 22 MB `.deb`), so it is not a lighter cloud profile for apt.
+
+The disk a package scenario takes (client: the generated tree, where the
+copies of a set share their files through hard links; server: the store,
+which keeps a copy per package, since the mirror keys by name). Each cold
+round adds about the `fit` figures again on both machines.
+
+| profile | working set | client tree | server store |
+|---|---|---:|---:|
+| `npm.json` | fit | 0.2 GB | 0.1 GB |
+| `npm.json` | overflow (6 copies) | 0.9 GB | 0.7 GB |
+| `pypi.json` | fit | 0.6 GB | 0.6 GB |
+| `pypi.json` | overflow (52 copies) | 2.0 GB | 32.5 GB |
+| `apt.json` | fit (overflow refused) | 0.06 GB | 0.05 GB |
+| `*-small.json` | fit | under 0.03 GB | under 0.03 GB |
+| `npm-small.json` | overflow (103 copies) | 0.8 GB | 0.4 GB |
+| `pypi-small.json` | overflow (103 copies) | 0.6 GB | 1.2 GB |
+
+The client's root volume is 60 GB and the server's store 100 GB; loadgen
+refuses a generation its filesystem has no room for (the estimate and a
+tenth), before writing anything.
+
+The client's tree is `/root/bench/tree-<scenario>` and its seed report
+`/root/bench/seed-<scenario>.json`, so scenarios seeded on the same machines
+never overwrite each other's; the server's configuration is still one
+scenario's, so each needs its own `provision`.
+
 The three ports — 8080 (HTTP), 8443 (HTTPS) and 9080 (the seed tree) — are
 **not** tunables. They are constants in `variables.tf`, which the security
 groups and the Terraform side come from, and in `run.sh`, which writes the
@@ -155,7 +242,7 @@ On the server: `systemctl status kissmirror`, `journalctl -u kissmirror -f`,
 loopback, spec §11.1), and the dashboard at
 `http://<server_ip>:8080/` from an address in the allow-list. The load
 generator is on the client as `/usr/local/bin/loadgen`, with its tree in
-`/root/bench/tree`; another measurement is one `run.sh bench` away, and
+`/root/bench/tree-<scenario>`; another measurement is one `run.sh bench` away, and
 `loadgen run --help` lists what can be changed without touching anything else.
 
 When you are done:
@@ -204,8 +291,9 @@ HTTP, so that it still describes the process that served it) and `results.md`.
 only those files, so a run directory can be re-rendered later
 (`run.sh report out/run-<ts>`).
 
-`RECORD=1` copies `results.md` to `bench/results/<version>-<date>.md`, which is
-the per-release record of spec §13.1. The version and the date are the run's
+`RECORD=1` copies `results.md` to `bench/results/<version>-<date>.md` (with
+`-<scenario>` for oci and the package formats, and `-overflow` for an overflow
+working set), which is the per-release record of spec §13.1. The version and the date are the run's
 own, read from its `run.env`, so an old run re-rendered later is filed under
 the release it was measured on; an existing file is never overwritten — the
 second record of the same release on the same day is `-2`, the third `-3` —

@@ -10,6 +10,22 @@ container-image pulls, not files. Its rows are `manifest` and `blob` plus pulls
 per second, and a cold section with the upstream fetches per blob; it is never
 compared with a raw record.
 
+A package-format record (`SCENARIO=npm`, `pypi` or `apt`, bench packages spec)
+is `<version>-<date>-<format>.md`, and `<version>-<date>-<format>-overflow.md`
+for a working set twice the format's render cache. Its rows are `metadata` and
+`file`; its headline is **metadata requests per second and their p99** from
+the metadata-only run of each leg (the installs' metadata requests, no file),
+then installs per second and the file throughput from whole installs, which
+the link bounds on the cloud (the record says *link-bound* where a figure is
+within a tenth of what the link allows) — on the cloud the metadata-only
+figure is link-bound too, and the fit/overflow comparison is the server's
+CPU-seconds per 1000 metadata requests, which the record prints per run; it
+states its working set against
+the render cache (`inside the render cache` or `beyond it`), and has a cold
+section with the upstream fetches per path. Compare a record only with
+the same format and working set; the fit and overflow records of one release
+read together are the render-cache cliff, if there is one.
+
 ## How a file gets here
 
     RECORD=1 bench/scaleway/run.sh all      # or: RECORD=1 make bench-cloud

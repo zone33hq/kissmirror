@@ -101,11 +101,15 @@ loadgen:
 # design §8, and this target records nothing.
 # SCENARIO=oci benches container images instead of files (bench OCI spec §6):
 # seed, a cold pull storm, then warm pulls, on the small profile.
+# SCENARIO=npm, pypi or apt benches a package format the same way (bench
+# packages spec §7); WORKING_SET=overflow seeds enough copies of the small
+# profile to overflow the format's render cache twice over.
 BENCH_DURATION ?= 30s
 BENCH_CLIENTS ?= 50
 SCENARIO ?= raw
+WORKING_SET ?= fit
 bench: build loadgen
-	SCENARIO=$(SCENARIO) DURATION=$(BENCH_DURATION) CLIENTS=$(BENCH_CLIENTS) test/bench/local.sh
+	SCENARIO=$(SCENARIO) WORKING_SET=$(WORKING_SET) DURATION=$(BENCH_DURATION) CLIENTS=$(BENCH_CLIENTS) test/bench/local.sh
 
 # The Scaleway benchmark (bench/scaleway/README.md). bench-cloud is the
 # ephemeral run: it creates the two machines, measures, reports and destroys

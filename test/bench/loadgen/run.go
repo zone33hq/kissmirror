@@ -29,9 +29,10 @@ func runCmd(args []string, stdout, stderr io.Writer) error {
 		metrics  = fs.String("metrics", "", "the mirror's metrics endpoint; the default is <mirror host>/_metrics")
 		noScrape = fs.Bool("no-metrics", false, "do not scrape /_metrics around the run")
 		out      = fs.String("out", "", "write the results as JSON to this file")
-		format   = fs.String("format", formatRaw, "raw (files) or oci (image pulls of the warm set)")
-		prefix   = fs.String("prefix", "", "oci: the repo's segment in /v2/<prefix>/<image>; empty for the mirror's default OCI repo")
+		format   = fs.String("format", formatRaw, "raw (files), oci (image pulls of the warm set) "+pkgFormatHelp()+" (installs of the warm set)")
+		prefix   = fs.String("prefix", "", "oci: the repo's segment in /v2/<prefix>/<image>, empty for the mirror's default OCI repo; a package format: the repo's path (default: the format's name)")
 		platform = fs.String("platform", "linux/amd64", "oci: the platform every pull asks for, or any (one of the image's, at random)")
+		metaOnly = fs.Bool("metadata-only", false, "a package format: each client loops the installs' metadata requests only, no file: the metadata figure, which whole installs bound by the link")
 	)
 	if err := fs.Parse(args); err != nil {
 		// -h prints the flags and is not a failure; anything else has already
@@ -40,6 +41,9 @@ func runCmd(args []string, stdout, stderr io.Writer) error {
 			return nil
 		}
 		return errFlags
+	}
+	if _, pkg := lookupPkgFormat(*format); *metaOnly && !pkg {
+		return fmt.Errorf("loadgen: --metadata-only applies to the package formats only")
 	}
 	if *mirror == "" {
 		return fmt.Errorf("loadgen: --mirror is required")
@@ -61,7 +65,24 @@ func runCmd(args []string, stdout, stderr io.Writer) error {
 			Label: *label, Metrics: *metrics, Scrape: !*noScrape, Out: *out,
 		}, stdout)
 	default:
-		return fmt.Errorf("loadgen: --format %q is not raw or oci", *format)
+		f, ok := lookupPkgFormat(*format)
+		if !ok {
+			return unknownFormat(*format, true)
+		}
+		for _, name := range []string{"mix", "platform"} {
+			if flagSet(fs, name) {
+				return fmt.Errorf("loadgen: --%s does not apply to --format %s: an install is its own mix of metadata and files", name, *format)
+			}
+		}
+		o := pkgRunFlags{
+			Mirror: *mirror, Tree: *tree, Manifest: *manifest, Prefix: *prefix,
+			Clients: *clients, Duration: *duration, Seed: *seed, Timeout: *timeout, Insecure: *insecure,
+			Label: *label, Metrics: *metrics, Scrape: !*noScrape, Out: *out, MetadataOnly: *metaOnly,
+		}
+		if o.Prefix == "" {
+			o.Prefix = f.name()
+		}
+		return runPkgCmd(f, o, stdout)
 	}
 	m, err := parseMix(*mixFlag)
 	if err != nil {

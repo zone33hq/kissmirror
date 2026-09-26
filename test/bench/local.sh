@@ -20,6 +20,20 @@
 # when a blob is fetched from the registry twice) and run (warm pulls). Its
 # tunables: PROFILE (profiles/oci-small.json, about 240 MB a set), COPIES (1),
 # COLD_CLIENTS (20), and CLIENTS and DURATION as above.
+#
+# SCENARIO=npm, pypi or apt (bench packages spec §7) benches a package
+# format: the bench repo is named for the format, its entry is what
+# `loadgen repo-config` prints (the format's upstream, ttl a year), and the
+# phases are seed, cold (an install storm on a round the mirror has never
+# seen, which fails when an upstream path is fetched twice) and two warm
+# runs of DURATION each: the installs' metadata only (--metadata-only, the
+# headline: metadata requests/s and their p99), then whole installs
+# (installs/s and the file throughput). Its tunables: PROFILE
+# (profiles/<format>-small.json), WORKING_SET (fit, or overflow: enough
+# copies to make the working set at least twice the format's render cache),
+# COLD_CLIENTS (20), and CLIENTS and DURATION as above. On a laptop the
+# figures are partly the client's: every metadata body is hashed on the same
+# cores the mirror runs on.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -36,16 +50,21 @@ MIX="${MIX:-90:10}"
 MIRROR_PORT="${MIRROR_PORT:-18080}"
 SEED_PORT="${SEED_PORT:-19080}"
 SCENARIO="${SCENARIO:-raw}"
-PROFILE="${PROFILE:-profiles/oci-small.json}"
 COPIES="${COPIES:-1}"
 COLD_CLIENTS="${COLD_CLIENTS:-20}"
+WORKING_SET="${WORKING_SET:-fit}"
 
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 log() { printf '\033[1;34m[bench]\033[0m %s\n' "$*" >&2; }
 
+# PKG is set for the package formats, whose phases and configuration are
+# the same for every format: loadgen knows the difference.
+PKG=""
 case "$SCENARIO" in
-  raw | oci) ;;
-  *) die "SCENARIO=$SCENARIO: the scenarios are raw and oci" ;;
+  raw) ;;
+  oci) PROFILE="${PROFILE:-profiles/oci-small.json}" ;;
+  npm | pypi | apt) PKG="$SCENARIO"; PROFILE="${PROFILE:-profiles/$SCENARIO-small.json}" ;;
+  *) die "SCENARIO=$SCENARIO: the scenarios are raw, oci, npm, pypi and apt" ;;
 esac
 [ -x "$BIN" ] || die "$BIN is missing: run 'make build' first"
 [ -x "$LOADGEN" ] || die "$LOADGEN is missing: run 'make bench' (it builds it)"
@@ -90,6 +109,10 @@ repos:
         url: "http://127.0.0.1:$SEED_PORT"
         ttl: 8760h
 CFG
+elif [ -n "$PKG" ]; then
+  # The format's own bench repo, as loadgen writes it: the repo is named for
+  # the format, which is also the prefix the phases use by default.
+  "$LOADGEN" repo-config --format "$PKG" --upstream "http://127.0.0.1:$SEED_PORT/" >> "$WORK/kissmirror.yaml"
 else
   cat >> "$WORK/kissmirror.yaml" <<CFG
 repos:
@@ -132,6 +155,31 @@ if [ "$SCENARIO" = oci ]; then
   "$LOADGEN" run --format oci \
     --tree "$WORK/tree" --mirror "$MIRROR" \
     --clients "$CLIENTS" --duration "$DURATION" --label loopback \
+    --out "$WORK/results.json"
+elif [ -n "$PKG" ]; then
+  MIRROR="http://127.0.0.1:$MIRROR_PORT"
+  log "seeding the $WORKING_SET working set of $PROFILE, then installing every package through the mirror"
+  "$LOADGEN" seed --format "$PKG" \
+    --tree "$WORK/tree" --listen "127.0.0.1:$SEED_PORT" --mirror "$MIRROR" \
+    --profile "$PROFILE" --working-set "$WORKING_SET" --concurrency 8 \
+    --out "$WORK/seed.json"
+
+  log "cold: $COLD_CLIENTS clients install-storm round 1, package after package"
+  "$LOADGEN" cold --format "$PKG" \
+    --tree "$WORK/tree" --listen "127.0.0.1:$SEED_PORT" --mirror "$MIRROR" \
+    --profile "$PROFILE" --clients "$COLD_CLIENTS" --shape storm --label loopback \
+    --out "$WORK/cold.json"
+
+  log "running $CLIENTS clients for $DURATION (the installs' metadata only, nothing upstream)"
+  "$LOADGEN" run --format "$PKG" --metadata-only \
+    --tree "$WORK/tree" --mirror "$MIRROR" \
+    --clients "$CLIENTS" --duration "$DURATION" --label "loopback, $WORKING_SET" \
+    --out "$WORK/results-metadata.json"
+
+  log "running $CLIENTS clients for $DURATION (whole installs, nothing upstream)"
+  "$LOADGEN" run --format "$PKG" \
+    --tree "$WORK/tree" --mirror "$MIRROR" \
+    --clients "$CLIENTS" --duration "$DURATION" --label "loopback, $WORKING_SET" \
     --out "$WORK/results.json"
 else
   log "seeding $SMALL x $SMALL_SIZE and $LARGE x $LARGE_SIZE, then filling the cache"

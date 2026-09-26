@@ -1,0 +1,70 @@
+{
+  "v": 1,
+  "source": "apt.json scaled to 300 stanzas (Packages sizes in proportion, the same InRelease) with 15 of its 51 sampled packages, spread from the smallest to the largest; derived 2026-09-25",
+  "entries": 300,
+  "packages_bytes": 352438,
+  "packages_gz_bytes": 88957,
+  "inrelease_bytes": 255850,
+  "sample": [
+    {
+      "name": "cloud-utils",
+      "size": 1628
+    },
+    {
+      "name": "dns-root-data",
+      "size": 4450
+    },
+    {
+      "name": "libxkbregistry-dev",
+      "size": 8072
+    },
+    {
+      "name": "libmnl0",
+      "size": 12272
+    },
+    {
+      "name": "libapache2-mod-auth-pgsql",
+      "size": 17798
+    },
+    {
+      "name": "python-pyxattr-doc",
+      "size": 28718
+    },
+    {
+      "name": "libsmbclient-dev",
+      "size": 40482
+    },
+    {
+      "name": "zlib1g",
+      "size": 62784
+    },
+    {
+      "name": "libsereal-decoder-perl",
+      "size": 99470
+    },
+    {
+      "name": "ubuntu-mono",
+      "size": 150904
+    },
+    {
+      "name": "libidn2-doc",
+      "size": 243648
+    },
+    {
+      "name": "xkb-data",
+      "size": 395132
+    },
+    {
+      "name": "zlib1g-dev",
+      "size": 894096
+    },
+    {
+      "name": "python-openstackclient-doc",
+      "size": 1771920
+    },
+    {
+      "name": "libwebkitgtk-6.0-4",
+      "size": 22457226
+    }
+  ]
+}

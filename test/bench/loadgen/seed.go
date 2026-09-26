@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -80,11 +81,12 @@ func seedCmd(args []string, stdout, stderr io.Writer) error {
 		insecure    = fs.Bool("insecure", false, "accept the mirror's certificate without verifying it (the self-signed HTTPS leg)")
 		keep        = fs.Bool("keep", false, "keep serving the upstream after the fill, until SIGINT")
 		out         = fs.String("out", "", "write the seed report as JSON to this file")
-		format      = fs.String("format", formatRaw, "raw (a tree of files and a file server) or oci (generated images and a registry)")
-		profile     = fs.String("profile", "profiles/oci.json", "oci: the image shapes to generate (a file, else the copy built into loadgen)")
-		copies      = fs.Int("copies", 1, "oci: copies of every image of the profile, each with digests of its own")
-		prefix      = fs.String("prefix", "", "oci: the repo's segment in /v2/<prefix>/<image>; empty for the mirror's default OCI repo")
+		format      = fs.String("format", formatRaw, "raw (a tree of files and a file server), oci (generated images and a registry) "+pkgFormatHelp()+" (generated packages and their upstream)")
+		profile     = fs.String("profile", "profiles/oci.json", "oci: the image shapes to generate (a file, else the copy built into loadgen); a package format's default is profiles/<format>.json")
+		copies      = fs.Int("copies", 1, "oci and the package formats: copies of every image or package of the profile, each with digests of its own")
+		prefix      = fs.String("prefix", "", "oci: the repo's segment in /v2/<prefix>/<image>, empty for the mirror's default OCI repo; a package format: the repo's path (default: the format's name)")
 		platform    = fs.String("platform", "all", "oci: the platform the fill pulls, or all")
+		workingSet  = fs.String("working-set", "", "a package format: fit (one copy) or overflow (the copies that make the working set at least twice the format's render cache), in place of --copies")
 	)
 	if err := fs.Parse(args); err != nil {
 		// -h prints the flags and is not a failure; anything else has already
@@ -93,6 +95,9 @@ func seedCmd(args []string, stdout, stderr io.Writer) error {
 			return nil
 		}
 		return errFlags
+	}
+	if _, pkg := lookupPkgFormat(*format); *workingSet != "" && !pkg {
+		return fmt.Errorf("loadgen: --working-set applies to the package formats only")
 	}
 	switch *format {
 	case formatRaw:
@@ -103,7 +108,28 @@ func seedCmd(args []string, stdout, stderr io.Writer) error {
 			Insecure: *insecure, Keep: *keep, Out: *out,
 		}, stdout)
 	default:
-		return fmt.Errorf("loadgen: --format %q is not raw or oci", *format)
+		f, ok := lookupPkgFormat(*format)
+		if !ok {
+			return unknownFormat(*format, true)
+		}
+		if flagSet(fs, "platform") {
+			return fmt.Errorf("loadgen: --platform does not apply to --format %s", *format)
+		}
+		if *workingSet != "" && flagSet(fs, "copies") {
+			return fmt.Errorf("loadgen: --working-set and --copies both say how many copies: give one")
+		}
+		o := pkgSeedOptions{
+			Tree: *tree, Listen: *listen, Mirror: *mirror, Prefix: *prefix, Profile: *profile, WorkingSet: *workingSet,
+			Seed: *seed, Copies: *copies, Concurrency: *concurrency, Sample: *sampleN, Timeout: *timeout,
+			Insecure: *insecure, Keep: *keep, Out: *out,
+		}
+		if !flagSet(fs, "profile") {
+			o.Profile = f.defaultProfile()
+		}
+		if o.Prefix == "" {
+			o.Prefix = f.name()
+		}
+		return seedPkg(f, o, stdout)
 	}
 	small, err := parseSize(*smallSize)
 	if err != nil {
@@ -266,12 +292,37 @@ func writeManifest(tree string, m *manifest) error {
 	return writeJSON(filepath.Join(tree, "manifest.json"), m)
 }
 
+// writeJSON writes v as indented JSON, through a temporary file and a
+// rename: a full disk or an interrupted phase leaves the previous file (a
+// tree's manifest, a report) whole rather than truncated, which every later
+// phase would fail to read. A target that is not a regular file
+// (--out /dev/stdout), or one whose directory takes no new file, is written
+// directly: there is nothing to keep whole there (review 2 M5).
 func writeJSON(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return fmt.Errorf("loadgen: %w", err)
 	}
-	if err := os.WriteFile(path, append(b, '\n'), 0o644); err != nil {
+	b = append(b, '\n')
+	direct := func() error {
+		if err := os.WriteFile(path, b, 0o644); err != nil {
+			return fmt.Errorf("loadgen: %w", err)
+		}
+		return nil
+	}
+	if st, err := os.Stat(path); err == nil && !st.Mode().IsRegular() {
+		return direct()
+	}
+	tmp := path + ".part"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		os.Remove(tmp)
+		if errors.Is(err, fs.ErrPermission) {
+			return direct()
+		}
+		return fmt.Errorf("loadgen: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
 		return fmt.Errorf("loadgen: %w", err)
 	}
 	return nil

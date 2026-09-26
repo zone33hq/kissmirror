@@ -45,12 +45,14 @@ type results struct {
 	Small     classSpec `json:"small,omitzero"`
 	Large     classSpec `json:"large,omitzero"`
 
-	// Format is raw or oci, so that results of two scenarios are never
-	// compared by mistake: raw's classes are small and large, oci's manifest
-	// and blob. OCI holds what only an oci run has, the profile's name
-	// among it; a raw result has none of it.
+	// Format is raw, oci or a package format, so that results of two
+	// scenarios are never compared by mistake: raw's classes are small and
+	// large, oci's manifest and blob, a package format's metadata and file.
+	// OCI holds what only an oci run has, the profile's name among it, and
+	// Pkg what only a package format's has; a raw result has neither.
 	Format string         `json:"format"`
 	OCI    *ociRunResults `json:"oci,omitempty"`
+	Pkg    *pkgRunResults `json:"pkg,omitempty"`
 
 	Classes map[string]*classResult `json:"classes"`
 	Total   *classResult            `json:"total"`
@@ -140,6 +142,9 @@ func fillRates(c *classResult, h *hist, seconds float64) {
 func (r *results) Markdown() string {
 	if r.Format == formatOCI {
 		return r.ociMarkdown()
+	}
+	if r.Pkg != nil {
+		return r.pkgMarkdown()
 	}
 	var b strings.Builder
 	title := "## KissMirror load generator"
