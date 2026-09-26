@@ -14,6 +14,8 @@
 
 **How this plan was made:** as Plans B to I: the code was written and tested first in a scratch copy, by three drafting agents in parallel (the engine; the format and configuration; the signed fixture, the rows and the live case), merged, integrated by a fourth against the real apk clients of the matrix (apk-tools 2 and 3) and the three live upstreams, which found two real defects (a directory that could never be stored, and a package asked for while its index committed), reviewed whole by Opus with probes on busybox, GNU sed, wolfi-base and the real CDNs, fixed in one wave, re-reviewed on the fixes and fixed once more (the registry's marks: a failed index request never evicts a known directory, and a mark that no serve confirmed is taken back whole), verified task by task on a clean checkout (each task's tests fail before its code and pass after; the end state equals the draft), race-run on macOS and on Linux as root and as uid 1000, and only then assembled: every code block below is a tested file, byte for byte, and the fixture repositories are one base64 block of the tested files.
 
+**How it was executed:** subagent-driven on the branch `worktree-plan-l-apk` from `1de1599`: Haiku implementers transcribed each task byte for byte, Opus (Tasks 1, 3, 5) and Sonnet (Tasks 2, 4, 6) reviewers gated each task, and an Opus final review probed the branch with the race detector, one minute of fuzzing per target and the live case. The task reviews found three defects the drafting had missed, all fixed on the branch with a test that fails without the fix: a sparse tar entry could make the verifier allocate gigabytes and the index reader spin (Task 3: both now bound what they read from an entry), and a package lookup could bring back a registry entry a serve had just taken back (Task 5: the lookup notes and drops only the entry it saw). The final review made the unlisted-package event once per repo, as apt's, so a stream of unlisted names cannot flush the dashboard's events. This document was re-assembled from the branch afterwards, so its blocks are the executed code, verified again task by task.
+
 ## Global Constraints
 
 - Go `1.26`. Module path `github.com/jonhicks/kissmirror`. **No new module dependency**: `go.mod` and `go.sum` stay as they are.
@@ -89,6 +91,7 @@ internal/format/apk/lookup_test.go                       Task 5
 internal/format/apk/package_test.go                      Task 5
 internal/format/apk/sendfile_test.go                     Task 5
 cmd/kissmirror/apk_cmd_test.go                           Task 5
+cmd/kissmirror/serve_apk_test.go                         Task 5
 internal/format/apk/apk.go                               Task 5
 internal/format/apk/handler.go                           Task 5
 internal/format/apk/lookup.go                            Task 5
@@ -2267,8 +2270,8 @@ type Meta struct {
 	SHA256   string `json:"sha256"`
 	// Verified is the algorithm the download was checked against, as the
 	// format named it: sha256, sha512 or sha1 (npm spec §4.4), or the name
-	// of a format's verifier, apk (apk spec §6). It is empty
-	// when the format named no hash, and for an object that no file download
+	// of a format's verifier, apk (apk spec §6). It is empty when the
+	// format named no hash, and for an object that no file download
 	// brought: a page, a tag and the manifest its lookup commits, a blob
 	// reference linked to bytes another download verified. SHA256 is the
 	// store's own digest whatever this says. An older version that rewrites
@@ -2471,7 +2474,7 @@ repos:
 	}
 }
 
-// The two built-in apk repos (apk spec §5.1) are catalogue entries: they
+// The three built-in apk repos (apk spec §5.1) are catalogue entries: they
 // exist only when listed under repos:, and each one listed bare is an apk
 // repo on its preset.
 func TestAPKBuiltinReposOnlyWhenListed(t *testing.T) {
@@ -5421,8 +5424,9 @@ apt:
 # The memory kept for the APKINDEX tables a package lookup has parsed (apk
 # spec §4.4, §5.2), counted as the bytes of their entries: Wolfi's index of
 # about 112 000 packages costs about 10 MB. The process takes two to three
-# times that. An index larger than the whole of it is read up to it only,
-# and the files it lists past that point are proxied, not cached.
+# times that. An index larger than the whole of it is not a lookup source at
+# all: every file it lists is proxied, not cached, with a warning event,
+# until index_cache is raised past it or the index shrinks.
 apk:
   index_cache: 64MiB
 ```
@@ -5619,6 +5623,33 @@ func indexOf(t testing.TB, sig, text string) []byte {
 	}
 	return append(out, gz(t, tarStream(t, tarFile{"DESCRIPTION", "km-test"}, tarFile{"APKINDEX", text}))...)
 }
+
+// gnuSparse is an old-GNU sparse header block, no sparse entries, for name,
+// logical size realsize, physical size 0. Go's archive/tar synthesizes the
+// zeros of a sparse entry's holes, so a small physical member can inflate to
+// a huge logical size.
+func gnuSparse(name string, realsize int64) []byte {
+	b := make([]byte, 1024) // header + end blocks not needed
+	blk := b[:512]
+	copy(blk[0:], name)
+	copy(blk[100:], "0000644\x00")
+	copy(blk[108:], "0000000\x00")
+	copy(blk[116:], "0000000\x00")
+	copy(blk[124:], "00000000000\x00")
+	copy(blk[136:], "00000000000\x00")
+	blk[156] = 'S'
+	copy(blk[257:], "ustar  \x00")
+	copy(blk[483:], fmt.Sprintf("%011o\x00", realsize))
+	for i := 148; i < 156; i++ {
+		blk[i] = ' '
+	}
+	sum := 0
+	for _, c := range blk {
+		sum += int(c)
+	}
+	copy(blk[148:], fmt.Sprintf("%06o\x00 ", sum))
+	return b[:512]
+}
 ```
 
 Create `internal/format/apk/index_test.go`:
@@ -5628,11 +5659,13 @@ package apk
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 var (
@@ -5772,6 +5805,35 @@ func TestIndexReaderBudget(t *testing.T) {
 		t.Errorf("a budget of two entries: %d entries, cost %d of %d", len(some), over, 2*per)
 	}
 }
+
+// A GNU sparse APKINDEX with a huge realsize would read for years without bound
+// if parseStanzas did not limit what it reads from the tar entry. The fix makes
+// it quickly return errIndexTextBound (apk spec §4.3).
+func TestIndexReaderRefusesSparseAPKINDEX(t *testing.T) {
+	// Sparse APKINDEX with 64 GiB realsize, compressed to ~520 bytes.
+	idx := gz(t, gnuSparse("APKINDEX", 1<<36))
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := parseIndex(bytes.NewReader(idx), 0, 1<<16)
+		done <- err
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("accepted a sparse APKINDEX")
+		}
+		if !errors.Is(err, errIndexTextBound) {
+			t.Errorf("got %v, want errIndexTextBound", err)
+		}
+	case <-ctx.Done():
+		t.Errorf("parseIndex still running after 5s on a sparse APKINDEX")
+	}
+}
 ```
 
 Create `internal/format/apk/verify_test.go`:
@@ -5782,6 +5844,7 @@ package apk
 import (
 	"bytes"
 	"crypto/sha1"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -5828,7 +5891,7 @@ func TestVerifierRefuses(t *testing.T) {
 	}
 	withoutSig := hello
 	withoutSig.unsigned = true
-	signedOnly := append(bytes.Clone(good.bytes[:len(good.bytes)-len(good.data)]), []byte{}...)
+	signedOnly := bytes.Clone(good.bytes[:len(good.bytes)-len(good.data)])
 	fourth := append(bytes.Clone(good.bytes), gz(t, []byte("a fourth member"))...)
 	badHash := hello
 	badHash.datahash = strings.Repeat("0", 64)
@@ -5989,6 +6052,36 @@ func TestParseQ1(t *testing.T) {
 		}
 	}
 }
+
+// A GNU sparse PKGINFO with a huge realsize would allocate without bound if
+// datahashOf did not limit its read. The fix prevents the allocation (apk spec §4.5).
+func TestVerifierRefusesSparseControl(t *testing.T) {
+	// Control member with a sparse PKGINFO of 2 GiB realsize, compressed to just
+	// over 500 bytes.
+	control := gz(t, gnuSparse(".PKGINFO", 1<<31))
+	data := gz(t, []byte("x"))
+	file := append(bytes.Clone(control), data...)
+
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	before := m.TotalAlloc
+
+	err := check(file, int64(len(file)), [20]byte{}, 512)
+
+	runtime.ReadMemStats(&m)
+	after := m.TotalAlloc
+	alloced := int64(after - before)
+
+	if err == nil {
+		t.Fatal("accepted a sparse PKGINFO")
+	}
+	if !strings.Contains(err.Error(), "sha256") && !strings.Contains(err.Error(), "inflates") && !strings.Contains(err.Error(), "too large") {
+		t.Errorf("unexpected error: %v", err)
+	}
+	if alloced > 64<<20 {
+		t.Errorf("allocated %d MiB, wanted < 64 MiB", alloced>>20)
+	}
+}
 ```
 
 Create `internal/format/apk/fuzz_test.go`:
@@ -6011,6 +6104,7 @@ func FuzzAPKIndex(f *testing.F) {
 	f.Add([]byte("C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:x\nV:1-r0\nS:1\n\n"), true)
 	f.Add([]byte("P:\nV:\nS:-1\nC:Q1\n\r\n\n"), true)
 	f.Add([]byte{0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff}, false)
+	f.Add(gz(f, gnuSparse("APKINDEX", 1<<36)), false)
 	f.Fuzz(func(t *testing.T, b []byte, asText bool) {
 		if asText {
 			b = indexOf(t, "RSA", string(b))
@@ -6117,18 +6211,21 @@ var errIndexTextBound = errors.New("apk: the index inflates past its bound")
 //
 // The file is a concatenation of gzip members: a signature, then the tar of
 // DESCRIPTION and APKINDEX. The members are read one at a time, each as its
-// own tar, until the one that holds APKINDEX, so that an unsigned index —
-// one member — reads too, and a signature tar ending with or without its
+// own tar, until the one that holds APKINDEX, so that an unsigned index
+// (one member) reads too, and a signature tar ending with or without its
 // end-of-archive blocks makes no difference.
 //
 // Inflation is bounded at indexTextBound(budget) bytes over every member: an
 // index past it is not a lookup source (errIndexTextBound), whatever it
 // lists before. Entries are added while the table costs no more than
-// budget; one past it is not added, and the table is then larger than the
-// whole LRU, which does not keep it (lookups.put): what it holds is still
-// what the lookup that read it answers from, and a file the index lists
-// past that point is proxied as unlisted, rather than a huge or hostile
-// index being held whole in memory.
+// budget; once an entry causes the cost to exceed the budget, it is still
+// added, and no further one is. The table is then larger than the whole
+// LRU, so lookups.put does not keep it: it remembers the index as oversize
+// instead, and every package it lists, not only the ones past that point,
+// is proxied as unlisted from the next miss on, since a remembered oversize
+// index answers straight from that memory, without parsing it again
+// (lookups.load), rather than a huge or hostile index being held whole in
+// memory or re-inflated on every miss.
 //
 // unusable counts the stanzas kept out of the table: no S, a C that is not
 // a Q1, no P or no V.
@@ -6155,7 +6252,14 @@ func parseIndex(rd io.Reader, cost, budget int64) (t table, total int64, unusabl
 				break
 			}
 			if hdr.Name == "APKINDEX" {
-				return parseStanzas(tr, cost, budget)
+				// Reject sparse entries with fabricated sizes past the bound
+				// (apk spec §4.3). Go's archive/tar synthesizes their zeros
+				// without consuming the gzip stream, so boundedText's count
+				// says nothing about what reads see.
+				if hdr.Size > text.left {
+					return nil, 0, 0, errIndexTextBound
+				}
+				return parseStanzas(io.LimitReader(tr, text.left), cost, budget)
 			}
 		}
 		// Drain what is left of the member, so that the next one starts
@@ -6365,8 +6469,8 @@ var errMore = errors.New("apk: the control member has not ended yet")
 // (checked on packages.wolfi.dev on 2026-09-25): the signature member is
 // optional, and is told from the control member by its tar's .SIGN. entry.
 //
-// The verifier holds the bytes until the control member has ended — the
-// signature and control members, a few KB — and then keeps nothing: every
+// The verifier holds the bytes until the control member has ended: the
+// signature and control members (a few KB), and then keeps nothing: every
 // byte after them goes to a sha256 without being inflated. It looks for the
 // control member's end each time what it holds has doubled, so that a fill
 // that writes a byte at a time costs a linear amount of inflation, not a
@@ -6401,8 +6505,8 @@ func newVerifier(size int64, sum [20]byte) *verifier {
 func (v *verifier) Name() string { return verifierName }
 
 // Write takes the next bytes of the file. It fails as soon as the file is
-// known bad — longer than the index says, a control member that does not
-// inflate or does not match Q1 — and the fill stops there, as it does for a
+// known bad (longer than the index says, a control member that does not
+// inflate or does not match Q1), and the fill stops there, as it does for a
 // failed Verify.
 func (v *verifier) Write(p []byte) (int, error) {
 	if v.err != nil {
@@ -6573,6 +6677,11 @@ func isSignature(content []byte) bool {
 // with no .PKGINFO, or a tar that stops before one, has none either: Q1 is
 // what vouches for the control member, and one with no datahash vouches for
 // no data. A datahash that is not 64 hex digits fails.
+//
+// Go's archive/tar synthesizes the zeros of sparse entries' holes, so a
+// .PKGINFO with a fabricated huge realsize would inflate without bound: the
+// read is limited to maxMemberInflated, and an entry whose hdr.Size exceeds
+// that or the inflated member is refused (apk spec §4.5).
 func datahashOf(content []byte) ([]byte, error) {
 	tr := tar.NewReader(bytes.NewReader(content))
 	for {
@@ -6583,9 +6692,16 @@ func datahashOf(content []byte) ([]byte, error) {
 		if hdr.Name != ".PKGINFO" {
 			continue
 		}
-		info, err := io.ReadAll(tr)
+		// Refuse entries with fabricated sizes past the bound.
+		if hdr.Size > int64(len(content)) || hdr.Size > maxMemberInflated {
+			return nil, fmt.Errorf("apk: the .PKGINFO entry in the control member is too large")
+		}
+		info, err := io.ReadAll(io.LimitReader(tr, maxMemberInflated+1))
 		if err != nil {
 			return nil, nil
+		}
+		if int64(len(info)) > maxMemberInflated {
+			return nil, fmt.Errorf("apk: the .PKGINFO of the control member inflates past %d bytes", maxMemberInflated)
 		}
 		for _, line := range strings.Split(string(info), "\n") {
 			k, val, ok := strings.Cut(line, "=")
@@ -7694,6 +7810,7 @@ The format itself. `classify` sorts a path into listing, index, package or other
 - Test: `internal/format/apk/package_test.go`
 - Test: `internal/format/apk/sendfile_test.go`
 - Test: `cmd/kissmirror/apk_cmd_test.go`
+- Test: `cmd/kissmirror/serve_apk_test.go`
 
 **Interfaces:**
 - Consumes: Task 1 (`ResolveVerifier`, `Settle`), Task 2 (`FormatAPK`, `Deps.Config`, `APK.IndexCache`, `DefaultAPKIndexCache`), Task 3 (`parseIndex`, `table`, `newVerifier`), Task 4 (`Templates`); the engine's `ServeRevalidated`, `ServeFile`, `ServePassthrough`, `OpenFile`, `Held`, `Candidates`, `Record`, `Fail`; `metrics.Events`.
@@ -8126,8 +8243,8 @@ func (g *rig) want(p string, status int, body string, res cache.Result) *http.Re
 
 // refused asks for a path whose fill must fail its verifier, and reports
 // whether the client was refused the bytes: a 502 when the check failed
-// before anything was sent, a broken transfer when the body was streaming —
-// the engine withholds the last byte until the verifier passed, so a client
+// before anything was sent, a broken transfer when the body was streaming
+// (the engine withholds the last byte until the verifier passed), so a client
 // never receives a body that fails it whole.
 func (g *rig) refused(p string) bool {
 	g.t.Helper()
@@ -8351,8 +8468,8 @@ func TestRefusedRequests(t *testing.T) {
 	}
 }
 
-// A listing is proxied and never stored; a file beside the repositories —
-// a signing key, a release file — is a revalidated object, as raw's are
+// A listing is proxied and never stored; a file beside the repositories
+// (a signing key, a release file) is a revalidated object, as raw's are
 // (§4.6).
 func TestListingsAndOtherFiles(t *testing.T) {
 	g := newRig(t, rigOptions{})
@@ -8657,8 +8774,8 @@ func TestPackageWhileItsIndexIsStored(t *testing.T) {
 	}
 }
 
-// A package request that leaves while it waits for its index's fill — apk
-// timed out, the user pressed ^C — is not a missing index: the directory
+// A package request that leaves while it waits for its index's fill (apk
+// timed out, the user pressed ^C) is not a missing index: the directory
 // keeps its mark, and the next package is verified through the index once
 // stored (apk spec §4.4 step 2).
 func TestPackageLeavesWhileItsIndexIsStored(t *testing.T) {
@@ -8916,7 +9033,7 @@ func TestMarkTakenBackAfterALookup(t *testing.T) {
 
 // A mark made before an index's serve never evicts a directory the
 // registry knows (apk spec §4.2): with the registry full, requests for
-// indexes that do not exist — each answered 404 — leave every directory
+// indexes that do not exist (each answered 404) leave every directory
 // known, and an index actually served is noted after its serve, as before.
 func TestMarkNeverEvicts(t *testing.T) {
 	g := newRig(t, rigOptions{})
@@ -8941,9 +9058,9 @@ func TestMarkNeverEvicts(t *testing.T) {
 }
 
 // A file no index the mirror served lists is proxied from the first
-// upstream, not stored, with one event per repo and path (apk spec §4.4
-// step 5): a client whose index did not come through the mirror, or one
-// from before a start.
+// upstream, not stored, with one event per repo per start naming the first
+// such file seen (apk spec §4.4 step 5): a client whose index did not come
+// through the mirror, or one from before a start.
 func TestUnlistedProxied(t *testing.T) {
 	g := newRig(t, rigOptions{})
 	u := g.up()
@@ -8953,7 +9070,8 @@ func TestUnlistedProxied(t *testing.T) {
 	u.publish(t, d)
 	p := file(d, helloR0)
 
-	// Before any apk update through the mirror.
+	// Before any apk update through the mirror: the first unlisted file, so
+	// it is the one the event names.
 	g.want(p, http.StatusOK, string(helloR0.build(t).bytes), cache.Passthrough)
 	g.update(d)
 	// Not in the index.
@@ -8963,7 +9081,7 @@ func TestUnlistedProxied(t *testing.T) {
 	if g.held("up", file(d, extra)) {
 		t.Error("an unlisted file was stored")
 	}
-	if ev := g.eventsWith(file(d, extra) + " is listed in no index"); len(ev) != 1 {
+	if ev := g.eventsWith(p + " is listed in no index"); len(ev) != 1 {
 		t.Errorf("events: %v", ev)
 	}
 	// After a restart, the registry is empty until the next apk update:
@@ -8974,6 +9092,34 @@ func TestUnlistedProxied(t *testing.T) {
 	g.want(file(d, dataPkg), http.StatusOK, "", cache.Passthrough)
 	g.update(d)
 	g.want(file(d, dataPkg), http.StatusOK, "", cache.Miss)
+}
+
+// Two unlisted files of the same repo raise one event, naming the first
+// path seen (apk spec §4.4 step 5, apt's handler.go matches this shape):
+// the events ring holds 50 (internal/metrics/events.go), and a client that
+// asks for many unlisted paths in a row (an image with a baked index, or
+// made-up names) must not flush the operator's history of it, hash
+// mismatch warnings included.
+func TestUnlistedEventOncePerRepo(t *testing.T) {
+	g := newRig(t, rigOptions{})
+	u := g.up()
+	first := pkg{name: "km-extra", version: "1-r0", arch: "x86_64", body: "extra"}
+	second := pkg{name: "km-extra2", version: "1-r0", arch: "x86_64", body: "extra2"}
+	d := g1()
+	d.unlisted = []pkg{first, second}
+	u.publish(t, d)
+	g.update(d)
+
+	g.want(file(d, first), http.StatusOK, string(first.build(t).bytes), cache.Passthrough)
+	g.want(file(d, second), http.StatusOK, string(second.build(t).bytes), cache.Passthrough)
+
+	ev := g.eventsWith("is listed in no index")
+	if len(ev) != 1 {
+		t.Fatalf("events: %v", ev)
+	}
+	if !strings.Contains(ev[0], file(d, first)) {
+		t.Errorf("event does not name the first path seen: %q", ev[0])
+	}
 }
 
 // An entry with no usable checksum is kept out of the table (apk spec
@@ -8996,7 +9142,7 @@ func TestUnusableEntryProxied(t *testing.T) {
 	}
 }
 
-// An index the store no longer holds — evicted by cleanup, purged — is
+// An index the store no longer holds (evicted by cleanup, purged) is
 // dropped as a candidate (apk spec §4.4 step 2): the files it listed are
 // proxied until a client runs apk update again.
 func TestIndexEvictedDropped(t *testing.T) {
@@ -9063,7 +9209,7 @@ func TestLookupLRU(t *testing.T) {
 
 // An index that does not parse is remembered by its sha256 (apk spec §4.3):
 // each package miss of its directory is proxied without inflating it again.
-// A failure that is not the bytes' — a store that could not read the copy —
+// A failure that is not the bytes' (a store that could not read the copy)
 // is not remembered.
 func TestUnreadableIndexRemembered(t *testing.T) {
 	g := newRig(t, rigOptions{})
@@ -9076,7 +9222,7 @@ func TestUnreadableIndexRemembered(t *testing.T) {
 	var loads int
 	h := &repoHandler{f: g.fmt, repo: g.repo}
 	for range 3 {
-		_, err := g.fmt.lookups.load(sum(idx), func() (table, int64, error) {
+		_, err := g.fmt.lookups.load(ctx, sum(idx), func() (table, int64, error) {
 			loads++
 			return h.readIndex(ctx, g.repo.Upstreams[0], mainDir, sum(idx))
 		})
@@ -9096,7 +9242,7 @@ func TestUnreadableIndexRemembered(t *testing.T) {
 
 	loads = 0
 	for range 2 {
-		g.fmt.lookups.load("other", func() (table, int64, error) {
+		g.fmt.lookups.load(ctx, "other", func() (table, int64, error) {
 			loads++
 			return nil, 0, errors.New("the store failed")
 		})
@@ -9105,7 +9251,7 @@ func TestUnreadableIndexRemembered(t *testing.T) {
 		t.Errorf("a failure of the store was remembered: %d loads", loads)
 	}
 	for i := range maxUnreadable + 1 {
-		g.fmt.lookups.load(fmt.Sprint(i), func() (table, int64, error) { return nil, 0, unreadable{errNoAPKINDEX} })
+		g.fmt.lookups.load(ctx, fmt.Sprint(i), func() (table, int64, error) { return nil, 0, unreadable{errNoAPKINDEX} })
 	}
 	if n := len(g.fmt.lookups.unreadable); n == 0 || n > maxUnreadable {
 		t.Errorf("%d unreadable indexes remembered", n)
@@ -9123,7 +9269,7 @@ func TestStoreReadFailureNotRemembered(t *testing.T) {
 	var loads int
 	h := &repoHandler{f: g.fmt, repo: g.repo}
 	load := func() (table, error) {
-		return g.fmt.lookups.load(sum(idx), func() (table, int64, error) {
+		return g.fmt.lookups.load(ctx, sum(idx), func() (table, int64, error) {
 			loads++
 			return h.readIndex(ctx, g.repo.Upstreams[0], mainDir, sum(idx))
 		})
@@ -9167,6 +9313,133 @@ func TestPinnedUpstream(t *testing.T) {
 	g.want(file(g1(), helloR0), http.StatusOK, "", cache.Miss)
 	if m := g.meta("up", file(g1(), helloR0)); m.Name != "km-hello" {
 		t.Errorf("an open upstream's package: name %q", m.Name)
+	}
+}
+
+// A lookup never re-creates a registry entry that serveIndex took back: the
+// lookup checks known, opens the store, and notes the generation, but if
+// unmark runs between the check and the note (the serve came from another
+// upstream), the note must not re-create the entry as confirmed.
+func TestNoteAfterUnmarkDoesNotResurrect(t *testing.T) {
+	g := newRegistry()
+	a := genKey{repo: "alpine", upstream: "a", dir: "d"}
+	if !g.mark(a) {
+		t.Fatal("mark")
+	}
+	l, ok := g.entry(a)
+	if !ok {
+		t.Fatal("entry after mark")
+	}
+	g.unmark(a)
+	// lookup's conditional note: the entry was unmarked, so it should not be re-created
+	if g.noteIf(a, l, "stale") {
+		t.Error("note re-created an unmarked entry")
+	}
+	if g.known(a) {
+		t.Error("the entry is still known after a failed noteIf")
+	}
+	if got := g.of(a); len(got) != 0 {
+		t.Errorf("generations still exist: %v", got)
+	}
+	// mark should work again after the unmark
+	if !g.mark(a) {
+		t.Error("mark failed after unmark+failed note")
+	}
+}
+
+// A lookup's conditional drop leaves a new entry that noteServed created: the
+// lookup took an older identity before the store was accessed, so a drop with
+// that identity does nothing when the entry has been re-created.
+func TestDropAfterNoteServedLeavesNewEntry(t *testing.T) {
+	g := newRegistry()
+	a := genKey{repo: "alpine", upstream: "a", dir: "d"}
+	if !g.mark(a) {
+		t.Fatal("mark")
+	}
+	oldL, ok := g.entry(a)
+	if !ok {
+		t.Fatal("entry after mark")
+	}
+	g.unmark(a)      // remove the entry (marks becomes 0)
+	g.served(a)      // re-create the entry and confirm it
+	g.note(a, "new") // add a generation to the re-created entry
+	// lookup's conditional drop with the old identity: the entry was re-created,
+	// so g.dirs[a] != oldL, and dropIf should not drop it
+	g.dropIf(a, oldL)
+	if !g.known(a) {
+		t.Error("the entry was dropped despite being re-created")
+	}
+	if got := g.of(a); len(got) == 0 {
+		t.Error("generations were lost")
+	}
+}
+
+// An index larger than apk.index_cache is remembered as oversize, so a later
+// lookup is not a miss that re-inflates it.
+func TestOversizeIndexRemembered(t *testing.T) {
+	c := newLookups(100)
+	sum := "large"
+	ctx := context.Background()
+	// Load an index larger than the cache: it should be remembered as oversize
+	_, err := c.load(ctx, sum, func() (table, int64, error) {
+		return nil, 1000, nil // size > max
+	})
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if err := c.oversize[sum]; err == nil {
+		t.Error("oversize index was not remembered")
+	}
+	// Load again: should hit the oversize map without calling fn
+	calls := 0
+	_, err = c.load(ctx, sum, func() (table, int64, error) {
+		calls++
+		return nil, 1000, nil
+	})
+	if calls != 0 {
+		t.Errorf("fn was called %d times for oversize index", calls)
+	}
+	if !errors.As(err, new(unreadable)) {
+		t.Errorf("expected unreadable error, got %v", err)
+	}
+}
+
+// A load waiter that leaves via context cancellation stops waiting: its
+// context error is returned, and the shared load continues for other waiters.
+func TestLoadWaiterLeavesWithContext(t *testing.T) {
+	c := newLookups(1 << 20)
+	sum := "slow"
+	startSignal := make(chan struct{})
+	doneSignal := make(chan struct{})
+	// Start a load that will block the waiter
+	go func() {
+		c.load(context.Background(), sum, func() (table, int64, error) {
+			close(startSignal)
+			<-doneSignal
+			return table{"k": entry{name: "pkg"}}, 100, nil
+		})
+	}()
+	<-startSignal
+	// Try to load with a cancelled context
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := c.load(ctx, sum, func() (table, int64, error) {
+		t.Fatal("fn should not be called for a waiter")
+		return nil, 0, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("expected context.Canceled, got %v", err)
+	}
+	// The shared load finishes
+	close(doneSignal)
+	// Another waiter gets the result
+	bgCtx := context.Background()
+	t1, err := c.load(bgCtx, sum, func() (table, int64, error) {
+		t.Fatal("fn should not be called")
+		return nil, 0, nil
+	})
+	if err != nil || len(t1) == 0 {
+		t.Errorf("shared load failed: %v, %v", err, t1)
 	}
 }
 ```
@@ -9457,6 +9730,53 @@ func TestClientConfigAPK(t *testing.T) {
 }
 ```
 
+Create `cmd/kissmirror/serve_apk_test.go`:
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+// An apk repo is served by the binary (apk spec §4): a key beside its
+// packages comes through it as a revalidated object, and the repo is listed
+// at /_status with its format, as every other format's repo is (apk spec §9
+// acceptance 6; the dashboard has nothing format-specific, so this pins that
+// apk is wired into serve like the others).
+func TestServeAPK(t *testing.T) {
+	up := upstreamServing(t, map[string]string{"/wolfi-signing.rsa.pub": "-----BEGIN PUBLIC KEY-----\n"})
+	data := t.TempDir()
+	body := fmt.Sprintf(`listen: "127.0.0.1:0"
+admin_listen: "127.0.0.1:0"
+data: %q
+shutdown_drain: 0s
+repos:
+  corp:
+    format: apk
+    upstreams:
+      - name: corp
+        url: %q
+`, data, up.URL+"/")
+	in := startServeConfig(t, data, body)
+
+	if resp, respBody := in.get("/corp/wolfi-signing.rsa.pub"); resp.StatusCode != http.StatusOK ||
+		!strings.HasPrefix(respBody, "-----BEGIN PUBLIC KEY") {
+		t.Errorf("the key through the mirror: %d %q", resp.StatusCode, respBody)
+	}
+	if resp, respBody := in.get("/_status"); resp.StatusCode != http.StatusOK ||
+		!strings.Contains(respBody, `"name":"corp"`) || !strings.Contains(respBody, `"format":"apk"`) {
+		t.Errorf("/_status does not list the apk repo: %d\n%s", resp.StatusCode, respBody)
+	}
+	if code := in.stop(); code != 0 {
+		t.Fatalf("exit code %d: %s", code, in.log.String())
+	}
+}
+```
+
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `go test -count=1 ./internal/format/apk/ ./cmd/kissmirror/`
@@ -9571,8 +9891,8 @@ const (
 	// classPackage is <dir>/<file>.apk: an immutable file verified through a
 	// held index of the same <dir> (§4.4).
 	classPackage
-	// classOther is anything else — a signing key, releases/, MIRRORS.txt,
-	// last-updated: a revalidated object, as raw (§4.6).
+	// classOther is anything else: a signing key, releases/, MIRRORS.txt,
+	// last-updated (a revalidated object, as raw per §4.6).
 	classOther
 )
 
@@ -9643,7 +9963,7 @@ func classify(p string) location {
 // dirName reports whether a last segment names a directory rather than a
 // file: it has no ".", or what follows its last "." is digits alone, a
 // version rather than an extension. That covers the directories of both
-// layouts — edge, latest-stable, main, x86_64 and the branches v3.24 — and
+// layouts (edge, latest-stable, main, x86_64 and the branches v3.24) and
 // the releases' netboot-3.24.0; every file the upstreams keep beside their
 // repositories has an extension (.rsa.pub, .yaml, .txt, .tar.gz, .iso,
 // .sha256), last-updated aside.
@@ -9777,10 +10097,10 @@ func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l locat
 // noteServed notes an index served for an upstream (§4.2), and the
 // generation the store holds now: the sha256 of the stored bytes, read from
 // the sidecar without fetching anything. A copy the fill of this very
-// request is still committing is not there yet; the next lookup notes it
-// (lookup). An index answered but not stored — the store could not take
-// it — leaves the copy before, or none: the lookup then finds fewer files
-// and proxies the others.
+// request is still committing is waited for by storedIndex (via Settle),
+// so noteServed has the committed bytes. An index answered but not stored
+// (the store could not take it) leaves the copy before, or none: the lookup
+// then finds fewer files and proxies the others.
 func (h *repoHandler) noteServed(ctx context.Context, up *config.Upstream, l location) {
 	k := genKey{repo: h.repo.Name, upstream: up.Name, dir: l.dir}
 	// Marked before the serve (serveIndex), but a lookup that found no copy
@@ -9812,7 +10132,7 @@ func (h *repoHandler) indexMaxAge(p string) time.Duration {
 }
 
 // indexWriter sets the Cache-Control of an index on an answer that carries
-// it — a 200, a 206 or a 304 — and on no error: a 502 must not be kept by a
+// it (a 200, a 206 or a 304) and on no error: a 502 must not be kept by a
 // cache in front of the mirror. It keeps the engine's sendfile path.
 type indexWriter struct {
 	http.ResponseWriter
@@ -9902,9 +10222,13 @@ func (h *repoHandler) servePackage(w http.ResponseWriter, r *http.Request, l loc
 	// No match (§4.4 step 5): a client whose index did not come through the
 	// mirror, an index gone from the store, a start since the last apk
 	// update, or an entry with no usable checksum. apk verifies the file
-	// against its own index. One event per repo and path per start.
-	h.f.events.add("unlisted\x00"+h.repo.Name+"\x00"+l.path, "info", h.repo.Name, "",
-		"%s is listed in no index the mirror served: proxied, not cached (run apk update through the mirror)", l.path)
+	// against its own index. One event per repo per start, naming the first
+	// such file: a stream of unlisted paths (an image with a baked index, or
+	// made-up names) must not flush the events ring, which is 50 entries
+	// (internal/metrics/events.go), of everything else an operator wants to
+	// see, hash mismatch warnings included.
+	h.f.events.add("unlisted\x00"+h.repo.Name, "info", h.repo.Name, "",
+		"%s is listed in no index the mirror served: proxied, not cached; so is every other such file of this repo, each in the request log (run apk update through the mirror)", l.path)
 	q := h.otherRequest(l)
 	q.Kind, q.Package, q.ContentType = store.KindFile, pkg, octetStream
 	h.f.deps.Engine.ServePassthrough(w, r, q)
@@ -10078,6 +10402,18 @@ func (g *registry) known(k genKey) bool {
 	return g.dirs[k] != nil
 }
 
+// entry returns the registry entry for a key, or nil if not known. It captures
+// the identity for use with noteIf and dropIf, which prevent re-creation races
+// with serveIndex's unmark.
+func (g *registry) entry(k genKey) (*genList, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if l := g.dirs[k]; l != nil {
+		return l, true
+	}
+	return nil, false
+}
+
 // list returns the entry of an index, made and marked as used now. Past
 // maxDirs the entry used longest ago is forgotten. g.mu is held.
 func (g *registry) list(k genKey) *genList {
@@ -10135,6 +10471,29 @@ func (g *registry) note(k genKey, sum string) {
 	}
 }
 
+// noteIf records a generation only if the entry is still the same identity a
+// lookup captured: prevents re-creation after serveIndex's unmark. Returns
+// whether the note was recorded.
+func (g *registry) noteIf(k genKey, l *genList, sum string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.dirs[k] != l {
+		return false
+	}
+	for i, s := range l.sums {
+		if s == sum {
+			copy(l.sums[1:i+1], l.sums[:i])
+			l.sums[0] = sum
+			return true
+		}
+	}
+	l.sums = append([]string{sum}, l.sums...)
+	if len(l.sums) > maxGenerations {
+		l.sums = l.sums[:maxGenerations]
+	}
+	return true
+}
+
 // of returns the generations of an index, newest first.
 func (g *registry) of(k genKey) []string {
 	g.mu.Lock()
@@ -10150,6 +10509,16 @@ func (g *registry) drop(k genKey) {
 	g.mu.Lock()
 	g.remove(k)
 	g.mu.Unlock()
+}
+
+// dropIf forgets an index only if the entry is still the same identity a
+// lookup captured: prevents dropping an entry noteServed re-created.
+func (g *registry) dropIf(k genKey, l *genList) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.dirs[k] == l {
+		g.remove(k)
+	}
 }
 
 // forget drops one generation of an index: the store holds other bytes now,
@@ -10181,7 +10550,7 @@ func (g *registry) inDir(dir string) []string {
 
 // lookups is the LRU of apk spec §4.4 step 2: the tables of the indexes
 // read, keyed by the sha256 of the index's bytes, so that an entry never
-// goes stale — a new generation is a new key. It is bounded by
+// goes stale (a new generation is a new key). It is bounded by
 // apk.index_cache, counted as the bytes of the file names, names,
 // architectures, sizes and checksums it holds: the process takes two to
 // three times that, for the maps' own overhead. Loads of one index by
@@ -10190,7 +10559,8 @@ func (g *registry) inDir(dir string) []string {
 // An index whose bytes do not parse is remembered too, by the same key, so
 // that each package miss of its directory does not inflate it again only to
 // fail the same way: at most maxUnreadable of them, forgotten all at once
-// past that.
+// past that. An index larger than the cache is also remembered, so a later
+// miss does not re-inflate it.
 type lookups struct {
 	mu         sync.Mutex
 	max        int64
@@ -10199,6 +10569,7 @@ type lookups struct {
 	items      map[string]*list.Element
 	loading    map[string]*loadCall
 	unreadable map[string]error
+	oversize   map[string]error
 }
 
 // maxUnreadable bounds the indexes remembered as unreadable: a few per
@@ -10211,6 +10582,14 @@ type unreadable struct{ err error }
 
 func (u unreadable) Error() string { return u.err.Error() }
 func (u unreadable) Unwrap() error { return u.err }
+
+// errOversize is an index larger than apk.index_cache: the lookup that
+// parsed it answers from that table once, but the table itself is kept
+// nowhere, in the LRU or otherwise, so every package of that index is
+// proxied as unlisted from the next miss on. It is remembered alongside
+// unreadable, by the index's sha256, so a miss after the first does not
+// re-inflate it only to find the same result.
+var errOversize = unreadable{errors.New("apk: the index is larger than apk.index_cache and cannot be kept in memory")}
 
 type lookupEntry struct {
 	sum  string
@@ -10225,7 +10604,7 @@ type loadCall struct {
 }
 
 func newLookups(max int64) *lookups {
-	return &lookups{max: max, order: list.New(), items: map[string]*list.Element{}, loading: map[string]*loadCall{}, unreadable: map[string]error{}}
+	return &lookups{max: max, order: list.New(), items: map[string]*list.Element{}, loading: map[string]*loadCall{}, unreadable: map[string]error{}, oversize: map[string]error{}}
 }
 
 // get returns the table of an index, if it is held.
@@ -10253,8 +10632,9 @@ func (c *lookups) peek(sum string) (table, bool) {
 
 // load returns the table of an index, from the LRU or from fn, which runs
 // once for every caller that asks while it runs. An index fn found
-// unreadable gives that error again without running fn.
-func (c *lookups) load(sum string, fn func() (table, int64, error)) (table, error) {
+// unreadable or oversize gives that error again without running fn. A waiter
+// that leaves via context cancellation returns the context error.
+func (c *lookups) load(ctx context.Context, sum string, fn func() (table, int64, error)) (table, error) {
 	c.mu.Lock()
 	if el, ok := c.items[sum]; ok {
 		c.order.MoveToFront(el)
@@ -10265,10 +10645,18 @@ func (c *lookups) load(sum string, fn func() (table, int64, error)) (table, erro
 		c.mu.Unlock()
 		return nil, err
 	}
+	if err := c.oversize[sum]; err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
 	if call := c.loading[sum]; call != nil {
 		c.mu.Unlock()
-		<-call.done
-		return call.t, call.err
+		select {
+		case <-call.done:
+			return call.t, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	call := &loadCall{done: make(chan struct{})}
 	c.loading[sum] = call
@@ -10294,10 +10682,16 @@ func (c *lookups) load(sum string, fn func() (table, int64, error)) (table, erro
 }
 
 // put keeps a table, evicting the least recently used ones past the bound.
-// A table larger than the whole bound is used by the requests that loaded it
-// and not kept. c.mu is held.
+// A table larger than the whole bound is used once, by the requests that
+// loaded it, and not kept: it is remembered as oversize instead, so every
+// later miss of that index is proxied too, not parsed again. c.mu is held.
 func (c *lookups) put(sum string, t table, cost int64) {
 	if cost > c.max {
+		// Remember this index as oversize so later lookups do not re-inflate it.
+		if len(c.oversize) >= maxUnreadable {
+			clear(c.oversize)
+		}
+		c.oversize[sum] = errOversize
 		return
 	}
 	c.items[sum] = c.order.PushFront(&lookupEntry{sum: sum, t: t, cost: cost})
@@ -10337,8 +10731,8 @@ var errGone = errors.New("apk: that generation of the index is no longer held")
 // because a fill commits after its client was answered: a lookup that
 // follows the apk update at once must find the bytes that update got.
 //
-// An upstream whose index the store no longer holds — cleanup evicted it,
-// or an operator purged it — is dropped as a candidate: the generations
+// An upstream whose index the store no longer holds (cleanup evicted it,
+// or an operator purged it) is dropped as a candidate: the generations
 // noted for it are forgotten, and its clients run apk update again, which
 // notes the index anew. Only a missing copy drops it: a client that left
 // while its lookup waited, or a store that failed to open the copy, skips
@@ -10346,19 +10740,22 @@ var errGone = errors.New("apk: that generation of the index is no longer held")
 func (h *repoHandler) lookup(ctx context.Context, l location) (match, bool) {
 	for _, up := range h.repo.Upstreams {
 		k := genKey{repo: h.repo.Name, upstream: up.Name, dir: l.dir}
-		if !h.f.gens.known(k) {
+		genl, ok := h.f.gens.entry(k)
+		if !ok {
 			continue
 		}
 		obj, m, err := h.storedIndex(ctx, up, l.dir)
 		if errors.Is(err, cache.ErrNotFound) {
-			h.f.gens.drop(k)
+			h.f.gens.dropIf(k, genl)
 			continue
 		}
 		if err != nil {
 			continue
 		}
 		obj.Close()
-		h.f.gens.note(k, m.SHA256)
+		if !h.f.gens.noteIf(k, genl, m.SHA256) {
+			continue
+		}
 		for _, sum := range h.f.gens.of(k) {
 			t, err := h.table(ctx, up, l.dir, sum)
 			if errors.Is(err, errGone) {
@@ -10391,9 +10788,9 @@ func (h *repoHandler) table(ctx context.Context, up *config.Upstream, dir, sum s
 	}
 	// The load is shared by every request that needs this index: one that
 	// leaves must not fail the others.
-	ctx = context.WithoutCancel(ctx)
-	return h.f.lookups.load(sum, func() (table, int64, error) {
-		return h.readIndex(ctx, up, dir, sum)
+	ctxNoCancel := context.WithoutCancel(ctx)
+	return h.f.lookups.load(ctx, sum, func() (table, int64, error) {
+		return h.readIndex(ctxNoCancel, up, dir, sum)
 	})
 }
 
@@ -10651,7 +11048,7 @@ Expected: `gofmt` prints nothing, `vet` is silent, PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add cmd/kissmirror/apk_cmd_test.go cmd/kissmirror/formats.go internal/format/apk/apk.go internal/format/apk/events.go internal/format/apk/handler.go internal/format/apk/handler_test.go internal/format/apk/harness_test.go internal/format/apk/index_serve_test.go internal/format/apk/lookup.go internal/format/apk/lookup_test.go internal/format/apk/package.go internal/format/apk/package_test.go internal/format/apk/sendfile_test.go
+git add cmd/kissmirror/apk_cmd_test.go cmd/kissmirror/formats.go cmd/kissmirror/serve_apk_test.go internal/format/apk/apk.go internal/format/apk/events.go internal/format/apk/handler.go internal/format/apk/handler_test.go internal/format/apk/harness_test.go internal/format/apk/index_serve_test.go internal/format/apk/lookup.go internal/format/apk/lookup_test.go internal/format/apk/package.go internal/format/apk/package_test.go internal/format/apk/sendfile_test.go
 git commit -m "feat(apk): the format: indexes revalidated and noted per directory, packages verified through a served index and stored, unlisted packages proxied, directories never stored; registered in the binary (apk spec §4, §6, §12)"
 ```
 
@@ -17548,8 +17945,8 @@ ARCHIVE
 
 - [ ] **Step 4: Run the tests**
 
-Run: `gofmt -l . ; go vet ./... && go vet -tags e2e,live,crash,bench ./test/... && go test -count=1 ./test/e2e/fixture/ && make build && go test -tags e2e -count=1 -run 'TestE2E/rows/apk-|TestMatrixRunsEverySnippet' ./test/e2e/`
-Expected: `gofmt` prints nothing, `vet` is silent, PASS. The apk rows pass and the edge row is skipped (about 90 s on a warm machine, the two Dockerfile builds being the longest); `apk-arm64` is skipped on an amd64 host without emulation, as the other arm64 rows are; `make e2e-quick` and `make e2e` pass. `make e2e-edge` runs the edge row. The live case needs the internet: `go test -tags live -run TestLiveAPK ./test/live/` (about 15 s).
+Run: `gofmt -l . ; go vet ./... && go vet -tags e2e,live,crash,bench ./test/... && go test -count=1 ./test/e2e/fixture/ && make build && go test -tags e2e -count=1 -run 'TestE2E/rows/apk-|TestE2E/apk-tamper$|TestMatrixRunsEverySnippet' ./test/e2e/`
+Expected: `gofmt` prints nothing, `vet` is silent, PASS. The apk rows and the tamper check pass and the edge row is skipped (about 90 s on a warm machine, the two Dockerfile builds being the longest); `apk-arm64` is skipped on an amd64 host without emulation, as the other arm64 rows are; `make e2e-quick` and `make e2e` pass. `make e2e-edge` runs the edge row. The live case needs the internet: `go test -tags live -run TestLiveAPK ./test/live/` (about 15 s).
 
 - [ ] **Step 5: Commit**
 
@@ -17573,4 +17970,8 @@ git commit -m "test(apk): signed fixture repositories in the Alpine, Wolfi and C
 | Review F10 | `apk.cgr.dev` ignores conditional requests; the ttl stays 5 minutes and the cost is stated in the spec (§12, §11) |
 | Review F11 | a held package that vanishes between the look and the serve answers 404 once when another upstream's index lists it; apk's retry succeeds |
 | Re-review N1–N4 | a pre-serve mark never evicts; a mark is pending until a serve confirms it and is removed whole when taken back; concurrent marks are counted; a store read failure is never remembered as an unreadable index (test only) |
+| Execution, Task 3 | both tar readers bound what they read from an entry (`hdr.Size` against the text bound and the inflated member, a `LimitReader`): a sparse entry's fabricated zeros count |
+| Execution, Task 5 | a lookup notes and drops only the registry entry it saw (`noteIf`, `dropIf`); an index larger than `apk.index_cache` is remembered and its packages proxied; a waiter leaves with its context; `events.go` stays a copy of apt's until a shared `internal/format` helper (follow-up) |
+| Execution, Task 6 | the green command also runs `TestE2E/apk-tamper`; `instance_test.go`'s `configFile` return line is changed, not only added to (a Go concatenation cannot gain a term otherwise; apt did the same) |
+| Final review | the unlisted-package event is once per repo per start (spec §12), and `TestServeAPK` checks `/_status` lists an apk repo |
 | Demo | the demo keeps apk on its "coming next" line: it has no apk workload, and the demo spec drops a format only when it is both served and has a workload |
