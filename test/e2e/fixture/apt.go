@@ -46,6 +46,8 @@ import (
 // package paths, 404s included, since a mirror that asked for a file it could
 // not get has still asked.
 type APT struct {
+	Headers // what it was sent: the matrix greps it for client tokens
+
 	opts APTOptions
 
 	mu      sync.Mutex
@@ -226,7 +228,7 @@ func NewAPT(o APTOptions) *APT {
 func StartAPT(t testing.TB, o APTOptions) *APT {
 	t.Helper()
 	a := NewAPT(o)
-	a.srv = httptest.NewServer(a.Handler())
+	a.srv = httptest.NewServer(a.wrap(a.Handler()))
 	t.Cleanup(a.Stop)
 	return a
 }

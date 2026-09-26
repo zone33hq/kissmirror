@@ -561,6 +561,7 @@ func get(ctx context.Context, c *http.Client, mirror string, f seedie, buf []byt
 	if err != nil {
 		return result{}, fmt.Errorf("loadgen: %w", err)
 	}
+	authorize(req)
 	resp, err := c.Do(req)
 	if err != nil {
 		return result{}, fmt.Errorf("loadgen: get %s: %w", f.Path, err)
@@ -587,6 +588,7 @@ func head(ctx context.Context, c *http.Client, mirror string, f seedie, timeout 
 	if err != nil {
 		return "", fmt.Errorf("loadgen: %w", err)
 	}
+	authorize(req)
 	resp, err := c.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("loadgen: head %s: %w", f.Path, err)

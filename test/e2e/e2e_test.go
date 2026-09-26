@@ -11,7 +11,10 @@
 // rows of distributions' development releases alone (`make e2e-edge`),
 // which the other tiers skip: they are nightly and never blocking.
 // KISSMIRROR_E2E_EDGE=1 adds the edge column of npm spec §9.2 (a client's
-// nightly build), which is skipped otherwise.
+// nightly build), which is skipped otherwise. KISSMIRROR_E2E_UPGRADE=1 has
+// the open instance's data directory made by the binary of the step before
+// the auth step first (auth spec acceptance criterion 1): the anonymous rows
+// then run against an upgraded instance.
 package e2e
 
 import (
@@ -149,8 +152,12 @@ func TestE2E(t *testing.T) {
 	edgeColumn := os.Getenv("KISSMIRROR_E2E_EDGE") == "1"
 	in := start(t, m)
 
-	// Rows that take a fixture down run last and on their own; everything
-	// else runs at the same time, which is what makes the matrix bearable.
+	// Rows that take a fixture down run last and on their own, and so do the
+	// rows with a revoked token: their failures from one address are what
+	// the limiter slows (auth spec §6.2), and a queue of them would turn
+	// their 401 into a 429. Everything else runs at the same time, which is
+	// what makes the matrix bearable. A row with `auth:` runs against the
+	// closed instance.
 	var last []*Row
 	t.Run("rows", func(t *testing.T) {
 		for _, r := range m.Rows {
@@ -175,22 +182,28 @@ func TestE2E(t *testing.T) {
 				})
 				continue
 			}
-			if r.StopInternal {
+			if r.StopInternal || r.Auth == "revoked" || r.Probe != "" {
 				last = append(last, r)
 				continue
 			}
 			t.Run(r.ID, func(t *testing.T) {
 				t.Parallel()
-				runRow(t, in, r)
+				runRow(t, in.forRow(r), r)
 			})
 		}
 	})
 	for _, r := range last {
-		t.Run(r.ID, func(t *testing.T) { runRow(t, in, r) })
+		t.Run(r.ID, func(t *testing.T) {
+			if r.Probe == "mixed" {
+				in.closed.mixProbe(t)
+			}
+			runRow(t, in.forRow(r), r)
+		})
 	}
 
 	assertPinsHeld(t, in)
 	assertNPMPinsHeld(t, in)
+	in.assertCredentialsKept(t)
 }
 
 // assertPinsHeld is acceptance criterion 5: a pinned name never reaches
@@ -229,6 +242,9 @@ func runRow(t *testing.T, in *instance, r *Row) {
 	case "build":
 		in.runBuild(t, r, v, snips)
 	}
+	if r.Auth == "revoked" {
+		in.assertRevokedRefused(t, r)
+	}
 }
 
 // runShell is the common row: the snippets are written where the guide says
@@ -256,7 +272,7 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 			in.aptPush(t, r)
 		}
 		before := u.Snapshot()
-		out, code := docker(t, fmt.Sprintf("%s#%d", r.ID, i+1), script, in.runArgs(r)...)
+		out, code := dockerEnv(t, fmt.Sprintf("%s#%d", r.ID, i+1), script, in.tokenEnv(r), in.runArgs(r)...)
 		assertOutput(t, r, v, out, code, i+1)
 		if i == r.Runs-1 {
 			assertLast(t, r, v, out)
@@ -288,9 +304,17 @@ func (in *instance) runCI(t *testing.T, r *Row, v vars, snips map[string]guides.
 	if len(r.Snippets) != 1 {
 		t.Fatalf("a ci row runs exactly one snippet, %s runs %d", r.ID, len(r.Snippets))
 	}
-	c := parseCI(t, r.CI.Flavour, snips[r.Snippets[0]].Body)
-	if got := c.Env["PIP_INDEX_URL"]; got != v.Index {
-		t.Errorf("the snippet sets PIP_INDEX_URL=%q, the instance is at %q", got, v.Index)
+	c := parseCI(t, r.CI, v.Token, snips[r.Snippets[0]].Body)
+	// A token row's index carries the token as the password of the URL:
+	// pip's index-url is the one place a guide puts it there (auth spec
+	// §11). Jenkins sets it in the sh step itself, so that Groovy never
+	// interpolates the credential.
+	want := v.Index
+	if v.Token != "" {
+		want = strings.Replace(v.Index, "://", "://token:"+v.Token+"@", 1)
+	}
+	if got := c.indexURL(); got != want {
+		t.Errorf("the snippet sets PIP_INDEX_URL=%q, the instance is at %q", redact(got, v.Token), redact(want, v.Token))
 	}
 	// The instance is plain HTTP, so every pypi guide must carry pip's
 	// trusted-host variant (§11.7).
@@ -320,6 +344,8 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 		args[name] = render(t, r.ID+".arg."+name, body, v)
 	}
 	checkBuildArgs(t, r, dockerfile.Body, args)
+	checkBuildSecrets(t, r, dockerfile.Body)
+	secrets := secretArgs(t, r, v, t.TempDir())
 	for name, body := range r.Build.OwnArgs {
 		if _, ok := args[name]; ok {
 			t.Fatalf("row %s passes --build-arg %s in both args and own_args", r.ID, name)
@@ -347,7 +373,10 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 	for i := 0; i < r.Runs; i++ {
 		tag := fmt.Sprintf("%s#%d", r.ID, i+1)
 		before := u.Snapshot()
-		out, code := docker(t, tag, "", buildCommand(r, args, dir, image)...)
+		out, code := dockerEnv(t, tag, "", in.tokenEnv(r), buildCommand(r, args, secrets, dir, image)...)
+		if code == 0 && v.Token != "" {
+			assertNotInImage(t, tag, image, v.Token)
+		}
 		if r.Build.RunAfter != "" && code == 0 {
 			after, rc := docker(t, tag+"#run", "",
 				"run", "--rm", "--entrypoint", "/bin/sh", image, "-c", render(t, r.ID+".run_after", r.Build.RunAfter, v))

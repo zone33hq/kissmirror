@@ -72,6 +72,20 @@ type instance struct {
 	repoPort string // the port of the docker repo's own listener (OCI spec §4.4)
 
 	stopInternal sync.Once
+
+	// closed is the second instance of auth spec §12.1, nil on itself: the
+	// same configuration in a data directory of its own, in front of the
+	// same fixtures, with the anonymous group's grants taken away. The rows
+	// with `auth:` run against it.
+	closed *instance
+	// token is the closed instance's matrix service account token, which
+	// reads every repo; revoked are the tokens of the rows with a revoked
+	// one, by row id, each revoked before its row runs.
+	token   string
+	revoked map[string]string
+
+	logMu sync.Mutex
+	log   strings.Builder // the binary's standard error, one JSON line each
 }
 
 // registryRepos pairs each fixture registry with the repo it stands behind.
@@ -125,7 +139,26 @@ func start(t *testing.T, m *Matrix) *instance {
 
 	in.aptRows = aptRows(m)
 	in.apt = fixture.StartAPT(t, fixture.APTOptions{Families: aptFamilies(in.aptRows)})
+	in.reg = newGuides()
+	in.launch(t, os.Getenv(upgradeEnv) == "1")
 
+	// The closed instance shares every fixture: each row owns its family
+	// whichever instance it runs against, so the counters stay the row's.
+	in.closed = &instance{
+		public: in.public, internal: in.internal, npmPublic: in.npmPublic, npmInternal: in.npmInternal,
+		registries: in.registries, apt: in.apt, aptRows: in.aptRows, reg: in.reg,
+		repo: map[string]*config.Repo{}, byName: map[string]*config.Repo{},
+	}
+	in.closed.launch(t, false)
+	in.closed.close(t, m)
+	return in
+}
+
+// launch writes this instance's configuration, runs the binary on it and
+// waits until it answers. With upgrade, the data directory is first made by
+// the binary of the step before the auth step (upgrade_test.go).
+func (in *instance) launch(t *testing.T, upgrade bool) {
+	t.Helper()
 	dir := t.TempDir()
 	in.data = filepath.Join(dir, "data")
 	cfgPath := filepath.Join(dir, "kissmirror.yaml")
@@ -158,9 +191,13 @@ func start(t *testing.T, m *Matrix) *instance {
 		}
 	}
 
-	in.reg = newGuides()
-
+	if upgrade {
+		in.prepareWithOldBinary(t, cfgPath)
+	}
 	in.serve(t, cfgPath)
+	if upgrade {
+		in.assertUpgraded(t)
+	}
 	// The docker repo's listener is on port 0, like the main one; the guide
 	// is rendered for the port it took, as a user's own file would name it.
 	in.byName["docker"].Listen = net.JoinHostPort("0.0.0.0", in.repoPort)
@@ -177,7 +214,6 @@ func start(t *testing.T, m *Matrix) *instance {
 		in.host = "http://host.docker.internal:" + port
 	}
 	t.Logf("KissMirror on %s; containers reach it at %s", in.addr, in.host)
-	return in
 }
 
 // configFile is the instance of spec §13.1: one pypi repo whose pinned,
@@ -280,8 +316,6 @@ func (in *instance) serve(t *testing.T, cfgPath string) {
 	// one's address; one more follows per repo with a listener of its own.
 	type listening struct{ Msg, Addr, Admin, Repo string }
 	var (
-		mu       sync.Mutex
-		log      strings.Builder
 		done     = make(chan struct{})
 		listened = make(chan listening, 1)
 		repoLn   = make(chan listening, 1)
@@ -292,10 +326,10 @@ func (in *instance) serve(t *testing.T, cfgPath string) {
 		sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 		for sc.Scan() {
 			line := sc.Text()
-			mu.Lock()
-			log.WriteString(line)
-			log.WriteByte('\n')
-			mu.Unlock()
+			in.logMu.Lock()
+			in.log.WriteString(line)
+			in.log.WriteByte('\n')
+			in.logMu.Unlock()
 			var rec listening
 			if json.Unmarshal([]byte(line), &rec) != nil || rec.Msg != "listening" {
 				continue
@@ -314,9 +348,9 @@ func (in *instance) serve(t *testing.T, cfgPath string) {
 		cancel()
 		<-done
 		_ = cmd.Wait()
-		mu.Lock()
-		defer mu.Unlock()
-		t.Logf("kissmirror serve log:\n%s", log.String())
+		in.logMu.Lock()
+		defer in.logMu.Unlock()
+		t.Logf("kissmirror serve log (%s):\n%s", in.data, in.log.String())
 	})
 
 	select {

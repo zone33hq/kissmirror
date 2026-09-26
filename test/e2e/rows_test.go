@@ -46,6 +46,9 @@ type vars struct {
 	NamespaceImage, NamespaceDigest string
 	IndexDigest, MovedDigest        string
 	Platform, OtherPlatform         string
+	// PortHostPort is the docker repo's own listener (OCI spec §4.4) as
+	// the container reaches it, host:port.
+	PortHostPort string
 
 	// The npm rows' registry, the repo's URL with its slash as the guides
 	// write it, and the row's packages (npm spec §9.2): the app, the
@@ -60,6 +63,10 @@ type vars struct {
 	// build row puts it in its context), where the prelude of a run row
 	// puts it, and the row's repo as a client names it.
 	APTKey, APTKeyFile, Mirror string
+
+	// Token is the secret of a row with `auth:` (auth spec §12.1), "" for
+	// the others: what a build row's secret file holds.
+	Token string
 }
 
 func (in *instance) varsFor(r *Row) vars {
@@ -77,7 +84,8 @@ func (in *instance) varsFor(r *Row) vars {
 		Family:   r.Family,
 		App:      app, Lib: lib, Core: core,
 		AppMod: mod(app), LibMod: mod(lib), CoreMod: mod(core),
-		Work: workDir,
+		Work:  workDir,
+		Token: in.secretFor(r),
 	}
 	if r.Format == "npm" {
 		reg, n := in.npmFor(r), npmNames(r)
@@ -101,6 +109,7 @@ func (in *instance) varsFor(r *Row) vars {
 			v.MovedDigest = reg.Image(r.Family+"/"+r.MoveTag.Image, r.MoveTag.To).Index.Digest
 		}
 		v.Platform, v.OtherPlatform = nativePlatform(), otherPlatform()
+		v.PortHostPort = net.JoinHostPort(hostname, in.repoPort)
 		return v
 	}
 	if p := in.fixtureFor(r).Project(app); p != nil {
@@ -134,13 +143,23 @@ func (in *instance) snippets(t *testing.T, r *Row) map[string]guides.Snippet {
 	out := map[string]guides.Snippet{}
 	for _, s := range r.Snippets {
 		env, id := r.snippetEnv(s)
-		snip, err := in.reg.Snippet(env, id, guides.DataForHost(host, in.repoFor(t, r, s), "docker"))
+		snip, err := in.reg.Snippet(env, id, in.dataFor(r, host, in.repoFor(t, r, s)))
 		if err != nil {
 			t.Fatalf("snippet %s/%s: %v", env, id, err)
 		}
 		out[s] = snip
 	}
 	return out
+}
+
+// dataFor is what a row's guides are rendered with: the instance as the
+// container reaches it and, for a row with `auth:`, its token, as the token
+// creation page renders the "with a token" snippets (auth spec §11). The
+// anonymous snippets never read it.
+func (in *instance) dataFor(r *Row, host string, repo *config.Repo) guides.Data {
+	d := guides.DataForHost(host, repo, "docker")
+	d.Token = in.secretFor(r)
+	return d
 }
 
 // repoFor is the repo a snippet of a row is rendered for: the one of its
@@ -165,7 +184,7 @@ func (in *instance) repoFor(t *testing.T, r *Row, snippet string) *config.Repo {
 func (in *instance) checkBlock(t *testing.T, r *Row) string {
 	t.Helper()
 	host, _ := in.hostFor(r)
-	g, err := in.reg.Render(r.Format, r.GuideEnv, guides.DataForHost(host, in.repoFor(t, r, ""), "docker"))
+	g, err := in.reg.Render(r.Format, r.GuideEnv, in.dataFor(r, host, in.repoFor(t, r, "")))
 	if err != nil {
 		t.Fatalf("guide %s/%s: %v", r.Format, r.GuideEnv, err)
 	}

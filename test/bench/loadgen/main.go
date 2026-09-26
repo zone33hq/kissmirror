@@ -39,6 +39,10 @@
 //	loadgen run  --format oci --tree DIR --mirror http://host:8080 --clients 50 --duration 60s
 //
 // Each phase owns its upstream's lifetime: nothing serves while run measures.
+//
+// With KISSMIRROR_TOKEN set, every request of every phase carries it as a
+// Bearer token, /_metrics included: the benchmark of auth spec §12.1 against
+// an instance whose anonymous group reads nothing.
 package main
 
 import (
@@ -60,7 +64,11 @@ Usage:
   loadgen cold [flags]   oci: serve the registry, pull-storm a round of images the mirror never saw
   loadgen run  [flags]   N clients for D seconds against the filled cache (--format oci: image pulls)
 
-Run "loadgen seed -h", "loadgen cold -h" or "loadgen run -h" for the flags of a phase.`
+Run "loadgen seed -h", "loadgen cold -h" or "loadgen run -h" for the flags of a phase.
+
+Environment:
+  KISSMIRROR_TOKEN       a token every request of every phase sends as a Bearer token
+                         (a closed instance; auth spec §12.1)`
 
 func main() {
 	err := dispatch(os.Args[1:], os.Stdout, os.Stderr)
@@ -76,6 +84,7 @@ func main() {
 }
 
 func dispatch(args []string, stdout, stderr io.Writer) error {
+	setAuthorization()
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, usage)
 		return fmt.Errorf("loadgen: no phase named")

@@ -2093,3 +2093,1184 @@ rows:
         apt_packages_last: 0
         apt_package_repeats_max: 1
         apt_indexes_min: 1
+
+  # ---------------------------------------------------------------- with a token (auth spec §12.1)
+  #
+  # The rows with `auth:` run against the closed instance: the same
+  # configuration in front of the same fixtures, the anonymous group
+  # reading nothing, and a service account whose token reads every repo,
+  # all made with the CLI (auth_test.go). They run the guides' "with a
+  # token" snippets, rendered with the token as the token creation page
+  # renders them; the container has it in KISSMIRROR_TOKEN, as a CI job has
+  # its masked variable; a build is given the BuildKit secrets its
+  # snippet's build command names (`build.secrets`), and the harness checks
+  # that the token is in no layer's history and no image configuration. A
+  # CI row's secret store is the harness (`ci.secrets`).
+  #
+  # A row with `auth: revoked` has a token of its own, revoked before the
+  # matrix starts: its script asserts that the client fails, and the harness
+  # that the mirror answered 401 naming that token and wrote auth.failed
+  # (acceptance criterion 3). They run last, one at a time: the limiter
+  # slows an address's failures (auth spec §6.2). At the end, no token is in
+  # any fixture's requests, the closed instance's log or its audit files
+  # (criterion 9). Template value, besides the others: .Token.
+
+  - id: pip-token
+    title: "latest pip with a token: pip.conf's index-url with the token, then pip.conf without it and ~/.netrc"
+    image: python
+    tag: 3.14-slim
+    digest: sha256:caaf356f40667c496d405780745b9ac25771c189a51dfcc42430d531ea09f8a2
+    tier: full
+    auth: token
+    format: pypi
+    guide: pip
+    snippets: [pip.conf.token, pip.conf, pip.netrc]
+    place:
+      pip.conf.token: /etc/pip.conf
+    script: |
+      python3 -m pip --version
+      python3 -m pip install --no-cache-dir -r requirements.txt
+      python3 -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      # The token out of pip.conf and in ~/.netrc: the same index answers.
+      cp {{.Work}}/snippets/pip.conf /etc/pip.conf
+      sh -e {{.Work}}/snippets/pip.netrc
+      test "$(stat -c %a ~/.netrc)" = 600 && echo KM-NETRC-PRIVATE
+      python3 -m pip download --no-cache-dir -d {{.Work}}/dl -r requirements.txt
+      ls {{.Work}}/dl | grep -q '{{.AppMod}}-' && echo KM-NETRC-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK 1.1.0", "KM-NETRC-PRIVATE", "KM-NETRC-OK", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        pages_min: 1
+
+  - id: pip-rhel8-token
+    title: "RHEL 8 pip 9.0.3 with a token: ~/.netrc beside the anonymous pip.conf, then the index-url form"
+    image: registry.access.redhat.com/ubi8/ubi
+    tag: "8.10"
+    digest: sha256:e73df389c1e6d3fd591e31e46cb8d23c070fd7c6703b1f6f552ffca9ed2dcaa9
+    tier: full
+    network: "dnf install python3-pip needs the RHEL 8 repositories"
+    auth: token
+    format: pypi
+    guide: pip
+    snippets: [pip.conf, pip.netrc, pip.conf.token]
+    place:
+      pip.conf: /etc/pip.conf
+    setup: |
+      dnf -y -q install python3-pip >/dev/null 2>&1
+      python3 -m pip --version
+    script: |
+      sh -e {{.Work}}/snippets/pip.netrc
+      # pip 9 reads ~/.netrc: requests does it for pip (the pip guide's
+      # pitfall said otherwise until this row ran).
+      python3 -m pip download --no-cache-dir -d {{.Work}}/dl -r requirements.txt
+      ls {{.Work}}/dl | grep -q '{{.AppMod}}-' && echo KM-NETRC-OK
+      cp {{.Work}}/snippets/pip.conf.token /etc/pip.conf
+      python3 -m pip install --no-cache-dir -r requirements.txt
+      python3 -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-NETRC-OK", "KM-IMPORT-OK 1.1.0", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        pages_min: 1
+
+  - id: uv-token
+    title: "uv 0.9.30 with a token: the uv.toml index and its UV_INDEX_KISSMIRROR_ credentials"
+    image: ghcr.io/astral-sh/uv
+    tag: python3.13-bookworm-slim
+    digest: sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    tier: full
+    auth: token
+    format: pypi
+    guide: uv
+    snippets: [uv.toml, uv.token]
+    place:
+      uv.toml: /tmp/km/uv.toml
+    env:
+      - UV_NO_PROGRESS=1
+    script: |
+      uv --version
+      . {{.Work}}/snippets/uv.token
+      uv venv --python "$(command -v python3)" {{.Work}}/venv
+      uv pip install --python {{.Work}}/venv/bin/python -r requirements.txt
+      {{.Work}}/venv/bin/python -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK 1.1.0", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        pages_min: 1
+
+  - id: poetry-token
+    title: "Poetry with a token: the primary source and its http-basic credentials, then poetry add"
+    image: python
+    tag: 3.13-slim
+    digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    tier: full
+    network: "poetry itself is installed from the real PyPI before the guide is applied"
+    auth: token
+    format: pypi
+    guide: poetry
+    snippets: [poetry.token]
+    env:
+      - POETRY_NO_INTERACTION=1
+      - PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring
+      - POETRY_VIRTUALENVS_IN_PROJECT=true
+    setup: |
+      python3 -m pip install --quiet --no-cache-dir poetry
+      poetry --version
+    script: |
+      mkdir -p {{.Work}}/proj
+      cd {{.Work}}/proj
+      poetry init -n --name km-e2e --python ">=3.9"
+      sh -e {{.Work}}/snippets/poetry.token
+      poetry add {{.App}}
+      poetry run python -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK ' + {{.AppMod}}.__version__)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK 1.1.0", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+        pages_min: 1
+
+  - id: docker-python-token
+    title: "the Dockerfile guide with a token: ~/.netrc as a BuildKit secret, in no layer and no build argument"
+    kind: build
+    image: python
+    tag: 3.13-slim
+    digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    tier: full
+    auth: token
+    format: pypi
+    guide: docker
+    snippets: [dockerfile.python.token]
+    bases:
+      - ref: python:3.13-slim # 2026-09-23
+        digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    build:
+      dockerfile: dockerfile.python.token
+      args:
+        PIP_INDEX_URL: "{{.Index}}"
+        PIP_TRUSTED_HOST: "{{.Hostname}}"
+      secrets:
+        # What the pip guide's .netrc snippet writes.
+        netrc: "machine {{.Hostname}} login token password {{.Token}}\n"
+      context:
+        requirements.txt: "{{.App}}\n"
+      run_after: |
+        python -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK')"
+        if grep -rqsF "{{.Token}}" /root /app /etc /usr/local; then echo KM-TOKEN-SHIPPED; else echo KM-NO-TOKEN; fi
+    assert:
+      stdout_contains: ["KM-IMPORT-OK", "KM-NO-TOKEN"]
+      stdout_absent: ["KM-TOKEN-SHIPPED"]
+      fixture:
+        wheels_first_min: 3
+
+  - id: gitlab-ci-token
+    title: "the GitLab CI guide with a token: KISSMIRROR_TOKEN a masked variable, expanded into PIP_INDEX_URL"
+    kind: ci
+    image: python
+    tag: 3.13-slim
+    digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    tier: full
+    auth: token
+    format: pypi
+    guide: gitlab-ci
+    snippets: [gitlab-ci.token]
+    ci:
+      flavour: gitlab
+      image: python:3.13-slim
+      secrets: [KISSMIRROR_TOKEN]
+    bases:
+      - ref: python:3.13-slim # 2026-09-23
+        digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    script: |
+      python3 -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK')"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+
+  - id: github-actions-token
+    title: "the GitHub Actions guide with a token: secrets.KISSMIRROR_TOKEN in the job's env"
+    kind: ci
+    image: python
+    tag: 3.13-slim
+    digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    tier: full
+    auth: token
+    format: pypi
+    guide: github-actions
+    snippets: [github-actions.token]
+    ci:
+      flavour: github
+      secrets: [KISSMIRROR_TOKEN]
+    script: |
+      python3 -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK')"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+
+  - id: jenkins-token
+    title: "the Jenkins guide with a token: a Secret text credential bound by credentials(), expanded by the sh step"
+    kind: ci
+    image: python
+    tag: 3.13-slim
+    digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    tier: full
+    auth: token
+    format: pypi
+    guide: jenkins
+    snippets: [jenkins.token]
+    ci:
+      flavour: jenkins
+      image: python:3.13-slim
+      secrets: [kissmirror-token]
+    bases:
+      - ref: python:3.13-slim # 2026-09-23
+        digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    script: |
+      python3 -c "import {{.AppMod}}, {{.LibMod}}, {{.CoreMod}}; print('KM-IMPORT-OK')"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-IMPORT-OK", "KM-OK"]
+      fixture:
+        wheels_first_min: 3
+
+  - id: pip-revoked
+    title: "latest pip with a revoked token in pip.conf: the install fails, and the mirror says 401"
+    image: python
+    tag: 3.14-slim
+    digest: sha256:caaf356f40667c496d405780745b9ac25771c189a51dfcc42430d531ea09f8a2
+    tier: full
+    auth: revoked
+    format: pypi
+    guide: pip
+    snippets: [pip.conf.token]
+    place:
+      pip.conf.token: /etc/pip.conf
+    script: |
+      # --no-input: pip would otherwise ask for a user name on standard
+      # input, which is this script.
+      if python3 -m pip install --no-input --no-cache-dir -r requirements.txt; then
+        echo KM-ACCEPTED
+        exit 1
+      fi
+      echo KM-REFUSED
+    assert:
+      stdout_contains: ["KM-REFUSED"]
+      stdout_absent: ["KM-ACCEPTED"]
+
+  - id: raw-curl-token
+    title: "curl with a token: -u token:<token>, then the same token as a Bearer header"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: full
+    auth: token
+    format: raw
+    guide: curl
+    snippets: [curl.token]
+    script: |
+      sh -e {{.Work}}/snippets/curl.token
+      tar tzf example-1.0.tar.gz | grep -q 'example-1.0/VERSION' && echo KM-TARBALL-OK
+      cmp example-1.0.tar.gz example-bearer.tar.gz && echo KM-SAME-BYTES
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-TARBALL-OK", "KM-SAME-BYTES", "KM-OK"]
+
+  - id: raw-wget-token
+    title: "BusyBox wget with a token: the Bearer header"
+    image: alpine
+    tag: "3"
+    digest: sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+    tier: full
+    auth: token
+    format: raw
+    guide: wget
+    snippets: [wget.token]
+    script: |
+      sh -e {{.Work}}/snippets/wget.token
+      tar tzf example-1.0.tar.gz | grep -q 'example-1.0/VERSION' && echo KM-TARBALL-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-TARBALL-OK", "KM-OK"]
+
+  - id: raw-dockerfile-token
+    title: "the raw Dockerfile download step with a token: KISSMIRROR_TOKEN a BuildKit secret, never a build argument"
+    kind: build
+    image: alpine
+    tag: "3"
+    digest: sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+    tier: full
+    auth: token
+    format: raw
+    guide: dockerfile
+    snippets: [dockerfile.download.token]
+    bases:
+      - ref: alpine:3 # 2026-09-23
+        digest: sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+    build:
+      dockerfile: dockerfile.download.token
+      args:
+        MIRROR: "{{.RawBase}}"
+      secrets:
+        kissmirror_token: env
+      run_after: |
+        tar tzf /opt/example-1.0.tar.gz | grep -q 'example-1.0/VERSION' && echo KM-TARBALL-OK
+        if grep -rqsF "{{.Token}}" /opt /etc /tmp /root; then echo KM-TOKEN-SHIPPED; else echo KM-NO-TOKEN; fi
+    assert:
+      stdout_contains: ["KM-TARBALL-OK", "KM-NO-TOKEN"]
+      stdout_absent: ["KM-TOKEN-SHIPPED"]
+
+  - id: raw-revoked
+    title: "curl with a revoked token: -f fails the download, and the mirror says 401"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: full
+    auth: revoked
+    format: raw
+    guide: curl
+    snippets: [curl.token]
+    script: |
+      if sh -e {{.Work}}/snippets/curl.token; then
+        echo KM-ACCEPTED
+        exit 1
+      fi
+      echo KM-REFUSED
+    assert:
+      stdout_contains: ["KM-REFUSED"]
+      stdout_absent: ["KM-ACCEPTED"]
+
+  - id: dockerd-token
+    title: "Docker Engine 27.5.1 with a token: docker login on both ports, a pull by a reference that names the instance"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    privileged: true
+    auth: token
+    format: oci
+    guide: dockerd
+    snippets: [daemon.json, docker.login]
+    place:
+      daemon.json: /etc/docker/daemon.json
+    setup: *dockerd
+    script: |
+      sh -e {{.Work}}/snippets/docker.login
+      docker pull {{.HostPort}}/{{.Image}}
+      docker image inspect {{.HostPort}}/{{.Image}} >/dev/null && echo KM-INSPECT-OK
+      # The guide's pitfall: dockerd sends no login to a registry mirror,
+      # so registry-mirrors meets the closed repo without the token.
+      if docker pull {{.BaseImage}}; then echo KM-MIRROR-PULLED; else echo KM-MIRROR-REFUSED; fi
+      echo KM-OK
+    assert:
+      stdout_contains: ["Login Succeeded", "KM-INSPECT-OK", "KM-MIRROR-REFUSED", "KM-OK"]
+      registry:
+        requests_first_min: 4
+        blob_requests_per_layer: 1
+        platforms: [native]
+
+  - id: dockerd-port-token
+    title: "Docker Engine 27.5.1 with a token on the docker repo's own port: daemon.json.port, its login, a pull by reference"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    privileged: true
+    auth: token
+    format: oci
+    guide: dockerd
+    snippets: [daemon.json.port, docker.login.port]
+    place:
+      daemon.json.port: /etc/docker/daemon.json
+    setup: *dockerd
+    script: |
+      sh -e {{.Work}}/snippets/docker.login.port
+      docker pull {{.PortHostPort}}/{{.Image}}
+      docker image inspect {{.PortHostPort}}/{{.Image}} >/dev/null && echo KM-INSPECT-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["Login Succeeded", "KM-INSPECT-OK", "KM-OK"]
+      registry:
+        requests_first_min: 4
+        blob_requests_per_layer: 1
+        platforms: [native]
+
+  - id: containerd-token
+    title: "containerd 1.7.25 and ctr with a token: hosts.toml with the Authorization header for the mirror alone"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    privileged: true
+    auth: token
+    format: oci
+    guide: containerd
+    snippets: [hosts.toml.token]
+    place:
+      hosts.toml.token: /etc/containerd/certs.d/docker.io/hosts.toml
+    setup: |
+      containerd >/tmp/containerd.log 2>&1 &
+      i=0
+      until ctr version >/dev/null 2>&1; do
+        i=$((i+1))
+        if [ $i -gt 600 ]; then cat /tmp/containerd.log; exit 1; fi
+        sleep 0.1
+      done
+      ctr version | grep -m1 Version
+    script: |
+      ctr image pull --hosts-dir /etc/containerd/certs.d docker.io/{{.Image}}:latest
+      ctr image ls -q | grep -qx docker.io/{{.Image}}:latest && echo KM-HUB-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-HUB-OK", "KM-OK"]
+      registry:
+        requests_first_min: 4
+        blob_requests_per_layer: 1
+        platforms: [native]
+
+  - id: podman-token
+    title: "podman 5.8.7 with a token: podman login to the mirror, registries.conf's mirror for docker.io"
+    image: quay.io/podman/stable
+    tag: v5.8.7
+    digest: sha256:0da679a76d0ec35880419caeaf89b3627c3fbbc8e6cbf5456b69368b58bac628
+    privileged: true
+    auth: token
+    format: oci
+    guide: podman
+    snippets: [registries.conf, podman.login]
+    place:
+      registries.conf: /etc/containers/registries.conf.d/kissmirror-docker.conf
+    script: |
+      sh -e {{.Work}}/snippets/podman.login
+      podman pull docker.io/{{.Image}}:latest
+      podman image exists docker.io/{{.Image}}:latest && echo KM-IMAGE-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["Login Succeeded", "KM-IMAGE-OK", "KM-OK"]
+      registry:
+        requests_first_min: 4
+        blob_requests_per_layer: 1
+        platforms: [native]
+
+  - id: buildx-token
+    title: "docker buildx with a token: the builder pulls a docker.io base through the mirror with the host's docker login"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    privileged: true
+    network: "buildx create pulls moby/buildkit:buildx-stable-1 from Docker Hub for the builder"
+    auth: token
+    format: oci
+    guide: buildkit
+    # The login is dockerd's: over plain HTTP it needs the Docker Engine
+    # guide's daemon.json, which the BuildKit guide's pitfall names.
+    snippets: [buildkitd.toml, buildx.create, buildkit.login, dockerd/daemon.json]
+    place:
+      buildkitd.toml: /etc/buildkit/buildkitd.toml
+      dockerd/daemon.json: /etc/docker/daemon.json
+    setup: *dockerd
+    script: |
+      sh -e {{.Work}}/snippets/buildkit.login
+      sh -e {{.Work}}/snippets/buildx.create
+      mkdir -p {{.Work}}/ctx
+      printf 'FROM {{.BaseImage}}:latest\nCOPY hello.txt /hello.txt\n' > {{.Work}}/ctx/Dockerfile
+      echo hello > {{.Work}}/ctx/hello.txt
+      docker buildx build --output type=local,dest={{.Work}}/out {{.Work}}/ctx
+      test -s {{.Work}}/out/km/{{.Family}}/shared.txt && echo KM-BASE-LAYERS-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["Login Succeeded", "KM-BASE-LAYERS-OK", "KM-OK"]
+      registry:
+        requests_first_min: 4
+        blob_requests_per_layer: 1
+        platforms: [native]
+
+  - id: kaniko-token
+    title: "kaniko 1.28.5 with a token: /kaniko/.docker/config.json for the mirror, then --registry-map"
+    image: ghcr.io/osscontainertools/kaniko
+    tag: v1.28.5-debug
+    digest: sha256:d6d74217dc077acfd3094992e917c357080a2d3fdd1042a49e34e29a7e57c572
+    entrypoint: /busybox/sh
+    auth: token
+    format: oci
+    guide: kaniko
+    snippets: [kaniko.config, kaniko.args]
+    script: |
+      sh -e {{.Work}}/snippets/kaniko.config
+      mkdir -p /workspace
+      printf 'FROM {{.BaseImage}}:latest\nCOPY hello.txt /hello.txt\n' > /workspace/Dockerfile
+      echo hello > /workspace/hello.txt
+      cd /workspace
+      sh -e {{.Work}}/snippets/kaniko.args
+      test -s /km/{{.Family}}/shared.txt && echo KM-BASE-LAYERS-OK
+      test -s /hello.txt && echo KM-BUILD-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-BASE-LAYERS-OK", "KM-BUILD-OK", "KM-OK"]
+      registry:
+        requests_first_min: 4
+        blob_requests_per_layer: 1
+        platforms: [native]
+
+  - id: podman-revoked
+    title: "podman login with a revoked token: the login fails, and the mirror says 401"
+    image: quay.io/podman/stable
+    tag: v5.8.7
+    digest: sha256:0da679a76d0ec35880419caeaf89b3627c3fbbc8e6cbf5456b69368b58bac628
+    privileged: true
+    auth: revoked
+    format: oci
+    guide: podman
+    snippets: [podman.login]
+    script: |
+      if sh -e {{.Work}}/snippets/podman.login; then
+        echo KM-ACCEPTED
+        exit 1
+      fi
+      echo KM-REFUSED
+    assert:
+      stdout_contains: ["KM-REFUSED"]
+      stdout_absent: ["KM-ACCEPTED"]
+
+  - id: npm-token
+    title: "npm 11.19 with a token: ~/.npmrc's _authToken, the npmjs lockfile, npm view and npm audit through the mirror"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    auth: token
+    format: npm
+    guide: npm
+    snippets: [npmrc.token]
+    place:
+      npmrc.token: /root/.npmrc
+    lockfile: true
+    script: |
+      npm --version
+      npm ci --no-fund --cache {{.Work}}/npm-cache
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo "KM-VIEW=$(npm view {{.NPMApp}} version --cache {{.Work}}/npm-cache --prefer-online)"
+      npm audit --cache {{.Work}}/npm-cache && echo KM-AUDIT-OK
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-VIEW={{.NPMAppVersion}}", "KM-AUDIT-OK", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        documents_min: 4
+
+  - id: yarn-classic-token
+    title: "Yarn 1.22.22 with a token: ~/.npmrc with the registry, the token and always-auth"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    network: "corepack downloads Yarn itself from registry.npmjs.org"
+    env: *corepack-env
+    auth: token
+    format: npm
+    guide: yarn
+    snippets: [yarn.token]
+    setup: |
+      corepack enable
+      corepack prepare yarn@1.22.22 --activate >/dev/null
+    script: |
+      yarn --version
+      # After corepack has fetched Yarn: the file points every registry
+      # request at the mirror.
+      cp {{.Work}}/snippets/yarn.token /root/.npmrc
+      yarn install --non-interactive --no-progress --cache-folder {{.Work}}/yarn-cache
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        documents_min: 4
+
+  - id: yarn-berry-token
+    title: "Yarn 4.18.1 with a token: the project's .yarnrc.yml, and npmRegistries with the token in ~/.yarnrc.yml"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    network: "corepack downloads Yarn itself from registry.npmjs.org"
+    env: ["COREPACK_ENABLE_DOWNLOAD_PROMPT=0", "COREPACK_ENABLE_AUTO_PIN=0", "YARN_ENABLE_GLOBAL_CACHE=false", "YARN_ENABLE_TELEMETRY=0"]
+    auth: token
+    format: npm
+    guide: yarn-berry
+    snippets: [yarnrc.yml, yarnrc.yml.token]
+    place:
+      yarnrc.yml: /tmp/km/.yarnrc.yml
+    setup: |
+      corepack enable
+      corepack prepare yarn@4.18.1 --activate >/dev/null
+    script: |
+      yarn --version
+      cp {{.Work}}/snippets/yarnrc.yml.token /root/.yarnrc.yml
+      yarn install
+      yarn node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        documents_min: 4
+
+  - id: pnpm-token
+    title: "pnpm 12.6.0 with a token: ~/.npmrc's registry and _authToken"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    network: "corepack downloads pnpm itself from registry.npmjs.org"
+    env: *corepack-env
+    auth: token
+    format: npm
+    guide: pnpm
+    snippets: [pnpm.npmrc.token]
+    setup: |
+      corepack enable
+      corepack prepare pnpm@12.6.0 --activate >/dev/null
+    script: |
+      pnpm --version
+      cp {{.Work}}/snippets/pnpm.npmrc.token /root/.npmrc
+      pnpm install --reporter=append-only --store-dir {{.Work}}/store
+      node -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+        documents_min: 4
+
+  - id: bun-token
+    title: "bun canary with a token, the edge column: ~/.bunfig.toml's registry with its token; never blocking"
+    image: oven/bun
+    tag: canary
+    digest: sha256:dc9c512cd22ab5ff20ff7db32c7b3d19ce212873442d176ef7f43352993d310a
+    tier: full
+    edge: true
+    auth: token
+    format: npm
+    guide: bun
+    snippets: [bunfig.toml.token]
+    place:
+      bunfig.toml.token: /root/.bunfig.toml
+    script: |
+      bun --version
+      bun install --cache-dir {{.Work}}/bun-cache
+      bun -e "console.log('KM-REQUIRE-OK ' + require('{{.NPMApp}}').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-OK"]
+      fixture:
+        tarballs_first_min: 4
+
+  - id: npm-dockerfile-token
+    title: "the npm Dockerfile guide with a token: ~/.npmrc as a BuildKit secret, npm ci from the npmjs lockfile"
+    kind: build
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    auth: token
+    format: npm
+    guide: docker
+    snippets: [dockerfile.node.token]
+    bases:
+      - ref: node:24-slim # 2026-09-25
+        digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    build:
+      dockerfile: dockerfile.node.token
+      args:
+        NPM_CONFIG_REGISTRY: "{{.Registry}}"
+      secrets:
+        # What the npm guide's ~/.npmrc snippet holds.
+        npmrc: |
+          registry={{.Registry}}
+          //{{.HostPort}}/npm/:_authToken={{.Token}}
+      context:
+        package.json: "{{.PackageJSON}}"
+        package-lock.json: "{{.Lockfile}}"
+      run_after: |
+        node -e "console.log('KM-REQUIRE-OK ' + require('/app/node_modules/{{.NPMApp}}').version)"
+        if grep -rqsF "{{.Token}}" /root /app /etc; then echo KM-TOKEN-SHIPPED; else echo KM-NO-TOKEN; fi
+    assert:
+      stdout_contains: ["KM-REQUIRE-OK {{.NPMAppVersion}}", "KM-NO-TOKEN"]
+      stdout_absent: ["KM-TOKEN-SHIPPED"]
+      fixture:
+        tarballs_first_min: 4
+
+  - id: npm-revoked
+    title: "npm ci with a revoked token in ~/.npmrc: E401, and the mirror says 401"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    auth: revoked
+    format: npm
+    guide: npm
+    snippets: [npmrc.token]
+    place:
+      npmrc.token: /root/.npmrc
+    lockfile: true
+    script: |
+      if npm ci --no-fund --cache {{.Work}}/npm-cache; then
+        echo KM-ACCEPTED
+        exit 1
+      fi
+      echo KM-REFUSED
+    assert:
+      stdout_contains: ["KM-REFUSED"]
+      stdout_absent: ["KM-ACCEPTED"]
+
+  - id: apt-debian-token
+    title: "Debian 13 with a token: auth.conf.d before the guide's debian.sources rewrite"
+    image: debian
+    tag: "13"
+    digest: sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c
+    auth: token
+    format: apt
+    apt_preset: deb.debian.org
+    guide: debian
+    snippets: [apt.auth, debian.sources, apt.check]
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: &apt-debian-sources |
+      cat > /etc/apt/sources.list.d/debian.sources <<'KM_SOURCES'
+      Types: deb
+      URIs: http://deb.debian.org/debian
+      Suites: kmtest
+      Components: main
+      Signed-By: {{.APTKeyFile}}
+      KM_SOURCES
+    script: |
+      sh -e snippets/apt.auth
+      test "$(stat -c %a /etc/apt/auth.conf.d/kissmirror.conf)" = 600 && echo KM-AUTH-PRIVATE
+      sh -e snippets/debian.sources
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+      sh -e snippets/apt.check
+    assert:
+      stdout_contains: ["KM-AUTH-PRIVATE", "KM-APT-OK g1", "data=g1", "{{.Mirror}} kmtest/main", "every Debian source goes through {{.Host}}"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_indexes_min: 1
+
+  - id: apt-ubuntu-token
+    title: "Ubuntu 24.04 with a token: auth.conf.d before the guide's ubuntu.sources rewrite"
+    image: ubuntu
+    tag: "24.04"
+    digest: sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
+    auth: token
+    format: apt
+    apt_preset: archive.ubuntu.com
+    guide: ubuntu
+    snippets: [apt.auth, ubuntu.sources, apt.check]
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      cat > /etc/apt/sources.list.d/ubuntu.sources <<'KM_SOURCES'
+      Types: deb
+      URIs: http://archive.ubuntu.com/ubuntu/
+      Suites: kmtest
+      Components: main
+      Signed-By: {{.APTKeyFile}}
+      KM_SOURCES
+    script: |
+      sh -e snippets/apt.auth
+      sh -e snippets/ubuntu.sources
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+      sh -e snippets/apt.check
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "{{.Mirror}} kmtest/main", "every Ubuntu source goes through {{.Host}}"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_indexes_min: 1
+
+  - id: apt-dockerfile-debian-token
+    title: "docker build with the Dockerfile guide's token variant on Debian 13: the token a BuildKit secret, its auth.conf.d file removed"
+    kind: build
+    image: debian
+    tag: "13"
+    digest: sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c
+    auth: token
+    format: apt
+    apt_preset: deb.debian.org
+    guide: dockerfile
+    snippets: [dockerfile.debian.token]
+    bases:
+      - ref: debian:13 # 2026-09-25
+        digest: sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c
+    build:
+      dockerfile: dockerfile.debian.token
+      own_args:
+        PACKAGES: km-hello
+      secrets:
+        kissmirror_token: env
+      context:
+        km-test.asc: "{{.APTKey}}"
+        debian.sources: |
+          Types: deb
+          URIs: http://deb.debian.org/debian
+          Suites: kmtest
+          Components: main
+          Signed-By: {{.APTKeyFile}}
+      after_from: |
+        COPY km-test.asc {{.APTKeyFile}}
+        COPY debian.sources /etc/apt/sources.list.d/debian.sources
+      run_after: |
+        km-hello
+        test -e /etc/apt/auth.conf.d/kissmirror.conf && echo KM-AUTH-LEFT || echo KM-AUTH-GONE
+        if grep -rqsF "{{.Token}}" /etc /var/lib/apt /root; then echo KM-TOKEN-SHIPPED; else echo KM-NO-TOKEN; fi
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "KM-AUTH-GONE", "KM-NO-TOKEN"]
+      stdout_absent: ["KM-AUTH-LEFT", "KM-TOKEN-SHIPPED", "Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_indexes_min: 1
+
+  - id: apt-dockerfile-ubuntu-token
+    title: "docker build with the Dockerfile guide's token variant on Ubuntu 24.04"
+    kind: build
+    image: ubuntu
+    tag: "24.04"
+    digest: sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
+    auth: token
+    format: apt
+    apt_preset: archive.ubuntu.com
+    guide: dockerfile
+    snippets: [dockerfile.ubuntu.token]
+    bases:
+      - ref: ubuntu:24.04 # 2026-09-25
+        digest: sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
+    build:
+      dockerfile: dockerfile.ubuntu.token
+      own_args:
+        PACKAGES: km-hello
+      secrets:
+        kissmirror_token: env
+      context:
+        km-test.asc: "{{.APTKey}}"
+        ubuntu.sources: |
+          Types: deb
+          URIs: http://archive.ubuntu.com/ubuntu/
+          Suites: kmtest
+          Components: main
+          Signed-By: {{.APTKeyFile}}
+      after_from: |
+        COPY km-test.asc {{.APTKeyFile}}
+        COPY ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources
+      run_after: |
+        km-hello
+        test -e /etc/apt/auth.conf.d/kissmirror.conf && echo KM-AUTH-LEFT || echo KM-AUTH-GONE
+        if grep -rqsF "{{.Token}}" /etc /var/lib/apt /root; then echo KM-TOKEN-SHIPPED; else echo KM-NO-TOKEN; fi
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "KM-AUTH-GONE", "KM-NO-TOKEN"]
+      stdout_absent: ["KM-AUTH-LEFT", "KM-TOKEN-SHIPPED", "Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_indexes_min: 1
+
+  - id: apt-docker-ce-token
+    title: "Docker's repository on Debian 13 with a token: the credentials, then the key through the mirror with curl -u"
+    image: buildpack-deps
+    tag: trixie-curl
+    digest: sha256:1fc77c1cf7efed94e9a8311321dd7c3c4e7294d1d2ddabb4f63b8ffbebb79ccf
+    auth: token
+    format: apt
+    apt_preset: download.docker.com
+    guide: docker-ce
+    snippets: [docker-ce.sources.token]
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/docker-ce.sources.token
+      sed -i 's/^Suites: .*/Suites: kmtest/' /etc/apt/sources.list.d/docker.sources
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_indexes_min: 1
+
+  - id: apt-microsoft-token
+    title: "Microsoft's repository on Ubuntu 24.04 with a token"
+    image: buildpack-deps
+    tag: noble-curl
+    digest: sha256:20153d0e51926e10ed2e2c17343edae0080e4537fa6d613f784b6f64d2df0b69
+    auth: token
+    format: apt
+    apt_preset: packages.microsoft.com
+    guide: microsoft
+    snippets: [microsoft.sources.token]
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/microsoft.sources.token
+      sed -i 's/^Suites: .*/Suites: kmtest/' /etc/apt/sources.list.d/microsoft-prod.sources
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "{{.Mirror}}/ubuntu/24.04/prod kmtest"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_indexes_min: 1
+
+  - id: apt-postgresql-token
+    title: "PostgreSQL's repository on Debian 12 with a token"
+    image: buildpack-deps
+    tag: bookworm-curl
+    digest: sha256:5135e67ffae6dc97b3d17d6d5b2b64bff157327afb8c8c3a19d0bbb44ee1899d
+    auth: token
+    format: apt
+    apt_preset: apt.postgresql.org
+    guide: postgresql
+    snippets: [postgresql.sources.token]
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/postgresql.sources.token
+      sed -i 's/^Suites: .*/Suites: kmtest/' /etc/apt/sources.list.d/pgdg.sources
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_indexes_min: 1
+
+  - id: apt-nodesource-token
+    title: "NodeSource on Ubuntu 24.04 with a token"
+    image: buildpack-deps
+    tag: noble-curl
+    digest: sha256:20153d0e51926e10ed2e2c17343edae0080e4537fa6d613f784b6f64d2df0b69
+    auth: token
+    format: apt
+    apt_preset: deb.nodesource.com
+    guide: nodesource
+    snippets: [nodesource.sources.token]
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/nodesource.sources.token
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "{{.Mirror}}/node_22.x nodistro"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_indexes_min: 1
+
+  - id: apt-ppa-token
+    title: "a Launchpad PPA on Ubuntu 24.04 with a token, the key already in place"
+    image: buildpack-deps
+    tag: noble-curl
+    digest: sha256:20153d0e51926e10ed2e2c17343edae0080e4537fa6d613f784b6f64d2df0b69
+    auth: token
+    format: apt
+    apt_preset: ppa.launchpadcontent.net
+    guide: ppa
+    snippets: [ppa.sources.token]
+    env: [DEBIAN_FRONTEND=noninteractive, PPA=kmtest/hello, FINGERPRINT=the-row-places-the-key]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+      cp {{.APTKeyFile}} /etc/apt/keyrings/ppa-kmtest-hello.asc
+    script: |
+      sh -e snippets/ppa.sources.token
+      sed -i 's/^Suites: .*/Suites: kmtest/' /etc/apt/sources.list.d/ppa-kmtest-hello.sources
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "{{.Mirror}}/kmtest/hello/ubuntu kmtest"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_indexes_min: 1
+
+  - id: apt-revoked
+    title: "Debian 13 with a revoked token in auth.conf.d: apt-get fails, and the mirror says 401"
+    image: debian
+    tag: "13"
+    digest: sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c
+    auth: revoked
+    format: apt
+    apt_preset: deb.debian.org
+    guide: debian
+    snippets: [apt.auth, debian.sources]
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: *apt-debian-sources
+    script: |
+      sh -e snippets/apt.auth
+      if sh -e snippets/debian.sources && apt-get install -y --no-install-recommends km-hello; then
+        echo KM-ACCEPTED
+        exit 1
+      fi
+      echo KM-REFUSED
+    assert:
+      stdout_contains: ["KM-REFUSED"]
+      stdout_absent: ["KM-ACCEPTED"]
+
+  # The listener of the /v2/ probe (auth spec §6.3) that serves one oci repo
+  # open and one closed: anonymous reads the ghcr repo for the length of
+  # each of these rows, and the docker repo stays closed, so the main
+  # listener's probe answers 200 without credentials. Each row pulls the
+  # open repo first, with no login at all, then logs in and pulls the closed
+  # repo. Every client pulls the open repo. dockerd and podman send a login
+  # only after a challenge at the probe, so they cannot pull the closed
+  # repo here: their guides say to give it a port of its own or to close
+  # every oci repo of the listener. The other way round, a probe closed
+  # while any oci repo of the listener is, lets them log in but stops them
+  # pulling an open repo with no login: dockerd refuses the probe's
+  # challenge with "no basic auth credentials", podman answers it with an
+  # empty Basic credential, which is an invalid one (§6.1). A client with no
+  # credentials must keep pulling what anonymous may read, so the probe
+  # stays open while anonymous reads an oci repo of the listener (the fix
+  # wave's matrix run, recorded in the plan).
+
+  - id: probe-dockerd
+    title: "a mixed listener: Docker Engine 27.5.1 pulls the open repo with no login, not the closed one after docker login"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    privileged: true
+    auth: token
+    probe: mixed
+    format: oci
+    guide: dockerd
+    snippets: [daemon.json, docker.login]
+    place:
+      daemon.json: /etc/docker/daemon.json
+    setup: *dockerd
+    script: |
+      if docker pull {{.HostPort}}/ghcr/{{.Image}}; then echo KM-OPEN-PULLED; else echo KM-OPEN-NOT-PULLED; fi
+      sh -e {{.Work}}/snippets/docker.login
+      if docker pull {{.HostPort}}/{{.Image}}; then echo KM-PULLED; else echo KM-NOT-PULLED; fi
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-OPEN-PULLED", "Login Succeeded", "unauthorized", "KM-NOT-PULLED", "KM-OK"]
+      stdout_absent: ["KM-OPEN-NOT-PULLED", "KM-PULLED"]
+
+  - id: probe-containerd
+    title: "a mixed listener: containerd 1.7.25 pulls the open repo with no header, the closed one with hosts.toml's header"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    privileged: true
+    auth: token
+    probe: mixed
+    format: oci
+    guide: containerd
+    snippets: [hosts.toml.token]
+    place:
+      hosts.toml.token: /etc/containerd/certs.d/docker.io/hosts.toml
+    setup: |
+      containerd >/tmp/containerd.log 2>&1 &
+      i=0
+      until ctr version >/dev/null 2>&1; do
+        i=$((i+1))
+        if [ $i -gt 600 ]; then cat /tmp/containerd.log; exit 1; fi
+        sleep 0.1
+      done
+    script: |
+      if ctr image pull --plain-http {{.HostPort}}/ghcr/{{.Image}}:latest; then echo KM-OPEN-PULLED; else echo KM-OPEN-NOT-PULLED; fi
+      if ctr image pull --hosts-dir /etc/containerd/certs.d docker.io/{{.Image}}:latest; then echo KM-PULLED; else echo KM-NOT-PULLED; fi
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-OPEN-PULLED", "KM-PULLED", "KM-OK"]
+      stdout_absent: ["KM-OPEN-NOT-PULLED", "KM-NOT-PULLED"]
+
+  - id: probe-podman
+    title: "a mixed listener: podman 5.8.7 pulls the open repo with no login, not the closed one after podman login"
+    image: quay.io/podman/stable
+    tag: v5.8.7
+    digest: sha256:0da679a76d0ec35880419caeaf89b3627c3fbbc8e6cbf5456b69368b58bac628
+    privileged: true
+    auth: token
+    probe: mixed
+    format: oci
+    guide: podman
+    snippets: [registries.conf, podman.login]
+    place:
+      registries.conf: /etc/containers/registries.conf.d/kissmirror-docker.conf
+    script: |
+      if podman pull --tls-verify=false {{.HostPort}}/ghcr/{{.Image}}:latest; then echo KM-OPEN-PULLED; else echo KM-OPEN-NOT-PULLED; fi
+      sh -e {{.Work}}/snippets/podman.login
+      if podman pull docker.io/{{.Image}}:latest; then echo KM-PULLED; else echo KM-NOT-PULLED; fi
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-OPEN-PULLED", "Login Succeeded", "unauthorized", "KM-NOT-PULLED", "KM-OK"]
+      stdout_absent: ["KM-OPEN-NOT-PULLED", "KM-PULLED"]
+
+  - id: probe-buildx
+    title: "a mixed listener: docker buildx builds FROM the open repo with no login, FROM the closed one after the builder's docker login"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    privileged: true
+    network: "buildx create pulls moby/buildkit:buildx-stable-1 from Docker Hub for the builder"
+    auth: token
+    probe: mixed
+    format: oci
+    guide: buildkit
+    snippets: [buildkitd.toml, buildx.create, buildkit.login, dockerd/daemon.json]
+    place:
+      buildkitd.toml: /etc/buildkit/buildkitd.toml
+      dockerd/daemon.json: /etc/docker/daemon.json
+    setup: *dockerd
+    script: |
+      sh -e {{.Work}}/snippets/buildx.create
+      mkdir -p {{.Work}}/open {{.Work}}/ctx
+      printf 'FROM {{.HostPort}}/ghcr/{{.BaseImage}}:latest\n' > {{.Work}}/open/Dockerfile
+      if docker buildx build --output type=local,dest={{.Work}}/open-out {{.Work}}/open; then echo KM-OPEN-PULLED; else echo KM-OPEN-NOT-PULLED; fi
+      sh -e {{.Work}}/snippets/buildkit.login
+      printf 'FROM {{.BaseImage}}:latest\n' > {{.Work}}/ctx/Dockerfile
+      if docker buildx build --output type=local,dest={{.Work}}/out {{.Work}}/ctx; then echo KM-PULLED; else echo KM-NOT-PULLED; fi
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-OPEN-PULLED", "KM-PULLED", "KM-OK"]
+      stdout_absent: ["KM-OPEN-NOT-PULLED", "KM-NOT-PULLED"]
+
+  - id: probe-kaniko
+    title: "a mixed listener: kaniko 1.28.5 builds FROM the open repo with no config.json, FROM the closed one with it"
+    image: ghcr.io/osscontainertools/kaniko
+    tag: v1.28.5-debug
+    digest: sha256:d6d74217dc077acfd3094992e917c357080a2d3fdd1042a49e34e29a7e57c572
+    entrypoint: /busybox/sh
+    auth: token
+    probe: mixed
+    format: oci
+    guide: kaniko
+    snippets: [kaniko.config, kaniko.args]
+    script: |
+      mkdir -p /open /workspace
+      printf 'FROM {{.HostPort}}/ghcr/{{.BaseImage}}:latest\n' > /open/Dockerfile
+      if /kaniko/executor --context /open --dockerfile Dockerfile --no-push --insecure-pull; then echo KM-OPEN-PULLED; else echo KM-OPEN-NOT-PULLED; fi
+      sh -e {{.Work}}/snippets/kaniko.config
+      printf 'FROM {{.BaseImage}}:latest\n' > /workspace/Dockerfile
+      cd /workspace
+      if sh -e {{.Work}}/snippets/kaniko.args; then echo KM-PULLED; else echo KM-NOT-PULLED; fi
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-OPEN-PULLED", "KM-PULLED", "KM-OK"]
+      stdout_absent: ["KM-OPEN-NOT-PULLED", "KM-NOT-PULLED"]

@@ -126,7 +126,14 @@ func scrape(url string, insecure bool) (snapshot, error) {
 			DisableKeepAlives: true,
 		},
 	}
-	resp, err := c.Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("loadgen: scrape %s: %w", url, err)
+	}
+	// A closed instance's metrics need a token that reads `*` (auth spec
+	// §6.5): the benchmark's service account has one.
+	authorize(req)
+	resp, err := c.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("loadgen: scrape %s: %w", url, err)
 	}

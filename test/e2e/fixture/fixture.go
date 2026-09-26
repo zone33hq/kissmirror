@@ -43,6 +43,8 @@ type Options struct {
 
 // Upstream is a running fixture.
 type Upstream struct {
+	Headers // what it was sent: the matrix greps it for client tokens
+
 	opts     Options
 	projects map[string]*Project
 	names    []string // normalised project names, sorted
@@ -137,7 +139,7 @@ func New(o Options) *Upstream {
 func Start(t testing.TB, o Options) *Upstream {
 	t.Helper()
 	u := New(o)
-	u.srv = httptest.NewServer(u.Handler())
+	u.srv = httptest.NewServer(u.wrap(u.Handler()))
 	t.Cleanup(u.Stop)
 	return u
 }

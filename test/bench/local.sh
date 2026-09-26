@@ -7,7 +7,14 @@
 #
 # Tunables: DURATION (30s), CLIENTS (50), SMALL (2000), SMALL_SIZE (4KiB),
 # LARGE (2), LARGE_SIZE (128MiB), MIX (90:10), MIRROR_PORT (18080),
-# SEED_PORT (19080), KEEP=1 (leave the work directory behind).
+# SEED_PORT (19080), ADMIN_PORT (18081), KEEP=1 (leave the work directory
+# behind).
+#
+# TOKEN=1 is the benchmark of auth spec §12.1 (acceptance criterion 8): the
+# anonymous group is closed with the CLI, a service account that reads every
+# repo gets a token, and the load generator sends it as a Bearer token on
+# every request (KISSMIRROR_TOKEN). Run it beside a run without, on the same
+# machine: the figure with the token must stay within 5 % of the other.
 #
 # MIX is a share of the clients: 90:10 over 50 clients is 45 looping on the
 # small files and 5 on the large ones, for the whole run. The small row of the
@@ -35,6 +42,8 @@ LARGE_SIZE="${LARGE_SIZE:-128MiB}"
 MIX="${MIX:-90:10}"
 MIRROR_PORT="${MIRROR_PORT:-18080}"
 SEED_PORT="${SEED_PORT:-19080}"
+ADMIN_PORT="${ADMIN_PORT:-18081}"
+TOKEN="${TOKEN:-0}"
 SCENARIO="${SCENARIO:-raw}"
 PROFILE="${PROFILE:-profiles/oci-small.json}"
 COPIES="${COPIES:-1}"
@@ -68,9 +77,10 @@ cat > "$WORK/kissmirror.yaml" <<CFG
 # generator's own seed server; its ttl is a year so that no revalidation ever
 # lands in the middle of a measurement.
 listen: "127.0.0.1:$MIRROR_PORT"
-# The admin listener's default is a fixed 127.0.0.1:8081; port 0 keeps this run
-# from colliding with an instance already running on the machine.
-admin_listen: "127.0.0.1:0"
+# The admin listener's default is 127.0.0.1:8081; a port of its own keeps this
+# run from colliding with an instance already running on the machine, and the
+# token's CLI commands (TOKEN=1) need to know where it is.
+admin_listen: "127.0.0.1:$ADMIN_PORT"
 data: "$WORK/data"
 dashboard: false
 shutdown_drain: 0s
@@ -114,6 +124,18 @@ for _ in $(seq 1 100); do
   sleep 0.1
 done
 curl -fsS "http://127.0.0.1:$MIRROR_PORT/_health" >/dev/null || { cat "$WORK/kissmirror.log" >&2; die "/_health never answered"; }
+
+if [ "$TOKEN" = 1 ]; then
+  km() { "$BIN" "$@" --admin "http://127.0.0.1:$ADMIN_PORT"; }
+  log "closing anonymous: every request of the load generator carries a service account's token"
+  km group revoke anonymous '*' >/dev/null
+  km group create bench-readers >/dev/null
+  km group grant bench-readers '*' read >/dev/null
+  km sa create bench --description "the load generator" >/dev/null
+  km sa groups bench bench-readers >/dev/null
+  KISSMIRROR_TOKEN="$(km token create bench --name "make bench")"
+  export KISSMIRROR_TOKEN
+fi
 
 if [ "$SCENARIO" = oci ]; then
   MIRROR="http://127.0.0.1:$MIRROR_PORT"

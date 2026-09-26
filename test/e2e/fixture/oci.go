@@ -29,6 +29,8 @@ import (
 // download per blob" is then one count per blob path, whatever the auth
 // round trips around it.
 type Registry struct {
+	Headers // what it and its CDN were sent: the matrix greps it for client tokens
+
 	opts RegistryOptions
 
 	mu      sync.Mutex
@@ -170,9 +172,9 @@ func (r *Registry) add(name string, tags map[string]*Image) {
 func StartRegistry(t testing.TB, o RegistryOptions) *Registry {
 	t.Helper()
 	r := NewRegistry(o)
-	r.srv = httptest.NewServer(r.Handler())
+	r.srv = httptest.NewServer(r.wrap(r.Handler()))
 	if o.BlobRedirect {
-		r.cdn = httptest.NewServer(http.HandlerFunc(r.serveCDN))
+		r.cdn = httptest.NewServer(r.wrap(http.HandlerFunc(r.serveCDN)))
 	}
 	t.Cleanup(r.Stop)
 	return r

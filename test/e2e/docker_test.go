@@ -69,9 +69,21 @@ func (w *logWriter) String() string {
 // printed and the exit code.
 func docker(t *testing.T, tag string, stdin string, args ...string) (string, int) {
 	t.Helper()
+	return dockerEnv(t, tag, stdin, nil, args...)
+}
+
+// dockerEnv is docker with variables added to the docker command's own
+// environment: a row's token reaches `docker run -e KISSMIRROR_TOKEN` and
+// `docker build --secret id=…,env=KISSMIRROR_TOKEN` that way, by name, so
+// that it is never an argument, which the test log prints.
+func dockerEnv(t *testing.T, tag string, stdin string, env []string, args ...string) (string, int) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), perStep)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", args...)
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	w := &logWriter{t: t, tag: tag}
 	cmd.Stdout, cmd.Stderr = w, w
 	if stdin != "" {
@@ -143,14 +155,19 @@ func (in *instance) runArgs(r *Row) []string {
 	for _, e := range r.Env {
 		args = append(args, "-e", e)
 	}
+	if r.Auth != "" {
+		// The value comes from the docker command's environment (dockerEnv).
+		args = append(args, "-e", tokenEnv)
+	}
 	args = append(args, "--entrypoint", r.Entrypoint, r.Ref(), "-s")
 	return args
 }
 
 // buildCommand is the `docker build` a build row runs: the row's own build
 // arguments, already rendered and already checked against what the snippet
-// publishes, and the networking of ruling 7.
-func buildCommand(r *Row, args map[string]string, ctx, image string) []string {
+// publishes, its BuildKit secrets (secretArgs), and the networking of
+// ruling 7.
+func buildCommand(r *Row, args map[string]string, secrets []string, ctx, image string) []string {
 	out := []string{"build", "--no-cache", "--progress=plain", "-t", image}
 	if runtime.GOOS == "linux" {
 		out = append(out, "--network", "host")
@@ -165,7 +182,51 @@ func buildCommand(r *Row, args map[string]string, ctx, image string) []string {
 	for _, k := range names {
 		out = append(out, "--build-arg", k+"="+args[k])
 	}
+	out = append(out, secrets...)
 	return append(out, ctx)
+}
+
+// secretArgs are the --secret flags of a token row's build, as its snippet's
+// build command writes them (Build.Secrets): the token by name from the
+// environment, or a file the harness writes in dir, outside the context, so
+// that nothing of it can be copied into the image.
+func secretArgs(t *testing.T, r *Row, v vars, dir string) []string {
+	t.Helper()
+	ids := make([]string, 0, len(r.Build.Secrets))
+	for id := range r.Build.Secrets {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var out []string
+	for _, id := range ids {
+		body := r.Build.Secrets[id]
+		if body == "env" {
+			out = append(out, "--secret", "id="+id+",env="+tokenEnv)
+			continue
+		}
+		p := filepath.Join(dir, id)
+		if err := os.WriteFile(p, []byte(render(t, r.ID+".secret."+id, body, v)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, "--secret", "id="+id+",src="+p)
+	}
+	return out
+}
+
+// checkBuildSecrets is checkBuildArgs for the secrets: the snippet's build
+// command must name each secret the row passes, in the same form, so that
+// a reader who copies the command gives the build what the row gives it.
+func checkBuildSecrets(t *testing.T, r *Row, body string) {
+	t.Helper()
+	for id, src := range r.Build.Secrets {
+		want := "--secret id=" + id + ",src="
+		if src == "env" {
+			want = "--secret id=" + id + ",env=" + tokenEnv
+		}
+		if !strings.Contains(body, want) {
+			t.Errorf("the snippet never tells the reader to pass %s", want)
+		}
+	}
 }
 
 // writeContext lays out a build context: the Dockerfile is the snippet's own

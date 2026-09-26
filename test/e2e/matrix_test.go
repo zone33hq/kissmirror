@@ -48,6 +48,26 @@ type Row struct {
 	User       string   `yaml:"user"`       // docker run --user
 	Env        []string `yaml:"env"`        // docker run -e
 
+	// Auth is how the row authenticates (auth spec §12.1): "" is the
+	// anonymous row of the open instance, as every row was before the auth
+	// step; "token" runs against the closed instance, where anonymous reads
+	// nothing, with the matrix service account's token; "revoked" runs
+	// there with a token of its own, revoked before the row starts, and
+	// must fail clearly: its script asserts the client's failure, and the
+	// harness the 401 and the auth.failed record the mirror wrote for it.
+	// The row's snippets are rendered with the token, as the token creation
+	// page renders them, and its container has it in KISSMIRROR_TOKEN, as a
+	// CI job has its masked variable.
+	Auth string `yaml:"auth"`
+	// Probe "mixed" is the listener of auth spec §6.3 that serves some oci
+	// repos open and others closed: for the row's run, anonymous may read
+	// the ghcr repo while the docker repo stays closed, so the main
+	// listener's probe answers 200 without credentials. The row pulls the
+	// open repo with no login first, then the closed one with its login,
+	// and records what the client does with each. Such a row runs last, on
+	// its own.
+	Probe string `yaml:"probe"`
+
 	// Privileged is docker run --privileged: the rows that start a daemon of
 	// their own inside the container (dockerd, containerd, podman, BuildKit).
 	Privileged bool `yaml:"privileged"`
@@ -148,6 +168,12 @@ type Build struct {
 	Args       map[string]string `yaml:"args"`       // --build-arg, templated
 	Context    map[string]string `yaml:"context"`    // extra files in the build context, templated
 	RunAfter   string            `yaml:"run_after"`  // a command run in the built image
+	// Secrets are the BuildKit secrets a token row's build is given, by id,
+	// as the snippet's build command names them: "env" is the token itself,
+	// --secret id=<id>,env=KISSMIRROR_TOKEN; anything else is a file's body,
+	// templated, which the harness writes outside the context and passes as
+	// --secret id=<id>,src=<file>.
+	Secrets map[string]string `yaml:"secrets"`
 	// OwnArgs are --build-arg values, templated, that the row passes for its
 	// own fixture and the snippet does not publish, so checkBuildArgs leaves
 	// them alone: the packages an apt row installs, which only the fixture
@@ -165,6 +191,11 @@ type Build struct {
 type CI struct {
 	Flavour string `yaml:"flavour"` // gitlab, github, jenkins
 	Image   string `yaml:"image"`   // the image the snippet itself names
+	// Secrets are the names under which the CI system holds the row's
+	// token: a masked variable of GitLab, a secret of GitHub Actions, a
+	// Secret text credential's id in Jenkins. The harness expands them
+	// where the CI system would.
+	Secrets []string `yaml:"secrets"`
 }
 
 // Assert is what must hold after the row ran.
@@ -313,6 +344,24 @@ func (r *Row) normalise() error {
 	case "run", "build", "ci":
 	default:
 		return fmt.Errorf("kind %q is not run, build or ci", r.Kind)
+	}
+	switch r.Auth {
+	case "", "token", "revoked":
+	default:
+		return fmt.Errorf("auth %q is not token or revoked", r.Auth)
+	}
+	if r.Auth == "" && (len(r.Build.Secrets) > 0 || len(r.CI.Secrets) > 0) {
+		return fmt.Errorf("build.secrets and ci.secrets hold a token: the row needs auth")
+	}
+	if r.Auth == "revoked" && (r.Runs > 1 || r.StopInternal) {
+		return fmt.Errorf("a row with a revoked token runs once, on its own")
+	}
+	switch {
+	case r.Probe == "":
+	case r.Probe != "mixed":
+		return fmt.Errorf("probe %q is not mixed", r.Probe)
+	case r.Auth != "token" || r.Format != "oci":
+		return fmt.Errorf("probe: mixed is for oci rows with auth: token")
 	}
 	switch r.Tier {
 	case "quick", "full", "edge":

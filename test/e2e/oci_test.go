@@ -392,7 +392,16 @@ func (in *instance) assertMetrics(t *testing.T, r *Row) {
 	if len(r.Assert.Metrics) == 0 {
 		return
 	}
-	resp, err := http.Get("http://" + in.addr + "/_metrics")
+	req, err := http.NewRequest(http.MethodGet, "http://"+in.addr+"/_metrics", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.token != "" {
+		// The closed instance's metrics need a token that reads `*` (auth
+		// spec §6.5), which the matrix's is.
+		req.Header.Set("Authorization", "Bearer "+in.token)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

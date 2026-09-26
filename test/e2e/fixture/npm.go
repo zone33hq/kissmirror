@@ -82,6 +82,8 @@ func (p *NPMPackage) Latest() *NPMVersion { return p.Versions[len(p.Versions)-1]
 
 // NPMRegistry is a running, or ready to run, npm registry.
 type NPMRegistry struct {
+	Headers // what it was sent: the matrix greps it for client tokens
+
 	opts     NPMOptions
 	packages map[string]*NPMPackage // by name
 	tarballs map[string]*NPMVersion // by tarball path
@@ -133,7 +135,7 @@ func NewNPM(o NPMOptions) *NPMRegistry {
 func StartNPM(t testing.TB, o NPMOptions) *NPMRegistry {
 	t.Helper()
 	u := NewNPM(o)
-	u.srv = httptest.NewServer(u.Handler())
+	u.srv = httptest.NewServer(u.wrap(u.Handler()))
 	t.Cleanup(u.Stop)
 	return u
 }

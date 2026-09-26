@@ -252,6 +252,7 @@ func (p *puller) get(ctx context.Context, slot int, class, target, digest string
 	if class == classManifest {
 		req.Header.Set("Accept", ociAccept)
 	}
+	authorize(req)
 	resp, err := p.client.Do(req)
 	if err != nil {
 		f.Err = fmt.Errorf("loadgen: get %s: %w", target, err)

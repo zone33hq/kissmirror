@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -16,6 +17,12 @@ import (
 // snippet's own variables and commands in the image the snippet names. A
 // typo in the YAML, a variable spelled wrong or a command that does not
 // install are all caught; only the CI system's own scheduling is not.
+//
+// A snippet with a token reads it from the CI system's secret store (auth
+// spec §11): a masked variable of GitLab, `secrets.` of GitHub Actions,
+// credentials() of Jenkins. The harness is that store, for the names the
+// row declares (CI.Secrets), and expands them where the CI system would;
+// a name the snippet reads and the store does not hold fails the row.
 
 // ciSnippet is what a CI snippet says to do.
 type ciSnippet struct {
@@ -24,21 +31,63 @@ type ciSnippet struct {
 	Image    string
 }
 
-func parseCI(t *testing.T, flavour, body string) ciSnippet {
+func parseCI(t *testing.T, ci CI, token, body string) ciSnippet {
 	t.Helper()
-	switch flavour {
-	case "gitlab":
-		return parseGitLab(t, body)
-	case "github":
-		return parseGitHub(t, body)
-	case "jenkins":
-		return parseJenkins(t, body)
+	store := map[string]string{}
+	for _, name := range ci.Secrets {
+		store[name] = token
 	}
-	t.Fatalf("unknown CI flavour %q", flavour)
+	switch ci.Flavour {
+	case "gitlab":
+		return parseGitLab(t, body, store)
+	case "github":
+		return parseGitHub(t, body, store)
+	case "jenkins":
+		return parseJenkins(t, body, store)
+	}
+	t.Fatalf("unknown CI flavour %q", ci.Flavour)
 	return ciSnippet{}
 }
 
-func parseGitLab(t *testing.T, body string) ciSnippet {
+// indexURL is the index the snippet points pip at: its PIP_INDEX_URL, or
+// the one an sh step sets for its own command, with the variables expanded
+// as that step's shell expands them.
+func (c ciSnippet) indexURL() string {
+	if u, ok := c.Env["PIP_INDEX_URL"]; ok {
+		return u
+	}
+	for _, cmd := range c.Commands {
+		if m := inlineIndex.FindStringSubmatch(cmd); m != nil {
+			return os.Expand(m[1], func(name string) string { return c.Env[name] })
+		}
+	}
+	return ""
+}
+
+var inlineIndex = regexp.MustCompile(`PIP_INDEX_URL="([^"]*)"`)
+
+// redact hides a token in what a failure prints.
+func redact(s, token string) string {
+	if token == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, token, "<TOKEN>")
+}
+
+// expandGitLab is GitLab's expansion of a variable's value: $NAME and
+// ${NAME} of a variable it holds, the masked ones included.
+func expandGitLab(t *testing.T, value string, store map[string]string) string {
+	t.Helper()
+	return os.Expand(value, func(name string) string {
+		v, ok := store[name]
+		if !ok {
+			t.Errorf("the snippet reads $%s, which the CI system does not hold", name)
+		}
+		return v
+	})
+}
+
+func parseGitLab(t *testing.T, body string, store map[string]string) ciSnippet {
 	t.Helper()
 	var doc map[string]yaml.Node
 	if err := yaml.Unmarshal([]byte(body), &doc); err != nil {
@@ -49,6 +98,13 @@ func parseGitLab(t *testing.T, body string) ciSnippet {
 		if err := n.Decode(&out.Env); err != nil {
 			t.Fatalf("variables: %v", err)
 		}
+	}
+	for k, v := range out.Env {
+		out.Env[k] = expandGitLab(t, v, store)
+	}
+	// A masked CI/CD variable is in the job's environment too.
+	for name, v := range store {
+		out.Env[name] = v
 	}
 	for name, n := range doc {
 		if name == "variables" {
@@ -70,7 +126,24 @@ func parseGitLab(t *testing.T, body string) ciSnippet {
 	return out
 }
 
-func parseGitHub(t *testing.T, body string) ciSnippet {
+// githubSecret is a reference to a secret of GitHub Actions.
+var githubSecret = regexp.MustCompile(`\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}`)
+
+// expandGitHub replaces ${{ secrets.NAME }} as the runner does before the
+// step starts.
+func expandGitHub(t *testing.T, s string, store map[string]string) string {
+	t.Helper()
+	return githubSecret.ReplaceAllStringFunc(s, func(ref string) string {
+		name := githubSecret.FindStringSubmatch(ref)[1]
+		v, ok := store[name]
+		if !ok {
+			t.Errorf("the workflow reads secrets.%s, which the repository does not hold", name)
+		}
+		return v
+	})
+}
+
+func parseGitHub(t *testing.T, body string, store map[string]string) ciSnippet {
 	t.Helper()
 	var doc struct {
 		Name string `yaml:"name"`
@@ -95,7 +168,7 @@ func parseGitHub(t *testing.T, body string) ciSnippet {
 	uses := 0
 	for _, job := range doc.Jobs {
 		for k, v := range job.Env {
-			out.Env[k] = v
+			out.Env[k] = expandGitHub(t, v, store)
 		}
 		if job.RunsOn.IsZero() {
 			t.Errorf("a job has no runs-on")
@@ -103,7 +176,7 @@ func parseGitHub(t *testing.T, body string) ciSnippet {
 		for _, s := range job.Steps {
 			switch {
 			case s.Run != "":
-				out.Commands = append(out.Commands, strings.TrimSpace(s.Run))
+				out.Commands = append(out.Commands, expandGitHub(t, strings.TrimSpace(s.Run), store))
 			case s.Uses != "":
 				uses++
 				if strings.HasPrefix(s.Uses, "actions/setup-python") && s.With["python-version"] == "" {
@@ -125,9 +198,12 @@ var (
 	jenkinsImage = regexp.MustCompile(`image\s+'([^']+)'`)
 	jenkinsSh    = regexp.MustCompile(`sh\s+'([^']+)'`)
 	jenkinsEnv   = regexp.MustCompile(`(?m)^\s*([A-Z][A-Z0-9_]*)\s*=\s*'([^']*)'\s*$`)
+	// jenkinsCredential is NAME = credentials('id') in the environment
+	// block: a Secret text credential, bound to the variable.
+	jenkinsCredential = regexp.MustCompile(`(?m)^\s*([A-Z][A-Z0-9_]*)\s*=\s*credentials\('([^']*)'\)\s*$`)
 )
 
-func parseJenkins(t *testing.T, body string) ciSnippet {
+func parseJenkins(t *testing.T, body string, store map[string]string) ciSnippet {
 	t.Helper()
 	if err := balanced(body); err != nil {
 		t.Fatalf("the pipeline snippet does not parse: %v", err)
@@ -153,6 +229,13 @@ func parseJenkins(t *testing.T, body string) ciSnippet {
 	}
 	for _, m := range jenkinsEnv.FindAllStringSubmatch(body[start:start+end], -1) {
 		out.Env[m[1]] = m[2]
+	}
+	for _, m := range jenkinsCredential.FindAllStringSubmatch(body[start:start+end], -1) {
+		v, ok := store[m[2]]
+		if !ok {
+			t.Errorf("the pipeline binds credential %q, which Jenkins does not hold", m[2])
+		}
+		out.Env[m[1]] = v
 	}
 	for _, m := range jenkinsSh.FindAllStringSubmatch(body, -1) {
 		out.Commands = append(out.Commands, m[1])
