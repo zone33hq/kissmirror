@@ -5,6 +5,7 @@ import (
 
 	"github.com/jonhicks/kissmirror/internal/buildinfo"
 	"github.com/jonhicks/kissmirror/internal/format"
+	"github.com/jonhicks/kissmirror/internal/format/apk"
 	"github.com/jonhicks/kissmirror/internal/format/apt"
 	"github.com/jonhicks/kissmirror/internal/format/npm"
 	"github.com/jonhicks/kissmirror/internal/format/oci"
@@ -27,6 +28,7 @@ func newFormats(deps format.Deps) map[string]format.Format {
 		oci.New(deps),
 		npm.New(deps),
 		apt.New(deps),
+		apk.New(deps),
 	} {
 		out[f.Name()] = f
 	}
