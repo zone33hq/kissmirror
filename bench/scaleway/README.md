@@ -299,3 +299,31 @@ the release it was measured on; an existing file is never overwritten — the
 second record of the same release on the same day is `-2`, the third `-3` —
 and the name is printed. `out/`, the Terraform state and any `*.tfvars` are
 git-ignored.
+
+## The loopback bench: one machine, no link
+
+`loopback.sh` runs the mirror and the load generator on **one**
+`POP2-HC-48C-96G`, over loopback, pinned to separate cores (the mirror on
+`MIRROR_CPUS`, 0-15 by default: the reference node's 16 cores; the load
+generator on `CLIENT_CPUS`, 16-47). No link caps the figure, so what bounds it
+is the software on the mirror's cores: CPU, render caches, TLS. It is the
+ceiling of one node, **not** a network figure; the two-machine records above
+stay the 10 GbE ones.
+
+    bench/scaleway/loopback.sh up        # one machine, SSH from your address only
+    bench/scaleway/loopback.sh run       # every scenario of SCENARIOS, then results.md
+    RECORD=1 bench/scaleway/loopback.sh report   # also bench/results/<version>-<date>-loopback.md
+    bench/scaleway/loopback.sh down
+
+It has its own Terraform root (`loopback/`) and state, and shares nothing with
+the two-machine bench. `SCENARIOS` defaults to
+`raw oci npm npm:overflow pypi pypi:overflow apt`, each with its full profile,
+`DURATION` 120s per measured run; the report adds the mirror's and the load
+generator's CPU (pidstat, mean and peak cores). A full default run takes about
+an hour and a half; the machine costs about EUR 1.27 an hour until `down`.
+
+On the two-machine bench, the server's interface counters (sar) include TCP
+retransmissions: at the link's cap Scaleway's network drops the excess (about
+4 % of segments at 9.6 Gbit/s, measured 2026-09-26: no drop on the client's
+card or kernel, segments out of order), and the server sends them again. The
+figure to read is the client's, which counts what arrived.

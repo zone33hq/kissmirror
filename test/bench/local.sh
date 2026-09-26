@@ -63,6 +63,13 @@ SCENARIO="${SCENARIO:-raw}"
 COPIES="${COPIES:-1}"
 COLD_CLIENTS="${COLD_CLIENTS:-20}"
 WORKING_SET="${WORKING_SET:-fit}"
+# MIRROR_CPUS and CLIENT_CPUS pin the mirror and the load generator to CPU
+# lists (taskset -c syntax, e.g. 0-15 and 16-47), so that on one big machine
+# the two do not share cores and the mirror's figure is its own
+# (bench/scaleway/loopback.sh). Unset, nothing is pinned; where taskset is
+# missing (macOS), the run says so and goes on unpinned.
+MIRROR_CPUS="${MIRROR_CPUS:-}"
+CLIENT_CPUS="${CLIENT_CPUS:-}"
 
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 log() { printf '\033[1;34m[bench]\033[0m %s\n' "$*" >&2; }
@@ -78,6 +85,20 @@ case "$SCENARIO" in
 esac
 [ -x "$BIN" ] || die "$BIN is missing: run 'make build' first"
 [ -x "$LOADGEN" ] || die "$LOADGEN is missing: run 'make bench' (it builds it)"
+
+# The prefixes that pin each process, empty when nothing is pinned. They are
+# expanded as ${A[@]+"${A[@]}"}: bash 3.2, macOS's, calls an empty array
+# unbound under set -u.
+MIRROR_RUN=()
+CLIENT_RUN=()
+if [ -n "$MIRROR_CPUS$CLIENT_CPUS" ]; then
+  if command -v taskset >/dev/null 2>&1; then
+    [ -n "$MIRROR_CPUS" ] && MIRROR_RUN=(taskset -c "$MIRROR_CPUS")
+    [ -n "$CLIENT_CPUS" ] && CLIENT_RUN=(taskset -c "$CLIENT_CPUS")
+  else
+    log "MIRROR_CPUS/CLIENT_CPUS given but taskset is missing here: running unpinned"
+  fi
+fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/kissmirror-bench.XXXXXX")"
 PID=""
@@ -138,7 +159,7 @@ fi
 log "starting the mirror on 127.0.0.1:$MIRROR_PORT (data in $WORK/data)"
 # --allow-case-insensitive-fs: the work directory is under /tmp, which on macOS
 # is case-insensitive. A development machine is exactly what this target is for.
-"$BIN" serve --config "$WORK/kissmirror.yaml" --allow-case-insensitive-fs > "$WORK/kissmirror.log" 2>&1 &
+${MIRROR_RUN[@]+"${MIRROR_RUN[@]}"} "$BIN" serve --config "$WORK/kissmirror.yaml" --allow-case-insensitive-fs > "$WORK/kissmirror.log" 2>&1 &
 PID=$!
 
 for _ in $(seq 1 100); do
@@ -151,56 +172,56 @@ curl -fsS "http://127.0.0.1:$MIRROR_PORT/_health" >/dev/null || { cat "$WORK/kis
 if [ "$SCENARIO" = oci ]; then
   MIRROR="http://127.0.0.1:$MIRROR_PORT"
   log "seeding $COPIES cop(ies) of $PROFILE, then filling the cache"
-  "$LOADGEN" seed --format oci \
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" seed --format oci \
     --tree "$WORK/tree" --listen "127.0.0.1:$SEED_PORT" --mirror "$MIRROR" \
     --profile "$PROFILE" --copies "$COPIES" --concurrency 8
 
   log "cold: $COLD_CLIENTS clients pull-storm round 1, image after image"
-  "$LOADGEN" cold \
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" cold \
     --tree "$WORK/tree" --listen "127.0.0.1:$SEED_PORT" --mirror "$MIRROR" \
     --profile "$PROFILE" --clients "$COLD_CLIENTS" --shape storm --label loopback \
     --out "$WORK/cold.json"
 
   log "running $CLIENTS clients for $DURATION (warm pulls, nothing upstream)"
-  "$LOADGEN" run --format oci \
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" run --format oci \
     --tree "$WORK/tree" --mirror "$MIRROR" \
     --clients "$CLIENTS" --duration "$DURATION" --label loopback \
     --out "$WORK/results.json"
 elif [ -n "$PKG" ]; then
   MIRROR="http://127.0.0.1:$MIRROR_PORT"
   log "seeding the $WORKING_SET working set of $PROFILE, then installing every package through the mirror"
-  "$LOADGEN" seed --format "$PKG" \
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" seed --format "$PKG" \
     --tree "$WORK/tree" --listen "127.0.0.1:$SEED_PORT" --mirror "$MIRROR" \
     --profile "$PROFILE" --working-set "$WORKING_SET" --concurrency 8 \
     --out "$WORK/seed.json"
 
   log "cold: $COLD_CLIENTS clients install-storm round 1, package after package"
-  "$LOADGEN" cold --format "$PKG" \
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" cold --format "$PKG" \
     --tree "$WORK/tree" --listen "127.0.0.1:$SEED_PORT" --mirror "$MIRROR" \
     --profile "$PROFILE" --clients "$COLD_CLIENTS" --shape storm --label loopback \
     --out "$WORK/cold.json"
 
   log "running $CLIENTS clients for $DURATION (the installs' metadata only, nothing upstream)"
-  "$LOADGEN" run --format "$PKG" --metadata-only \
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" run --format "$PKG" --metadata-only \
     --tree "$WORK/tree" --mirror "$MIRROR" \
     --clients "$CLIENTS" --duration "$DURATION" --label "loopback, $WORKING_SET" \
     --out "$WORK/results-metadata.json"
 
   log "running $CLIENTS clients for $DURATION (whole installs, nothing upstream)"
-  "$LOADGEN" run --format "$PKG" \
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" run --format "$PKG" \
     --tree "$WORK/tree" --mirror "$MIRROR" \
     --clients "$CLIENTS" --duration "$DURATION" --label "loopback, $WORKING_SET" \
     --out "$WORK/results.json"
 else
   log "seeding $SMALL x $SMALL_SIZE and $LARGE x $LARGE_SIZE, then filling the cache"
-  "$LOADGEN" seed \
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" seed \
     --tree "$WORK/tree" --listen "127.0.0.1:$SEED_PORT" \
     --mirror "http://127.0.0.1:$MIRROR_PORT/bench/" \
     --small "$SMALL" --small-size "$SMALL_SIZE" --large "$LARGE" --large-size "$LARGE_SIZE" \
     --concurrency 8
 
   log "running $CLIENTS clients for $DURATION"
-  "$LOADGEN" run \
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" run \
     --tree "$WORK/tree" --mirror "http://127.0.0.1:$MIRROR_PORT/bench/" \
     --clients "$CLIENTS" --duration "$DURATION" --mix "$MIX" --label loopback \
     --out "$WORK/results.json"
