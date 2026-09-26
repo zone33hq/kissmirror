@@ -288,12 +288,12 @@ func newRig(t *testing.T, build ...func(*Deps)) *rig {
 		f(&d)
 	}
 	g.ui = New(d)
-	g.ui.limiter.sleep = func(ctx context.Context, d time.Duration) error {
+	g.ui.limit.SetSleep(func(ctx context.Context, d time.Duration) error {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.waits = append(g.waits, d)
 		return nil
-	}
+	})
 	g.h = g.ui.Handler()
 	return g
 }

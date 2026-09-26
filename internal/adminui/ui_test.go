@@ -302,6 +302,15 @@ func TestSessionHoursIsTheIdleLimit(t *testing.T) {
 	}
 }
 
+// failureLimit and maxQueued mirror the internal/limiter package's own
+// unexported constants: these tests exercise the rate limit through the
+// login endpoint, not the limiter package directly, so they keep their own
+// copy of the numbers rather than reach into it.
+const (
+	failureLimit = 5
+	maxQueued    = 5
+)
+
 // Five wrong passwords make the sixth attempt wait; the right password after
 // that still succeeds, and resets the count (§6, acceptance 3).
 func TestSignInRateLimit(t *testing.T) {

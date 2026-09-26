@@ -19,6 +19,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/dashboard"
 	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/jonhicks/kissmirror/internal/limiter"
 	"github.com/jonhicks/kissmirror/internal/metrics"
 )
 
@@ -98,7 +99,7 @@ type UI struct {
 	d        Deps
 	auth     Authenticator // nil: there is no UI (§4)
 	sessions *sessions
-	limiter  *limiter
+	limit    *limiter.Limiter
 	log      *slog.Logger
 
 	mu          sync.Mutex
@@ -134,7 +135,7 @@ func New(d Deps) *UI {
 		}
 	}
 	u.sessions = newSessions(time.Duration(hours)*time.Hour, d.Now)
-	u.limiter = newLimiter(d.Now, d.LimiterWait)
+	u.limit = limiter.New(d.Now, d.LimiterWait)
 	return u
 }
 

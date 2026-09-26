@@ -1,4 +1,9 @@
-package adminui
+// Package limiter is the per-address limiter of the admin UI's sign-in
+// (step-3 spec §6) and of failed API credentials (auth spec §6.2): after
+// five failures from one address, every further attempt from it waits before
+// it is answered, whatever the credentials, until a success or ten minutes
+// without an attempt.
+package limiter
 
 import (
 	"context"
@@ -7,9 +12,7 @@ import (
 	"time"
 )
 
-// The rate limit of §6: after five failures from one address, every further
-// attempt from it waits before it is answered, whatever the password, until
-// a success or ten minutes without an attempt.
+// The rate limit described in the package doc.
 //
 // What is counted is attempts, when they are admitted, rather than failures
 // when they are answered: a success deletes the count, so for a client that
@@ -20,7 +23,7 @@ const (
 	failureLimit = 5
 	quietReset   = 10 * time.Minute
 	// maxQueued is how many penalised attempts from one address may be
-	// waiting at once. They are answered one wait apart (see admit), so this
+	// waiting at once. They are answered one wait apart (see Admit), so this
 	// bounds the goroutines a single address can park here to a handful.
 	maxQueued = 5
 	// maxTracked bounds the table: a client that invents addresses (a
@@ -28,9 +31,9 @@ const (
 	maxTracked = 10000
 )
 
-// errTooManyAttempts refuses an attempt from an address that already has
+// ErrTooManyAttempts refuses an attempt from an address that already has
 // maxQueued attempts waiting.
-var errTooManyAttempts = errors.New("adminui: too many sign-in attempts from this address are already waiting")
+var ErrTooManyAttempts = errors.New("limiter: too many attempts from this address are already waiting")
 
 // record is one address's attempts since its last success.
 type record struct {
@@ -39,42 +42,44 @@ type record struct {
 	next     time.Time // the earliest time the next penalised attempt may be answered
 }
 
-// limiter is the per-address sign-in limiter of §6. Its lock guards the
-// table only: the wait itself happens outside it, so an address that is
+// Limiter is the per-address limiter (see the package doc). Its lock guards
+// the table only: the wait itself happens outside it, so an address that is
 // waiting never holds up another one.
-type limiter struct {
+type Limiter struct {
 	mu     sync.Mutex
 	now    func() time.Time
 	wait   time.Duration
 	byAddr map[string]*record
-	// sleep is the wait. Tests replace it to record the durations instead
-	// of waiting them out.
+	// sleep is the wait. Tests replace it (SetSleep) to record the durations
+	// instead of waiting them out.
 	sleep func(ctx context.Context, d time.Duration) error
 }
 
-func newLimiter(now func() time.Time, wait time.Duration) *limiter {
-	return &limiter{now: now, wait: wait, byAddr: map[string]*record{}, sleep: sleepCtx}
+// New builds a Limiter that waits d after five failures from one address,
+// using now for the clock.
+func New(now func() time.Time, wait time.Duration) *Limiter {
+	return &Limiter{now: now, wait: wait, byAddr: map[string]*record{}, sleep: sleepCtx}
 }
 
-// hold makes an attempt from addr wait its turn. It returns at once for an
-// address below the limit; errTooManyAttempts when too many attempts from it
+// Hold makes an attempt from addr wait its turn. It returns at once for an
+// address below the limit; ErrTooManyAttempts when too many attempts from it
 // are already waiting; and the context's error when the client leaves first.
-func (l *limiter) hold(ctx context.Context, addr string) error {
-	d, err := l.admit(addr)
+func (l *Limiter) Hold(ctx context.Context, addr string) error {
+	d, err := l.Admit(addr)
 	if err != nil || d <= 0 {
 		return err
 	}
 	return l.sleep(ctx, d)
 }
 
-// admit counts an attempt and decides how long it waits: nothing for the
+// Admit counts an attempt and decides how long it waits: nothing for the
 // first five since the last success, a wait for every one after them.
 // Penalised attempts are given successive slots one wait apart rather than
 // all the same wait: a client that opened a hundred connections would
-// otherwise try a hundred passwords every ten seconds. A client that waits
+// otherwise try a hundred credentials every ten seconds. A client that waits
 // for each answer before the next attempt sees exactly one wait per attempt,
-// which is what §6 describes.
-func (l *limiter) admit(addr string) (time.Duration, error) {
+// which is what the package doc describes.
+func (l *Limiter) Admit(addr string) (time.Duration, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
@@ -91,18 +96,18 @@ func (l *limiter) admit(addr string) (time.Duration, error) {
 	slot := start.Add(l.wait)
 	d := slot.Sub(now)
 	if d > time.Duration(maxQueued)*l.wait {
-		return 0, errTooManyAttempts
+		return 0, ErrTooManyAttempts
 	}
 	e.next = slot
 	return d, nil
 }
 
-// failed records a refused password. The attempt was counted when it was
+// Failed records refused credentials. The attempt was counted when it was
 // admitted; its answer is what "quiet" is measured from, since a penalised
 // attempt is answered after its wait. When a concurrent success has deleted
 // the record meanwhile, the failure starts a new one, counted as the one
 // attempt it was.
-func (l *limiter) failed(addr string) {
+func (l *Limiter) Failed(addr string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
@@ -113,16 +118,22 @@ func (l *limiter) failed(addr string) {
 	e.last = now
 }
 
-// succeeded is the reset on success of §6.
-func (l *limiter) succeeded(addr string) {
+// Succeeded is the reset on success (see the package doc).
+func (l *Limiter) Succeeded(addr string) {
 	l.mu.Lock()
 	delete(l.byAddr, addr)
 	l.mu.Unlock()
 }
 
+// SetSleep replaces the wait; for tests.
+func (l *Limiter) SetSleep(f func(ctx context.Context, d time.Duration) error) {
+	l.sleep = f
+}
+
 // track is an address's record, a new one when it has none or when its ten
-// minutes of quiet have passed, which is the other reset of §6.
-func (l *limiter) track(addr string, now time.Time) *record {
+// minutes of quiet have passed, which is the other reset (see the package
+// doc).
+func (l *Limiter) track(addr string, now time.Time) *record {
 	if e := l.byAddr[addr]; e != nil && now.Sub(e.last) < quietReset {
 		return e
 	}
@@ -136,7 +147,7 @@ func (l *limiter) track(addr string, now time.Time) *record {
 // makeRoom keeps the table under its bound before a new address goes in:
 // first every address that has gone quiet, and if none has, the one quiet
 // the longest. It scans the table, which only happens when the table is full.
-func (l *limiter) makeRoom(now time.Time) {
+func (l *Limiter) makeRoom(now time.Time) {
 	if len(l.byAddr) < maxTracked {
 		return
 	}

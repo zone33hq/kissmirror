@@ -7,6 +7,7 @@ import (
 
 	"github.com/jonhicks/kissmirror/internal/dashboard"
 	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/jonhicks/kissmirror/internal/limiter"
 	"github.com/jonhicks/kissmirror/internal/metrics"
 )
 
@@ -38,8 +39,8 @@ func (u *UI) login(w http.ResponseWriter, r *http.Request) {
 	addr := u.clientAddr(r)
 	// The wait comes before the check and whatever the password: an
 	// address past the limit learns nothing faster by guessing right (§6).
-	if err := u.limiter.hold(r.Context(), addr); err != nil {
-		if errors.Is(err, errTooManyAttempts) {
+	if err := u.limit.Hold(r.Context(), addr); err != nil {
+		if errors.Is(err, limiter.ErrTooManyAttempts) {
 			u.log.Warn("the admin UI refused a sign-in: too many attempts waiting", "client", addr)
 			u.render(w, http.StatusTooManyRequests, "login", view{Title: "Sign in",
 				Page: loginPage{Refused: "Too many attempts from this address are waiting. Try again in a minute."}})
@@ -50,12 +51,12 @@ func (u *UI) login(w http.ResponseWriter, r *http.Request) {
 	// The password is read here and passed to the authenticator, and goes
 	// nowhere else: not into a log line, an error or the page (§9).
 	if !u.auth.Authenticate(r.Context(), r.PostForm.Get("password")) {
-		u.limiter.failed(addr)
+		u.limit.Failed(addr)
 		u.log.Warn("the admin UI refused a sign-in", "client", addr)
 		u.render(w, http.StatusForbidden, "login", view{Title: "Sign in", Page: loginPage{Refused: "The password was not accepted."}})
 		return
 	}
-	u.limiter.succeeded(addr)
+	u.limit.Succeeded(addr)
 	s := u.sessions.create()
 	http.SetCookie(w, u.cookie(r, s.id, false))
 	u.log.Info("an operator signed in to the admin UI", "client", addr)
