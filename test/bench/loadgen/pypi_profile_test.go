@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -132,46 +133,51 @@ func readPyPIDoc(t *testing.T, b []byte) pypiDoc {
 // pypiMirrorRender is the mirror's JSON rendering of a JSON upstream's page
 // (internal/format/pypi/render.go, RenderJSON), written again from its
 // description: the document and each file entry decoded as objects and
-// encoded again by Go — keys sorted, compact — with each entry's url
-// resolved against the page's URL and replaced by
+// encoded again by Go — keys sorted, compact, <, > and & escaped — with
+// each entry's url resolved against the page's URL and replaced by
 // ../../files/<upstream>/<project>/<file>#sha256=<hex>. It checks, without
 // the binary, that a page's served.json is what the mirror will serve.
 func pypiMirrorRender(t *testing.T, upstream []byte, pageURL, upstreamName, project string) []byte {
 	t.Helper()
+	out, err := pypiRenderAsMirror(upstream, pageURL, upstreamName, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// pypiRenderAsMirror is pypiMirrorRender for a handler, which cannot stop
+// a test.
+func pypiRenderAsMirror(upstream []byte, pageURL, upstreamName, project string) ([]byte, error) {
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(upstream, &doc); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	var files []map[string]json.RawMessage
 	if err := json.Unmarshal(doc["files"], &files); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	base, err := url.Parse(pageURL)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	for _, f := range files {
 		var name, href string
 		var hashes map[string]string
 		if json.Unmarshal(f["filename"], &name) != nil || json.Unmarshal(f["url"], &href) != nil || json.Unmarshal(f["hashes"], &hashes) != nil {
-			t.Fatalf("an entry of %s is not readable", project)
+			return nil, fmt.Errorf("an entry of %s is not readable", project)
 		}
 		ref, err := url.Parse(href)
 		if err != nil || base.ResolveReference(ref).Host != base.Host {
-			t.Fatalf("%s: url %q is not on the upstream's host", name, href)
+			return nil, fmt.Errorf("%s: url %q is not on the upstream's host", name, href)
 		}
 		link, _ := json.Marshal("../../files/" + upstreamName + "/" + project + "/" + name + "#sha256=" + hashes["sha256"])
 		f["url"] = link
 	}
-	doc["files"], err = json.Marshal(files)
-	if err != nil {
-		t.Fatal(err)
+	if doc["files"], err = json.Marshal(files); err != nil {
+		return nil, err
 	}
-	out, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out
+	return json.Marshal(doc)
 }
 
 // TestTheGeneratedPagesAreValid: each project's upstream page is valid PEP
