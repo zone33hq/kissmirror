@@ -806,3 +806,28 @@ func TestAuthNonTokenCredentialsOnAnOpenInstance(t *testing.T) {
 		}
 	})
 }
+
+// A path alias is decided as the repo it routes to (auth spec §6.2, final
+// review, Review Focus 2): an alias of a closed repo asks for a token, and a
+// reader's token reads through it.
+func TestAuthAnAliasIsDecidedAsItsRepo(t *testing.T) {
+	g := newRig(t, func(o *rigOptions) {
+		o.Auth = true
+		o.Configure = func(c *config.Config) { c.Repo("tools").Aliases = []string{"/repository/tools-all"} }
+	})
+	g.serveFile("/a.txt", "hello")
+	g.closeAnonymous()
+	reader := g.tokenWith("ci", false, map[string]auth.Level{"tools": auth.Read}, false)
+	other := g.tokenWith("other", false, map[string]auth.Level{"stubs": auth.Read}, false)
+	resp, _ := g.get("/repository/tools-all/a.txt")
+	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") != `Basic realm="KissMirror"` {
+		t.Fatalf("anonymous through the alias: %d %q", resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+	}
+	if resp, body := g.get("/repository/tools-all/a.txt", "Authorization", basic(reader)); resp.StatusCode != http.StatusOK || body != "hello" {
+		t.Fatalf("a reader through the alias: %d %q", resp.StatusCode, body)
+	}
+	if resp, body := g.get("/repository/tools-all/a.txt", "Authorization", basic(other)); resp.StatusCode != http.StatusForbidden ||
+		strings.TrimSpace(body) != "other may not read repo tools" {
+		t.Fatalf("another repo's reader through the alias: %d %q", resp.StatusCode, body)
+	}
+}
