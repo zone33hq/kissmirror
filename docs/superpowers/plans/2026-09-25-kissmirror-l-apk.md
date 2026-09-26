@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-09-25-kissmirror-apk-design.md`, with its §12 (the amendments made by the drafting, the integration and the review, authoritative where the sections above it differ). It extends the step-1 spec (store, engine, upstream client, guides §11.7, matrix §13.1), the OCI spec (aliases §4.4), the defaults spec (the catalogue, `init`, `presets`) and reuses the apt spec's lookup shape (§4.4).
 
-**Base and landing:** drafted and verified against `215696d` (main `fdabec4`, with Plans G, H and I, plus the apk spec). Plan K (auth) is drafted in parallel on the same base; this plan's shared files only gain lines, so whichever lands second rebases with one-line conflicts, then reruns its verifier.
+**Base and landing:** drafted against `215696d` (main `fdabec4`, with Plans G, H and I, plus the apk spec), then rebased onto `fe0b518` (main with Plan M, the bench's package scenarios, whose `Makefile` lines this plan's `Makefile` keeps) and verified again task by task against it: the blocks below are the rebased code. Plan K (auth) is planned on an earlier main and not executed yet; this plan's shared files only gain lines, so whichever lands second rebases with one-line conflicts, then reruns its verifier.
 
 **How this plan was made:** as Plans B to I: the code was written and tested first in a scratch copy, by three drafting agents in parallel (the engine; the format and configuration; the signed fixture, the rows and the live case), merged, integrated by a fourth against the real apk clients of the matrix (apk-tools 2 and 3) and the three live upstreams, which found two real defects (a directory that could never be stored, and a package asked for while its index committed), reviewed whole by Opus with probes on busybox, GNU sed, wolfi-base and the real CDNs, fixed in one wave, re-reviewed on the fixes and fixed once more (the registry's marks: a failed index request never evicts a known directory, and a mark that no serve confirmed is taken back whole), verified task by task on a clean checkout (each task's tests fail before its code and pass after; the end state equals the draft), race-run on macOS and on Linux as root and as uid 1000, and only then assembled: every code block below is a tested file, byte for byte, and the fixture repositories are one base64 block of the tested files.
 
@@ -17293,11 +17293,15 @@ loadgen:
 # design §8, and this target records nothing.
 # SCENARIO=oci benches container images instead of files (bench OCI spec §6):
 # seed, a cold pull storm, then warm pulls, on the small profile.
+# SCENARIO=npm, pypi or apt benches a package format the same way (bench
+# packages spec §7); WORKING_SET=overflow seeds enough copies of the small
+# profile to overflow the format's render cache twice over.
 BENCH_DURATION ?= 30s
 BENCH_CLIENTS ?= 50
 SCENARIO ?= raw
+WORKING_SET ?= fit
 bench: build loadgen
-	SCENARIO=$(SCENARIO) DURATION=$(BENCH_DURATION) CLIENTS=$(BENCH_CLIENTS) test/bench/local.sh
+	SCENARIO=$(SCENARIO) WORKING_SET=$(WORKING_SET) DURATION=$(BENCH_DURATION) CLIENTS=$(BENCH_CLIENTS) test/bench/local.sh
 
 # The Scaleway benchmark (bench/scaleway/README.md). bench-cloud is the
 # ephemeral run: it creates the two machines, measures, reports and destroys
