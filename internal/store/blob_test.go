@@ -325,6 +325,36 @@ func TestBlobReferences(t *testing.T) {
 	}
 }
 
+// HasBlob is the cheap look the engine takes before it asks a registry to
+// confirm a digest (auth spec §16, amendment C1): the file is there, whether
+// or not a reference names it; a directory in its place is not a blob.
+func TestHasBlob(t *testing.T) {
+	s := newFS(t)
+	hex := digestOf(layer)
+	if ok, err := s.HasBlob(ctx, hex); err != nil || ok {
+		t.Fatalf("an empty store: %v, %v", ok, err)
+	}
+	putBlob(t, s, hubRef, layer, time.Now())
+	if ok, err := s.HasBlob(ctx, hex); err != nil || !ok {
+		t.Errorf("a referenced blob: %v, %v", ok, err)
+	}
+	orphan := digestOf("an orphan")
+	must(t, os.WriteFile(s.BlobPath(orphan), []byte("an orphan"), 0o600))
+	if ok, err := s.HasBlob(ctx, orphan); err != nil || !ok {
+		t.Errorf("an orphan: %v, %v", ok, err)
+	}
+	odd := digestOf("a directory")
+	must(t, os.MkdirAll(s.BlobPath(odd), 0o700))
+	if ok, err := s.HasBlob(ctx, odd); err != nil || ok {
+		t.Errorf("a directory: %v, %v", ok, err)
+	}
+	for _, bad := range []string{"", "abc", strings.ToUpper(hex), "../../etc/passwd"} {
+		if _, err := s.HasBlob(ctx, bad); err == nil {
+			t.Errorf("HasBlob(%q): want an error", bad)
+		}
+	}
+}
+
 // The two rules of OCI spec §6.4, from the store's side: a blob without a
 // reference is an orphan once it is older than the grace period (a younger
 // one can be a commit between its two renames), and a reference whose blob is

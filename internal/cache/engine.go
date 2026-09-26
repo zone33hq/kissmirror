@@ -74,10 +74,11 @@ type Engine struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup // running fills
 
-	mu      sync.Mutex
-	closed  bool // no new work is started once Close began
-	fills   map[store.ID]*fill
-	flights map[store.ID]*flight
+	mu       sync.Mutex
+	closed   bool // no new work is started once Close began
+	fills    map[store.ID]*fill
+	flights  map[store.ID]*flight
+	confirms map[store.ID]*flight // the HEADs of confirmBlob, by blob reference
 }
 
 type clientKey struct{ repo, upstream string }
@@ -108,7 +109,7 @@ func New(o Options) (*Engine, error) {
 		clients: map[clientKey]*upstream.Client{}, slots: map[clientKey]chan struct{}{},
 		negative: newNegative(negativeEntries), unstorable: newNegative(unstorableEntries),
 		keys: newKeyLocks(), stamps: newStamps(),
-		fills: map[store.ID]*fill{}, flights: map[store.ID]*flight{},
+		fills: map[store.ID]*fill{}, flights: map[store.ID]*flight{}, confirms: map[store.ID]*flight{},
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	um := upstream.NewMetrics(o.Registry)
@@ -133,7 +134,7 @@ func (e *Engine) registerMetrics(r *metrics.Registry) {
 	e.m = engineMetrics{
 		duration:     r.Histogram("kissmirror_client_request_duration_seconds", "Time to answer client requests.", metrics.DurationBuckets, "repo", "result"),
 		inFlight:     r.Gauge("kissmirror_downloads_in_flight", "Downloads from upstreams in progress.", "repo"),
-		coalesced:    r.Counter("kissmirror_download_readers_coalesced_total", "Requests that joined a download, or a page request, already in progress.", "repo"),
+		coalesced:    r.Counter("kissmirror_download_readers_coalesced_total", "Requests that joined a download, a page request or a blob confirmation already in progress.", "repo"),
 		hashMismatch: r.Counter("kissmirror_hash_mismatch_total", "Downloads discarded because their hash was not the expected one.", "repo", "upstream"),
 		negativeHits: r.Counter("kissmirror_negative_cache_hits_total", "Lookups answered by the negative cache.", "repo"),
 		indexErrors:  r.Counter("kissmirror_index_write_errors_total", "Index writes that failed."),
@@ -265,6 +266,111 @@ func (e *Engine) Invalidate(ctx context.Context, id store.ID) error {
 	return e.store.PutMeta(ctx, id, m)
 }
 
+// What a registry said about a digest before a link (confirmBlob).
+type blobConfirmation int
+
+const (
+	blobUnknown   blobConfirmation = iota // nothing held to link, or no clear answer: fill as for any miss
+	blobConfirmed                         // held, and this repo's registry has it: link
+	blobRefused                           // held, and this repo's registry does not have it for us: not found
+)
+
+// confirmBlob asks this repo's registry, with a HEAD, whether it has the
+// blob of hex, when the store holds bytes that a link could reuse (auth spec
+// §16, amendment C1). The shared tree is filled by every repo: without the
+// question, a reader of one repo would get by digest a layer that only a
+// closed repo, or another registry, brought in. The bytes are still never
+// downloaded twice; only the reference waits for the registry's word.
+//
+// 200 confirms. 404, 410, 401 and 403 are the registry saying no to this
+// repo, whatever it holds elsewhere: not found here. Anything else, the
+// breaker, a network failure, a 5xx, a client that left, is no answer, and
+// the request goes the ordinary way, whose fill meets the same registry.
+//
+// Concurrent confirmations of one reference share one HEAD, as concurrent
+// misses share one download (step-1 spec §6.6): the HEAD is a flight, like
+// a page's (flight.go), that runs on the engine's context, so a client that
+// leaves does not fail the others. Nothing is kept once it lands: the next
+// request finds the reference linked, or asks again.
+func (e *Engine) confirmBlob(ctx context.Context, c *upstream.Client, id store.ID, rawurl, hex string) blobConfirmation {
+	held, err := e.store.HasBlob(ctx, hex)
+	if err != nil {
+		e.log.Warn("blob not looked up", "id", id.String(), "err", err)
+		return blobUnknown
+	}
+	if !held {
+		return blobUnknown
+	}
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return blobUnknown
+	}
+	fl := e.confirms[id]
+	leader := fl == nil
+	if leader {
+		// Nobody is asking, and the caller may have looked a moment too
+		// early: a reference linked or committed since is there to serve,
+		// and a download of it in progress is joined the ordinary way, since
+		// it meets the same registry. Neither needs the question.
+		if e.fills[id] != nil {
+			e.mu.Unlock()
+			return blobUnknown
+		}
+		if _, err := e.store.Stat(e.ctx, id); err == nil {
+			e.mu.Unlock()
+			return blobConfirmed
+		}
+		fl = &flight{done: make(chan struct{})}
+		e.confirms[id] = fl
+		e.wg.Add(1)
+	} else {
+		e.m.coalesced.Inc(id.Repo)
+	}
+	e.mu.Unlock()
+
+	if leader {
+		go func() {
+			defer e.wg.Done()
+			e.askBlob(fl, c, id, rawurl)
+			e.mu.Lock()
+			delete(e.confirms, id)
+			e.mu.Unlock()
+			close(fl.done)
+		}()
+	}
+	select {
+	case <-fl.done:
+	case <-ctx.Done():
+		return blobUnknown
+	}
+	switch fl.status {
+	case http.StatusOK:
+		return blobConfirmed
+	case http.StatusNotFound, http.StatusGone, http.StatusUnauthorized, http.StatusForbidden:
+		return blobRefused
+	}
+	return blobUnknown
+}
+
+// askBlob sends the HEAD of a confirmation flight and records the status,
+// or the failure. It is bounded like a page request.
+func (e *Engine) askBlob(fl *flight, c *upstream.Client, id store.ID, rawurl string) {
+	ctx, cancel := context.WithTimeout(e.ctx, pageTimeout)
+	defer cancel()
+	resp, err := c.FetchBlob(ctx, http.MethodHead, rawurl, nil)
+	if err != nil {
+		fl.err = err
+		return
+	}
+	resp.Body.Close()
+	fl.status = resp.StatusCode
+	switch resp.StatusCode {
+	case http.StatusNotFound, http.StatusGone, http.StatusUnauthorized, http.StatusForbidden:
+		e.log.Debug("reference not linked: the registry does not have it", "id", id.String(), "status", resp.StatusCode)
+	}
+}
+
 // linkBlob gives id, a blob reference that is not held, a sidecar of its own
 // when the store already holds the blob's bytes, whichever repo and upstream
 // brought them (OCI spec §6.1): nothing is downloaded. It indexes the new
@@ -388,7 +494,8 @@ type fill struct {
 }
 
 // flight is one request for a page, shared by every caller that wants the
-// same page at the same time (spec §6.6, last paragraph).
+// same page at the same time (spec §6.6, last paragraph), or one HEAD of
+// confirmBlob, shared the same way; that one sets only status or err.
 type flight struct {
 	done   chan struct{}
 	status int

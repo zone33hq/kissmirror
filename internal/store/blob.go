@@ -65,6 +65,22 @@ func (s *FS) DataPath(m *Meta) string {
 	return s.objectPath(m.ID())
 }
 
+// HasBlob reports whether blobs/sha256/<hex> is a regular file: one stat,
+// which is all the engine needs before it asks a registry about the digest.
+func (s *FS) HasBlob(ctx context.Context, hex string) (bool, error) {
+	if !sha256RE.MatchString(hex) {
+		return false, fmt.Errorf("store: %.80q is not a sha256 digest", hex)
+	}
+	fi, err := os.Lstat(s.BlobPath(hex))
+	switch {
+	case err != nil && absent(err):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("store: blob %s: %w", hex, err)
+	}
+	return fi.Mode().IsRegular(), nil
+}
+
 // BlobReferences counts the reference sidecars of a blob across every repo
 // and upstream: meta/*/*/blobs/sha256/<hex>.json, at most repos × upstreams
 // stats (the drafting brief's amendment to OCI spec §6.4). The store answers

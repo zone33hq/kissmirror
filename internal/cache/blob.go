@@ -27,8 +27,10 @@ type BlobRequest struct {
 // Cache-Control, and Range and HEAD are served from the sidecar.
 //
 // Any repo and upstream may have committed the blob: when this reference is
-// not held but the store holds the bytes, the reference is linked to them and
-// nothing is downloaded (linkBlob, OCI spec §6.1).
+// not held but the store holds the bytes, and this repo's registry confirms
+// the digest with a HEAD, the reference is linked to them and nothing is
+// downloaded (confirmBlob and linkBlob, OCI spec §6.1 as amended by auth spec
+// §16, C1). A registry that says no makes the blob not found here.
 func (e *Engine) ServeBlob(w http.ResponseWriter, r *http.Request, q BlobRequest) (out Outcome) {
 	defer e.finish(r, q.Repo.Name, &out, time.Now())
 	if !isDigestHex(q.Hex) {

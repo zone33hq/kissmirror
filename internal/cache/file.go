@@ -113,17 +113,25 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 			// none after a crash between the blob and its sidecar (OCI spec
 			// §6.1, §11): this reference is then described without a
 			// download, and served like any hit, a HEAD or a Range included.
-			// One that went again in between is looked up again.
-			now := e.now()
-			m := &store.Meta{
-				Kind: q.Kind, Name: q.Package, URL: rawurl, SHA256: want.hex,
-				ContentType: q.ContentType, FetchedAt: now, CheckedAt: now,
-			}
-			if e.linkBlob(r.Context(), id, m) {
-				if out, ok := e.serveHeld(w, r, id, Hit, q.at); ok {
-					return out
+			// One that went again in between is looked up again. The bytes
+			// may have come through a repo this client cannot read, so this
+			// repo's own registry must have the digest first (auth spec §16,
+			// amendment C1).
+			switch e.confirmBlob(r.Context(), c, id, rawurl, want.hex) {
+			case blobConfirmed:
+				now := e.now()
+				m := &store.Meta{
+					Kind: q.Kind, Name: q.Package, URL: rawurl, SHA256: want.hex,
+					ContentType: q.ContentType, FetchedAt: now, CheckedAt: now,
 				}
-				continue
+				if e.linkBlob(r.Context(), id, m) {
+					if out, ok := e.serveHeld(w, r, id, Hit, q.at); ok {
+						return out
+					}
+					continue
+				}
+			case blobRefused:
+				return Fail(w, http.StatusNotFound, NotFound, id.Upstream, "not found upstream")
 			}
 		}
 		src := source{

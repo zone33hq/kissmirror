@@ -310,9 +310,11 @@ func (s *linkingStore) linkCalls() []store.Meta {
 }
 
 // A blob the store holds under another repo is linked, not downloaded (OCI
-// spec §6.1): the registry of the asking repo is never asked, and a breaker
-// open on it changes nothing. The reference is indexed like a commit, and
-// served as a hit, a HEAD included.
+// spec §6.1), once the asking repo's own registry has said with a HEAD that
+// it has the digest (auth spec §16, amendment C1): the bytes cross the
+// network once, and a repo never serves a blob its registry does not have.
+// The reference is indexed like a commit, and served as a hit, a HEAD
+// included.
 func TestABlobHeldThroughAnotherRepoIsLinked(t *testing.T) {
 	g := newRigOf(t,
 		repoSpec{name: "docker", ups: []upstreamSpec{{name: "hub"}}},
@@ -323,32 +325,31 @@ func TestABlobHeldThroughAnotherRepoIsLinked(t *testing.T) {
 	g.eng.store = linker
 	body := strings.Repeat("shared base layer ", 3000)
 	hex := g.ups["hub"].serveBlob("library/debian", body)
+	g.ups["gh"].serveBlob("owner/app", body)
+	g.ups["qy"].serveBlob("library/app", body)
 	g.prime("/blob/docker/hub/"+hex+"?name=library/debian", blobID("docker", "hub", hex))
-	g.ups["gh"].setDown(true)
-	for i := 0; i < 5; i++ {
-		if resp, _ := g.mustGet("/manifest/ghcr/gh/" + sum(formatInt(int64(i)))); resp.StatusCode != http.StatusBadGateway {
-			t.Fatalf("a manifest from a registry that is down: %d", resp.StatusCode)
-		}
+	if n := g.ups["hub"].requestsOf(http.MethodHead, blobPath("library/debian", hex)); n != 0 {
+		t.Errorf("a blob held nowhere is fetched without a HEAD first: %d", n)
 	}
-	if !g.eng.client("ghcr", g.upstream("gh")).BreakerOpen() {
-		t.Fatal("five failures open the breaker")
-	}
-	ghBefore := g.ups["gh"].totalHits()
 
 	resp, got := g.mustGet("/blob/ghcr/gh/" + hex + "?name=owner/app")
 	if got != body || resp.Header.Get(CacheHeader) != "hit" || resp.Header.Get("Docker-Content-Digest") != "sha256:"+hex {
 		t.Fatalf("%d bytes, headers %v", len(got), resp.Header)
 	}
+	ghPath := blobPath("owner/app", hex)
+	if heads, gets := g.ups["gh"].requestsOf(http.MethodHead, ghPath), g.ups["gh"].requestsOf(http.MethodGet, ghPath); heads != 1 || gets != 0 {
+		t.Errorf("ghcr's registry saw %d HEAD and %d GET, want one HEAD and no download", heads, gets)
+	}
 	calls := linker.linkCalls()
-	if len(calls) != 2 { // the prime's miss asked first, and found nothing
+	if len(calls) != 1 { // the prime's miss held nothing, and asked nothing
 		t.Fatalf("%d LinkBlob calls", len(calls))
 	}
 	want := store.Meta{
 		Kind: store.KindBlob, Name: "owner/app", URL: g.upstream("gh").URL + "v2/owner/app/blobs/sha256:" + hex,
 		SHA256: hex, ContentType: octetStream, FetchedAt: g.clock.now(), CheckedAt: g.clock.now(),
 	}
-	if calls[1] != want {
-		t.Errorf("LinkBlob got %+v\nwant          %+v", calls[1], want)
+	if calls[0] != want {
+		t.Errorf("LinkBlob got %+v\nwant          %+v", calls[0], want)
 	}
 	ghID := blobID("ghcr", "gh", hex)
 	m, err := g.st.Stat(ctx, ghID)
@@ -359,7 +360,7 @@ func TestABlobHeldThroughAnotherRepoIsLinked(t *testing.T) {
 		t.Errorf("the reference is indexed: %+v %v", row, ok)
 	}
 	resp, got = g.mustGet("/blob/ghcr/gh/" + hex + "?name=owner/app")
-	if got != body || resp.Header.Get(CacheHeader) != "hit" || len(linker.linkCalls()) != 2 {
+	if got != body || resp.Header.Get(CacheHeader) != "hit" || len(linker.linkCalls()) != 1 || g.ups["gh"].totalHits() != 1 {
 		t.Errorf("the reference serves by itself: %s", resp.Header.Get(CacheHeader))
 	}
 
@@ -370,11 +371,56 @@ func TestABlobHeldThroughAnotherRepoIsLinked(t *testing.T) {
 	if !g.held(blobID("quay", "qy", hex)) {
 		t.Error("a HEAD links the reference too: it costs a sidecar, not a download")
 	}
-	if n := g.ups["gh"].totalHits() - ghBefore + g.ups["qy"].totalHits(); n != 0 {
-		t.Errorf("%d requests reached registries that were not needed", n)
+	if n := g.ups["qy"].requestsOf(http.MethodGet, blobPath("library/app", hex)); n != 0 {
+		t.Errorf("quay's registry was asked for the bytes %d times", n)
 	}
-	if c := g.countsOf("ghcr", 7); c.Hits != 2 || c.Misses != 0 || c.BytesFromCache != int64(2*len(body)) {
+	if c := g.countsOf("ghcr", 2); c.Hits != 2 || c.Misses != 0 || c.BytesFromCache != int64(2*len(body)) {
 		t.Errorf("tallies %+v", c)
+	}
+}
+
+// A blob the store holds for another repo is not this repo's until its own
+// registry says so (auth spec §16, amendment C1): a reader of one repo must
+// not get, by digest, a layer only a closed repo brought in. A registry that
+// answers 404, 401 or 403 to the HEAD makes the blob not found here, with no
+// download and no reference; one that fails is asked again the ordinary
+// way, by the fill, which fails as it would for any miss.
+func TestABlobHeldThroughAnotherRepoIsNotLinkedWithoutItsRegistry(t *testing.T) {
+	g := newRigOf(t,
+		repoSpec{name: "closed", ups: []upstreamSpec{{name: "private"}}},
+		repoSpec{name: "open", ups: []upstreamSpec{{name: "public"}}},
+	)
+	linker := &linkingStore{Store: g.eng.store, repos: g.repos}
+	g.eng.store = linker
+	body := strings.Repeat("a private layer ", 3000)
+	hex := g.ups["private"].serveBlob("corp/secret", body)
+	g.prime("/blob/closed/private/"+hex+"?name=corp/secret", blobID("closed", "private", hex))
+	path := blobPath("corp/app", hex)
+	openID := blobID("open", "public", hex)
+
+	for _, status := range []int{http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden} {
+		g.ups["public"].handle(path, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) })
+		resp, got := g.mustGet("/blob/open/public/" + hex + "?name=corp/app")
+		if resp.StatusCode != http.StatusNotFound || got == body {
+			t.Errorf("registry %d: status %d, %d bytes", status, resp.StatusCode, len(got))
+		}
+		if g.held(openID) {
+			t.Fatalf("registry %d: the reference was linked", status)
+		}
+	}
+	if heads, gets := g.ups["public"].requestsOf(http.MethodHead, path), g.ups["public"].requestsOf(http.MethodGet, path); heads != 3 || gets != 0 {
+		t.Errorf("the open repo's registry saw %d HEAD and %d GET, want three HEAD", heads, gets)
+	}
+	if resp, _, err := g.do(http.MethodHead, "/blob/open/public/"+hex+"?name=corp/app"); err != nil || resp.StatusCode != http.StatusNotFound {
+		t.Errorf("a client's HEAD: %v %v", resp, err)
+	}
+
+	g.ups["public"].setDown(true)
+	if resp, got := g.mustGet("/blob/open/public/" + hex + "?name=corp/app"); resp.StatusCode != http.StatusBadGateway || got == body {
+		t.Errorf("registry down: status %d, %d bytes", resp.StatusCode, len(got))
+	}
+	if g.held(openID) || len(linker.linkCalls()) != 0 {
+		t.Errorf("a registry that failed confirmed nothing: held %v, %d links", g.held(openID), len(linker.linkCalls()))
 	}
 }
 
@@ -392,7 +438,9 @@ func TestALinkThatFailsFallsBackToADownload(t *testing.T) {
 
 // Fifty concurrent requests for one uncached blob through two repos: one
 // download per registry at most, every client served whole, one reference
-// per repo.
+// per repo. A request of one repo that comes once the other repo's fill has
+// committed the bytes asks its registry to confirm them (confirmBlob): at
+// most one HEAD per registry, shared by every such request.
 func TestConcurrentBlobRequestsThroughTwoRepos(t *testing.T) {
 	g := newRigOf(t,
 		repoSpec{name: "docker", ups: []upstreamSpec{{name: "hub"}}},
@@ -404,6 +452,9 @@ func TestConcurrentBlobRequestsThroughTwoRepos(t *testing.T) {
 	for _, up := range []string{"hub", "other"} {
 		g.ups[up].handle(blobPath("library/app", hex), func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Length", formatInt(int64(len(body))))
+			if r.Method == http.MethodHead {
+				return // a confirmation waits for no download
+			}
 			io.WriteString(w, body[:1024])
 			w.(http.Flusher).Flush()
 			<-release
@@ -432,20 +483,80 @@ func TestConcurrentBlobRequestsThroughTwoRepos(t *testing.T) {
 			}
 		}()
 	}
+	path := blobPath("library/app", hex)
 	eventually(t, "both downloads to start", func() bool {
-		return g.ups["hub"].totalHits() == 1 && g.ups["other"].totalHits() == 1
+		return g.ups["hub"].requestsOf(http.MethodGet, path) == 1 && g.ups["other"].requestsOf(http.MethodGet, path) == 1
 	})
 	close(release)
 	wg.Wait()
 	if failures.Load() != 0 {
 		t.Fatalf("%d clients failed", failures.Load())
 	}
-	if a, b := g.ups["hub"].totalHits(), g.ups["other"].totalHits(); a != 1 || b != 1 {
-		t.Errorf("downloads: %d and %d, want one per registry", a, b)
+	for _, up := range []string{"hub", "other"} {
+		if gets, heads := g.ups[up].requestsOf(http.MethodGet, path), g.ups[up].requestsOf(http.MethodHead, path); gets != 1 || heads > 1 {
+			t.Errorf("%s: %d downloads and %d confirmations, want one download and at most one confirmation", up, gets, heads)
+		}
 	}
 	g.settle()
 	if !g.held(blobID("docker", "hub", hex)) || !g.held(blobID("mirror", "other", hex)) {
 		t.Error("each repo holds its reference")
+	}
+}
+
+// Concurrent requests of one repo for a blob the store holds through another
+// share one confirmation, as they share a download (step-1 spec §6.6, OCI
+// spec acceptance 3): a single HEAD to the repo's registry, whose answer
+// every request gets, and no download.
+func TestConcurrentConfirmationsOfAHeldBlobShareOneHEAD(t *testing.T) {
+	g := newRigOf(t,
+		repoSpec{name: "docker", ups: []upstreamSpec{{name: "hub"}}},
+		repoSpec{name: "mirror", ups: []upstreamSpec{{name: "other"}}},
+	)
+	body := strings.Repeat("a shared layer ", 3000)
+	hex := g.ups["hub"].serveBlob("library/app", body)
+	g.prime("/blob/docker/hub/"+hex, blobID("docker", "hub", hex))
+	path := blobPath("library/app", hex)
+	release := make(chan struct{})
+	g.ups["other"].handle(path, func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.Header().Set("Docker-Content-Digest", "sha256:"+hex)
+		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(body))
+	})
+
+	const callers = 25
+	var wg sync.WaitGroup
+	var failures atomic.Int32
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := http.Get(g.front.URL + "/blob/mirror/other/" + hex)
+			if err != nil {
+				failures.Add(1)
+				return
+			}
+			defer resp.Body.Close()
+			b, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != http.StatusOK || string(b) != body {
+				failures.Add(1)
+			}
+		}()
+	}
+	// Every caller has either sent its HEAD or joined the one in progress.
+	eventually(t, "the callers to ask or to join", func() bool {
+		return g.ups["other"].requestsOf(http.MethodHead, path)+int(g.eng.m.coalesced.Value("mirror")) == callers
+	})
+	close(release)
+	wg.Wait()
+	if failures.Load() != 0 {
+		t.Fatalf("%d clients failed", failures.Load())
+	}
+	if heads, gets := g.ups["other"].requestsOf(http.MethodHead, path), g.ups["other"].requestsOf(http.MethodGet, path); heads != 1 || gets != 0 {
+		t.Errorf("the mirror's registry saw %d HEAD and %d GET, want one HEAD", heads, gets)
+	}
+	g.settle()
+	if !g.held(blobID("mirror", "other", hex)) {
+		t.Error("the mirror holds its reference")
 	}
 }
 

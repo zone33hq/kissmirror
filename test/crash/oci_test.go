@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -251,8 +252,13 @@ func TestKillBetweenBlobAndReference(t *testing.T) {
 	if ok, status := getBlob(t, in, killed); !ok {
 		t.Fatalf("GET of the orphan's layer: status %d, not the whole layer", status)
 	}
-	if n := reg.Snapshot().Since(before).Containing("/blobs/"); n != 0 {
-		t.Errorf("the registry was asked for %d blobs: the orphan's bytes were in the store and needed no download", n)
+	// The registry confirms the digest with one HEAD before the orphan is
+	// linked (auth spec §16, amendment C1); its bytes are never asked for.
+	asked := reg.Snapshot().Since(before)
+	heads := asked.Matching(func(k string) bool { return strings.HasPrefix(k, "HEAD /") && strings.Contains(k, "/blobs/") })
+	gets := asked.Matching(func(k string) bool { return strings.HasPrefix(k, "/") && strings.Contains(k, "/blobs/") })
+	if gets != 0 || heads != 1 {
+		t.Errorf("the registry was asked for %d blobs and %d HEADs: the orphan's bytes were in the store and needed one HEAD, no download", gets, heads)
 	}
 	eventually(t, "the orphan's reference on disk", func() bool { return exists(t, referencePath(in.data, killed)) })
 	in.stop()

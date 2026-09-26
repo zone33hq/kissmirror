@@ -474,7 +474,7 @@ func (g *rig) settle() {
 	eventually(g.t, "the work in progress to leave the tables", func() bool {
 		g.eng.mu.Lock()
 		defer g.eng.mu.Unlock()
-		return len(g.eng.fills) == 0 && len(g.eng.flights) == 0
+		return len(g.eng.fills) == 0 && len(g.eng.flights) == 0 && len(g.eng.confirms) == 0
 	})
 }
 

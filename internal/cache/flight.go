@@ -14,8 +14,9 @@ import (
 	"github.com/jonhicks/kissmirror/internal/upstream"
 )
 
-// pageTimeout bounds one page request with its retries. It belongs to the
-// flight, not to a client: a client that leaves does not fail the others.
+// pageTimeout bounds one page request with its retries, and the HEAD of a
+// blob confirmation (confirmBlob). It belongs to the flight, not to a
+// client: a client that leaves does not fail the others.
 const pageTimeout = 2 * time.Minute
 
 // fetchPage asks the upstream for a page, conditionally when a copy is

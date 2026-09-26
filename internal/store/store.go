@@ -127,6 +127,12 @@ type Store interface {
 	// "unknown": the size is then the one another reference records, or,
 	// with no reference, the blob is hashed before it is linked.
 	LinkBlob(ctx context.Context, id ID, m *Meta) error
+	// HasBlob reports whether the shared tree holds a file for the blob of
+	// that digest, referenced or not. It is a look, not a check: LinkBlob
+	// still decides whether the file is the blob. The engine asks it before
+	// it asks a registry to confirm a digest, so that a blob held nowhere
+	// costs no request (auth spec §16, amendment C1).
+	HasBlob(ctx context.Context, hex string) (bool, error)
 	// BlobReferences counts the reference sidecars of a blob across every
 	// repo and upstream. Zero after a Delete of a reference means that the
 	// blob went with it, which is how cleanup counts only the bytes it freed.
