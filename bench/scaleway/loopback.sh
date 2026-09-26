@@ -154,7 +154,7 @@ cmd_run() {
 
 cmd_report() {
   local dir="${1:-}"
-  if [ -z "$dir" ]; then dir=$(ls -d "$OUT"/loopback-* 2>/dev/null | sort | tail -1); fi
+  if [ -z "$dir" ]; then dir=$(ls -d "$OUT"/loopback-2*/ 2>/dev/null | sort | tail -1); dir="${dir%/}"; fi # run directories only, not loopback-init.log
   [ -n "$dir" ] && [ -d "$dir" ] || die "no loopback run directory"
   python3 "$HERE/loopback_report.py" "$dir" > "$dir/results.md"
   log "report: $dir/results.md"

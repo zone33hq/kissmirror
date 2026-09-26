@@ -84,6 +84,11 @@ def main():
     print('Mirror and clients share one machine over loopback: no link caps these figures, and what bounds them is '
           'the software on the mirror\'s cores. They are the ceiling of one node, not a network figure; the '
           'two-machine records are the 10 GbE ones.\n')
+    print('Large files (raw, oci blobs) over loopback move at memory speed: the mirror hands cached pages to the '
+          'socket with sendfile and the only real cost is the client\'s copy, so their Gbit/s measure the '
+          'machine\'s memory, not a network, and say only that no network card would find the mirror short. '
+          'The figures that measure the mirror are its request rates where it does work per request '
+          '(npm, pypi and apt metadata), with its CPU.\n')
     for s in env.get('scenarios', '').split():
         tag = s.replace(':', '-')
         d = os.path.join(run, tag)
