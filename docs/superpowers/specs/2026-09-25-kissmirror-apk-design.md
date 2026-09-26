@@ -1,6 +1,6 @@
 # KissMirror step 6: apk pull-through
 
-Status: design approved in conversation on 2026-09-25; this document is the spec for the plan that follows (Plan L).
+Status: design approved in conversation on 2026-09-25; this document is the spec for the plan that follows (Plan L). §12 records what the code-first drafting, the integration against real clients and the review changed; it is authoritative where the sections above it differ.
 
 Related: the step-1 spec `2026-09-18-kissmirror-core-raw-pypi-design.md` (the store, the engine, the upstream client, the workers, the guides and the matrix, which this step extends and does not repeat), the OCI spec `2026-09-24-kissmirror-oci-design.md` (aliases, which apply here too), the defaults spec `2026-09-25-kissmirror-defaults-first-run-design.md` (the catalogue, `init` and `presets`, which this step adds entries to), and the apt spec `2026-09-25-kissmirror-apt-design.md` (step 5, whose lookup shape this step reuses).
 
@@ -223,3 +223,43 @@ Acceptance:
 - Alpine and Wolfi never publish different bytes under one package file name: a rebuild bumps the release number. If one did, a cached copy would be served on a hit and `apk` would report a checksum error until an operator invalidates the file (§4.4, hits read no index); the `apk-push` row covers the documented case, not this one.
 - The preset hosts keep serving v2 indexes and packages without redirecting package downloads; the live suite is the check.
 - The trusted network of step 1 holds: the mirror is anonymous read until the auth step.
+
+## 12. Amendments after the code-first drafting and the review
+
+Made while Plan L was drafted (2026-09-25/26): three drafting lanes, an integration pass against the real clients of the matrix and the live upstreams, an Opus review of the whole draft and one fix wave. Where this section and an earlier one differ, this section holds.
+
+**A third upstream: Chainguard (user's decision, 2026-09-26).** Today's `cgr.dev/chainguard/wolfi-base` names `https://apk.cgr.dev/chainguard` in `/etc/apk/repositories`, not `packages.wolfi.dev/os`: the same package names, an index signed RSA-SHA256 by three `chainguard-<hash>.rsa.pub` keys the image carries, and package downloads answered `303` to Cloudflare R2 (`9236a389bd48b984df91adc1bc924620.r2.cloudflarestorage.com`, the object named by the package's `Q1`). So §1, §3 and §5.1 gain a preset `apk.cgr.dev` (`url: https://apk.cgr.dev/chainguard/`, `ttl: 5m`, `file_hosts: [9236a389bd48b984df91adc1bc924620.r2.cloudflarestorage.com]`) and a catalogue entry `chainguard` (client URL `<mirror>/chainguard`); `apk.cgr.dev` leaves §3's Out list. `wolfi` stays `packages.wolfi.dev/os`, for images and apko or melange configurations that name it. `dl-cdn.alpinelinux.org` and `packages.wolfi.dev` redirect nothing; the Chainguard preset lists its storage host, which `kissmirror presets` prints as egress. `file_hosts` is valid on apk repos (§5.2): "file_hosts only applies to pypi, npm, apt and apk repos".
+
+**§4.1 Paths that name a directory are listings.** A path whose last segment has no dot, or only digits after its last dot (`v3.24`, `edge`, `main`, `x86_64`, `netboot-3.24.0`), is a pass-through listing, as in apt: stored, `v3.24` would be a file where `v3.24/main/x86_64/APKINDEX.tar.gz` needs a directory, and that branch's indexes could never be stored. `last-updated` is therefore passed through, not revalidated.
+
+**§4.2 When a directory is known.** The directory is marked served before the index is served, under each upstream that may answer it; a mark is taken back for an upstream that did not serve it, unless a generation was noted for it meanwhile. The generation itself is noted after the serve, or by the next lookup, which also notes the store's current copy of every directory served since start. A mark is pending until a serve from that upstream confirms it, and taking it back removes the entry even if a package lookup noted a generation under it meanwhile, so a copy the store kept for an upstream that did not serve is never a lookup source. Concurrent requests for a directory not yet confirmed each hold a mark; the entry goes when the last one is taken back without a confirming serve. When the registry is full (4096 directories), a request marks nothing before its serve: a request for an index that does not exist never evicts a known directory, and the directory is noted only after a serve that succeeded, which may evict the one noted longest ago.
+
+**§4.3 The index reader.** A signature member may hold several `.SIGN.*` entries (`apk.cgr.dev` signs with three keys). An index that does not parse is remembered by its sha256, up to 1024 of them, so it is not inflated again for each package miss; a store read failure is not remembered, and the next lookup reads the copy again.
+
+**§4.4 Lookup.**
+- An older generation is a lookup source only while its table is in the LRU, that is, when a lookup read it while it was the stored copy. The format keeps no older index bytes and does not parse each generation as it is served (that would cost a parse per index change); a file only such a generation lists is proxied uncached (§4.4 step 5).
+- An index fill commits after its last byte reached the client, and `apk add --no-cache` asks for packages at once. A lookup that finds no stored copy of an index whose fill is in progress waits for that fill (`cache.Engine.Settle`), then always opens the store again. Only an index the store no longer holds drops its directory; a client that leaves during the wait, or a store error, skips that upstream for the request and keeps what was noted.
+- The engine's pin check matches `Candidate(repo, upstream, package)`. With a path pin (`names: ["v3.24/acme/*"]`), the format passes the package name `P` when the upstream is a candidate for it (every upstream without `names` is) and the file's path otherwise; a path-pinned upstream's packages are recorded in the sidecar and the index under their path.
+- A held package that disappears between the look and the serve is resolved for the upstream it was held under; if another upstream's index lists it, the answer is 404 that once and apk's retry succeeds.
+
+**§4.5 The verifier.**
+- The signature member is optional: Wolfi and Chainguard packages are two members, control then data, and `Q1` is the SHA-1 of the first. A signature member is recognised by its first tar entry `.SIGN.*`; more than 8 of them before the control member fail the file (abuild-sign prepends one per key). "Fewer than three members" becomes "no data member after the control member".
+- The data member's end is never looked for. With `datahash`, its sha256 covers every byte after the control member, so a fourth member or trailing bytes fail. Without `datahash` (packages older than apk-tools 2.4) the file is checked on size and `Q1` only, trailing bytes included, and accepted.
+- A refusal answers 502 when the answer has not started; once bytes have gone to the client, the transfer breaks before its withheld last byte. Either way nothing is stored and the mismatch is counted.
+
+**§6 A second engine addition.** Besides the verifier, the engine gains `Engine.Settle(ctx, id) (bool, error)`, in a new file: it waits for a fill of `id` in progress and never starts or joins one as a requester (§4.4 above). apt has no such window, because it reads its indexes through `OpenFile` with a real `Resolve`; an apk lookup must never fetch an index (§4.4), so it waits instead. §10's departure row counts both additions.
+
+**§7 Guides.**
+- The environments are `alpine`, `dockerfile`, `wolfi` (`repositories.wolfi` only; its `sed` matches `packages.wolfi.dev/os` alone), `chainguard` (`repositories.chainguard`, `dockerfile.chainguard` from `cgr.dev/chainguard/wolfi-base`, no key fetch: the image carries its keys) and `private`. There is no `dockerfile.wolfi`: its base image names `apk.cgr.dev`, so a Wolfi rewrite would silently bypass the mirror.
+- The Alpine snippets rewrite the image's own lines in place, whatever the branch; they never derive a branch from `/etc/alpine-release` (which reads `3.25.0_alpha…` on edge). Their `sed` also rewrites `https?://cdn.alpinelinux.org(/alpine)?/`, which `alpine:edge` names (`cdn.alpinelinux.org` serves the tree with and without `/alpine`); `apk.check` checks `cdn.alpinelinux.org`.
+- Keys are fetched with `wget` or `curl`, whichever the image has. Wolfi and Chainguard images have neither, so their pitfalls show `ADD <mirror>/<repo>/<key> /etc/apk/keys/` for a Dockerfile.
+- `repositories.private` takes `REPO`, `KEY` and an optional `REPO_PATH` (empty for `<arch>/` at the repo's root, as melange writes it).
+- A snippet for a repo that is not listed carries a comment naming the line to add under `repos:`, and no `sed`.
+
+**§8.1 Fixture.** Both package forms are built: the Alpine form signed, the Wolfi form unsigned (two members), each with a tampered copy; indexes of the Wolfi form are made with `apk index --allow-untrusted`. A Chainguard layout answers package downloads with a `303` to a storage path named by the package's `Q1`, as R2 does. The generation and tamper switches are in-process calls, as apt's are, not control requests.
+
+**§8.2 Rows.** `apk-wolfi` runs wolfi-base with a repositories file naming `packages.wolfi.dev/os`; `apk-chainguard` (wolfi-base as it ships) and `apk-dockerfile-chainguard` are added; `apk-private` (a company repo with its key fetched through the mirror) and the container-less `apk-tamper` check are added; `apk-edge` writes the `cdn.alpinelinux.org` lines `alpine:edge` ships.
+
+**§9.** Live: `chainguard` is added (wolfi-base untouched), and the assertion becomes "a package download redirects only to a host in its preset's `file_hosts`". Acceptance 5 is `TestHitsKeepSendfile` in the apk package: a package hit and an index hit both hand the response writer an `*os.File`.
+
+**§11, one more assumption.** `apk.cgr.dev` ignores conditional requests: it answers `If-None-Match` with a 200, and its `Last-Modified` is the time of the request. A revalidation after the `ttl` therefore downloads the index again (about 7.4 MB per architecture), only when a client asks for it; the `ttl` stays 5 minutes.
