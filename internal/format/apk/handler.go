@@ -359,9 +359,13 @@ func (h *repoHandler) servePackage(w http.ResponseWriter, r *http.Request, l loc
 	// No match (§4.4 step 5): a client whose index did not come through the
 	// mirror, an index gone from the store, a start since the last apk
 	// update, or an entry with no usable checksum. apk verifies the file
-	// against its own index. One event per repo and path per start.
-	h.f.events.add("unlisted\x00"+h.repo.Name+"\x00"+l.path, "info", h.repo.Name, "",
-		"%s is listed in no index the mirror served: proxied, not cached (run apk update through the mirror)", l.path)
+	// against its own index. One event per repo per start, naming the first
+	// such file: a stream of unlisted paths (an image with a baked index, or
+	// made-up names) must not flush the events ring, which is 50 entries
+	// (internal/metrics/events.go), of everything else an operator wants to
+	// see, hash mismatch warnings included.
+	h.f.events.add("unlisted\x00"+h.repo.Name, "info", h.repo.Name, "",
+		"%s is listed in no index the mirror served: proxied, not cached; so is every other such file of this repo, each in the request log (run apk update through the mirror)", l.path)
 	q := h.otherRequest(l)
 	q.Kind, q.Package, q.ContentType = store.KindFile, pkg, octetStream
 	h.f.deps.Engine.ServePassthrough(w, r, q)

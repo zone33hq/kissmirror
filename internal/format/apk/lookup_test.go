@@ -382,9 +382,9 @@ func TestMarkNeverEvicts(t *testing.T) {
 }
 
 // A file no index the mirror served lists is proxied from the first
-// upstream, not stored, with one event per repo and path (apk spec §4.4
-// step 5): a client whose index did not come through the mirror, or one
-// from before a start.
+// upstream, not stored, with one event per repo per start naming the first
+// such file seen (apk spec §4.4 step 5): a client whose index did not come
+// through the mirror, or one from before a start.
 func TestUnlistedProxied(t *testing.T) {
 	g := newRig(t, rigOptions{})
 	u := g.up()
@@ -394,7 +394,8 @@ func TestUnlistedProxied(t *testing.T) {
 	u.publish(t, d)
 	p := file(d, helloR0)
 
-	// Before any apk update through the mirror.
+	// Before any apk update through the mirror: the first unlisted file, so
+	// it is the one the event names.
 	g.want(p, http.StatusOK, string(helloR0.build(t).bytes), cache.Passthrough)
 	g.update(d)
 	// Not in the index.
@@ -404,7 +405,7 @@ func TestUnlistedProxied(t *testing.T) {
 	if g.held("up", file(d, extra)) {
 		t.Error("an unlisted file was stored")
 	}
-	if ev := g.eventsWith(file(d, extra) + " is listed in no index"); len(ev) != 1 {
+	if ev := g.eventsWith(p + " is listed in no index"); len(ev) != 1 {
 		t.Errorf("events: %v", ev)
 	}
 	// After a restart, the registry is empty until the next apk update:
@@ -415,6 +416,34 @@ func TestUnlistedProxied(t *testing.T) {
 	g.want(file(d, dataPkg), http.StatusOK, "", cache.Passthrough)
 	g.update(d)
 	g.want(file(d, dataPkg), http.StatusOK, "", cache.Miss)
+}
+
+// Two unlisted files of the same repo raise one event, naming the first
+// path seen (apk spec §4.4 step 5, apt's handler.go matches this shape):
+// the events ring holds 50 (internal/metrics/events.go), and a client that
+// asks for many unlisted paths in a row (an image with a baked index, or
+// made-up names) must not flush the operator's history of it, hash
+// mismatch warnings included.
+func TestUnlistedEventOncePerRepo(t *testing.T) {
+	g := newRig(t, rigOptions{})
+	u := g.up()
+	first := pkg{name: "km-extra", version: "1-r0", arch: "x86_64", body: "extra"}
+	second := pkg{name: "km-extra2", version: "1-r0", arch: "x86_64", body: "extra2"}
+	d := g1()
+	d.unlisted = []pkg{first, second}
+	u.publish(t, d)
+	g.update(d)
+
+	g.want(file(d, first), http.StatusOK, string(first.build(t).bytes), cache.Passthrough)
+	g.want(file(d, second), http.StatusOK, string(second.build(t).bytes), cache.Passthrough)
+
+	ev := g.eventsWith("is listed in no index")
+	if len(ev) != 1 {
+		t.Fatalf("events: %v", ev)
+	}
+	if !strings.Contains(ev[0], file(d, first)) {
+		t.Errorf("event does not name the first path seen: %q", ev[0])
+	}
 }
 
 // An entry with no usable checksum is kept out of the table (apk spec
@@ -645,7 +674,7 @@ func TestNoteAfterUnmarkDoesNotResurrect(t *testing.T) {
 // A lookup's conditional drop leaves a new entry that noteServed created: the
 // lookup took an older identity before the store was accessed, so a drop with
 // that identity does nothing when the entry has been re-created.
-func TestDropAfterNoteServdedLeavesNewEntry(t *testing.T) {
+func TestDropAfterNoteServedLeavesNewEntry(t *testing.T) {
 	g := newRegistry()
 	a := genKey{repo: "alpine", upstream: "a", dir: "d"}
 	if !g.mark(a) {
