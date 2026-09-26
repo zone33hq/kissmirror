@@ -66,7 +66,12 @@ func startServe(t *testing.T, data, upURL string, extra ...string) *instance {
 // so that a test can turn the dashboard off or move the admin listener.
 func startServeWith(t *testing.T, data, upURL, extraYAML string, extra ...string) *instance {
 	t.Helper()
-	body := fmt.Sprintf(`listen: "127.0.0.1:0"
+	return startServeConfig(t, data, serveYAML(data, upURL, extraYAML), extra...)
+}
+
+// serveYAML is startServeWith's configuration.
+func serveYAML(data, upURL, extraYAML string) string {
+	return fmt.Sprintf(`listen: "127.0.0.1:0"
 admin_listen: "127.0.0.1:0"
 data: %q
 shutdown_drain: 0s
@@ -78,12 +83,18 @@ repos:
       - name: up
         url: %q
 `, data, extraYAML, upURL+"/")
-	return startServeConfig(t, data, body, extra...)
 }
 
 // startServeConfig runs `serve` on a configuration the test writes in full,
 // for a test whose repos are not the raw one startServeWith declares.
 func startServeConfig(t *testing.T, data, body string, extra ...string) *instance {
+	t.Helper()
+	return startServeHooks(t, data, body, serveHooks{}, extra...)
+}
+
+// startServeHooks is startServeConfig with hooks of the test's own; the
+// harness sets signals and ready over whatever it is given.
+func startServeHooks(t *testing.T, data, body string, hooks serveHooks, extra ...string) *instance {
 	t.Helper()
 	cfg := filepath.Join(t.TempDir(), "kissmirror.yaml")
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
@@ -97,10 +108,9 @@ func startServeConfig(t *testing.T, data, body string, extra ...string) *instanc
 	type addrs struct{ public, admin string }
 	ready := make(chan addrs, 1)
 	go func() {
-		in.code <- serveWith(args, in.out, in.log, serveHooks{
-			signals: in.signal,
-			ready:   func(a, admin string) { ready <- addrs{a, admin} },
-		})
+		hooks.signals = in.signal
+		hooks.ready = func(a, admin string) { ready <- addrs{a, admin} }
+		in.code <- serveWith(args, in.out, in.log, hooks)
 	}()
 	select {
 	case got := <-ready:

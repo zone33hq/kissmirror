@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/admin"
+	"github.com/jonhicks/kissmirror/internal/admin/authapi"
 	"github.com/jonhicks/kissmirror/internal/adminui"
 	"github.com/jonhicks/kissmirror/internal/buildinfo"
 	"github.com/jonhicks/kissmirror/internal/cache"
@@ -25,6 +26,8 @@ import (
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/format/apt"
 	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/limiter"
+	"github.com/jonhicks/kissmirror/internal/mcp"
 	"github.com/jonhicks/kissmirror/internal/metrics"
 	"github.com/jonhicks/kissmirror/internal/server"
 	"github.com/jonhicks/kissmirror/internal/store"
@@ -43,6 +46,21 @@ var shutdownGrace = 30 * time.Second
 // seconds.
 var adminLimiterWait time.Duration
 
+// credentialsWait is the limiter's wait after five failures from one
+// address: ten seconds (step-3 spec §6, auth spec §6.2), or adminLimiterWait
+// when a test has shortened it.
+func credentialsWait() time.Duration {
+	if adminLimiterWait > 0 {
+		return adminLimiterWait
+	}
+	return 10 * time.Second
+}
+
+// passwordIterations replaces the cost of the password hashes authz makes
+// when it is not zero. The tests of this package lower it, as adminLimiterWait
+// is lowered; a real run always hashes at auth.DefaultIterations.
+var passwordIterations int
+
 func init() {
 	register("serve", "serve the configured repositories", runServe)
 }
@@ -55,6 +73,10 @@ type serveHooks struct {
 	// ready is called with the public and the admin addresses, in that
 	// order; the admin one is empty when there is no admin listener.
 	ready func(addr, adminAddr string)
+	// events, when set, is handed the event ring before anything is served,
+	// so that a test can raise an event no request can provoke (an audit
+	// log that fails) and read it back through /, /_status and /_mcp.
+	events func(*metrics.Events)
 }
 
 func runServe(args []string, stdout, stderr io.Writer) int {
@@ -126,6 +148,20 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 
 	reg, tallies, events := metrics.NewRegistry(), metrics.NewTallies(), metrics.NewEvents()
 	registerBuildInfo(reg)
+	if hooks.events != nil {
+		hooks.events(events)
+	}
+
+	// The identities and the audit log (auth spec §5, §8), opened after the
+	// store so that the data directory is marked before auth/ is created in
+	// it, and closed after everything that writes to them: the audit log's
+	// deferred Close runs after the server has drained and the workers have
+	// stopped, since defers run in the reverse order.
+	az, authStore, auditLog, err := openAuth(cfg, st.Root(), log, reg, events)
+	if err != nil {
+		return err
+	}
+	defer auditLog.Close()
 
 	ix := index.NewLate(filepath.Join(st.Root(), index.FileName), st, log, events, reg, time.Now)
 	defer ix.Close()
@@ -154,6 +190,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	work, err := workers.Start(background, workers.Deps{
 		Config: cfg, Store: st, Index: ix, Engine: eng,
 		Registry: reg, Tallies: tallies, Events: events, Logger: log,
+		TokenUses: authStore, Tokens: az, Audit: auditLog,
 	})
 	if err != nil {
 		return err
@@ -179,6 +216,8 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		// The built-in repos not listed, which the page offers with the line
 		// to add (defaults first-run spec §5.3).
 		Catalogue: config.Catalogue(),
+		// The repos each viewer can read (auth spec §6.5).
+		Authz: az,
 	}
 
 	// One service under the admin API and the admin UI (step-3 spec §7): a
@@ -197,6 +236,11 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		},
 		Logger: log,
 	})
+
+	// Failed credentials are counted by address (auth spec §6.2): the repos'
+	// tokens in the server. The admin UI's sign-in form joins it with the
+	// admin UI's move onto authz.
+	failures := limiter.New(time.Now, credentialsWait())
 
 	// The admin UI exists only with a password (§4). Without one, neither the
 	// dashboard nor the server hears of it: a non-nil Operator is what makes
@@ -235,7 +279,12 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	if cfg.Dashboard {
 		pageHandler = dashboard.Handler(deps)
 	}
-	adminHandler := admin.APIHandler(svc, cfg, statusHandler)
+	// The admin socket acts as root (auth spec §6.6): the identity
+	// endpoints, and the step-1 ones through authz, so that a purge from the
+	// CLI is audited like one from the UI.
+	adminHandler := authapi.Handler(authapi.Options{
+		Authz: az, Audit: auditLog, Store: authStore, Admin: svc, Config: cfg, Status: statusHandler, Data: st.Root(),
+	})
 
 	srv, err := server.New(server.Options{
 		Config: cfg, Engine: eng, Formats: formats, Guides: guideReg,
@@ -246,6 +295,16 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		Status:    statusHandler,
 		Admin:     adminHandler,
 		AdminUI:   uiHandler,
+		Authz:     az,
+		Limiter:   failures,
+		// The read-only MCP endpoint (auth spec §9), on the main listener
+		// only. MCP is given the unguarded service and wraps it per request
+		// with authz.Admin; the full status document, which it filters; and
+		// it answers its own 401s.
+		MCP: mcp.New(mcp.Deps{
+			Authz: az, Admin: svc, Status: func() dashboard.StatusDoc { return dashboard.Build(deps) },
+			Events: events, Guides: guideReg, Config: cfg, Audit: auditLog, Logger: log,
+		}),
 	})
 	if err != nil {
 		return err

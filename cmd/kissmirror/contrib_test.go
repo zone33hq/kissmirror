@@ -288,3 +288,21 @@ func TestDockerfileIsAStaticScratchImageWithAVolume(t *testing.T) {
 		t.Error("the build stage never creates /data for the runtime user")
 	}
 }
+
+// The offline commands open the data directory themselves: run as root, they
+// leave root-owned files in it (the index, a new day's audit file) that serve,
+// as its own user, then cannot write. Both packagings say whose user to run
+// them as (fix wave, ops).
+func TestContribRunsOfflineCommandsAsTheServiceUser(t *testing.T) {
+	for _, path := range []string{"../../contrib/systemd/kissmirror.service", "../../contrib/docker/Dockerfile"} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"index rebuild, audit verify, auth check", "root-owned files"} {
+			if !strings.Contains(strings.Join(strings.Fields(strings.ReplaceAll(string(b), "#", "")), " "), want) {
+				t.Errorf("%s has no %q", path, want)
+			}
+		}
+	}
+}

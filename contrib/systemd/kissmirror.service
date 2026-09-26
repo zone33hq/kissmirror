@@ -10,6 +10,31 @@ Type=simple
 # Create the user and the data directory before the first start:
 #   useradd --system --home-dir /var/lib/kissmirror --shell /usr/sbin/nologin kissmirror
 #   install -d -o kissmirror -g kissmirror -m 0750 /var/lib/kissmirror
+#
+# Back up /var/lib/kissmirror/auth/ and /var/lib/kissmirror/audit/: the users,
+# service accounts, groups and tokens, and the audit log (auth spec §5.4).
+# Everything else under the data directory is a cache that refills itself;
+# those two cannot be fetched again. `kissmirror auth export > identities.json`
+# writes the identities of the running instance as one document, which
+# `kissmirror auth import` loads into an empty one, and `kissmirror index
+# verify --data /var/lib/kissmirror` says what both directories hold.
+#
+# The audit log also goes to the journal (`msg: "audit"`): ship that copy to a
+# SIEM. `kissmirror audit verify` finds a record edited or removed, and a start
+# deleted without an audit.prune, but not records cut off the end: only a copy
+# kept elsewhere shows what was there. A password typed into the name field of
+# the sign-in form is recorded as the name tried (auth spec §8.2): change that
+# password, since the audit log and its copies now hold it.
+#
+# The admin listener (admin_listen, loopback only: the start refuses any other
+# address) has no authentication and acts as root over users, groups and
+# tokens. Every local user and every process of this host that can reach its
+# port is root over the identities; reach it from elsewhere through SSH.
+#
+# Run the offline commands (index rebuild, audit verify, auth check) as this
+# user, `sudo -u kissmirror kissmirror index rebuild --data /var/lib/kissmirror`:
+# run as root, they create root-owned files in the data directory (the index,
+# an audit file) that serve cannot write.
 User=kissmirror
 Group=kissmirror
 # No --config: the built-in defaults serve the demo set, /pypi/ from pypi.org

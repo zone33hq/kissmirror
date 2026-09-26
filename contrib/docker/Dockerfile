@@ -6,8 +6,12 @@
 #   docker run --rm -p 8080:8080 -v kissmirror-data:/data kissmirror:dev
 #
 # The admin listener stays inside the container on purpose: it has no
-# authentication (spec §11.1), so it is reached with `docker exec` or by
-# publishing it to loopback alone (-p 127.0.0.1:8081:8081).
+# authentication (spec §11.1) and acts as root over users, groups and tokens,
+# so the start refuses an admin_listen that is not loopback (auth spec §6.6).
+# It cannot be published (a published port reaches the container on another
+# address): reach it with `docker exec <container> /kissmirror ...`. Anything
+# that shares the container's network namespace can reach it too, and is root
+# over the identities.
 
 FROM golang:1.26 AS build
 WORKDIR /src
@@ -45,6 +49,15 @@ COPY --from=build /kissmirror /kissmirror
 # The store, the sidecars and the index live here; it is a volume so that a
 # new image does not throw the cache away. The COPY must come before VOLUME:
 # that is what a new volume is seeded from.
+#
+# /data/auth/ and /data/audit/ live here too: the identities and the audit log
+# (auth spec §5.4), which unlike the cache cannot be fetched again. Back those
+# two up; `docker exec <container> /kissmirror auth export > identities.json`
+# writes the identities as one document, which `kissmirror auth import` loads
+# into an empty instance. The audit log also goes to the container's log
+# (`msg: "audit"`): ship that copy to a SIEM, since `kissmirror audit verify`
+# cannot see records cut off the end of the files. A password typed into the
+# sign-in form's name field is recorded as the name tried: change it.
 COPY --from=build --chown=65532:65532 /data /data
 VOLUME ["/data"]
 EXPOSE 8080
@@ -52,6 +65,10 @@ EXPOSE 8080
 # A non-root numeric user: `scratch` has no /etc/passwd, so the id is written
 # out. A named volume inherits /data's ownership from the image (above), so it
 # is writable; a bind mount does not, and needs `chown 65532 <dir>` on the host.
+# Run the offline commands (index rebuild, audit verify, auth check) as this
+# user, which `docker exec` and `docker run` do unless given `-u root`: run as
+# root, they create root-owned files in /data (the index, an audit file) that
+# serve cannot write.
 #
 # On a shared filesystem — a NAS export, a volume the mirror is a minor tenant
 # of — set `cleanup.max_size`: without it only the free-space rule applies, and
