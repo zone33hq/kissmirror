@@ -235,7 +235,9 @@ func TestPageForASessionThatReadsNothing(t *testing.T) {
 	if !strings.Contains(body, `href="/_admin/tokens"`) {
 		t.Errorf("no top bar:\n%s", body)
 	}
-	for _, hidden := range []string{"pypi", "tools", "uptime", "recent events", "No repository is enabled"} {
+	// Nor a badge of an index being rebuilt, which the empty document would
+	// claim (final review).
+	for _, hidden := range []string{"pypi", "tools", "uptime", "recent events", "No repository is enabled", "index rebuilding"} {
 		if strings.Contains(body, hidden) {
 			t.Errorf("the shell shows %q", hidden)
 		}

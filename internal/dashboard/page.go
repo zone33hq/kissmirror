@@ -46,7 +46,9 @@ func Handler(d Deps) http.Handler {
 			// A person who signed in and whose groups read nothing: the
 			// sign-in worked, and sending them back to it would loop, so the
 			// page says why it is empty, under the top bar of the session.
-			p = build(d, StatusDoc{}, r)
+			// IndexReady: the shell shows no figure, so it has no index
+			// to call rebuilding (final review).
+			p = build(d, StatusDoc{IndexReady: true}, r)
 			p.ReadsNothing = true
 		case d.Operator != nil:
 			// Nothing readable (auth spec §6.5): a browser is sent to the
