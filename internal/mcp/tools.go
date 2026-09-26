@@ -38,7 +38,7 @@ func (t *tools) register(s *sdk.Server) {
 		add(t, s, "status", "The instance: version, uptime, disk and store totals, dedup, and each readable repo's upstreams with their breaker, last error and pull budget.", t.status)
 		add(t, s, "events", "The recent events (upstream errors, breakers, hash mismatches), newest first, for the readable repos and the instance.", t.events)
 		add(t, s, "repos", "Each readable repo's format and figures: hits, misses, bytes, hit ratio, last 24 hours, most downloaded packages, idle, platforms.", t.repos)
-		add(t, s, "search", fmt.Sprintf("Cached objects by repo and name or glob, at most %d per answer; pass the answer's cursor to continue.", MaxSearchItems), t.search)
+		add(t, s, "search", fmt.Sprintf("Cached objects by repo and name or glob, at most %d per answer; pass the answer's cursor to continue. Truncated without a cursor means the caller scanned a bound: narrow the search (a repo, a longer name).", MaxSearchItems), t.search)
 		add(t, s, "object", "One cached object's record in a repo: key, kind, size, sha256, upstream, fetched time, last access, hits.", t.object)
 		add(t, s, "guide", "How to point a client at a repo of this instance: the snippets of one environment, with a <TOKEN> placeholder.", t.guide)
 	}
@@ -196,7 +196,10 @@ func (t *tools) search(ctx context.Context, in SearchIn) (SearchOut, error) {
 	}
 	objects := res.Objects[min(off, len(res.Objects)):]
 	var out SearchOut
-	out.Objects, out.Truncated, out.Cursor = page(objects, off, MaxSearchItems)
+	var pageTruncated bool
+	out.Objects, pageTruncated, out.Cursor = page(objects, off, MaxSearchItems)
+	// Truncated when either the authz scan hit its bound or page() cut the answer.
+	out.Truncated = res.Truncated || pageTruncated
 	return out, nil
 }
 

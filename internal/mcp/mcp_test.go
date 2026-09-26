@@ -242,11 +242,15 @@ func TestSearchPagesWithACursor(t *testing.T) {
 			t.Errorf("%v: pages %v, %d objects", args, pages, len(seen))
 		}
 	}
-	if err := call(t, s, "search", map[string]any{"cursor": "x"}, nil); err == nil {
-		t.Error("search with nothing to search for")
+	// Bad cursors are invalid params (protocol error), not tool errors.
+	_, err := s.CallTool(ctx, &sdk.CallToolParams{Name: "search", Arguments: map[string]any{"repo": "pypi", "cursor": "x"}})
+	var rpc *jsonrpc.Error
+	if !errors.As(err, &rpc) || rpc.Code != jsonrpc.CodeInvalidParams {
+		t.Errorf("malformed cursor: %v", err)
 	}
-	if err := call(t, s, "search", map[string]any{"name": "requests", "cursor": "-1"}, nil); err == nil {
-		t.Error("a negative cursor")
+	_, err = s.CallTool(ctx, &sdk.CallToolParams{Name: "search", Arguments: map[string]any{"name": "requests", "cursor": "-1"}})
+	if !errors.As(err, &rpc) || rpc.Code != jsonrpc.CodeInvalidParams {
+		t.Errorf("negative cursor: %v", err)
 	}
 	// A cursor is an offset the tool answers again from the start, so it
 	// is bounded: beyond MaxOffset the call is refused as invalid params
@@ -260,6 +264,33 @@ func TestSearchPagesWithACursor(t *testing.T) {
 		if !errors.As(err, &rpc) || rpc.Code != jsonrpc.CodeInvalidParams || !strings.Contains(rpc.Message, "narrow") {
 			t.Errorf("%s with a cursor past MaxOffset: %v", tool, err)
 		}
+	}
+}
+
+// A scoped search (across readable repos only) that is stopped by authz's
+// scan bound says truncated with no cursor, telling the caller to narrow
+// the search (add a repo, use a longer name).
+func TestScopedSearchStoppedByAuthBound(t *testing.T) {
+	h := newHarness(t)
+	// Many objects in the unreadable "secret" repo come ahead of readable ones.
+	// For an unscoped search, authz scans limit*10 rows (here 2010 for limit=201).
+	// We add enough objects so the scan bound is hit before finding enough.
+	for i := range 2500 {
+		h.admin.add("secret", "internal", fmt.Sprintf("pkg-%04d", i), 1)
+	}
+	// Only a few in the readable "pypi" repo, beyond the scan bound.
+	for i := 2500; i < 2600; i++ {
+		h.admin.add("pypi", "pypi.org", fmt.Sprintf("pkg-%04d", i), 1)
+	}
+	s := h.connect(t, "agent-ops") // reads pypi and npm, not secret
+	var out SearchOut
+	// Search for "pkg" across readable repos. authz.Search scans up to the bound,
+	// finding only unreadable objects (from secret), so it hits the bound before
+	// finding readable ones. The answer says truncated: true but no cursor,
+	// asking the caller to narrow the search.
+	must(t, call(t, s, "search", map[string]any{"name": "pkg"}, &out))
+	if !out.Truncated || out.Cursor != "" {
+		t.Fatalf("search stopped by auth bound: truncated=%v, cursor=%q, objects=%d", out.Truncated, out.Cursor, len(out.Objects))
 	}
 }
 
