@@ -55,6 +55,7 @@ Expiry is mandatory: a token stops working on its date, and the dashboard raises
 A leaked token is revoked in the admin UI or with `kissmirror token revoke <id>`; it fails on its next request. Its id, the first 12 hex digits of its sha256, is what the audit log and the request log name, and can be computed from the leaked token itself.
 Keep a token in the CI's secret store (a masked variable, a credential), never in a file that is committed: the snippets that go into a repository read it from the environment as `KISSMIRROR_TOKEN`.
 pip's `index-url` (in `pip.conf` or `PIP_INDEX_URL`) is the one place a guide puts a token in a URL, because pip has no other setting for a password but `.netrc` and a keyring. pip hides the password when it prints the URL, but a URL can end up in a log that does not; prefer the `.netrc` snippet where it works.
+A client that still sends an old password, the one it sent to Nexus for instance, or another tool's token, is served as anonymous while anonymous reads the repo, and refused with a 401 once the repo is closed to anonymous: give it a token before closing the anonymous group. A credential that looks like a KissMirror token (`km_…`) and is wrong is refused at once.
 A token travels in clear over plain HTTP. Put TLS on the listener, or in front of it, before closing the anonymous group.
 {{if eq .Scheme "http"}}This instance is reached over plain HTTP: Prometheus sends the token in clear to {{.HostPort}}.{{end}}
 MCP answers only with a token, as a Bearer header: it has no anonymous access and no OAuth sign-in.

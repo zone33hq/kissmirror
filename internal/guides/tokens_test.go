@@ -108,7 +108,9 @@ func TestTokensPage(t *testing.T) {
 		t.Fatalf("status %d", w.Code)
 	}
 	body := w.Body.String()
-	for _, want := range []string{"http://example.com/_mcp", "credentials_file", "&lt;TOKEN&gt;"} {
+	// The last one is the pitfall of a client that still sends its Nexus
+	// password (auth spec §6.1 as amended, final review).
+	for _, want := range []string{"http://example.com/_mcp", "credentials_file", "&lt;TOKEN&gt;", "is served as anonymous while anonymous reads the repo"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
 		}

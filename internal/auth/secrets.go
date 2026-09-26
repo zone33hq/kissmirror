@@ -105,6 +105,10 @@ const (
 	idLen = 12
 )
 
+// TokenPrefix begins every token: what tells a credential meant as a token,
+// however mangled, from a password (auth spec §6.1 as amended, final review).
+const TokenPrefix = tokenPrefix
+
 // NewToken makes a token for owner. The secret is shown once and never
 // stored; the store keeps the hash, and the id is public (an audit line can
 // name a token nobody knows).

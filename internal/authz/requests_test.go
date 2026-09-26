@@ -84,7 +84,7 @@ func TestAuthenticate(t *testing.T) {
 		header string
 		cause  error
 	}{
-		"a user's password":  {basic("alice", "alice-password-long"), ErrMalformed},
+		"basic, empty":       {basic("token", ""), ErrMalformed},
 		"basic, no colon":    {"Basic " + base64.StdEncoding.EncodeToString([]byte(secret)), ErrMalformed},
 		"basic, not base64":  {"Basic !!!", ErrMalformed},
 		"bearer, nothing":    {"Bearer", ErrMalformed},
@@ -97,10 +97,29 @@ func TestAuthenticate(t *testing.T) {
 		"disabled owner":     {"Bearer " + daves, auth.ErrOwnerDisabled},
 		"a token in a token": {"Bearer Bearer " + secret, ErrMalformed},
 	}
+	// A well-formed header whose credential is not token-shaped, a Nexus
+	// password or another tool's token, is ErrNotToken (auth spec §6.1 as
+	// amended, final review): the server serves it as anonymous where
+	// anonymous may. Anything that carries km_ was meant as a token, and a
+	// header that does not parse is malformed: both stay 401.
+	notTokens := map[string]string{
+		"a user's password":     basic("alice", "alice-password-long"),
+		"a Nexus password":      basic("deploy", "nexus-password"),
+		"another tool's bearer": "Bearer npm_0123456789abcdef",
+	}
+	for name, header := range notTokens {
+		failures[name] = struct {
+			header string
+			cause  error
+		}{header, ErrNotToken}
+	}
 	for name, f := range failures {
 		p, err := h.s.Authenticate(ctx, f.header, "10.0.0.1")
 		if !errors.Is(err, ErrInvalidCredentials) || !errors.Is(err, f.cause) || p != auth.Anonymous {
 			t.Errorf("%s: %+v, %v", name, p, err)
+		}
+		if _, listed := notTokens[name]; !listed && errors.Is(err, ErrNotToken) {
+			t.Errorf("%s: ErrNotToken, want a 401 whatever anonymous may do", name)
 		}
 	}
 	// The public id of a token that failed is known, for the audit record.

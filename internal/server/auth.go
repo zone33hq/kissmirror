@@ -22,7 +22,8 @@ import (
 //
 // An invalid credential is not answered where it is found. The endpoint
 // decides, because only it knows whether it cares: a repo, /, /_status and
-// /_metrics refuse it with a 401 and audit it; /_mcp only counts it toward
+// /_metrics refuse it with a 401 and audit it, except a credential that is no
+// token where anonymous may (notToken, final review); /_mcp only counts it toward
 // the limiter and hands the request over as anonymous, since MCP answers its
 // own 401 (with the Bearer challenge) and records the failure with via mcp;
 // /_health and /_guides/ are public and never look; /_admin/ signs people in
@@ -74,6 +75,18 @@ func authOf(r *http.Request) *authState {
 	st, _ := r.Context().Value(authKey{}).(*authState)
 	return st
 }
+
+// notToken says that the header was there but carried no token at all: a
+// password or another tool's token, which a client upgraded from Nexus
+// still sends (auth spec §6.1 as amended, §2; final review). Such a request
+// is served as anonymous wherever anonymous has what it needs: counted
+// invalid and named on the request line as any invalid credential, but not
+// audited and not held by the limiter, since it guesses no token. Where
+// anonymous lacks the level, it is refused like any invalid credential.
+// The caller is already anonymous (Authenticate's answer), so every admit
+// below asks its usual question of it. /_mcp does not use it: MCP needs a
+// token.
+func (st *authState) notToken() bool { return errors.Is(st.err, authz.ErrNotToken) }
 
 // result is the label of kissmirror_auth_requests_total.
 func (st *authState) result() string {
@@ -152,12 +165,16 @@ func (s *Server) admitRepo(w http.ResponseWriter, r *http.Request, repo string, 
 	if st == nil {
 		return true
 	}
-	if st.err != nil {
+	if st.err != nil && !st.notToken() {
 		s.refuseCredentials(w, r, st, repo, v2, challengeBasic)
 		return false
 	}
 	if s.authz.Allowed(st.caller.Principal, repo, auth.Read) {
 		return true
+	}
+	if st.err != nil {
+		s.refuseCredentials(w, r, st, repo, v2, challengeBasic)
+		return false
 	}
 	s.refuseRight(w, st, repo, v2)
 	return false
@@ -181,7 +198,7 @@ func (s *Server) admitProbe(w http.ResponseWriter, r *http.Request, repos []stri
 	if st == nil {
 		return true
 	}
-	if st.err != nil {
+	if st.err != nil && !st.notToken() {
 		s.refuseCredentials(w, r, st, "", true, challengeBasic)
 		return false
 	}
@@ -192,6 +209,10 @@ func (s *Server) admitProbe(w http.ResponseWriter, r *http.Request, repos []stri
 		if s.authz.Allowed(st.caller.Principal, repo, auth.Read) {
 			return true
 		}
+	}
+	if st.err != nil {
+		s.refuseCredentials(w, r, st, "", true, challengeBasic)
+		return false
 	}
 	st.refused = true
 	challenge(w, true, challengeBasic)
@@ -208,13 +229,17 @@ func (s *Server) admitMetrics(w http.ResponseWriter, r *http.Request) bool {
 	if st == nil {
 		return true
 	}
-	if st.err != nil {
+	if st.err != nil && !st.notToken() {
 		s.refuseCredentials(w, r, st, "", false, challengeBasic)
 		return false
 	}
 	rights := s.authz.Rights(st.caller.Principal)
 	if rights.Admin() || rights.Level(auth.AllRepos, false) >= auth.Read {
 		return true
+	}
+	if st.err != nil {
+		s.refuseCredentials(w, r, st, "", false, challengeBasic)
+		return false
 	}
 	if st.caller.Principal.TokenID == "" {
 		st.refused = true
@@ -228,11 +253,12 @@ func (s *Server) admitMetrics(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // admitCredentials refuses a request whose credentials are invalid and lets
-// every other one through: what /, /_status and /_mcp ask before their own
-// handler decides what the caller may see.
+// every other one through: what / and /_status ask before their own handler
+// decides what the caller may see. Anonymous is always let through there, to
+// see what it may, so a credential that is no token is too (final review).
 func (s *Server) admitCredentials(w http.ResponseWriter, r *http.Request, scheme string) bool {
 	st := authOf(r)
-	if st == nil || st.err == nil {
+	if st == nil || st.err == nil || st.notToken() {
 		return true
 	}
 	s.refuseCredentials(w, r, st, "", false, scheme)

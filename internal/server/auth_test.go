@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -701,4 +702,107 @@ func TestAuthEmptyOrRepeatedAuthorizationIsInvalid(t *testing.T) {
 	if got := withoutCredentials(r); len(got.Header.Values("Authorization")) != 0 || len(got.Header.Values("Cookie")) != 0 {
 		t.Errorf("an empty header survived: %v", got.Header)
 	}
+}
+
+// A client that still sends the credential it sent to Nexus, a password or
+// another tool's token, is served as anonymous while anonymous reads what it
+// asks for (auth spec §6.1 as amended, final review; §2: nothing breaks on
+// upgrade): counted invalid and named on the request line, but neither
+// audited nor held by the limiter, since it is no attempt at a token. Where
+// anonymous lacks the level it keeps its 401, and a token-shaped credential
+// that fails keeps its 401 everywhere.
+func TestAuthNonTokenCredentialsOnAnOpenInstance(t *testing.T) {
+	nexus := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:nexus-password"))
+	npm := "Bearer npm_0123456789abcdef"
+	newOpenRig := func(t *testing.T) *rig {
+		status := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("{}")) })
+		g := newRig(t, func(o *rigOptions) {
+			o.Auth, o.Status, o.Dashboard = true, status, status
+			o.Configure = func(c *config.Config) {
+				c.Repos = append(c.Repos, &config.Repo{Name: "docker", Format: config.FormatOCI})
+				c.OCI.DefaultRepo = "docker"
+			}
+		})
+		g.serveFile("/a.txt", "hello")
+		g.setStub(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "stub") })
+		return g
+	}
+	holds := func(g *rig) int {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return len(g.holds)
+	}
+	// failures closes the log, which flushes the aggregated minute, and
+	// counts the auth.failed attempts it holds.
+	failures := func(g *rig) int {
+		must(g.t, g.audit.Close())
+		n := 0
+		for _, r := range g.auditRecords() {
+			if r.Action == audit.ActionAuthFailed {
+				n += r.Count
+			}
+		}
+		return n
+	}
+
+	t.Run("open", func(t *testing.T) {
+		g := newOpenRig(t)
+		lines := 0
+		for _, h := range []string{nexus, npm} {
+			for _, path := range []string{"/tools/a.txt", "/v2/", "/_metrics", "/_status", "/"} {
+				resp, _ := g.get(path, "Authorization", h)
+				lines++
+				if resp.StatusCode != http.StatusOK {
+					t.Errorf("%.12s… on %s: %d, want 200 as anonymous", h, path, resp.StatusCode)
+				}
+			}
+		}
+		eventually(t, "the request lines", func() bool { return g.requestLines() == lines })
+		line, _ := g.logs.find("request")
+		if line["actor"] != "anonymous" || line["token"] != nil {
+			t.Errorf("request line: %v", line)
+		}
+		if _, body := g.get("/_metrics"); !strings.Contains(body, fmt.Sprintf(`kissmirror_auth_requests_total{result="invalid"} %d`, lines)) {
+			t.Errorf("the metrics do not count the %d as invalid:\n%s", lines, body)
+		}
+		// Five failures are free before the limiter holds: seven more show
+		// that these are not counted.
+		for range 7 {
+			g.get("/tools/a.txt", "Authorization", nexus)
+		}
+		if n := holds(g); n != 0 {
+			t.Errorf("%d holds after the old passwords", n)
+		}
+		// A token-shaped credential that fails is a 401 on the open repo.
+		unknown := "Bearer km_ci_" + strings.Repeat("A", 43)
+		if resp, _ := g.get("/tools/a.txt", "Authorization", unknown); resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("unknown token on an open repo: %d", resp.StatusCode)
+		}
+		if n := failures(g); n != 1 {
+			t.Errorf("%d audited failures, want the unknown token's alone", n)
+		}
+	})
+
+	t.Run("closed", func(t *testing.T) {
+		g := newOpenRig(t)
+		must(t, g.az.RevokeGrant(ctx, rootCaller, auth.AnonymousGroup, auth.AllRepos))
+		must(t, g.az.Grant(ctx, rootCaller, auth.AnonymousGroup, "stubs", auth.Read))
+		for _, h := range []string{nexus, npm} {
+			for _, path := range []string{"/tools/a.txt", "/v2/", "/_metrics"} {
+				if resp, _ := g.get(path, "Authorization", h); resp.StatusCode != http.StatusUnauthorized {
+					t.Errorf("%.12s… on %s where anonymous cannot read: %d, want 401", h, path, resp.StatusCode)
+				}
+			}
+		}
+		// The repo anonymous still reads serves it.
+		if resp, body := g.get("/stubs/x", "Authorization", nexus); resp.StatusCode != http.StatusOK || body != "stub" {
+			t.Errorf("old password on a repo anonymous reads: %d %q", resp.StatusCode, body)
+		}
+		if n := failures(g); n != 6 {
+			t.Errorf("%d audited failures, want the six 401s", n)
+		}
+		if n := holds(g); n != 1 {
+			t.Errorf("%d holds, want the sixth failure's", n)
+		}
+	})
 }

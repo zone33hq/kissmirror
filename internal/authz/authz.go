@@ -89,11 +89,19 @@ var (
 	// caller is told it is applied but not audited (§8.4 as amended, I7).
 	ErrAuditUnrecorded = errors.New("the change is applied, but the audit log could not record it")
 	// ErrInvalidCredentials is a sign-in that failed, or an Authorization
-	// header that is not a valid token: a 401, never an anonymous request.
+	// header that is not a valid token: a 401, never an anonymous request,
+	// unless its cause is ErrNotToken (final review).
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	// ErrMalformed is the cause of an ErrInvalidCredentials whose header is
 	// not a token at all: another scheme, bad base64, a password.
 	ErrMalformed = errors.New("the credentials are not a token")
+	// ErrNotToken is the ErrMalformed of a well-formed header whose
+	// credential is not token-shaped: a Basic password or a Bearer value
+	// with no km_ in it, such as the password a client still sends to what
+	// was Nexus. The server serves it as anonymous where anonymous has the
+	// level the request needs, and refuses it like any other elsewhere
+	// (auth spec §6.1 as amended, §2; final review).
+	ErrNotToken = fmt.Errorf("%w: no km_ token in them", ErrMalformed)
 )
 
 // Error is a refusal with the sentence to show.
@@ -251,7 +259,9 @@ const maxAuthorization = 4096
 // anonymous. Basic carries the token as its password, whatever the user name
 // (the guides write "token"); Bearer carries it alone. A header that is there
 // but is not a valid token, a user's password included, is a
-// *CredentialError: the endpoint answers 401 and audits it with AuthFailed.
+// *CredentialError: the endpoint answers 401 and audits it with AuthFailed,
+// except one whose cause is ErrNotToken where anonymous may do what the
+// request asks, which the server serves as anonymous (final review).
 // An accepted token's use is noted for its record (ruling 7).
 func (s *Service) Authenticate(ctx context.Context, authorization, ip string) (auth.Principal, error) {
 	if authorization == "" {
@@ -295,6 +305,12 @@ func parseAuthorization(h string) (string, error) {
 		return "", ErrMalformed
 	}
 	if _, ok := auth.ParseToken(secret); !ok {
+		// A credential that carries km_ was meant as a token, however
+		// mangled, and its client is told it is wrong; an empty one is no
+		// credential at all (final review).
+		if secret != "" && !strings.Contains(secret, auth.TokenPrefix) {
+			return "", ErrNotToken
+		}
 		return "", ErrMalformed
 	}
 	return secret, nil
