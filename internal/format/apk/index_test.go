@@ -2,11 +2,13 @@ package apk
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 var (
@@ -144,5 +146,34 @@ func TestIndexReaderBudget(t *testing.T) {
 	}
 	if len(some) != 3 || over <= 2*per {
 		t.Errorf("a budget of two entries: %d entries, cost %d of %d", len(some), over, 2*per)
+	}
+}
+
+// A GNU sparse APKINDEX with a huge realsize would read for years without bound
+// if parseStanzas did not limit what it reads from the tar entry. The fix makes
+// it quickly return errIndexTextBound (apk spec §4.3).
+func TestIndexReaderRefusesSparseAPKINDEX(t *testing.T) {
+	// Sparse APKINDEX with 64 GiB realsize, compressed to ~520 bytes.
+	idx := gz(t, gnuSparse("APKINDEX", 1<<36))
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := parseIndex(bytes.NewReader(idx), 0, 1<<16)
+		done <- err
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("accepted a sparse APKINDEX")
+		}
+		if !errors.Is(err, errIndexTextBound) {
+			t.Errorf("got %v, want errIndexTextBound", err)
+		}
+	case <-ctx.Done():
+		t.Errorf("parseIndex still running after 5s on a sparse APKINDEX")
 	}
 }

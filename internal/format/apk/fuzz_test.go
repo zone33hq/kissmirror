@@ -15,6 +15,7 @@ func FuzzAPKIndex(f *testing.F) {
 	f.Add([]byte("C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:x\nV:1-r0\nS:1\n\n"), true)
 	f.Add([]byte("P:\nV:\nS:-1\nC:Q1\n\r\n\n"), true)
 	f.Add([]byte{0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff}, false)
+	f.Add(gz(f, gnuSparse("APKINDEX", 1<<36)), false)
 	f.Fuzz(func(t *testing.T, b []byte, asText bool) {
 		if asText {
 			b = indexOf(t, "RSA", string(b))

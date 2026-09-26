@@ -155,3 +155,30 @@ func indexOf(t testing.TB, sig, text string) []byte {
 	}
 	return append(out, gz(t, tarStream(t, tarFile{"DESCRIPTION", "km-test"}, tarFile{"APKINDEX", text}))...)
 }
+
+// gnuSparse is an old-GNU sparse header block, no sparse entries, for name,
+// logical size realsize, physical size 0. Go's archive/tar synthesizes the
+// zeros of a sparse entry's holes, so a small physical member can inflate to
+// a huge logical size.
+func gnuSparse(name string, realsize int64) []byte {
+	b := make([]byte, 1024) // header + end blocks not needed
+	blk := b[:512]
+	copy(blk[0:], name)
+	copy(blk[100:], "0000644\x00")
+	copy(blk[108:], "0000000\x00")
+	copy(blk[116:], "0000000\x00")
+	copy(blk[124:], "00000000000\x00")
+	copy(blk[136:], "00000000000\x00")
+	blk[156] = 'S'
+	copy(blk[257:], "ustar  \x00")
+	copy(blk[483:], fmt.Sprintf("%011o\x00", realsize))
+	for i := 148; i < 156; i++ {
+		blk[i] = ' '
+	}
+	sum := 0
+	for _, c := range blk {
+		sum += int(c)
+	}
+	copy(blk[148:], fmt.Sprintf("%06o\x00 ", sum))
+	return b[:512]
+}

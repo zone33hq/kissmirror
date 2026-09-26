@@ -56,8 +56,8 @@ var errMore = errors.New("apk: the control member has not ended yet")
 // (checked on packages.wolfi.dev on 2026-09-25): the signature member is
 // optional, and is told from the control member by its tar's .SIGN. entry.
 //
-// The verifier holds the bytes until the control member has ended — the
-// signature and control members, a few KB — and then keeps nothing: every
+// The verifier holds the bytes until the control member has ended: the
+// signature and control members (a few KB), and then keeps nothing: every
 // byte after them goes to a sha256 without being inflated. It looks for the
 // control member's end each time what it holds has doubled, so that a fill
 // that writes a byte at a time costs a linear amount of inflation, not a
@@ -92,8 +92,8 @@ func newVerifier(size int64, sum [20]byte) *verifier {
 func (v *verifier) Name() string { return verifierName }
 
 // Write takes the next bytes of the file. It fails as soon as the file is
-// known bad — longer than the index says, a control member that does not
-// inflate or does not match Q1 — and the fill stops there, as it does for a
+// known bad (longer than the index says, a control member that does not
+// inflate or does not match Q1), and the fill stops there, as it does for a
 // failed Verify.
 func (v *verifier) Write(p []byte) (int, error) {
 	if v.err != nil {
@@ -264,6 +264,11 @@ func isSignature(content []byte) bool {
 // with no .PKGINFO, or a tar that stops before one, has none either: Q1 is
 // what vouches for the control member, and one with no datahash vouches for
 // no data. A datahash that is not 64 hex digits fails.
+//
+// Go's archive/tar synthesizes the zeros of sparse entries' holes, so a
+// .PKGINFO with a fabricated huge realsize would inflate without bound: the
+// read is limited to maxMemberInflated, and an entry whose hdr.Size exceeds
+// that or the inflated member is refused (apk spec §4.5).
 func datahashOf(content []byte) ([]byte, error) {
 	tr := tar.NewReader(bytes.NewReader(content))
 	for {
@@ -274,9 +279,16 @@ func datahashOf(content []byte) ([]byte, error) {
 		if hdr.Name != ".PKGINFO" {
 			continue
 		}
-		info, err := io.ReadAll(tr)
+		// Refuse entries with fabricated sizes past the bound.
+		if hdr.Size > int64(len(content)) || hdr.Size > maxMemberInflated {
+			return nil, fmt.Errorf("apk: the .PKGINFO entry in the control member is too large")
+		}
+		info, err := io.ReadAll(io.LimitReader(tr, maxMemberInflated+1))
 		if err != nil {
 			return nil, nil
+		}
+		if int64(len(info)) > maxMemberInflated {
+			return nil, fmt.Errorf("apk: the .PKGINFO of the control member inflates past %d bytes", maxMemberInflated)
 		}
 		for _, line := range strings.Split(string(info), "\n") {
 			k, val, ok := strings.Cut(line, "=")

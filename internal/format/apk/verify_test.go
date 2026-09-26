@@ -3,6 +3,7 @@ package apk
 import (
 	"bytes"
 	"crypto/sha1"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -49,7 +50,7 @@ func TestVerifierRefuses(t *testing.T) {
 	}
 	withoutSig := hello
 	withoutSig.unsigned = true
-	signedOnly := append(bytes.Clone(good.bytes[:len(good.bytes)-len(good.data)]), []byte{}...)
+	signedOnly := bytes.Clone(good.bytes[:len(good.bytes)-len(good.data)])
 	fourth := append(bytes.Clone(good.bytes), gz(t, []byte("a fourth member"))...)
 	badHash := hello
 	badHash.datahash = strings.Repeat("0", 64)
@@ -208,5 +209,35 @@ func TestParseQ1(t *testing.T) {
 		if _, ok := parseQ1(c); ok {
 			t.Errorf("%q reads as a Q1", c)
 		}
+	}
+}
+
+// A GNU sparse PKGINFO with a huge realsize would allocate without bound if
+// datahashOf did not limit its read. The fix prevents the allocation (apk spec §4.5).
+func TestVerifierRefusesSparseControl(t *testing.T) {
+	// Control member with a sparse PKGINFO of 2 GiB realsize, compressed to just
+	// over 500 bytes.
+	control := gz(t, gnuSparse(".PKGINFO", 1<<31))
+	data := gz(t, []byte("x"))
+	file := append(bytes.Clone(control), data...)
+
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	before := m.TotalAlloc
+
+	err := check(file, int64(len(file)), [20]byte{}, 512)
+
+	runtime.ReadMemStats(&m)
+	after := m.TotalAlloc
+	alloced := int64(after - before)
+
+	if err == nil {
+		t.Fatal("accepted a sparse PKGINFO")
+	}
+	if !strings.Contains(err.Error(), "sha256") && !strings.Contains(err.Error(), "inflates") && !strings.Contains(err.Error(), "too large") {
+		t.Errorf("unexpected error: %v", err)
+	}
+	if alloced > 64<<20 {
+		t.Errorf("allocated %d MiB, wanted < 64 MiB", alloced>>20)
 	}
 }

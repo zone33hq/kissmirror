@@ -40,18 +40,18 @@ var errIndexTextBound = errors.New("apk: the index inflates past its bound")
 //
 // The file is a concatenation of gzip members: a signature, then the tar of
 // DESCRIPTION and APKINDEX. The members are read one at a time, each as its
-// own tar, until the one that holds APKINDEX, so that an unsigned index —
-// one member — reads too, and a signature tar ending with or without its
+// own tar, until the one that holds APKINDEX, so that an unsigned index
+// (one member) reads too, and a signature tar ending with or without its
 // end-of-archive blocks makes no difference.
 //
 // Inflation is bounded at indexTextBound(budget) bytes over every member: an
 // index past it is not a lookup source (errIndexTextBound), whatever it
 // lists before. Entries are added while the table costs no more than
-// budget; one past it is not added, and the table is then larger than the
-// whole LRU, which does not keep it (lookups.put): what it holds is still
-// what the lookup that read it answers from, and a file the index lists
-// past that point is proxied as unlisted, rather than a huge or hostile
-// index being held whole in memory.
+// budget; once an entry causes the cost to exceed the budget, it is still
+// added, and the table is then larger than the whole LRU, which does not
+// keep it (lookups.put): what it holds is still what the lookup that read
+// it answers from, and a file the index lists past that point is proxied as
+// unlisted, rather than a huge or hostile index being held whole in memory.
 //
 // unusable counts the stanzas kept out of the table: no S, a C that is not
 // a Q1, no P or no V.
@@ -78,7 +78,14 @@ func parseIndex(rd io.Reader, cost, budget int64) (t table, total int64, unusabl
 				break
 			}
 			if hdr.Name == "APKINDEX" {
-				return parseStanzas(tr, cost, budget)
+				// Reject sparse entries with fabricated sizes past the bound
+				// (apk spec §4.3). Go's archive/tar synthesizes their zeros
+				// without consuming the gzip stream, so boundedText's count
+				// says nothing about what reads see.
+				if hdr.Size > text.left {
+					return nil, 0, 0, errIndexTextBound
+				}
+				return parseStanzas(io.LimitReader(tr, text.left), cost, budget)
 			}
 		}
 		// Drain what is left of the member, so that the next one starts
