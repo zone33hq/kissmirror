@@ -1,0 +1,39 @@
+{{define "purpose"}}
+{{- if .WolfiHas}}
+Point a Wolfi system at this instance: packages.wolfi.dev/os, every architecture, through {{.Wolfi}}, and its signing key at {{.WolfiURL}}/wolfi-signing.rsa.pub. For wolfi-base, which names Chainguard's repository instead, see the chainguard guide.
+{{- else}}
+Point a Wolfi system at this instance once {{.Wolfi}} is listed under `repos:`: until then its repository stays on packages.wolfi.dev.
+{{- end}}
+{{end}}
+
+{{define "snippet:repositories.wolfi"}}
+# As root, on a Wolfi image whose /etc/apk/repositories names
+# https://packages.wolfi.dev/os (one built with apko or melange, say).
+{{- if .WolfiNote}}
+# {{.WolfiNote}}
+{{- else}}
+# The key, through the mirror, for an image that does not carry it.
+{{- template "fetch"}}
+[ -s /etc/apk/keys/wolfi-signing.rsa.pub ] || fetch /etc/apk/keys/wolfi-signing.rsa.pub {{.WolfiURL}}/wolfi-signing.rsa.pub
+{{- end}}
+{{- if .WolfiSed}}
+sed -i -E {{.WolfiSed}} /etc/apk/repositories
+{{- end}}
+apk update
+{{end}}
+
+{{define "check"}}
+{{- if .WolfiHas}}
+`apk update` names {{.WolfiURL}}, and the dashboard at {{.Host}}/ counts the downloads in the {{.Wolfi}} row.
+{{- else}}
+Until {{.Wolfi}} is listed under `repos:`, `apk update` fetches Wolfi's index from packages.wolfi.dev, and `grep -F '{{.Host}}/' /etc/apk/repositories` prints nothing.
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+The sed rewrites packages.wolfi.dev/os only. The wolfi-base image names https://apk.cgr.dev/chainguard, Chainguard's own repository, which this sed leaves alone: for wolfi-base, follow the chainguard guide.
+Wolfi publishes one repository for every architecture{{if .WolfiHas}}, at the root of {{.WolfiURL}}{{end}}: apk adds the architecture itself, so the line names no branch and no section.
+{{if .WolfiHas}}The key is fetched with wget or curl, whichever the image has, and only when the image lacks it; an apko- or melange-built image may have neither. In a Dockerfile, `ADD {{.WolfiURL}}/wolfi-signing.rsa.pub /etc/apk/keys/` fetches it instead, as the first step after `FROM`.
+{{end}}Wolfi's packages are not signed one by one: apk checks each against the signed index, which is why the key matters and why the index must come through the mirror for the packages to be cached.
+{{template "pitfalls:common" .}}
+{{end}}
