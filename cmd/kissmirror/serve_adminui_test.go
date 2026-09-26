@@ -616,15 +616,20 @@ func TestWarnPlainHTTP(t *testing.T) {
 		name     string
 		password string
 		tokens   bool
+		users    bool
 		tls      config.TLS
 		proxies  []string
 		warned   bool
 	}{
-		{"the UI over plain HTTP", uiPassword, false, config.TLS{}, nil, true},
-		{"tokens over plain HTTP", "", true, config.TLS{}, nil, true},
-		{"the UI over TLS", uiPassword, true, config.TLS{Cert: "/c.pem", Key: "/k.pem"}, nil, false},
-		{"the UI over plain HTTP behind trusted proxies", uiPassword, true, config.TLS{}, []string{"10.0.0.0/8"}, false},
-		{"no UI and no token", "", false, config.TLS{}, nil, false},
+		{"the UI over plain HTTP", uiPassword, false, false, config.TLS{}, nil, true},
+		{"tokens over plain HTTP", "", true, false, config.TLS{}, nil, true},
+		// Users sign in with passwords, with no root password and no token
+		// (final review).
+		{"users over plain HTTP", "", false, true, config.TLS{}, nil, true},
+		{"users over TLS", "", false, true, config.TLS{Cert: "/c.pem", Key: "/k.pem"}, nil, false},
+		{"the UI over TLS", uiPassword, true, false, config.TLS{Cert: "/c.pem", Key: "/k.pem"}, nil, false},
+		{"the UI over plain HTTP behind trusted proxies", uiPassword, true, true, config.TLS{}, []string{"10.0.0.0/8"}, false},
+		{"no UI, no token and no user", "", false, false, config.TLS{}, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{TLS: tc.tls}
@@ -633,7 +638,7 @@ func TestWarnPlainHTTP(t *testing.T) {
 			}
 			cfg.AdminUI.SetPassword(tc.password)
 			var logged syncBuffer
-			warnPlainHTTP(cfg, tc.tokens, slog.New(slog.NewJSONHandler(&logged, nil)))
+			warnPlainHTTP(cfg, tc.tokens, tc.users, slog.New(slog.NewJSONHandler(&logged, nil)))
 			log := logged.String()
 			if !tc.warned {
 				if log != "" {

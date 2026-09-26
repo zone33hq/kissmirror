@@ -331,7 +331,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 			log.Info("listening", "repo", repo.Name, "addr", addr, "tls", cfg.TLS.Enabled())
 		}
 	}
-	warnPlainHTTP(cfg, len(az.Snapshot().Tokens()) > 0, log)
+	warnPlainHTTP(cfg, len(az.Snapshot().Tokens()) > 0, len(az.Snapshot().Users()) > 0, log)
 	warnNPMWithoutServices(cfg, log, events)
 	warnAPTWithoutCompanions(cfg, log, events)
 	if hooks.ready != nil {
@@ -386,16 +386,17 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 const plainHTTPStart = "the listener is plain HTTP: every sign-in to the admin UI and every token a client sends will cross the network in clear; put TLS on the listener, or in front of it with the proxy in trusted_proxies forwarding X-Forwarded-Proto"
 
 // warnPlainHTTP logs the start-up warning of step-3 spec §4 when a
-// credential can reach this instance, the admin UI being enabled or tokens
-// existing, with neither TLS on the listener nor a trusted proxy: no
+// credential can reach this instance, the admin UI being enabled, tokens
+// existing, or users existing, who sign in with passwords whether or not
+// root has one (final review), with neither TLS on the listener nor a trusted proxy: no
 // credential can then arrive protected, and the trusted network is the only
 // protection it has (§9). With a trusted proxy the instance may well sit
 // behind one that terminates TLS, which the configuration cannot tell, so it
 // says nothing; the UI itself records the event when a sign-in does arrive
 // in clear, which is the finding, rather than at every start. The log line
 // names neither a password, nor its file, nor a token.
-func warnPlainHTTP(cfg *config.Config, tokens bool, log *slog.Logger) {
-	if !(cfg.AdminUI.Enabled() || tokens) || cfg.TLS.Enabled() || len(cfg.TrustedProxies) > 0 {
+func warnPlainHTTP(cfg *config.Config, tokens, users bool, log *slog.Logger) {
+	if !(cfg.AdminUI.Enabled() || tokens || users) || cfg.TLS.Enabled() || len(cfg.TrustedProxies) > 0 {
 		return
 	}
 	log.Warn(plainHTTPStart)
