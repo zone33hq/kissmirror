@@ -20,8 +20,9 @@ func TestBootstrapAuditsTheBuiltinGroups(t *testing.T) {
 	if len(recs) != 2 {
 		t.Fatalf("%d records", len(recs))
 	}
-	checkRecord(t, recs[0], "system", audit.ActionGroupCreate, "group:admins", audit.ResultOK)
-	checkRecord(t, recs[1], "system", audit.ActionGroupCreate, "group:anonymous", audit.ResultOK)
+	// In the order the store wrote them, anonymous first (final review).
+	checkRecord(t, recs[0], "system", audit.ActionGroupCreate, "group:anonymous", audit.ResultOK)
+	checkRecord(t, recs[1], "system", audit.ActionGroupCreate, "group:admins", audit.ResultOK)
 	if recs[0].Via != audit.ViaSystem || recs[0].ActorKind != "system" {
 		t.Fatalf("via %s, kind %s", recs[0].Via, recs[0].ActorKind)
 	}

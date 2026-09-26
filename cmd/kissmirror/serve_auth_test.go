@@ -274,3 +274,45 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 func authRun(in *instance, args ...string) (int, string, string) {
 	return runCLI(append(args, "--admin", "http://"+in.adminAddr)...)
 }
+
+// A store that holds records but lost its anonymous group recreates it with
+// no grants (auth spec §5.2): every repo then needs a token. The start says
+// so on the log and in an admin-only event (final review), since an
+// instance that was open is now refusing every client that sends none.
+func TestServeWarnsWhenAnonymousComesBackClosed(t *testing.T) {
+	up := upstreamServing(t, map[string]string{"/a.txt": "hello"})
+	data := t.TempDir()
+	in := startServe(t, data, up.URL)
+	if code, out, errs := authRun(in, "sa", "create", "ci"); code != 0 {
+		t.Fatalf("sa create: %d\n%s%s", code, out, errs)
+	}
+	in.stop()
+	// A first start creates anonymous open, and says nothing of it.
+	if strings.Contains(in.log.String(), "every repo now needs a token") {
+		t.Fatal("the first start warned that anonymous is closed")
+	}
+	if err := os.Remove(filepath.Join(data, "auth", "groups", "anonymous.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	var events *metrics.Events
+	in = startServeHooks(t, data, serveYAML(data, up.URL, ""), serveHooks{events: func(e *metrics.Events) { events = e }})
+	defer in.stop()
+	if resp, _ := in.get("/tools/a.txt"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous after a closed recreation: %d", resp.StatusCode)
+	}
+	const warning = "the anonymous group was missing and has been recreated with no grants: every repo now needs a token; grant anonymous read again if this instance was open"
+	if !strings.Contains(in.log.String(), warning) || !strings.Contains(in.log.String(), `"level":"WARN"`) {
+		t.Errorf("no warning on the log:\n%s", in.log.String())
+	}
+	i := slices.IndexFunc(events.Recent(), func(e metrics.Event) bool { return e.Message == warning })
+	if i < 0 {
+		t.Fatalf("no event: %+v", events.Recent())
+	}
+	if e := events.Recent()[i]; !e.AdminOnly || e.Level != "warn" {
+		t.Errorf("event %+v, want an admin-only warning", e)
+	}
+	if _, body := in.get("/_status"); strings.Contains(body, "recreated with no grants") {
+		t.Error("the anonymous /_status shows the admin-only event")
+	}
+}

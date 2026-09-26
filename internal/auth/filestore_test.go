@@ -65,7 +65,9 @@ func TestOpenFileStoreCreatesTheLayoutAndTheBuiltinGroups(t *testing.T) {
 		}
 	}
 	created := s.Bootstrapped()
-	if len(created) != 2 || created[0].Name != AdminsGroup || created[1].Name != AnonymousGroup {
+	// Anonymous first: the bootstrap writes it before admins (auth spec
+	// §5.2, final review).
+	if len(created) != 2 || created[0].Name != AnonymousGroup || created[1].Name != AdminsGroup {
 		t.Fatalf("bootstrapped %v", created)
 	}
 	anon, ok := s.Snapshot().Group(AnonymousGroup)
@@ -90,6 +92,66 @@ func TestOpenFileStoreCreatesTheLayoutAndTheBuiltinGroups(t *testing.T) {
 	third := openStore(t, dir)
 	if b := third.Bootstrapped(); len(b) != 1 || b[0].Name != AdminsGroup {
 		t.Fatalf("bootstrapped after a removal: %v", b)
+	}
+}
+
+// The first start writes anonymous before admins, each in its own commit
+// (auth spec §5.2, final review): a crash or a full disk after the first
+// write leaves anonymous.json alone, never admins.json alone, which would
+// make the next open non-fresh and recreate anonymous closed, so that an
+// upgraded instance came up refusing every client.
+func TestFirstOpenWritesAnonymousBeforeAdmins(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "auth")
+	var written []string
+	writeHook = func(kind, key string) error {
+		written = append(written, kind+"/"+key)
+		if len(written) == 2 {
+			return errors.New("no space left on device")
+		}
+		return nil
+	}
+	t.Cleanup(func() { writeHook = nil })
+	if _, err := OpenFileStore(dir, func() time.Time { return t0 }); err == nil {
+		t.Fatal("the open succeeded although the second write failed")
+	}
+	if want := []string{"groups/anonymous", "groups/admins"}; !slices.Equal(written, want) {
+		t.Fatalf("writes %v, want %v", written, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "groups", "anonymous.json")); err != nil {
+		t.Fatalf("anonymous.json after the interrupted start: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "groups", "admins.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("admins.json after the interrupted start: %v", err)
+	}
+}
+
+// What an interrupted first start leaves, groups/anonymous.json alone, opens
+// with anonymous still reading every repo and admins recreated (auth spec
+// §5.2, final review): the instance stays open to its clients.
+func TestInterruptedFirstStartKeepsAnonymousOpen(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "auth")
+	if err := os.MkdirAll(filepath.Join(dir, "groups"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	anon := Group{Name: AnonymousGroup, Description: "requests without credentials", Grants: map[string]Level{AllRepos: Read}, CreatedAt: t0, UpdatedAt: t0}
+	b, _ := json.MarshalIndent(anon, "", "  ")
+	if err := os.WriteFile(filepath.Join(dir, "groups", "anonymous.json"), append(b, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := openStore(t, dir)
+	got, ok := s.Snapshot().Group(AnonymousGroup)
+	if !ok || !sameGrants(got.Grants, map[string]Level{AllRepos: Read}) {
+		t.Fatalf("anonymous: %+v", got)
+	}
+	admins, ok := s.Snapshot().Group(AdminsGroup)
+	if !ok || !admins.Admin || !sameGrants(admins.Grants, map[string]Level{AllRepos: Delete}) {
+		t.Fatalf("admins: %+v", admins)
+	}
+	if b := s.Bootstrapped(); len(b) != 1 || b[0].Name != AdminsGroup {
+		t.Fatalf("bootstrapped %v, want [admins]", b)
+	}
+	if s.AnonymousClosed() {
+		t.Fatal("AnonymousClosed after a recreation of admins only")
 	}
 }
 
@@ -118,6 +180,13 @@ func TestMissingAnonymousInStoredWithRecords(t *testing.T) {
 	// Bootstrapped() reports the recreated group.
 	if b := s2.Bootstrapped(); len(b) != 1 || b[0].Name != AnonymousGroup {
 		t.Fatalf("bootstrapped: %v, want [anonymous]", b)
+	}
+	// And the start can warn that it came back closed (final review).
+	if !s2.AnonymousClosed() {
+		t.Fatal("AnonymousClosed is false after a closed recreation")
+	}
+	if openStore(t, dir).AnonymousClosed() {
+		t.Fatal("AnonymousClosed on an open that created nothing")
 	}
 	// Rights(auth.Anonymous) gives None on every repo.
 	if got := s2.Snapshot().Rights(Anonymous).Level("pypi", false); got != None {

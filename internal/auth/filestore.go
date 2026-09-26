@@ -67,6 +67,7 @@ type FileStore struct {
 	mu           sync.Mutex // one writer
 	snap         atomic.Pointer[Snapshot]
 	bootstrapped []Group
+	anonClosed   bool
 	tightened    []string
 
 	usesMu sync.Mutex
@@ -133,11 +134,20 @@ func OpenFileStore(dir string, now func() time.Time) (*FileStore, error) {
 			missing = append(missing, g)
 		}
 	}
-	if len(missing) > 0 {
-		if err := s.Apply(context.Background(), Change{PutGroups: missing}); err != nil {
+	// One commit per group, anonymous first (auth spec §5.2, final review):
+	// one Apply sorts its groups, which wrote admins.json before
+	// anonymous.json, and a crash or a full disk between the two left a
+	// store that the next open found non-fresh and whose anonymous it
+	// recreated closed: an upgraded instance came up refusing every client.
+	// Written first, anonymous is what an interrupted first start leaves.
+	for _, g := range missing {
+		if err := s.Apply(context.Background(), Change{PutGroups: []Group{g}}); err != nil {
 			return nil, err
 		}
-		s.bootstrapped = missing
+		s.bootstrapped = append(s.bootstrapped, g)
+		if g.Name == AnonymousGroup && len(g.Grants) == 0 {
+			s.anonClosed = true
+		}
 	}
 	return s, nil
 }
@@ -156,7 +166,8 @@ func builtinGroups(at time.Time, fresh bool) []Group {
 		anonGrants = map[string]Level{AllRepos: Read}
 	}
 	anon := Group{Name: AnonymousGroup, Description: "requests without credentials", Grants: anonGrants, CreatedAt: at, UpdatedAt: at}
-	return []Group{admins, anon}
+	// Anonymous first: OpenFileStore writes them in this order (final review).
+	return []Group{anon, admins}
 }
 
 // Check reads every record of dir without opening the store, and returns one
@@ -316,6 +327,12 @@ func (s *FileStore) Snapshot() *Snapshot { return s.snap.Load() }
 // was missing. Anonymous is created with no grants if the store already held
 // records (auth spec §5.2, task review).
 func (s *FileStore) Bootstrapped() []Group { return slices.Clone(s.bootstrapped) }
+
+// AnonymousClosed reports whether this open recreated a missing anonymous
+// group with no grants (auth spec §5.2, final review), for the start to warn
+// that every repo now needs a token: an instance that was open is closed
+// until an administrator grants anonymous read again.
+func (s *FileStore) AnonymousClosed() bool { return s.anonClosed }
 
 // Tightened lists the directories this open found open to other users and
 // made 0700, for the start to warn about: a sign that the data directory was
@@ -576,6 +593,11 @@ func Revert(before, after *Snapshot) Change { return diff(after.r, before.r) }
 // by CreateTemp; the directory is synced after the rename, so that the new
 // name survives a power cut.
 func (s *FileStore) write(kind, key string, v any) error {
+	if writeHook != nil {
+		if err := writeHook(kind, key); err != nil {
+			return fmt.Errorf("auth: %w", err)
+		}
+	}
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return fmt.Errorf("auth: %w", err)
@@ -601,6 +623,11 @@ func (s *FileStore) write(kind, key string, v any) error {
 	}
 	return syncDir(d)
 }
+
+// writeHook, when a test sets it, runs before every record is written and
+// fails the write with its error: how the tests prove the order of the
+// bootstrap's writes (auth spec §5.2, final review). Always nil outside tests.
+var writeHook func(kind, key string) error
 
 // remove deletes one record; a record already gone is not an error.
 func (s *FileStore) remove(kind, key string) error {
