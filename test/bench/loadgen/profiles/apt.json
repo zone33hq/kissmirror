@@ -1,0 +1,214 @@
+{
+  "v": 1,
+  "source": "Ubuntu noble main binary-amd64, recorded 2026-09-25 from http://archive.ubuntu.com/ubuntu/dists/noble/ (InRelease and main/binary-amd64/Packages.gz): 6099 stanzas, Packages 7165069 bytes plain and 1808488 gzip, InRelease 255850 bytes; the sample is the Size: of the middle package of each of 51 equal-count bins of the sizes sorted (the index lists 8860888494 bytes of .debs, median 62750, largest 475433818, linux-firmware)",
+  "entries": 6099,
+  "packages_bytes": 7165069,
+  "packages_gz_bytes": 1808488,
+  "inrelease_bytes": 255850,
+  "sample": [
+    {
+      "name": "cloud-utils",
+      "size": 1628
+    },
+    {
+      "name": "language-pack-it",
+      "size": 1896
+    },
+    {
+      "name": "language-pack-gnome-mk",
+      "size": 1924
+    },
+    {
+      "name": "libwhoopsie-preferences-dev",
+      "size": 3126
+    },
+    {
+      "name": "dns-root-data",
+      "size": 4450
+    },
+    {
+      "name": "libteam-dev",
+      "size": 5588
+    },
+    {
+      "name": "libemail-date-format-perl",
+      "size": 6772
+    },
+    {
+      "name": "libxkbregistry-dev",
+      "size": 8072
+    },
+    {
+      "name": "lockfile-progs",
+      "size": 8522
+    },
+    {
+      "name": "linux-tools-virtual-hwe-24.04-edge",
+      "size": 9892
+    },
+    {
+      "name": "libcolord-gtk-headers",
+      "size": 10916
+    },
+    {
+      "name": "libmnl0",
+      "size": 12272
+    },
+    {
+      "name": "libfile-sharedir-perl",
+      "size": 14032
+    },
+    {
+      "name": "librte-telemetry24",
+      "size": 15814
+    },
+    {
+      "name": "libapache2-mod-auth-pgsql",
+      "size": 17798
+    },
+    {
+      "name": "grub-legacy-ec2",
+      "size": 20126
+    },
+    {
+      "name": "python3-netplan",
+      "size": 22502
+    },
+    {
+      "name": "librte-mbuf24",
+      "size": 25682
+    },
+    {
+      "name": "python-pyxattr-doc",
+      "size": 28718
+    },
+    {
+      "name": "linux-azure-cloud-tools-6.8.0-1007",
+      "size": 32202
+    },
+    {
+      "name": "ruby-ethon",
+      "size": 36202
+    },
+    {
+      "name": "libsmbclient-dev",
+      "size": 40482
+    },
+    {
+      "name": "libnetfilter-conntrack3",
+      "size": 45218
+    },
+    {
+      "name": "bubblewrap",
+      "size": 49886
+    },
+    {
+      "name": "python3-arrow",
+      "size": 55732
+    },
+    {
+      "name": "zlib1g",
+      "size": 62784
+    },
+    {
+      "name": "hyphen-is",
+      "size": 69604
+    },
+    {
+      "name": "libgexiv2-2",
+      "size": 78600
+    },
+    {
+      "name": "nvme-stas",
+      "size": 88274
+    },
+    {
+      "name": "libsereal-decoder-perl",
+      "size": 99470
+    },
+    {
+      "name": "libavahi-core-dev",
+      "size": 115360
+    },
+    {
+      "name": "cdrkit-doc",
+      "size": 131104
+    },
+    {
+      "name": "ubuntu-mono",
+      "size": 150904
+    },
+    {
+      "name": "python3-oslo.vmware",
+      "size": 169060
+    },
+    {
+      "name": "ibus-mozc",
+      "size": 189526
+    },
+    {
+      "name": "python3-neutron-lib",
+      "size": 214404
+    },
+    {
+      "name": "libidn2-doc",
+      "size": 243648
+    },
+    {
+      "name": "python3-designate",
+      "size": 280444
+    },
+    {
+      "name": "libcups2-dev",
+      "size": 324050
+    },
+    {
+      "name": "xkb-data",
+      "size": 395132
+    },
+    {
+      "name": "ovn-doc",
+      "size": 495684
+    },
+    {
+      "name": "hunspell-ar",
+      "size": 620096
+    },
+    {
+      "name": "libvirt-daemon-driver-qemu",
+      "size": 739748
+    },
+    {
+      "name": "zlib1g-dev",
+      "size": 894096
+    },
+    {
+      "name": "sphinx-rtd-theme-common",
+      "size": 1012210
+    },
+    {
+      "name": "language-pack-gnome-be-base",
+      "size": 1283720
+    },
+    {
+      "name": "python-openstackclient-doc",
+      "size": 1771920
+    },
+    {
+      "name": "sphinx-doc",
+      "size": 2358280
+    },
+    {
+      "name": "linux-headers-6.8.0-1005-ibm",
+      "size": 3446836
+    },
+    {
+      "name": "john-data",
+      "size": 9141002
+    },
+    {
+      "name": "libwebkitgtk-6.0-4",
+      "size": 22457226
+    }
+  ]
+}
