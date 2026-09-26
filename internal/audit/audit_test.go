@@ -151,10 +151,10 @@ func TestDayRotation(t *testing.T) {
 	}
 }
 
-// failing is a file whose writes or syncs fail.
+// failing is a file whose writes, syncs or truncates fail.
 type failing struct {
 	file
-	failWrite, failSync bool
+	failWrite, failSync, failTruncate bool
 }
 
 func (f *failing) Write(b []byte) (int, error) {
@@ -171,6 +171,13 @@ func (f *failing) Sync() error {
 		return errors.New("fsync failed")
 	}
 	return f.file.Sync()
+}
+
+func (f *failing) Truncate(size int64) error {
+	if f.failTruncate {
+		return errors.New("truncate failed")
+	}
+	return f.file.Truncate(size)
 }
 
 // A record that is not durable is an error, and leaves nothing behind: the
@@ -650,5 +657,170 @@ func TestWriteAfterClose(t *testing.T) {
 	f.log.Close()
 	if err := f.log.Write(context.Background(), rec(ActionLogin)); !errors.Is(err, ErrClosed) {
 		t.Fatalf("write after close: %v", err)
+	}
+}
+
+// Unrecorded is called for changes that were applied although their record
+// could not be written: the record goes to the log stream at error level, and
+// a detail key that would hold a secret is dropped (the same as append does)
+// so that secrets never reach the SIEM (fix wave I4).
+func TestUnrecordedDropsSecretAndHasNoSeqPrev(t *testing.T) {
+	dir := t.TempDir()
+	f := open(t, dir, &clock{t: t0})
+	ctx := context.Background()
+	// Write a normal record so the file exists.
+	f.log.Write(ctx, rec(ActionLogin))
+	// Unrecorded with a secret detail key.
+	r := rec(ActionUserDelete)
+	r.Detail = map[string]any{"password": "hunter2", "kept": "yes"}
+	unrecordedCalled := false
+	l, _ := Open(dir, Options{
+		Now:          f.clock.Now,
+		Logger:       slog.New(slog.NewJSONHandler(f.stream, nil)),
+		KeepDays:     30,
+		OnUnrecorded: func(Record) { unrecordedCalled = true },
+	})
+	l.Unrecorded(r, errors.New("test error"))
+	l.Close()
+
+	// The stream has an audit record at error level with the unrecorded line.
+	stream := f.stream.String()
+	var found bool
+	for _, line := range strings.Split(strings.TrimSpace(stream), "\n") {
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) != nil {
+			continue
+		}
+		if m["msg"] == "audit record not written; the change is applied" {
+			found = true
+			// No seq and no prev in the log stream (task review I4).
+			if _, ok := m["seq"]; ok {
+				t.Errorf("unrecorded has seq: %v", m)
+			}
+			if _, ok := m["prev"]; ok {
+				t.Errorf("unrecorded has prev: %v", m)
+			}
+			// The err field is present.
+			if _, ok := m["err"]; !ok {
+				t.Errorf("unrecorded missing err: %v", m)
+			}
+			// The secret key is dropped from detail.
+			detail, _ := m["detail"].(map[string]any)
+			if _, ok := detail["password"]; ok {
+				t.Errorf("unrecorded detail holds password: %v", detail)
+			}
+			if _, ok := detail["kept"]; !ok {
+				t.Errorf("unrecorded detail missing kept: %v", detail)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("unrecorded message not found in stream: %s", stream)
+	}
+	// The file holds nothing new (no record written).
+	ls := lines(t, dir, "2026-09-25")
+	if len(ls) != 1 {
+		t.Fatalf("%d lines in file, want 1: %v", len(ls), ls)
+	}
+	// OnUnrecorded was called exactly once.
+	if !unrecordedCalled {
+		t.Fatal("OnUnrecorded not called")
+	}
+}
+
+// A failed Truncate after a write failure leaves the log broken: the partial
+// line stays, and the next Write would corrupt the chain. Fix: the log marks
+// itself broken and refuses all future Writes until reopened (task review I4).
+func TestFailedTruncateStopsTheLog(t *testing.T) {
+	dir := t.TempDir()
+	c := &clock{t: t0}
+	f := open(t, dir, c)
+	ctx := context.Background()
+	f.log.Write(ctx, rec(ActionLogin))
+	// Inject a file that fails both write and truncate.
+	ff := &failing{file: f.log.f, failWrite: true, failTruncate: true}
+	f.log.f = ff
+	// The write fails.
+	if err := f.log.Write(ctx, rec(ActionUserDelete)); err == nil {
+		t.Fatal("write should have failed")
+	}
+	// The truncate was attempted but failed, so the log is broken.
+	// Reset the file to succeed, but the log still refuses.
+	ff.failWrite = false
+	ff.failTruncate = false
+	if err := f.log.Write(ctx, rec(ActionLogout)); err == nil {
+		t.Fatal("write after truncate failure should have failed")
+	}
+	// The file holds the first line (complete) and a partial second line
+	// (from the failed write that couldn't be truncated). The next write
+	// failed and added no new line.
+	b, _ := os.ReadFile(filepath.Join(dir, "2026-09-25.jsonl"))
+	// Count the complete newlines: should be 1 (the first line).
+	if bytes.Count(b, []byte("\n")) != 1 {
+		t.Fatalf("expected 1 newline, got %d in: %s", bytes.Count(b, []byte("\n")), string(b))
+	}
+	// Verify passes: the chain is intact.
+	if v, err := Verify(dir, time.Time{}); err != nil || v.Problem != nil {
+		t.Fatalf("verify: %+v, %v", v.Problem, err)
+	}
+}
+
+// A clock step backward across UTC midnight (e.g., NTP correction) must not
+// move a record to an earlier day and fork the chain. Fix: clamp the record's
+// time to be no earlier than the last record's time, so it lands in the same
+// day file and seq continues (task review I4).
+func TestClockStepBackwardDoesNotMovePastMidnight(t *testing.T) {
+	dir := t.TempDir()
+	c := &clock{t: time.Date(2026, 9, 26, 0, 0, 5, 0, time.UTC)}
+	f := open(t, dir, c)
+	ctx := context.Background()
+	// First record at 2026-09-26T00:00:05Z.
+	r1 := rec(ActionLogin)
+	f.log.Write(ctx, r1)
+	// Step the clock back to 2026-09-25T23:59:58Z (before midnight).
+	c.Set(time.Date(2026, 9, 25, 23, 59, 58, 0, time.UTC))
+	// Write a second record: it should be clamped to 2026-09-26T00:00:05Z
+	// and land in 2026-09-26.jsonl, not 2026-09-25.jsonl.
+	r2 := rec(ActionLogout)
+	if err := f.log.Write(ctx, r2); err != nil {
+		t.Fatal(err)
+	}
+	f.log.Close()
+	ls := lines(t, dir, "2026-09-26")
+	if len(ls) != 2 {
+		t.Fatalf("%d lines in 2026-09-26.jsonl, want 2", len(ls))
+	}
+	var rec2 Record
+	json.Unmarshal([]byte(ls[1]), &rec2)
+	if rec2.Seq != 2 {
+		t.Fatalf("seq: %d, want 2", rec2.Seq)
+	}
+	// The second record's time should be >= the first's (clamped).
+	var rec1 Record
+	json.Unmarshal([]byte(ls[0]), &rec1)
+	if rec2.TS.Before(rec1.TS) {
+		t.Fatalf("second record's TS %v is before first's %v", rec2.TS, rec1.TS)
+	}
+	// Verify passes: the chain is intact, seq is 2, no fork.
+	if v, err := Verify(dir, time.Time{}); err != nil || v.Problem != nil || v.Checked != 2 || v.Last != 2 {
+		t.Fatalf("verify: %+v, %v", v, err)
+	}
+
+	// The same after a close and reopen.
+	c.Set(time.Date(2026, 9, 25, 23, 59, 50, 0, time.UTC))
+	g := open(t, dir, c)
+	r3 := rec(ActionPasswordChange)
+	if err := g.log.Write(ctx, r3); err != nil {
+		t.Fatal(err)
+	}
+	g.log.Close()
+	ls = lines(t, dir, "2026-09-26")
+	if len(ls) != 3 {
+		t.Fatalf("%d lines in 2026-09-26.jsonl after reopen, want 3", len(ls))
+	}
+	var rec3 Record
+	json.Unmarshal([]byte(ls[2]), &rec3)
+	if rec3.Seq != 3 || rec3.TS.Before(rec2.TS) {
+		t.Fatalf("third record: seq %d (want 3), TS %v (before second %v)", rec3.Seq, rec3.TS, rec2.TS)
 	}
 }

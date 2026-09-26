@@ -171,7 +171,14 @@ type Log struct {
 	size int64  // of the open file, to cut a half-written line
 	seq  uint64
 	prev string
-	agg  map[aggKey]*aggEntry
+	// lastTS is the timestamp of the last record written: new records are
+	// clamped to be no earlier, so a clock step backward never moves a record
+	// to an earlier day (task review I4).
+	lastTS time.Time
+	// broken is non-nil if a truncate failed after a write failure: the log is
+	// then unsafe and all future writes are refused (task review I4).
+	broken error
+	agg    map[aggKey]*aggEntry
 	// overflow counts the failures of overflowMinute whose key found the map
 	// full: written as one record when the minute ends.
 	overflow       int
@@ -234,7 +241,7 @@ func Open(dir string, o Options) (*Log, error) {
 		if err := json.Unmarshal(line, &r); err != nil || r.Seq == 0 {
 			return nil, fmt.Errorf("audit: %s: the last line is not a record, so the log cannot continue its chain (run `kissmirror audit verify`)", filepath.Join(dir, day+fileExt))
 		}
-		l.seq, l.prev = r.Seq, hashLine(line)
+		l.seq, l.prev, l.lastTS = r.Seq, hashLine(line), r.TS
 		break
 	}
 	go l.ticker()
@@ -298,7 +305,8 @@ func lastLine(path string, cut bool) ([]byte, error) {
 // Write accepted survives a power cut. TS, Seq and Prev are filled here. An
 // error leaves nothing behind: a half-written line is cut, and the sequence
 // and the chain do not move. The caller of an identity change, a purge or a
-// sign-in refuses it on an error (fail closed).
+// sign-in refuses it on an error (fail closed). If a truncate failed, the log
+// is broken and refuses all future writes (task review I4).
 func (l *Log) Write(ctx context.Context, r Record) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -308,24 +316,40 @@ func (l *Log) Write(ctx context.Context, r Record) error {
 	if l.closed {
 		return ErrClosed
 	}
+	if l.broken != nil {
+		return l.failed(fmt.Errorf("audit: log is broken: %w", l.broken))
+	}
 	now := l.o.Now().UTC()
 	l.flushDue(now, false)
 	return l.append(r, now)
 }
 
+// safeDetail returns a clone of detail with secret keys removed, logging
+// any dropped keys at error level (auth spec §8.1, task review I4).
+func safeDetail(d map[string]any, logger *slog.Logger, action string) map[string]any {
+	if d == nil {
+		return nil
+	}
+	d = maps.Clone(d)
+	for _, k := range secretKeys {
+		if _, ok := d[k]; ok {
+			delete(d, k)
+			logger.Error("an audit record's detail held a secret field; it was dropped", "action", action, "key", k)
+		}
+	}
+	return d
+}
+
 // append writes one record; the lock is held.
 func (l *Log) append(r Record, now time.Time) error {
 	r.TS = now.Truncate(time.Millisecond)
-	r.Seq, r.Prev = l.seq+1, l.prev
-	if r.Detail != nil {
-		r.Detail = maps.Clone(r.Detail)
-		for _, k := range secretKeys {
-			if _, ok := r.Detail[k]; ok {
-				delete(r.Detail, k)
-				l.o.Logger.Error("an audit record's detail held a secret field; it was dropped", "action", r.Action, "key", k)
-			}
-		}
+	// Clamp the timestamp to not go earlier than the last record: a clock step
+	// backward across midnight must not fork the chain (task review I4).
+	if !l.lastTS.IsZero() && r.TS.Before(l.lastTS) {
+		r.TS = l.lastTS
 	}
+	r.Seq, r.Prev = l.seq+1, l.prev
+	r.Detail = safeDetail(r.Detail, l.o.Logger, r.Action)
 	line, err := json.Marshal(r)
 	if err != nil {
 		return l.failed(fmt.Errorf("audit: %w", err))
@@ -340,13 +364,17 @@ func (l *Log) append(r Record, now time.Time) error {
 	if err != nil {
 		if n > 0 {
 			// The chain must not hold half a line: the next record would be
-			// chained to bytes nobody can read.
-			l.f.Truncate(l.size)
+			// chained to bytes nobody can read. If the truncate fails, mark
+			// the log broken so further writes are refused (task review I4).
+			if terr := l.f.Truncate(l.size); terr != nil {
+				l.broken = terr
+				l.o.Logger.Error("truncate failed; the log is broken", "err", terr)
+			}
 		}
 		return l.failed(fmt.Errorf("audit: %w", err))
 	}
 	l.size += int64(n)
-	l.seq, l.prev = r.Seq, hashLine(line)
+	l.seq, l.prev, l.lastTS = r.Seq, hashLine(line), r.TS
 	l.o.Logger.LogAttrs(context.Background(), slog.LevelInfo, "audit", streamAttrs(r)...)
 	if l.o.OnWrite != nil {
 		l.o.OnWrite()
@@ -368,9 +396,11 @@ func (l *Log) failed(err error) error {
 // kept rather than undone, and the stream is then the one place it is
 // written. The SIEM's copy has it; the file does not, and `audit verify`
 // cannot miss what the chain never held. Write has already counted the
-// failure.
+// failure. Secret detail keys are dropped so they never reach the log stream
+// (task review I4).
 func (l *Log) Unrecorded(r Record, err error) {
 	r.TS = l.o.Now().UTC().Truncate(time.Millisecond)
+	r.Detail = safeDetail(r.Detail, l.o.Logger, r.Action)
 	// No seq and no prev: the record has no place in the chain.
 	attrs := slices.DeleteFunc(streamAttrs(r), func(a slog.Attr) bool { return a.Key == "seq" || a.Key == "prev" })
 	attrs = append(attrs, slog.String("err", err.Error()))
