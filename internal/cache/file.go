@@ -133,9 +133,10 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 			case blobRefused:
 				return Fail(w, http.StatusNotFound, NotFound, id.Upstream, "not found upstream")
 			}
-			// A client that left during confirmation should not start a download
-			// (task review I1): return the same status the Resolve step does
-			// above for a client that left.
+			// A client that left while the registry was asked gets no
+			// answer, as one that left during Resolve: the fill below would
+			// run on the engine's context and download, for nobody, a blob
+			// the store already holds (auth spec §16, C1; task review).
 			if r.Context().Err() != nil {
 				return Outcome{Status: clientClosedRequest, Upstream: id.Upstream}
 			}

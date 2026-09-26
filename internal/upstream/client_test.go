@@ -1132,3 +1132,31 @@ func TestCredentialsFollowAnUpgradeToHTTPS(t *testing.T) {
 		t.Errorf("an upgrade to https must keep the credentials: %v", seen)
 	}
 }
+
+// OwnHost is the upstream's scheme and host, port included, compared as the
+// credential rule compares them: a file host, a storage back end on another
+// port or the same host over plain http do not speak for the upstream (auth
+// spec §16, C1).
+func TestOwnHost(t *testing.T) {
+	c := newClient(t, newDeps(), "https://Registry.example:8443/v2", nil, config.Egress{}, "files.example")
+	for raw, want := range map[string]bool{
+		"https://registry.example:8443/v2/x/blobs/sha256:00": true,
+		"https://REGISTRY.example:8443/other":                true,
+		"https://registry.example/v2/x":                      false,
+		"https://registry.example:9000/v2/x":                 false,
+		"http://registry.example:8443/v2/x":                  false,
+		"https://files.example/x":                            false,
+		"https://storage.example/signed?sig=abc":             false,
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.OwnHost(u); got != want {
+			t.Errorf("OwnHost(%s) = %v, want %v", raw, got, want)
+		}
+	}
+	if c.OwnHost(nil) {
+		t.Error("OwnHost(nil) = true")
+	}
+}

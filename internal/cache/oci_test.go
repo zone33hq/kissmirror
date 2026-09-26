@@ -382,7 +382,7 @@ func TestABlobHeldThroughAnotherRepoIsLinked(t *testing.T) {
 // A blob the store holds for another repo is not this repo's until its own
 // registry says so (auth spec §16, amendment C1): a reader of one repo must
 // not get, by digest, a layer only a closed repo brought in. A registry that
-// answers 404, 401 or 403 to the HEAD makes the blob not found here, with no
+// answers 404, 410, 401 or 403 to the HEAD makes the blob not found here, with no
 // download and no reference; one that fails is asked again the ordinary
 // way, by the fill, which fails as it would for any miss.
 func TestABlobHeldThroughAnotherRepoIsNotLinkedWithoutItsRegistry(t *testing.T) {
@@ -398,7 +398,7 @@ func TestABlobHeldThroughAnotherRepoIsNotLinkedWithoutItsRegistry(t *testing.T) 
 	path := blobPath("corp/app", hex)
 	openID := blobID("open", "public", hex)
 
-	for _, status := range []int{http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden} {
+	for _, status := range []int{http.StatusNotFound, http.StatusGone, http.StatusUnauthorized, http.StatusForbidden} {
 		g.ups["public"].handle(path, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) })
 		resp, got := g.mustGet("/blob/open/public/" + hex + "?name=corp/app")
 		if resp.StatusCode != http.StatusNotFound || got == body {
@@ -408,8 +408,8 @@ func TestABlobHeldThroughAnotherRepoIsNotLinkedWithoutItsRegistry(t *testing.T) 
 			t.Fatalf("registry %d: the reference was linked", status)
 		}
 	}
-	if heads, gets := g.ups["public"].requestsOf(http.MethodHead, path), g.ups["public"].requestsOf(http.MethodGet, path); heads != 3 || gets != 0 {
-		t.Errorf("the open repo's registry saw %d HEAD and %d GET, want three HEAD", heads, gets)
+	if heads, gets := g.ups["public"].requestsOf(http.MethodHead, path), g.ups["public"].requestsOf(http.MethodGet, path); heads != 4 || gets != 0 {
+		t.Errorf("the open repo's registry saw %d HEAD and %d GET, want four HEAD", heads, gets)
 	}
 	if resp, _, err := g.do(http.MethodHead, "/blob/open/public/"+hex+"?name=corp/app"); err != nil || resp.StatusCode != http.StatusNotFound {
 		t.Errorf("a client's HEAD: %v %v", resp, err)
@@ -980,130 +980,102 @@ func TestStatusCarriesTheRateLimit(t *testing.T) {
 	}
 }
 
-// A client that leaves during a blob confirmation should not start a full
-// download: the request context is done, so serveFile returns without calling
-// startFill (auth spec §16, C1; task review I1).
-func TestABlobConfirmationCancelledLeavesNoDangling(t *testing.T) {
+// A client that leaves while its repo's registry is asked about a blob the
+// store holds through another repo gets no answer, and nothing more happens:
+// no download of bytes the store already has, on the engine's context, for
+// nobody, and no reference (auth spec §16, C1; task review). The HEAD itself
+// is a flight on the engine's context and runs to its end.
+func TestAClientThatLeavesDuringAConfirmationStartsNoDownload(t *testing.T) {
 	g := newRigOf(t,
-		repoSpec{name: "a", ups: []upstreamSpec{{name: "up_a"}}},
-		repoSpec{name: "b", ups: []upstreamSpec{{name: "up_b"}}},
+		repoSpec{name: "docker", ups: []upstreamSpec{{name: "hub"}}},
+		repoSpec{name: "mirror", ups: []upstreamSpec{{name: "other"}}},
 	)
-	body := strings.Repeat("layer bytes ", 3000)
-	hex := g.ups["up_a"].serveBlob("library/app", body)
-	// Prime repo A by fetching the blob; this may take time due to the store
-	_, got := g.mustGet("/blob/a/up_a/" + hex + "?name=library/app")
-	if got != body {
-		t.Skipf("could not prime repo A")
-	}
-	g.settle()
-
-	// Repo B's registry will block the HEAD confirmation until released.
-	// A GET should never be started when the request is cancelled.
-	released := make(chan struct{})
-	g.ups["up_b"].handle(blobPath("library/app", hex), func(w http.ResponseWriter, r *http.Request) {
+	body := strings.Repeat("a shared layer ", 3000)
+	hex := g.ups["hub"].serveBlob("library/app", body)
+	g.prime("/blob/docker/hub/"+hex, blobID("docker", "hub", hex))
+	path := blobPath("library/app", hex)
+	asked := make(chan struct{})
+	here := sync.OnceFunc(func() { close(asked) })
+	release := make(chan struct{})
+	g.ups["other"].handle(path, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodHead {
-			<-released
-			w.WriteHeader(http.StatusOK)
-			return
+			here()
+			<-release
 		}
-		// GET should never be started when the request is cancelled.
-		http.Error(w, "GET should not happen", http.StatusInternalServerError)
+		w.Header().Set("Docker-Content-Digest", "sha256:"+hex)
+		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(body))
 	})
 
-	// Request the blob through B in a goroutine, then cancel it while waiting.
+	cctx, cancel := context.WithCancel(ctx)
+	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, g.front.URL+"/blob/mirror/other/"+hex, nil)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, g.front.URL+"/blob/b/up_b/"+hex, nil)
-		resp, _ := http.DefaultClient.Do(req)
-		if resp != nil {
-			io.ReadAll(resp.Body)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
 			resp.Body.Close()
 		}
 	}()
-
-	// Wait for the request to start, then release the HEAD to let everything unwind.
-	time.Sleep(50 * time.Millisecond)
-	close(released)
+	<-asked
+	cancel()
 	<-done
-
+	// The request is over, as the engine sees it, before the registry
+	// answers: a 200 now confirms for nobody.
+	eventually(t, "the request to be counted", func() bool { return g.tallies.Snapshot()["mirror"].ClientRequests == 1 })
+	close(release)
 	g.settle()
 
-	// B's registry should have seen the HEAD, but no GET.
-	if g.ups["up_b"].requestsOf(http.MethodGet, blobPath("library/app", hex)) != 0 {
-		t.Error("repo B: a GET should not have been started for the cancelled request")
+	if heads, gets := g.ups["other"].requestsOf(http.MethodHead, path), g.ups["other"].requestsOf(http.MethodGet, path); heads != 1 || gets != 0 {
+		t.Errorf("the mirror's registry saw %d HEAD and %d GET, want one HEAD and no download", heads, gets)
 	}
-	// B should have no linked reference (nothing was started).
-	if g.held(blobID("b", "up_b", hex)) {
-		t.Error("repo B: the blob should not be linked for the cancelled request")
+	if g.held(blobID("mirror", "other", hex)) {
+		t.Error("the mirror holds a reference nobody asked for")
+	}
+	if c := g.tallies.Snapshot()["mirror"]; c.ClientRequests != 1 || c.Errors != 0 || c.Misses != 0 {
+		t.Errorf("a client that left while the registry was asked is neither an error nor a miss: %+v", c)
 	}
 }
 
-// A 401 or 403 from a redirect target is not the registry's refusal: only the
-// upstream's own host can refuse a blob. A redirect to another host that
-// answers 403 should fall through to a full GET, not refuse the blob. A 403
-// from the upstream's own host still refuses (auth spec §16, C1; task review
-// I2).
-func TestABlobConfirmationRedirectRefusalFromAnotherHost(t *testing.T) {
+// A registry that redirects the HEAD of a blob to a storage back end whose
+// signed URL answers 403 to a HEAD has not refused the blob: only its own
+// host can (auth spec §16, C1; task review). The request goes the ordinary
+// way, and the fill's GET, which the registry serves, decides. A 403 from the
+// registry's own host still refuses (TestABlobHeldThroughAnotherRepoIsNot-
+// LinkedWithoutItsRegistry).
+func TestARedirectTargetCannotRefuseABlob(t *testing.T) {
 	g := newRigOf(t,
-		repoSpec{name: "a", ups: []upstreamSpec{{name: "up_a"}}},
-		repoSpec{name: "b", ups: []upstreamSpec{{name: "up_b", tls: true}}},
+		repoSpec{name: "docker", ups: []upstreamSpec{{name: "hub"}}},
+		repoSpec{name: "mirror", ups: []upstreamSpec{{name: "other", tls: true}}},
 	)
-	body := strings.Repeat("layer bytes ", 3000)
-	hex := g.ups["up_a"].serveBlob("library/app", body)
-	// Prime repo A
-	_, got := g.mustGet("/blob/a/up_a/" + hex + "?name=library/app")
-	if got != body {
-		t.Skipf("could not prime repo A")
-	}
-	g.settle()
-
-	// Repo B redirects the blob HEAD to another host that answers 403.
-	// This is the case of a signed URL that works for GET but not HEAD.
-	denial := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+	body := strings.Repeat("a shared layer ", 3000)
+	hex := g.ups["hub"].serveBlob("library/app", body)
+	g.prime("/blob/docker/hub/"+hex, blobID("docker", "hub", hex))
+	path := blobPath("library/app", hex)
+	var storageHeads atomic.Int32
+	storage := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			storageHeads.Add(1)
+		}
+		http.Error(w, "signature does not match", http.StatusForbidden)
 	}))
-	defer denial.Close()
-	g.ups["up_b"].handle(blobPath("library/app", hex), func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, denial.URL+"/blob", http.StatusTemporaryRedirect)
+	defer storage.Close()
+	g.ups["other"].handle(path, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			http.Redirect(w, r, storage.URL+"/signed?sig=for-get-only", http.StatusTemporaryRedirect)
+			return
+		}
+		w.Header().Set("Docker-Content-Digest", "sha256:"+hex)
+		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(body))
 	})
 
-	// Request the blob through B: the 403 from the denial host is not a refusal,
-	// so the request should go to a full GET on B's registry, which succeeds.
-	g.ups["up_b"].serve(blobPath("library/app", hex), body)
-	respB, gotB := g.mustGet("/blob/b/up_b/" + hex + "?name=library/app")
-	if gotB != body {
-		t.Fatalf("expected the blob, got %d bytes", len(gotB))
+	resp, got := g.mustGet("/blob/mirror/other/" + hex)
+	if resp.StatusCode != http.StatusOK || got != body || resp.Header.Get(CacheHeader) != "miss" {
+		t.Fatalf("a 403 from a redirect target: status %d, %s, %d bytes", resp.StatusCode, resp.Header.Get(CacheHeader), len(got))
 	}
-	if respB.Header.Get(CacheHeader) != "miss" {
-		t.Errorf("expected a miss, got %s", respB.Header.Get(CacheHeader))
+	if n := storageHeads.Load(); n != 1 {
+		t.Errorf("the storage back end saw %d HEAD, want the confirmation's one", n)
 	}
-	// B's registry should have seen a GET: confirmation failed with 403 from
-	// another host, so the ordinary fill proceeded.
-	if g.ups["up_b"].requestsOf(http.MethodGet, blobPath("library/app", hex)) == 0 {
-		t.Error("repo B: the GET should have been attempted when confirmation redirected to a 403")
+	if heads, gets := g.ups["other"].requestsOf(http.MethodHead, path), g.ups["other"].requestsOf(http.MethodGet, path); heads != 1 || gets != 1 {
+		t.Errorf("the mirror's registry saw %d HEAD and %d GET, want one of each", heads, gets)
 	}
-
-	// Now test that a 403 from B's own host still refuses.
-	g.ups["up_b"].handle(blobPath("library/app", "other"), func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-	})
-	body2 := "other layer bytes"
-	hex2 := g.ups["up_a"].serveBlob("library/app", body2)
-	// Prime repo A with the second blob
-	_, got2 := g.mustGet("/blob/a/up_a/" + hex2 + "?name=library/app")
-	if got2 != body2 {
-		t.Skipf("could not prime repo A with second blob")
-	}
-	g.settle()
-
-	resp, _, err := g.getOnce("/blob/b/up_b/" + hex2 + "?name=library/app")
-	if err != nil || resp.StatusCode != http.StatusNotFound {
-		t.Errorf("a 403 from B's own host should refuse: %d, %v", resp.StatusCode, err)
-	}
-	if g.ups["up_b"].requestsOf(http.MethodGet, blobPath("library/app", "other")) != 0 {
-		t.Error("a 403 from B's own host should not proceed to GET")
-	}
+	eventually(t, "the mirror's reference", func() bool { return g.held(blobID("mirror", "other", hex)) })
 }

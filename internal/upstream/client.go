@@ -404,6 +404,14 @@ func (c *Client) checkURL(rawurl string) error {
 	return fmt.Errorf("upstream %s/%s: %s is neither the upstream's host nor one of its file_hosts", c.Repo, c.Upstream.Name, u.Host)
 }
 
+// OwnHost reports whether u is on the upstream's own scheme and host, the
+// port included: the one place credentials go, and the one host whose answer
+// speaks for the upstream (auth spec §16, C1), rather than for a storage back
+// end a redirect led to.
+func (c *Client) OwnHost(u *url.URL) bool {
+	return u != nil && u.Scheme == c.base.Scheme && strings.EqualFold(u.Host, c.base.Host)
+}
+
 // do sends one request, and answers a Bearer challenge once (OCI spec
 // §7.1): a 401 that names a token realm fetches a token for its scope, and
 // the request is sent again with it. A token already held for the image the
@@ -495,7 +503,7 @@ func (c *Client) send(ctx context.Context, method, rawurl string, header http.He
 	//
 	// A registry token takes the place of the configured credentials: they
 	// went to the realm, which is what issued it (registry.go).
-	if req.URL.Scheme != c.base.Scheme || !strings.EqualFold(req.URL.Host, c.base.Host) {
+	if !c.OwnHost(req.URL) {
 		req.Header.Del("Authorization")
 	} else if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -356,9 +355,14 @@ func (e *Engine) confirmBlob(ctx context.Context, c *upstream.Client, id store.I
 
 // askBlob sends the HEAD of a confirmation flight and records the status,
 // or the failure. It is bounded like a page request.
-// A 401, 403, 404 or 410 from a redirect target is not the registry's
-// refusal: only the upstream's own host can refuse a blob (auth spec §16,
-// C1; task review I2). A response from another host is treated as unknown.
+//
+// A registry may redirect the HEAD of a blob, like its GET, to a storage
+// back end on another host, whose signed URL can well answer 403 to a HEAD
+// it was not signed for. Such a 401, 403, 404 or 410 is not the registry
+// saying no, so only the upstream's own host can refuse; another host's
+// refusal is recorded as no answer, and the fill's GET decides (auth spec
+// §16, C1; task review). A 200 confirms from any host: the registry sent
+// the HEAD there because it has the blob.
 func (e *Engine) askBlob(fl *flight, c *upstream.Client, id store.ID, rawurl string) {
 	ctx, cancel := context.WithTimeout(e.ctx, pageTimeout)
 	defer cancel()
@@ -368,22 +372,15 @@ func (e *Engine) askBlob(fl *flight, c *upstream.Client, id store.ID, rawurl str
 		return
 	}
 	resp.Body.Close()
-	fl.status = resp.StatusCode
 	switch resp.StatusCode {
 	case http.StatusNotFound, http.StatusGone, http.StatusUnauthorized, http.StatusForbidden:
-		// Only treat these as refusals if they came from the upstream's own
-		// host. A redirect to another host that answers with these statuses is
-		// a redirect issue, not a registry refusal (e.g. signed URLs that work
-		// for GET but not HEAD, or a CDN that does not support HEAD).
-		upstreamURL, _ := url.Parse(c.Upstream.URL)
-		if upstreamURL != nil && resp.Request.URL.Hostname() != upstreamURL.Hostname() {
-			// Response from a redirect target, not the registry itself: treat
-			// as if the response was unknown, so the fill proceeds.
-			fl.status = http.StatusOK
+		if !c.OwnHost(resp.Request.URL) {
+			e.log.Debug("blob confirmation: a redirect target refused the HEAD, the fill decides", "id", id.String(), "status", resp.StatusCode)
 			return
 		}
 		e.log.Debug("reference not linked: the registry does not have it", "id", id.String(), "status", resp.StatusCode)
 	}
+	fl.status = resp.StatusCode
 }
 
 // linkBlob gives id, a blob reference that is not held, a sidecar of its own
