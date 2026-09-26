@@ -122,11 +122,12 @@ func OpenFileStore(dir string, now func() time.Time) (*FileStore, error) {
 	var missing []Group
 	at := now().UTC()
 	// A store is "fresh" when load found no record at all (auth spec §5.2,
-	// task review): on fresh open, both built-in groups are created with their
-	// normal grants; on a store that already holds records, a missing admins is
-	// recreated as normal, but a missing anonymous is recreated with no grants
-	// — closed, never giving read on every repo.
-	fresh := len(r.users) == 0 && len(r.sas) == 0 && len(r.tokens) == 0
+	// task review): no users, service accounts, tokens, or groups. On fresh
+	// open, both built-in groups are created with their normal grants; on a
+	// store that already holds any records, a missing admins is recreated as
+	// normal, but a missing anonymous is recreated with no grants — closed,
+	// never giving read on every repo.
+	fresh := len(r.users) == 0 && len(r.sas) == 0 && len(r.tokens) == 0 && len(r.groups) == 0
 	for _, g := range builtinGroups(at, fresh) {
 		if _, ok := r.groups[g.Name]; !ok {
 			missing = append(missing, g)

@@ -126,6 +126,44 @@ func TestMissingAnonymousInStoredWithRecords(t *testing.T) {
 	if got := s2.Snapshot().Rights(Anonymous).Level("*", false); got != None {
 		t.Fatalf("Anonymous's level on *: %v, want None", got)
 	}
+
+	// A store that holds only custom groups (no users, SAs, tokens, or
+	// built-in groups) is not fresh either: both built-in groups come back
+	// closed (spec §5.2, task review).
+	t.Run("only custom group", func(t *testing.T) {
+		dir2 := t.TempDir()
+		s3 := openStore(t, dir2)
+		// Add only a custom group.
+		apply(t, s3, Change{PutGroups: []Group{{Name: "dev", Grants: map[string]Level{"pypi": Write}, CreatedAt: t0, UpdatedAt: t0}}})
+		// Remove both built-in group files by hand.
+		os.Remove(filepath.Join(dir2, "groups", "anonymous.json"))
+		os.Remove(filepath.Join(dir2, "groups", "admins.json"))
+		// Reopen: both built-ins come back, anonymous closed.
+		s4 := openStore(t, dir2)
+		anon, ok := s4.Snapshot().Group(AnonymousGroup)
+		if !ok {
+			t.Fatal("anonymous group missing after reopen")
+		}
+		if !sameGrants(anon.Grants, map[string]Level{}) {
+			t.Fatalf("anonymous grants are %v, want empty", anon.Grants)
+		}
+		admins, ok := s4.Snapshot().Group(AdminsGroup)
+		if !ok {
+			t.Fatal("admins group missing after reopen")
+		}
+		if !admins.Admin || !sameGrants(admins.Grants, map[string]Level{AllRepos: Delete}) {
+			t.Fatalf("admins: %+v", admins)
+		}
+		// Bootstrapped() reports both.
+		b := s4.Bootstrapped()
+		if len(b) != 2 {
+			t.Fatalf("bootstrapped: %v, want 2 groups", b)
+		}
+		// Rights(auth.Anonymous) gives None on every repo.
+		if got := s4.Snapshot().Rights(Anonymous).Level("pypi", false); got != None {
+			t.Fatalf("Anonymous's level on pypi: %v, want None", got)
+		}
+	})
 }
 
 // Every kind of change, and the two consequences the store applies itself.
