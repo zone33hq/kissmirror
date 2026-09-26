@@ -73,8 +73,8 @@ func TestRefusedRequests(t *testing.T) {
 	}
 }
 
-// A listing is proxied and never stored; a file beside the repositories —
-// a signing key, a release file — is a revalidated object, as raw's are
+// A listing is proxied and never stored; a file beside the repositories
+// (a signing key, a release file) is a revalidated object, as raw's are
 // (§4.6).
 func TestListingsAndOtherFiles(t *testing.T) {
 	g := newRig(t, rigOptions{})

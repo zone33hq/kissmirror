@@ -28,8 +28,8 @@ const (
 	// classPackage is <dir>/<file>.apk: an immutable file verified through a
 	// held index of the same <dir> (§4.4).
 	classPackage
-	// classOther is anything else — a signing key, releases/, MIRRORS.txt,
-	// last-updated: a revalidated object, as raw (§4.6).
+	// classOther is anything else: a signing key, releases/, MIRRORS.txt,
+	// last-updated (a revalidated object, as raw per §4.6).
 	classOther
 )
 
@@ -100,7 +100,7 @@ func classify(p string) location {
 // dirName reports whether a last segment names a directory rather than a
 // file: it has no ".", or what follows its last "." is digits alone, a
 // version rather than an extension. That covers the directories of both
-// layouts — edge, latest-stable, main, x86_64 and the branches v3.24 — and
+// layouts (edge, latest-stable, main, x86_64 and the branches v3.24) and
 // the releases' netboot-3.24.0; every file the upstreams keep beside their
 // repositories has an extension (.rsa.pub, .yaml, .txt, .tar.gz, .iso,
 // .sha256), last-updated aside.
@@ -234,10 +234,10 @@ func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l locat
 // noteServed notes an index served for an upstream (§4.2), and the
 // generation the store holds now: the sha256 of the stored bytes, read from
 // the sidecar without fetching anything. A copy the fill of this very
-// request is still committing is not there yet; the next lookup notes it
-// (lookup). An index answered but not stored — the store could not take
-// it — leaves the copy before, or none: the lookup then finds fewer files
-// and proxies the others.
+// request is still committing is waited for by storedIndex (via Settle),
+// so noteServed has the committed bytes. An index answered but not stored
+// (the store could not take it) leaves the copy before, or none: the lookup
+// then finds fewer files and proxies the others.
 func (h *repoHandler) noteServed(ctx context.Context, up *config.Upstream, l location) {
 	k := genKey{repo: h.repo.Name, upstream: up.Name, dir: l.dir}
 	// Marked before the serve (serveIndex), but a lookup that found no copy
@@ -269,7 +269,7 @@ func (h *repoHandler) indexMaxAge(p string) time.Duration {
 }
 
 // indexWriter sets the Cache-Control of an index on an answer that carries
-// it — a 200, a 206 or a 304 — and on no error: a 502 must not be kept by a
+// it (a 200, a 206 or a 304) and on no error: a 502 must not be kept by a
 // cache in front of the mirror. It keeps the engine's sendfile path.
 type indexWriter struct {
 	http.ResponseWriter

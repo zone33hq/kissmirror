@@ -420,8 +420,8 @@ func (g *rig) want(p string, status int, body string, res cache.Result) *http.Re
 
 // refused asks for a path whose fill must fail its verifier, and reports
 // whether the client was refused the bytes: a 502 when the check failed
-// before anything was sent, a broken transfer when the body was streaming —
-// the engine withholds the last byte until the verifier passed, so a client
+// before anything was sent, a broken transfer when the body was streaming
+// (the engine withholds the last byte until the verifier passed), so a client
 // never receives a body that fails it whole.
 func (g *rig) refused(p string) bool {
 	g.t.Helper()

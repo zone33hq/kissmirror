@@ -113,6 +113,18 @@ func (g *registry) known(k genKey) bool {
 	return g.dirs[k] != nil
 }
 
+// entry returns the registry entry for a key, or nil if not known. It captures
+// the identity for use with noteIf and dropIf, which prevent re-creation races
+// with serveIndex's unmark.
+func (g *registry) entry(k genKey) (*genList, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if l := g.dirs[k]; l != nil {
+		return l, true
+	}
+	return nil, false
+}
+
 // list returns the entry of an index, made and marked as used now. Past
 // maxDirs the entry used longest ago is forgotten. g.mu is held.
 func (g *registry) list(k genKey) *genList {
@@ -170,6 +182,29 @@ func (g *registry) note(k genKey, sum string) {
 	}
 }
 
+// noteIf records a generation only if the entry is still the same identity a
+// lookup captured: prevents re-creation after serveIndex's unmark. Returns
+// whether the note was recorded.
+func (g *registry) noteIf(k genKey, l *genList, sum string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.dirs[k] != l {
+		return false
+	}
+	for i, s := range l.sums {
+		if s == sum {
+			copy(l.sums[1:i+1], l.sums[:i])
+			l.sums[0] = sum
+			return true
+		}
+	}
+	l.sums = append([]string{sum}, l.sums...)
+	if len(l.sums) > maxGenerations {
+		l.sums = l.sums[:maxGenerations]
+	}
+	return true
+}
+
 // of returns the generations of an index, newest first.
 func (g *registry) of(k genKey) []string {
 	g.mu.Lock()
@@ -185,6 +220,16 @@ func (g *registry) drop(k genKey) {
 	g.mu.Lock()
 	g.remove(k)
 	g.mu.Unlock()
+}
+
+// dropIf forgets an index only if the entry is still the same identity a
+// lookup captured: prevents dropping an entry noteServed re-created.
+func (g *registry) dropIf(k genKey, l *genList) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.dirs[k] == l {
+		g.remove(k)
+	}
 }
 
 // forget drops one generation of an index: the store holds other bytes now,
@@ -216,7 +261,7 @@ func (g *registry) inDir(dir string) []string {
 
 // lookups is the LRU of apk spec §4.4 step 2: the tables of the indexes
 // read, keyed by the sha256 of the index's bytes, so that an entry never
-// goes stale — a new generation is a new key. It is bounded by
+// goes stale (a new generation is a new key). It is bounded by
 // apk.index_cache, counted as the bytes of the file names, names,
 // architectures, sizes and checksums it holds: the process takes two to
 // three times that, for the maps' own overhead. Loads of one index by
@@ -225,7 +270,8 @@ func (g *registry) inDir(dir string) []string {
 // An index whose bytes do not parse is remembered too, by the same key, so
 // that each package miss of its directory does not inflate it again only to
 // fail the same way: at most maxUnreadable of them, forgotten all at once
-// past that.
+// past that. An index larger than the cache is also remembered, so a later
+// miss does not re-inflate it.
 type lookups struct {
 	mu         sync.Mutex
 	max        int64
@@ -234,6 +280,7 @@ type lookups struct {
 	items      map[string]*list.Element
 	loading    map[string]*loadCall
 	unreadable map[string]error
+	oversize   map[string]error
 }
 
 // maxUnreadable bounds the indexes remembered as unreadable: a few per
@@ -246,6 +293,11 @@ type unreadable struct{ err error }
 
 func (u unreadable) Error() string { return u.err.Error() }
 func (u unreadable) Unwrap() error { return u.err }
+
+// errOversize is an index larger than apk.index_cache: it is kept parsed but
+// not in the LRU, so the lookup that loaded it does not keep it, and the next
+// lookup is also a miss. It is remembered alongside unreadable.
+var errOversize = unreadable{errors.New("apk: the index is larger than apk.index_cache and cannot be kept in memory")}
 
 type lookupEntry struct {
 	sum  string
@@ -260,7 +312,7 @@ type loadCall struct {
 }
 
 func newLookups(max int64) *lookups {
-	return &lookups{max: max, order: list.New(), items: map[string]*list.Element{}, loading: map[string]*loadCall{}, unreadable: map[string]error{}}
+	return &lookups{max: max, order: list.New(), items: map[string]*list.Element{}, loading: map[string]*loadCall{}, unreadable: map[string]error{}, oversize: map[string]error{}}
 }
 
 // get returns the table of an index, if it is held.
@@ -288,8 +340,9 @@ func (c *lookups) peek(sum string) (table, bool) {
 
 // load returns the table of an index, from the LRU or from fn, which runs
 // once for every caller that asks while it runs. An index fn found
-// unreadable gives that error again without running fn.
-func (c *lookups) load(sum string, fn func() (table, int64, error)) (table, error) {
+// unreadable or oversize gives that error again without running fn. A waiter
+// that leaves via context cancellation returns the context error.
+func (c *lookups) load(ctx context.Context, sum string, fn func() (table, int64, error)) (table, error) {
 	c.mu.Lock()
 	if el, ok := c.items[sum]; ok {
 		c.order.MoveToFront(el)
@@ -300,10 +353,18 @@ func (c *lookups) load(sum string, fn func() (table, int64, error)) (table, erro
 		c.mu.Unlock()
 		return nil, err
 	}
+	if err := c.oversize[sum]; err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
 	if call := c.loading[sum]; call != nil {
 		c.mu.Unlock()
-		<-call.done
-		return call.t, call.err
+		select {
+		case <-call.done:
+			return call.t, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	call := &loadCall{done: make(chan struct{})}
 	c.loading[sum] = call
@@ -323,6 +384,13 @@ func (c *lookups) load(sum string, fn func() (table, int64, error)) (table, erro
 		}
 		c.unreadable[sum] = err
 	}
+	// Remember oversize indexes too
+	if err == errOversize {
+		if len(c.oversize) >= maxUnreadable {
+			clear(c.oversize)
+		}
+		c.oversize[sum] = err
+	}
 	c.mu.Unlock()
 	close(call.done)
 	return t, err
@@ -330,9 +398,15 @@ func (c *lookups) load(sum string, fn func() (table, int64, error)) (table, erro
 
 // put keeps a table, evicting the least recently used ones past the bound.
 // A table larger than the whole bound is used by the requests that loaded it
-// and not kept. c.mu is held.
+// and not kept, but it is remembered as oversize so the next miss is also
+// not kept (M1). c.mu is held.
 func (c *lookups) put(sum string, t table, cost int64) {
 	if cost > c.max {
+		// Remember this index as oversize so later lookups do not re-inflate it
+		if len(c.oversize) >= maxUnreadable {
+			clear(c.oversize)
+		}
+		c.oversize[sum] = errOversize
 		return
 	}
 	c.items[sum] = c.order.PushFront(&lookupEntry{sum: sum, t: t, cost: cost})
@@ -372,8 +446,8 @@ var errGone = errors.New("apk: that generation of the index is no longer held")
 // because a fill commits after its client was answered: a lookup that
 // follows the apk update at once must find the bytes that update got.
 //
-// An upstream whose index the store no longer holds — cleanup evicted it,
-// or an operator purged it — is dropped as a candidate: the generations
+// An upstream whose index the store no longer holds (cleanup evicted it,
+// or an operator purged it) is dropped as a candidate: the generations
 // noted for it are forgotten, and its clients run apk update again, which
 // notes the index anew. Only a missing copy drops it: a client that left
 // while its lookup waited, or a store that failed to open the copy, skips
@@ -381,19 +455,22 @@ var errGone = errors.New("apk: that generation of the index is no longer held")
 func (h *repoHandler) lookup(ctx context.Context, l location) (match, bool) {
 	for _, up := range h.repo.Upstreams {
 		k := genKey{repo: h.repo.Name, upstream: up.Name, dir: l.dir}
-		if !h.f.gens.known(k) {
+		genl, ok := h.f.gens.entry(k)
+		if !ok {
 			continue
 		}
 		obj, m, err := h.storedIndex(ctx, up, l.dir)
 		if errors.Is(err, cache.ErrNotFound) {
-			h.f.gens.drop(k)
+			h.f.gens.dropIf(k, genl)
 			continue
 		}
 		if err != nil {
 			continue
 		}
 		obj.Close()
-		h.f.gens.note(k, m.SHA256)
+		if !h.f.gens.noteIf(k, genl, m.SHA256) {
+			continue
+		}
 		for _, sum := range h.f.gens.of(k) {
 			t, err := h.table(ctx, up, l.dir, sum)
 			if errors.Is(err, errGone) {
@@ -426,9 +503,9 @@ func (h *repoHandler) table(ctx context.Context, up *config.Upstream, dir, sum s
 	}
 	// The load is shared by every request that needs this index: one that
 	// leaves must not fail the others.
-	ctx = context.WithoutCancel(ctx)
-	return h.f.lookups.load(sum, func() (table, int64, error) {
-		return h.readIndex(ctx, up, dir, sum)
+	ctxNoCancel := context.WithoutCancel(ctx)
+	return h.f.lookups.load(ctx, sum, func() (table, int64, error) {
+		return h.readIndex(ctxNoCancel, up, dir, sum)
 	})
 }
 

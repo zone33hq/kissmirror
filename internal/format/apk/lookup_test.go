@@ -98,8 +98,8 @@ func TestPackageWhileItsIndexIsStored(t *testing.T) {
 	}
 }
 
-// A package request that leaves while it waits for its index's fill — apk
-// timed out, the user pressed ^C — is not a missing index: the directory
+// A package request that leaves while it waits for its index's fill (apk
+// timed out, the user pressed ^C) is not a missing index: the directory
 // keeps its mark, and the next package is verified through the index once
 // stored (apk spec §4.4 step 2).
 func TestPackageLeavesWhileItsIndexIsStored(t *testing.T) {
@@ -357,7 +357,7 @@ func TestMarkTakenBackAfterALookup(t *testing.T) {
 
 // A mark made before an index's serve never evicts a directory the
 // registry knows (apk spec §4.2): with the registry full, requests for
-// indexes that do not exist — each answered 404 — leave every directory
+// indexes that do not exist (each answered 404) leave every directory
 // known, and an index actually served is noted after its serve, as before.
 func TestMarkNeverEvicts(t *testing.T) {
 	g := newRig(t, rigOptions{})
@@ -437,7 +437,7 @@ func TestUnusableEntryProxied(t *testing.T) {
 	}
 }
 
-// An index the store no longer holds — evicted by cleanup, purged — is
+// An index the store no longer holds (evicted by cleanup, purged) is
 // dropped as a candidate (apk spec §4.4 step 2): the files it listed are
 // proxied until a client runs apk update again.
 func TestIndexEvictedDropped(t *testing.T) {
@@ -504,7 +504,7 @@ func TestLookupLRU(t *testing.T) {
 
 // An index that does not parse is remembered by its sha256 (apk spec §4.3):
 // each package miss of its directory is proxied without inflating it again.
-// A failure that is not the bytes' — a store that could not read the copy —
+// A failure that is not the bytes' (a store that could not read the copy)
 // is not remembered.
 func TestUnreadableIndexRemembered(t *testing.T) {
 	g := newRig(t, rigOptions{})
@@ -517,7 +517,7 @@ func TestUnreadableIndexRemembered(t *testing.T) {
 	var loads int
 	h := &repoHandler{f: g.fmt, repo: g.repo}
 	for range 3 {
-		_, err := g.fmt.lookups.load(sum(idx), func() (table, int64, error) {
+		_, err := g.fmt.lookups.load(ctx, sum(idx), func() (table, int64, error) {
 			loads++
 			return h.readIndex(ctx, g.repo.Upstreams[0], mainDir, sum(idx))
 		})
@@ -537,7 +537,7 @@ func TestUnreadableIndexRemembered(t *testing.T) {
 
 	loads = 0
 	for range 2 {
-		g.fmt.lookups.load("other", func() (table, int64, error) {
+		g.fmt.lookups.load(ctx, "other", func() (table, int64, error) {
 			loads++
 			return nil, 0, errors.New("the store failed")
 		})
@@ -546,7 +546,7 @@ func TestUnreadableIndexRemembered(t *testing.T) {
 		t.Errorf("a failure of the store was remembered: %d loads", loads)
 	}
 	for i := range maxUnreadable + 1 {
-		g.fmt.lookups.load(fmt.Sprint(i), func() (table, int64, error) { return nil, 0, unreadable{errNoAPKINDEX} })
+		g.fmt.lookups.load(ctx, fmt.Sprint(i), func() (table, int64, error) { return nil, 0, unreadable{errNoAPKINDEX} })
 	}
 	if n := len(g.fmt.lookups.unreadable); n == 0 || n > maxUnreadable {
 		t.Errorf("%d unreadable indexes remembered", n)
@@ -564,7 +564,7 @@ func TestStoreReadFailureNotRemembered(t *testing.T) {
 	var loads int
 	h := &repoHandler{f: g.fmt, repo: g.repo}
 	load := func() (table, error) {
-		return g.fmt.lookups.load(sum(idx), func() (table, int64, error) {
+		return g.fmt.lookups.load(ctx, sum(idx), func() (table, int64, error) {
 			loads++
 			return h.readIndex(ctx, g.repo.Upstreams[0], mainDir, sum(idx))
 		})
@@ -608,5 +608,132 @@ func TestPinnedUpstream(t *testing.T) {
 	g.want(file(g1(), helloR0), http.StatusOK, "", cache.Miss)
 	if m := g.meta("up", file(g1(), helloR0)); m.Name != "km-hello" {
 		t.Errorf("an open upstream's package: name %q", m.Name)
+	}
+}
+
+// A lookup never re-creates a registry entry that serveIndex took back: the
+// lookup checks known, opens the store, and notes the generation, but if
+// unmark runs between the check and the note (the serve came from another
+// upstream), the note must not re-create the entry as confirmed.
+func TestNoteAfterUnmarkDoesNotResurrect(t *testing.T) {
+	g := newRegistry()
+	a := genKey{repo: "alpine", upstream: "a", dir: "d"}
+	if !g.mark(a) {
+		t.Fatal("mark")
+	}
+	l, ok := g.entry(a)
+	if !ok {
+		t.Fatal("entry after mark")
+	}
+	g.unmark(a)
+	// lookup's conditional note: the entry was unmarked, so it should not be re-created
+	if g.noteIf(a, l, "stale") {
+		t.Error("note re-created an unmarked entry")
+	}
+	if g.known(a) {
+		t.Error("the entry is still known after a failed noteIf")
+	}
+	if got := g.of(a); len(got) != 0 {
+		t.Errorf("generations still exist: %v", got)
+	}
+	// mark should work again after the unmark
+	if !g.mark(a) {
+		t.Error("mark failed after unmark+failed note")
+	}
+}
+
+// A lookup's conditional drop leaves a new entry that noteServed created: the
+// lookup took an older identity before the store was accessed, so a drop with
+// that identity does nothing when the entry has been re-created.
+func TestDropAfterNoteServdedLeavesNewEntry(t *testing.T) {
+	g := newRegistry()
+	a := genKey{repo: "alpine", upstream: "a", dir: "d"}
+	if !g.mark(a) {
+		t.Fatal("mark")
+	}
+	oldL, ok := g.entry(a)
+	if !ok {
+		t.Fatal("entry after mark")
+	}
+	g.unmark(a)      // remove the entry (marks becomes 0)
+	g.served(a)      // re-create the entry and confirm it
+	g.note(a, "new") // add a generation to the re-created entry
+	// lookup's conditional drop with the old identity: the entry was re-created,
+	// so g.dirs[a] != oldL, and dropIf should not drop it
+	g.dropIf(a, oldL)
+	if !g.known(a) {
+		t.Error("the entry was dropped despite being re-created")
+	}
+	if got := g.of(a); len(got) == 0 {
+		t.Error("generations were lost")
+	}
+}
+
+// An index larger than apk.index_cache is remembered as oversize, so a later
+// lookup is not a miss that re-inflates it.
+func TestOversizeIndexRemembered(t *testing.T) {
+	c := newLookups(100)
+	sum := "large"
+	ctx := context.Background()
+	// Load an index larger than the cache: it should be remembered as oversize
+	_, err := c.load(ctx, sum, func() (table, int64, error) {
+		return nil, 1000, nil // size > max
+	})
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if err := c.oversize[sum]; err == nil {
+		t.Error("oversize index was not remembered")
+	}
+	// Load again: should hit the oversize map without calling fn
+	calls := 0
+	_, err = c.load(ctx, sum, func() (table, int64, error) {
+		calls++
+		return nil, 1000, nil
+	})
+	if calls != 0 {
+		t.Errorf("fn was called %d times for oversize index", calls)
+	}
+	if !errors.As(err, new(unreadable)) {
+		t.Errorf("expected unreadable error, got %v", err)
+	}
+}
+
+// A load waiter that leaves via context cancellation stops waiting: its
+// context error is returned, and the shared load continues for other waiters.
+func TestLoadWaiterLeavesWithContext(t *testing.T) {
+	c := newLookups(1 << 20)
+	sum := "slow"
+	startSignal := make(chan struct{})
+	doneSignal := make(chan struct{})
+	// Start a load that will block the waiter
+	go func() {
+		c.load(context.Background(), sum, func() (table, int64, error) {
+			close(startSignal)
+			<-doneSignal
+			return table{"k": entry{name: "pkg"}}, 100, nil
+		})
+	}()
+	<-startSignal
+	// Try to load with a cancelled context
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := c.load(ctx, sum, func() (table, int64, error) {
+		t.Fatal("fn should not be called for a waiter")
+		return nil, 0, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("expected context.Canceled, got %v", err)
+	}
+	// The shared load finishes
+	close(doneSignal)
+	// Another waiter gets the result
+	bgCtx := context.Background()
+	t1, err := c.load(bgCtx, sum, func() (table, int64, error) {
+		t.Fatal("fn should not be called")
+		return nil, 0, nil
+	})
+	if err != nil || len(t1) == 0 {
+		t.Errorf("shared load failed: %v, %v", err, t1)
 	}
 }
