@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"sync"
 	"time"
+
+	"github.com/jonhicks/kissmirror/internal/auth"
 )
 
 // The bounds of §6: a session ends after its idle limit (session_hours) or
@@ -20,10 +22,16 @@ const (
 // session is what the server holds for a signed-in browser. The form token
 // is separate from the identifier because it is written into every page,
 // and a page must never carry the cookie's value (§6).
+//
+// The principal is a name and a kind, never rights: what a session may do is
+// read from the store's current snapshot on every request, so that a right
+// taken away takes effect on the next click (auth spec §7.1). created is what
+// a password change is compared with: a session begun before it ends.
 type session struct {
-	token   string
-	created time.Time
-	seen    time.Time
+	token     string
+	principal auth.Principal
+	created   time.Time
+	seen      time.Time
 }
 
 // issued is what a new session gives its caller: the identifier for the
@@ -50,9 +58,10 @@ func newSessions(idle time.Duration, now func() time.Time) *sessions {
 	return &sessions{idle: idle, now: now, byKey: map[[sha256.Size]byte]*session{}}
 }
 
-// create issues a new session, evicting what has expired first and then, at
-// the cap, the oldest session.
-func (s *sessions) create() issued {
+// create issues a new session for a principal, evicting what has expired
+// first and then, at the cap, the oldest session. Only the name and the kind
+// are kept: a token's id and cap have no place in a browser's session.
+func (s *sessions) create(p auth.Principal) issued {
 	out := issued{id: random256(), token: random256()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -73,39 +82,40 @@ func (s *sessions) create() issued {
 		}
 		delete(s.byKey, oldest)
 	}
-	s.byKey[sha256.Sum256([]byte(out.id))] = &session{token: out.token, created: now, seen: now}
+	p = auth.Principal{Name: p.Name, Kind: p.Kind}
+	s.byKey[sha256.Sum256([]byte(out.id))] = &session{token: out.token, principal: p, created: now, seen: now}
 	return out
 }
 
 // touch looks a session up for an operator's action and counts the action
-// as activity. It returns the session's form token.
-func (s *sessions) touch(id string) (string, bool) { return s.lookup(id, true) }
+// as activity. It returns a copy of the session.
+func (s *sessions) touch(id string) (session, bool) { return s.lookup(id, true) }
 
 // peek looks a session up without extending it. The dashboard asks this on
 // every refresh: a tab left open refreshes every 30 seconds, and counting
 // that as activity would keep a session alive until its absolute limit.
-func (s *sessions) peek(id string) (string, bool) { return s.lookup(id, false) }
+func (s *sessions) peek(id string) (session, bool) { return s.lookup(id, false) }
 
-func (s *sessions) lookup(id string, extend bool) (string, bool) {
+func (s *sessions) lookup(id string, extend bool) (session, bool) {
 	if id == "" {
-		return "", false
+		return session{}, false
 	}
 	key := sha256.Sum256([]byte(id))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v := s.byKey[key]
 	if v == nil {
-		return "", false
+		return session{}, false
 	}
 	now := s.now()
 	if s.expired(v, now) {
 		delete(s.byKey, key)
-		return "", false
+		return session{}, false
 	}
 	if extend {
 		v.seen = now
 	}
-	return v.token, true
+	return *v, true
 }
 
 // end is sign-out: the session is gone on the server, so a copy of the

@@ -32,32 +32,32 @@ Every POST form carries the session's token as the field "csrf"
 actions of §5 below it. The actions post to the confirmation page, which
 changes nothing: only its own Confirm does. */ -}}
 {{define "listing"}}{{with .Page}}
-{{if .Rows}}
+{{if .Rows}}{{$act := or .Invalidate .Purge}}
 <p class="muted">{{objects (len .Rows)}}, from {{if eq .Source "store"}}a walk of the store (the sidecars record no access, so last access and hits are unknown){{else}}the index{{end}}.
 {{if .Full}}The listing reached its limit of {{.Limit}}: there may be more. Narrow it, or raise the limit (at most 5000).{{end}}</p>
-<form method="post" action="/_admin/confirm">
+{{if $act}}<form method="post" action="/_admin/confirm">
 <input type="hidden" name="csrf" value="{{$.Token}}">
 <input type="hidden" name="from" value="{{.From}}">
 {{if .Repo}}<input type="hidden" name="repo" value="{{.Repo}}">{{end}}
 {{if .Upstream}}<input type="hidden" name="upstream" value="{{.Upstream}}">{{end}}
 {{if .Glob}}<input type="hidden" name="glob" value="{{.Glob}}">{{end}}
 {{if .Q}}<input type="hidden" name="q" value="{{.Q}}">{{end}}
-{{if .Walk}}<input type="hidden" name="walk" value="1">{{end}}
+{{if .Walk}}<input type="hidden" name="walk" value="1">{{end}}{{end}}
 <div class="scroll">
 <table>
-  <tr><th></th>{{if eq .From "search"}}<th>repo</th>{{end}}<th>key</th><th>kind</th><th class="n">size</th><th>upstream</th><th>last access</th><th class="n">hits</th></tr>
-  {{range .Rows}}<tr><td><input type="checkbox" name="sel" value="{{.Value}}" aria-label="select {{.Key}}"></td>{{if eq $.Page.From "search"}}<td>{{.Repo}}</td>{{end}}<td class="key">{{.Key}}</td><td>{{.Kind}}</td><td class="n">{{.Size}}</td><td>{{.Upstream}}</td><td>{{.LastAccess}}</td><td class="n">{{if eq .LastAccess "unknown"}}?{{else}}{{.Hits}}{{end}}</td></tr>
+  <tr>{{if $act}}<th></th>{{end}}{{if eq .From "search"}}<th>repo</th>{{end}}<th>key</th><th>kind</th><th class="n">size</th><th>upstream</th><th>last access</th><th class="n">hits</th></tr>
+  {{range .Rows}}<tr>{{if $act}}<td><input type="checkbox" name="sel" value="{{.Value}}" aria-label="select {{.Key}}"></td>{{end}}{{if eq $.Page.From "search"}}<td>{{.Repo}}</td>{{end}}<td class="key">{{.Key}}</td><td>{{.Kind}}</td><td class="n">{{.Size}}</td><td>{{.Upstream}}</td><td>{{.LastAccess}}</td><td class="n">{{if eq .LastAccess "unknown"}}?{{else}}{{.Hits}}{{end}}</td></tr>
   {{end}}
 </table>
 </div>
-<div class="actions">
-  <button type="submit" name="do" value="purge-selected" class="danger">Purge selected</button>
-  <button type="submit" name="do" value="invalidate-selected">Invalidate selected</button>
-  <button type="submit" name="do" value="purge-matching" class="danger">Purge everything matching</button>
-  <button type="submit" name="do" value="invalidate-matching">Invalidate everything matching</button>
+{{if $act}}<div class="actions">
+  {{if .Purge}}<button type="submit" name="do" value="purge-selected" class="danger">Purge selected</button>{{end}}
+  {{if .Invalidate}}<button type="submit" name="do" value="invalidate-selected">Invalidate selected</button>{{end}}
+  {{if .Purge}}<button type="submit" name="do" value="purge-matching" class="danger">Purge everything matching</button>{{end}}
+  {{if .Invalidate}}<button type="submit" name="do" value="invalidate-matching">Invalidate everything matching</button>{{end}}
 </div>
 <p class="muted">Each action shows what it will do, and how much, before it does anything.</p>
-</form>
+</form>{{end}}
 {{else if not .Problem}}
 <p class="muted">Nothing matches.</p>
 {{end}}

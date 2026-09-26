@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,14 +19,17 @@ import (
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/admin"
+	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/dashboard"
 	"github.com/jonhicks/kissmirror/internal/glob"
 	"github.com/jonhicks/kissmirror/internal/guides"
 )
 
-// testPassword is the configured secret of every rig. The tests assert that
-// it never reaches a page or a log line.
+// testPassword is root's configured secret in every rig. The tests assert
+// that it never reaches a page or a log line.
 const testPassword = "correct horse battery staple"
 
 // fakeService is admin.Service over a slice: the UI's tests cover rendering
@@ -206,14 +210,27 @@ type fakeTemplate struct{ env string }
 
 func (f fakeTemplate) Env() string   { return f.env }
 func (f fakeTemplate) Title() string { return "Use " + f.env }
+
+// Render gives an anonymous snippet and a "with a token" one, which carries
+// the <TOKEN> placeholder unless Data.Token is set, as lane D's are written.
 func (f fakeTemplate) Render(d guides.Data) (guides.Guide, error) {
-	return guides.Guide{Purpose: "Point " + f.env + " here."}, nil
+	token := d.Token
+	if token == "" {
+		token = "<TOKEN>"
+	}
+	return guides.Guide{Purpose: "Point " + f.env + " here.", Title: "Use " + f.env, Snippets: []guides.Snippet{
+		{ID: f.env + ".conf", Title: "anonymous", Body: "index = " + d.Host + "/" + d.Repo.Name + "/"},
+		{ID: f.env + ".token", Title: "with a token", Body: "index = " + d.Host + "/" + d.Repo.Name + "/\npassword = " + token},
+	}}, nil
 }
 
 var testTime = time.Date(2026, 9, 25, 9, 0, 0, 0, time.UTC)
 
 // rig is the UI over a fake service, a fake clock and a log buffer, with its
-// limiter's waits recorded rather than slept.
+// limiter's waits recorded rather than slept. Identities are real: a file
+// store and an audit log in a temporary directory, and the authz service
+// over them, so that a page test sees the rights, the guards and the records
+// the other fronts see (auth spec §2: one decision point).
 type rig struct {
 	t     *testing.T
 	ui    *UI
@@ -224,6 +241,10 @@ type rig struct {
 	logs  *syncBuffer
 	mu    sync.Mutex
 	waits []time.Duration
+
+	az       *authz.Service
+	audit    *audit.Log
+	auditDir string
 }
 
 type syncBuffer struct {
@@ -263,6 +284,7 @@ func newRig(t *testing.T, build ...func(*Deps)) *rig {
 			{Name: "tools", Format: config.FormatRaw, UnusedDays: 90, Upstreams: []*config.Upstream{{Name: "up"}}},
 		},
 		AdminUI: config.AdminUI{PasswordFile: "/etc/kissmirror/admin-password", SessionHours: 12},
+		Auth:    config.AuthSettings{TokenDefaultDays: 90, TokenMaxDays: 365, PasswordMinLength: 12, AuditKeepDays: 400},
 	}
 	cfg.AdminUI.SetPassword(testPassword)
 	reg := guides.New()
@@ -271,11 +293,23 @@ func newRig(t *testing.T, build ...func(*Deps)) *rig {
 	reg.Add(config.FormatRaw, fakeTemplate{env: "curl"})
 
 	g := &rig{t: t, svc: &fakeService{ready: true, objects: testObjects()}, clock: &clock{t: testTime}, cfg: cfg, logs: &syncBuffer{}}
+	data := t.TempDir()
+	store, err := auth.OpenFileStore(filepath.Join(data, "auth"), g.clock.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.auditDir = filepath.Join(data, "audit")
+	if g.audit, err = audit.Open(g.auditDir, audit.Options{Now: g.clock.now}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { g.audit.Close() })
 	d := Deps{
-		Config:  cfg,
-		Service: g.svc,
-		Status:  func() dashboard.StatusDoc { return testStatus() },
-		Guides:  reg,
+		Config:   cfg,
+		Audit:    g.audit,
+		AuditDir: g.auditDir,
+		Service:  g.svc,
+		Status:   func() dashboard.StatusDoc { return testStatus() },
+		Guides:   reg,
 		ClientAddr: func(r *http.Request) string {
 			host, _, _ := strings.Cut(r.RemoteAddr, ":")
 			return host
@@ -286,6 +320,17 @@ func newRig(t *testing.T, build ...func(*Deps)) *rig {
 	}
 	for _, f := range build {
 		f(&d)
+	}
+	// The service reads the configuration as the build left it: a rig
+	// without root's password has no root.
+	g.az = authz.New(authz.Options{Store: store, Audit: g.audit, Config: d.Config, Now: g.clock.now, PasswordIterations: 1})
+	if err := g.az.Bootstrap(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if d.Authz == nil {
+		d.Authz = g.az
+	} else if d.Authz == noAuthz {
+		d.Authz = nil
 	}
 	g.ui = New(d)
 	g.ui.limit.SetSleep(func(ctx context.Context, d time.Duration) error {
@@ -298,7 +343,10 @@ func newRig(t *testing.T, build ...func(*Deps)) *rig {
 	return g
 }
 
-// testStatus is the dashboard document the events and blobs pages read.
+// testStatus is the dashboard document the events and blobs pages read. Like
+// the one dashboard.Build makes, it lists every configured repo, which is
+// what dashboard.Filter reads to decide whether a visit may see the
+// instance's figures at all.
 func testStatus() dashboard.StatusDoc {
 	failed := testTime.Add(-2 * time.Minute)
 	remaining := int64(0)
@@ -313,6 +361,7 @@ func testStatus() dashboard.StatusDoc {
 			{Name: "docker", Format: "oci", Configured: true, Upstreams: []dashboard.UpstreamDoc{
 				{Name: "docker.io", RateLimitLimit: 100, RateLimitRemaining: &remaining, RateLimitAt: &seen},
 			}},
+			{Name: "tools", Format: "raw", Configured: true, Upstreams: []dashboard.UpstreamDoc{{Name: "up"}}},
 		},
 		Events: []dashboard.EventDoc{
 			{Time: testTime.Add(-time.Minute), Level: "warn", Repo: "pypi", Upstream: "pypi.org", Message: "the breaker opened"},
@@ -378,29 +427,122 @@ func (g *rig) post(target string, s *http.Cookie, form url.Values) *httptest.Res
 	return g.do(request{method: http.MethodPost, target: target, session: s, form: form})
 }
 
-// signIn signs in and returns the session cookie and the form token, the
-// latter read off a page the way a browser would find it.
+// noAuthz asks newRig for a UI built without an authz service.
+var noAuthz = &authz.Service{}
+
+// signIn signs in as root and returns the session cookie and the form token,
+// the latter read off a page the way a browser would find it.
 func (g *rig) signIn() (*http.Cookie, string) {
 	g.t.Helper()
-	w := g.post("/_admin/login", nil, url.Values{"password": {testPassword}})
+	return g.signInAs(auth.RootName, testPassword)
+}
+
+// signInAs signs a user in. The token is read off the account page, which
+// every signed-in principal can open.
+func (g *rig) signInAs(name, password string) (*http.Cookie, string) {
+	g.t.Helper()
+	w := g.post("/_admin/login", nil, url.Values{"name": {name}, "password": {password}})
 	if w.Code != http.StatusSeeOther {
-		g.t.Fatalf("sign-in: status %d: %s", w.Code, w.Body.String())
+		g.t.Fatalf("sign-in as %s: status %d: %s", name, w.Code, w.Body.String())
 	}
-	var cookie *http.Cookie
-	for _, c := range w.Result().Cookies() {
-		if c.Name == cookieName {
-			cookie = c
-		}
-	}
+	cookie := sessionCookie(w)
 	if cookie == nil {
 		g.t.Fatal("sign-in set no session cookie")
 	}
-	page := g.get("/_admin/events", cookie)
+	page := g.get("/_admin/account", cookie)
 	token := tokenOf(page.Body.String())
 	if token == "" {
 		g.t.Fatalf("no form token on a signed-in page:\n%s", page.Body.String())
 	}
 	return cookie, token
+}
+
+// sessionCookie is the session cookie an answer sets, nil for none.
+func sessionCookie(w *httptest.ResponseRecorder) *http.Cookie {
+	for _, c := range w.Result().Cookies() {
+		if c.Name == cookieName {
+			return c
+		}
+	}
+	return nil
+}
+
+// rootCaller is root on the admin socket, which is how the tests set up
+// identities without going through the pages they test.
+var rootCaller = authz.Caller{Principal: auth.Root, Via: audit.ViaCLI}
+
+// user creates a user in groups whose password is set and need not be
+// changed, and returns the password.
+func (g *rig) user(name string, groups ...string) string {
+	g.t.Helper()
+	first, pw := name+"-first-password", name+"-password-long"
+	if err := g.az.CreateUser(context.Background(), rootCaller, name, first, groups); err != nil {
+		g.t.Fatal(err)
+	}
+	self := authz.Caller{Principal: auth.Principal{Name: name, Kind: auth.KindUser}, Via: audit.ViaUI}
+	if err := g.az.SetUserPassword(context.Background(), self, name, first, pw); err != nil {
+		g.t.Fatal(err)
+	}
+	return pw
+}
+
+// group creates a group with grants, repo → level.
+func (g *rig) group(name string, admin bool, grants map[string]auth.Level) {
+	g.t.Helper()
+	ctx := context.Background()
+	must(g.t, g.az.CreateGroup(ctx, rootCaller, name, ""))
+	for repo, lvl := range grants {
+		must(g.t, g.az.Grant(ctx, rootCaller, name, repo, lvl))
+	}
+	if admin {
+		must(g.t, g.az.SetGroupAdmin(ctx, rootCaller, name, true))
+	}
+}
+
+// closeAnonymous takes the anonymous group's '*: read' away, so that a user
+// has only what their groups give.
+func (g *rig) closeAnonymous() {
+	g.t.Helper()
+	must(g.t, g.az.RevokeGrant(context.Background(), rootCaller, auth.AnonymousGroup, auth.AllRepos))
+}
+
+// records is the whole audit log, oldest first.
+func (g *rig) records() []audit.Record {
+	g.t.Helper()
+	var all []audit.Record
+	for cursor := ""; ; {
+		page, next, err := audit.ReadDir(context.Background(), g.auditDir, audit.Query{Cursor: cursor})
+		if err != nil {
+			g.t.Fatal(err)
+		}
+		all = append(all, page...)
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	slices.Reverse(all)
+	return all
+}
+
+// lastRecord is the newest audit record with an action, and whether there is
+// one.
+func (g *rig) lastRecord(action string) (audit.Record, bool) {
+	g.t.Helper()
+	recs := g.records()
+	for i := len(recs) - 1; i >= 0; i-- {
+		if recs[i].Action == action {
+			return recs[i], true
+		}
+	}
+	return audit.Record{}, false
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 var tokenRE = regexp.MustCompile(`name="csrf" value="([^"]+)"`)

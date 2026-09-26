@@ -5,34 +5,72 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/dashboard"
 	"github.com/jonhicks/kissmirror/internal/guides"
 	"github.com/jonhicks/kissmirror/internal/limiter"
 	"github.com/jonhicks/kissmirror/internal/metrics"
 )
 
-// loginPage is the sign-in form. Refused is the one line a failure gets:
-// nothing says whether the password was close, or how many attempts are
-// left (§5).
+// loginPage is the sign-in form (auth spec §7.1). Refused is the one line a
+// failure gets: nothing says whether the name exists, whether the password
+// was close, or how many attempts are left (§5). Closed says that no account
+// can sign in yet, neither root nor a user, and there is then no form: the
+// page says how to create the first user (§10).
 type loginPage struct {
+	Name    string
 	Refused string
+	Closed  bool
 }
 
-// login is GET and POST /_admin/login (§5, §6).
+// The sentences of the sign-in page.
+const (
+	loginRefused = "The name or password was not accepted."
+	loginAudit   = "The sign-in could not be recorded in the audit log, so it was refused: every sign-in must be recorded. " +
+		"Check the disk that holds the data directory's audit/ directory."
+)
+
+// loginForm is the form as it is first shown: the name is root while root is
+// the only account there is.
+func (u *UI) loginForm() loginPage {
+	users := len(u.az.Snapshot().Users())
+	p := loginPage{Closed: !u.az.RootEnabled() && users == 0}
+	if u.az.RootEnabled() && users == 0 {
+		p.Name = auth.RootName
+	}
+	return p
+}
+
+// login is GET and POST /_admin/login (§5, §6, auth spec §7.1).
 func (u *UI) login(w http.ResponseWriter, r *http.Request) {
-	if _, ok := u.peek(r); ok {
+	if v, ok := u.visit(r, false); ok {
+		if v.mustChange {
+			http.Redirect(w, r, pathAccount, http.StatusSeeOther)
+			return
+		}
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
+	p := u.loginForm()
 	if r.Method == http.MethodGet {
-		u.render(w, http.StatusOK, "login", view{Title: "Sign in"})
+		u.render(w, http.StatusOK, "login", view{Title: "Sign in", Page: p})
+		return
+	}
+	if p.Closed {
+		// Nothing can succeed, so nothing is checked, counted or audited.
+		u.render(w, http.StatusForbidden, "login", view{Title: "Sign in", Page: p})
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBytes)
 	if err := r.ParseForm(); err != nil {
-		u.render(w, http.StatusBadRequest, "login", view{Title: "Sign in", Page: loginPage{Refused: "The form could not be read."}})
+		p.Refused = "The form could not be read."
+		u.render(w, http.StatusBadRequest, "login", view{Title: "Sign in", Page: p})
 		return
 	}
+	// The name tried is shown again in the form, escaped like everything
+	// else; the password never is.
+	p.Name = strings.TrimSpace(r.PostForm.Get("name"))
 	if r.PostForm.Has("password") && !u.overTLS(r) {
 		u.warnPlainHTTP()
 	}
@@ -42,36 +80,58 @@ func (u *UI) login(w http.ResponseWriter, r *http.Request) {
 	if err := u.limit.Hold(r.Context(), addr); err != nil {
 		if errors.Is(err, limiter.ErrTooManyAttempts) {
 			u.log.Warn("the admin UI refused a sign-in: too many attempts waiting", "client", addr)
-			u.render(w, http.StatusTooManyRequests, "login", view{Title: "Sign in",
-				Page: loginPage{Refused: "Too many attempts from this address are waiting. Try again in a minute."}})
+			p.Refused = "Too many attempts from this address are waiting. Try again in a minute."
+			u.render(w, http.StatusTooManyRequests, "login", view{Title: "Sign in", Page: p})
 		}
 		// Otherwise the client went away while it waited: nobody to answer.
 		return
 	}
 	// The password is read here and passed to the authenticator, and goes
-	// nowhere else: not into a log line, an error or the page (§9).
-	if !u.auth.Authenticate(r.Context(), r.PostForm.Get("password")) {
+	// nowhere else: not into a log line, an error or the page (§9). The
+	// authenticator audits the attempt.
+	who, mustChange, err := u.auth.Login(r.Context(), p.Name, r.PostForm.Get("password"), addr)
+	switch {
+	case errors.Is(err, authz.ErrAuditUnavailable):
+		// Not a wrong password: the limiter does not count it.
+		u.log.Error("the admin UI refused a sign-in: the audit log cannot be written", "client", addr, "err", err)
+		p.Refused = loginAudit
+		u.render(w, http.StatusServiceUnavailable, "login", view{Title: "Sign in", Page: p})
+		return
+	case err != nil:
 		u.limit.Failed(addr)
 		u.log.Warn("the admin UI refused a sign-in", "client", addr)
-		u.render(w, http.StatusForbidden, "login", view{Title: "Sign in", Page: loginPage{Refused: "The password was not accepted."}})
+		p.Refused = loginRefused
+		u.render(w, http.StatusForbidden, "login", view{Title: "Sign in", Page: p})
 		return
 	}
 	u.limit.Succeeded(addr)
-	s := u.sessions.create()
+	s := u.sessions.create(who)
 	http.SetCookie(w, u.cookie(r, s.id, false))
-	u.log.Info("an operator signed in to the admin UI", "client", addr)
+	u.log.Info("signed in to the admin UI", "name", who.Name, "kind", string(who.Kind), "client", addr)
+	if mustChange {
+		http.Redirect(w, r, pathAccount, http.StatusSeeOther)
+		return
+	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 // logout is POST /_admin/logout: the session ends on the server and the
-// cookie is cleared (§6).
-func (u *UI) logout(w http.ResponseWriter, r *http.Request, _ string) {
-	if c, err := r.Cookie(cookieName); err == nil {
-		u.sessions.end(c.Value)
-	}
+// cookie is cleared (§6); the sign-out is audited, best effort (auth §8.2).
+func (u *UI) logout(w http.ResponseWriter, r *http.Request, v *visit) {
+	u.sessions.end(v.id)
+	u.az.Logout(r.Context(), v.caller)
 	http.SetCookie(w, u.cookie(r, "", true))
-	u.log.Info("an operator signed out of the admin UI", "client", u.clientAddr(r))
+	u.log.Info("signed out of the admin UI", "name", v.caller.Principal.Name, "client", v.caller.IP)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// renew replaces the visit's session with a new one for the same principal,
+// begun now: what a user's own password change leaves them with, since the
+// change ends every session begun before it (auth spec §7.1).
+func (u *UI) renew(w http.ResponseWriter, r *http.Request, v *visit) {
+	u.sessions.end(v.id)
+	s := u.sessions.create(v.caller.Principal)
+	http.SetCookie(w, u.cookie(r, s.id, false))
 }
 
 // cookie is the session cookie of §6: HttpOnly, SameSite=Strict, Path=/,

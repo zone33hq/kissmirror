@@ -237,38 +237,41 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		Logger: log,
 	})
 
-	// Failed credentials are counted by address (auth spec §6.2): the repos'
-	// tokens in the server. The admin UI's sign-in form joins it with the
-	// admin UI's move onto authz.
+	// Failed credentials are counted by address, whatever they were offered
+	// to (auth spec §6.2): the repos' tokens in the server, the admin UI's
+	// sign-in form, one limiter for both.
 	failures := limiter.New(time.Now, credentialsWait())
 
-	// The admin UI exists only with a password (§4). Without one, neither the
-	// dashboard nor the server hears of it: a non-nil Operator is what makes
-	// the signed-out dashboard offer "Sign in", and step 2's page has no such
-	// link (acceptance criterion 1).
-	var uiHandler http.Handler
-	if cfg.AdminUI.Enabled() {
+	// The admin UI is always there since the auth step (auth spec §10): users
+	// sign in with their own passwords, so "no password, no UI" became "no
+	// root and no user, no sign-in", which the UI's own sign-in page says.
+	// A non-nil Operator is what makes the signed-out dashboard offer "Sign
+	// in".
+	var ui *adminui.UI
+	{
 		// The UI reads the dashboard's document for the events and the
 		// upstreams' health, built from the same Deps as / and /_status so
 		// that the three always agree. The closure reads deps when a page is
 		// rendered, after the Operator below has been set.
-		ui := adminui.New(adminui.Deps{
-			Config:  cfg,
-			Service: svc,
-			Status:  func() dashboard.StatusDoc { return dashboard.Build(deps) },
-			Guides:  guideReg,
-			Trusted: cfg.TrustsProxy,
+		ui = adminui.New(adminui.Deps{
+			Config:   cfg,
+			Authz:    az,
+			Audit:    auditLog,
+			AuditDir: filepath.Join(st.Root(), "audit"),
+			Service:  svc,
+			Status:   func() dashboard.StatusDoc { return dashboard.Build(deps) },
+			Guides:   guideReg,
+			Trusted:  cfg.TrustsProxy,
 			// The limiter counts failures by the address the request log
 			// writes, `trusted_proxies` honoured (§6).
 			ClientAddr: func(r *http.Request) string { return server.ClientAddr(r, cfg.TrustsProxy) },
 			// A sign-in that sent the password in clear is recorded in the
 			// ring /_status and the events pages read (§4).
-			Events:      events,
-			Logger:      log,
-			LimiterWait: adminLimiterWait,
+			Events:  events,
+			Logger:  log,
+			Limiter: failures,
 		})
 		deps.Operator = ui
-		uiHandler = ui.Handler()
 	}
 
 	statusHandler := dashboard.StatusHandler(deps)
@@ -294,9 +297,12 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		Dashboard: pageHandler,
 		Status:    statusHandler,
 		Admin:     adminHandler,
-		AdminUI:   uiHandler,
+		AdminUI:   ui.Handler(),
 		Authz:     az,
 		Limiter:   failures,
+		// /_guides/ shows a signed-in person the repos they can read, like
+		// the dashboard (auth spec §6.5).
+		Session: ui.Caller,
 		// The read-only MCP endpoint (auth spec §9), on the main listener
 		// only. MCP is given the unguarded service and wraps it per request
 		// with authz.Admin; the full status document, which it filters; and
@@ -325,7 +331,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 			log.Info("listening", "repo", repo.Name, "addr", addr, "tls", cfg.TLS.Enabled())
 		}
 	}
-	warnAdminUIOverPlainHTTP(cfg, log)
+	warnPlainHTTP(cfg, len(az.Snapshot().Tokens()) > 0, log)
 	warnNPMWithoutServices(cfg, log, events)
 	warnAPTWithoutCompanions(cfg, log, events)
 	if hooks.ready != nil {
@@ -375,22 +381,24 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	return err
 }
 
-// adminUIPlainHTTPStart is the start-up warning of step-3 spec §4.
-const adminUIPlainHTTPStart = "the admin UI is enabled over plain HTTP: every sign-in will send the password in clear on the network; put TLS on the listener, or in front of it with the proxy in trusted_proxies forwarding X-Forwarded-Proto"
+// plainHTTPStart is the start-up warning of step-3 spec §4, which since the
+// auth step covers the tokens too (auth spec §15).
+const plainHTTPStart = "the listener is plain HTTP: every sign-in to the admin UI and every token a client sends will cross the network in clear; put TLS on the listener, or in front of it with the proxy in trusted_proxies forwarding X-Forwarded-Proto"
 
-// warnAdminUIOverPlainHTTP logs the start-up warning of step-3 spec §4 when
-// the admin UI is enabled with neither TLS on the listener nor a trusted
-// proxy: no sign-in can then arrive protected, and the trusted network is the
-// only protection the password has (§9). With a trusted proxy the instance
-// may well sit behind one that terminates TLS, which the configuration cannot
-// tell, so it says nothing; the UI itself records the event when a sign-in
-// does arrive in clear, which is the finding, rather than at every start. The
-// log line names neither the password nor its file.
-func warnAdminUIOverPlainHTTP(cfg *config.Config, log *slog.Logger) {
-	if !cfg.AdminUI.Enabled() || cfg.TLS.Enabled() || len(cfg.TrustedProxies) > 0 {
+// warnPlainHTTP logs the start-up warning of step-3 spec §4 when a
+// credential can reach this instance, the admin UI being enabled or tokens
+// existing, with neither TLS on the listener nor a trusted proxy: no
+// credential can then arrive protected, and the trusted network is the only
+// protection it has (§9). With a trusted proxy the instance may well sit
+// behind one that terminates TLS, which the configuration cannot tell, so it
+// says nothing; the UI itself records the event when a sign-in does arrive
+// in clear, which is the finding, rather than at every start. The log line
+// names neither a password, nor its file, nor a token.
+func warnPlainHTTP(cfg *config.Config, tokens bool, log *slog.Logger) {
+	if !(cfg.AdminUI.Enabled() || tokens) || cfg.TLS.Enabled() || len(cfg.TrustedProxies) > 0 {
 		return
 	}
-	log.Warn(adminUIPlainHTTPStart)
+	log.Warn(plainHTTPStart)
 }
 
 // warnNPMWithoutServices logs one warning line and records one event for

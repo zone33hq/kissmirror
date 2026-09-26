@@ -1,0 +1,52 @@
+{{define "content"}}{{with .Page}}{{$levels := .Levels}}
+<h1>Group <span>{{.Name}}</span></h1>
+{{template "notices" .}}
+{{with .Description}}<p class="muted">{{.}}</p>{{end}}
+{{if .Anon}}<p class="notice">The anonymous group's grants are the rights of every request without a token, and part of everyone's rights. It holds read grants only, has no members and never the admin right; its <code>*</code> will never reach a hosted repo.</p>{{end}}
+<section class="panel">
+<h3>grants</h3>
+<form method="post" action="/_admin/groups/{{.Name}}">
+<input type="hidden" name="csrf" value="{{$.Token}}">
+<input type="hidden" name="do" value="grants">
+<div class="scroll">
+<table>
+  <tr><th>repo</th><th>level</th></tr>
+  {{range .Grants}}{{$row := .}}<tr{{if .Dormant}} class="warn"{{end}}><td>{{.Repo}}{{with .Format}} <span class="badge">{{.}}</span>{{end}}{{if .Dormant}} <span class="badge warn">unknown repo</span>{{end}}</td>
+  <td><select name="grant:{{.Repo}}">{{range $levels}}<option value="{{.}}"{{if eq . $row.Level}} selected{{end}}>{{.}}</option>{{end}}</select></td></tr>
+  {{end}}
+</table>
+</div>
+<div class="actions"><button type="submit">Save the grants</button></div>
+</form>
+<p class="muted">read &lt; write &lt; delete; each includes the ones before it. <code>*</code> is every repo. A grant on an unknown repo grants nothing until the repo is configured again.</p>
+</section>
+{{if not .Anon}}
+<section class="panel">
+<h3>admin right</h3>
+<form method="post" action="/_admin/groups/{{.Name}}" class="filters">
+<input type="hidden" name="csrf" value="{{$.Token}}">
+<input type="hidden" name="do" value="admin">
+  <label class="check"><input type="checkbox" name="admin" value="on"{{if .Admin}} checked{{end}}> members have the admin right: users, service accounts, groups, tokens, the audit log, cleanup, the configuration</label>
+  <button type="submit">Save</button>
+</form>
+</section>
+<section class="panel">
+<h3>members</h3>
+<form method="post" action="/_admin/groups/{{.Name}}" class="filters">
+<input type="hidden" name="csrf" value="{{$.Token}}">
+<input type="hidden" name="do" value="members">
+  {{range .Members}}<label class="check"><input type="checkbox" name="member" value="{{.Name}}"{{if .Checked}} checked{{end}}> {{.Name}}</label>
+  {{else}}<span class="muted">no user or service account yet</span>{{end}}
+  <button type="submit">Save the members</button>
+</form>
+</section>
+{{end}}
+{{if not .Builtin}}
+<section class="panel">
+<h3>delete</h3>
+<form method="post" action="/_admin/groups/{{.Name}}"><input type="hidden" name="csrf" value="{{$.Token}}"><input type="hidden" name="do" value="delete">
+<div class="actions"><button type="submit" class="danger">Delete {{.Name}}</button><span class="muted">Its members lose what it grants; asks first.</span></div>
+</form>
+</section>
+{{end}}
+{{end}}{{end}}

@@ -11,11 +11,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/adminui"
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/buildinfo"
 	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/dashboard"
 	"github.com/jonhicks/kissmirror/internal/metrics"
 )
 
@@ -129,3 +131,12 @@ func recordStart(ctx context.Context, cfg *config.Config, log *audit.Log) error 
 	r.Action, r.Detail = audit.ActionServeStart, map[string]any{"version": buildinfo.Version, "config_hash": hash}
 	return log.Write(ctx, r)
 }
+
+// The admin UI is the dashboard's Operator, and the dashboard reaches its
+// session's caller and its top bar through these two interfaces: checked
+// here, so that a change to either side is a compile error and not a page
+// that silently shows the anonymous view.
+var (
+	_ dashboard.Callers   = (*adminui.UI)(nil)
+	_ dashboard.Navigator = (*adminui.UI)(nil)
+)

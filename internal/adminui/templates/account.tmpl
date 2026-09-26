@@ -1,0 +1,44 @@
+{{define "content"}}{{with .Page}}
+<h1>My account <span>{{.Name}}</span></h1>
+{{template "notices" .}}
+{{if .Root}}
+<section class="panel">
+<p>You are signed in as <b>root</b>, the built-in account of this instance: it has every right on everything, and every action it takes is audited as root.</p>
+<p>Its password is the configuration's <code>admin_ui.password_file</code> (or <code>password_env</code>), not something this page changes, and root has no tokens.</p>
+<p class="muted">Create named admin users, put them in the admins group, and keep the password file in a vault: root is the way back in, not the daily account.</p>
+</section>
+{{else}}
+{{if .MustChange}}<p class="notice warn">You must change your password before anything else: it was set by an administrator.</p>{{end}}
+<section class="panel">
+<h3>password</h3>
+<form method="post" action="/_admin/account" class="filters">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="do" value="password">
+  <label>current password <input type="password" name="old" autocomplete="current-password" required></label>
+  <label>new password <input type="password" name="new" autocomplete="new-password" minlength="{{.MinLength}}" maxlength="256" required></label>
+  <label>new password again <input type="password" name="repeat" autocomplete="new-password" required></label>
+  <button type="submit">Change the password</button>
+</form>
+<p class="muted">{{.MinLength}} to 256 characters. Changing it ends your other sessions.</p>
+</section>
+{{if not .MustChange}}
+<section class="panel">
+<h3>my tokens</h3>
+{{template "tokentable" .Tokens}}
+{{template "tokenform" .NewToken}}
+</section>
+<section class="panel">
+<h3>my groups and rights</h3>
+<p>Groups: {{range $i, $g := .Groups}}{{if $i}}, {{end}}{{$g}}{{else}}none{{end}}.{{if .Admin}} You have the admin right, from {{.AdminGroup}}.{{end}}</p>
+<div class="scroll">
+<table>
+  <tr><th>repo</th><th>level</th><th>granted by</th></tr>
+  {{range .Rights}}<tr><td>{{.Repo}}{{with .Format}} <span class="badge">{{.}}</span>{{end}}</td><td>{{.Level}}</td><td>{{.Group}}</td></tr>
+  {{end}}
+</table>
+</div>
+<p class="muted">Every request without a token also has what the anonymous group grants.</p>
+</section>
+{{end}}
+{{end}}
+{{end}}{{end}}

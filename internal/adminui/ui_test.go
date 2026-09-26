@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/dashboard"
 	"github.com/jonhicks/kissmirror/internal/metrics"
 )
@@ -70,16 +69,9 @@ func TestEveryPageSignedIn(t *testing.T) {
 	}
 }
 
-func TestLoginPage(t *testing.T) {
+// Signed in, the login page is the dashboard.
+func TestLoginPageSignedIn(t *testing.T) {
 	g := newRig(t)
-	body := wantPage(t, g.get("/_admin/login", nil), http.StatusOK)
-	if n := strings.Count(body, "<input"); n != 1 || !strings.Contains(body, `type="password"`) {
-		t.Errorf("the login form has %d inputs, want the password alone:\n%s", n, body)
-	}
-	if strings.Contains(body, "username") || strings.Contains(body, dashboard.LogoutPath) {
-		t.Error("the login page has a username field or a sign-out form")
-	}
-	// Signed in, the login page is the dashboard.
 	s, _ := g.signIn()
 	for _, m := range []string{http.MethodGet, http.MethodPost} {
 		w := g.do(request{method: m, target: "/_admin/login", session: s, form: url.Values{}})
@@ -91,9 +83,9 @@ func TestLoginPage(t *testing.T) {
 
 func TestWrongPasswordSaysNoMore(t *testing.T) {
 	g := newRig(t)
-	w := g.post("/_admin/login", nil, url.Values{"password": {"hunter2-wrong"}})
+	w := g.post("/_admin/login", nil, url.Values{"name": {"root"}, "password": {"hunter2-wrong"}})
 	body := wantPage(t, w, http.StatusForbidden)
-	if !strings.Contains(body, "The password was not accepted.") {
+	if !strings.Contains(body, "The name or password was not accepted.") {
 		t.Errorf("the refusal line is missing:\n%s", body)
 	}
 	if strings.Contains(body, "hunter2-wrong") {
@@ -133,7 +125,7 @@ func TestSessionCookieFlags(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t, func(d *Deps) { d.Trusted = proxy })
 			w := g.do(request{method: http.MethodPost, target: "/_admin/login", tls: tc.tls, from: tc.from, headers: tc.headers,
-				form: url.Values{"password": {testPassword}}})
+				form: url.Values{"name": {"root"}, "password": {testPassword}}})
 			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
 				t.Fatalf("sign-in: status %d, location %q", w.Code, w.Header().Get("Location"))
 			}
@@ -195,7 +187,7 @@ func TestPlainHTTPSignInIsRecordedOnce(t *testing.T) {
 			g := newRig(t, func(d *Deps) { d.Trusted = proxy; d.Events = events })
 			for _, pw := range []string{"not the password", testPassword} {
 				g.do(request{method: http.MethodPost, target: "/_admin/login", tls: tc.tls, from: tc.from, headers: tc.headers,
-					form: url.Values{"password": {pw}}})
+					form: url.Values{"name": {"root"}, "password": {pw}}})
 			}
 			recent := events.Recent()
 			logs := g.logs.String()
@@ -219,7 +211,7 @@ func TestPlainHTTPSignInIsRecordedOnce(t *testing.T) {
 	}
 	// Without an event ring the log line is still written.
 	g := newRig(t)
-	g.post("/_admin/login", nil, url.Values{"password": {testPassword}})
+	g.post("/_admin/login", nil, url.Values{"name": {"root"}, "password": {testPassword}})
 	if !strings.Contains(g.logs.String(), warning) {
 		t.Errorf("no warning in the log without an event ring:\n%s", g.logs.String())
 	}
@@ -316,34 +308,34 @@ const (
 func TestSignInRateLimit(t *testing.T) {
 	g := newRig(t, func(d *Deps) { d.LimiterWait = 3 * time.Second })
 	for i := range failureLimit {
-		if w := g.post("/_admin/login", nil, url.Values{"password": {"wrong"}}); w.Code != http.StatusForbidden {
+		if w := g.post("/_admin/login", nil, url.Values{"name": {"root"}, "password": {"wrong"}}); w.Code != http.StatusForbidden {
 			t.Fatalf("wrong password %d: status %d", i+1, w.Code)
 		}
 	}
 	if w := g.recordedWaits(); len(w) != 0 {
 		t.Fatalf("the first five attempts waited: %v", w)
 	}
-	if w := g.post("/_admin/login", nil, url.Values{"password": {"wrong"}}); w.Code != http.StatusForbidden {
+	if w := g.post("/_admin/login", nil, url.Values{"name": {"root"}, "password": {"wrong"}}); w.Code != http.StatusForbidden {
 		t.Fatalf("sixth attempt: status %d", w.Code)
 	}
 	if w := g.recordedWaits(); len(w) != 1 || w[0] != 3*time.Second {
 		t.Fatalf("the sixth attempt waited %v, want the configured 3s", w)
 	}
 	// Another address is not slowed down.
-	if w := g.do(request{method: http.MethodPost, target: "/_admin/login", from: "198.51.100.4", form: url.Values{"password": {"wrong"}}}); w.Code != http.StatusForbidden {
+	if w := g.do(request{method: http.MethodPost, target: "/_admin/login", from: "198.51.100.4", form: url.Values{"name": {"root"}, "password": {"wrong"}}}); w.Code != http.StatusForbidden {
 		t.Fatalf("another address: status %d", w.Code)
 	}
 	if w := g.recordedWaits(); len(w) != 1 {
 		t.Fatalf("another address waited: %v", w)
 	}
 	// The right password, after its wait, succeeds and resets the count.
-	if w := g.post("/_admin/login", nil, url.Values{"password": {testPassword}}); w.Code != http.StatusSeeOther {
+	if w := g.post("/_admin/login", nil, url.Values{"name": {"root"}, "password": {testPassword}}); w.Code != http.StatusSeeOther {
 		t.Fatalf("the right password after the limit: status %d", w.Code)
 	}
 	if w := g.recordedWaits(); len(w) != 2 {
 		t.Fatalf("the right password did not wait its turn: %v", w)
 	}
-	g.post("/_admin/login", nil, url.Values{"password": {"wrong"}})
+	g.post("/_admin/login", nil, url.Values{"name": {"root"}, "password": {"wrong"}})
 	if w := g.recordedWaits(); len(w) != 2 {
 		t.Fatalf("the count was not reset by the success: %v", w)
 	}
@@ -354,14 +346,14 @@ func TestSignInRateLimit(t *testing.T) {
 func TestSignInQueueIsBounded(t *testing.T) {
 	g := newRig(t)
 	for range failureLimit {
-		g.post("/_admin/login", nil, url.Values{"password": {"wrong"}})
+		g.post("/_admin/login", nil, url.Values{"name": {"root"}, "password": {"wrong"}})
 	}
 	// The recorded sleep returns at once, so the clock has to stand still
 	// for the queue to fill: every attempt below reserves the next slot.
 	for range maxQueued {
-		g.post("/_admin/login", nil, url.Values{"password": {"wrong"}})
+		g.post("/_admin/login", nil, url.Values{"name": {"root"}, "password": {"wrong"}})
 	}
-	w := g.post("/_admin/login", nil, url.Values{"password": {testPassword}})
+	w := g.post("/_admin/login", nil, url.Values{"name": {"root"}, "password": {testPassword}})
 	body := wantPage(t, w, http.StatusTooManyRequests)
 	if !strings.Contains(body, "Too many attempts") {
 		t.Errorf("the 429 page does not say why:\n%s", body)
@@ -438,34 +430,6 @@ func TestUnknownPath(t *testing.T) {
 	s, _ := g.signIn()
 	for _, cookie := range []*http.Cookie{nil, s} {
 		wantPage(t, g.get("/_admin/nothing", cookie), http.StatusNotFound)
-	}
-}
-
-// Without a password the UI does not exist (§4): every path is 404, and no
-// request is signed in.
-func TestWithoutAPasswordThereIsNoUI(t *testing.T) {
-	g := newRig(t, func(d *Deps) { d.Config.AdminUI = config.AdminUI{} })
-	for _, p := range []string{"/_admin/login", "/_admin/", "/_admin/objects"} {
-		if w := g.get(p, nil); w.Code != http.StatusNotFound {
-			t.Errorf("GET %s without a password: status %d", p, w.Code)
-		}
-	}
-	if w := g.post("/_admin/login", nil, url.Values{"password": {""}}); w.Code != http.StatusNotFound {
-		t.Errorf("an empty password against no password: status %d", w.Code)
-	}
-	if g.ui.SignedIn(withCookie(&http.Cookie{Name: cookieName, Value: "x"})) {
-		t.Error("signed in without a UI")
-	}
-}
-
-// Deps.Auth replaces the password check: the seam for the later user store.
-func TestAnotherAuthenticator(t *testing.T) {
-	g := newRig(t, func(d *Deps) { d.Auth = PasswordAuthenticator("from-the-user-store") })
-	if w := g.post("/_admin/login", nil, url.Values{"password": {testPassword}}); w.Code != http.StatusForbidden {
-		t.Errorf("the configured password still works with another authenticator: status %d", w.Code)
-	}
-	if w := g.post("/_admin/login", nil, url.Values{"password": {"from-the-user-store"}}); w.Code != http.StatusSeeOther {
-		t.Errorf("the authenticator's password: status %d", w.Code)
 	}
 }
 

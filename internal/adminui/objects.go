@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/admin"
+	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/dashboard"
 )
 
@@ -31,8 +32,12 @@ type listing struct {
 	// bounds; the page is answered 400 with the filters to correct it.
 	Problem string
 	// Repos is the objects page's repo picker, shown when no repo was
-	// given: a listing needs one (§5).
+	// given: a listing needs one (§5). It lists the repos the caller reads.
 	Repos []string
+	// Invalidate and Purge are the actions the caller's level allows (auth
+	// spec §4.2: write, delete): on the repo listed, or on at least one
+	// repo of a search's rows. Without either there is nothing to select.
+	Invalidate, Purge bool
 }
 
 // objectRow is one row. Value is the checkbox's value: the object's repo,
@@ -45,63 +50,70 @@ type objectRow struct {
 }
 
 // objects is GET /_admin/objects.
-func (u *UI) objects(w http.ResponseWriter, r *http.Request, token string) {
+func (u *UI) objects(w http.ResponseWriter, r *http.Request, v *visit) {
 	q := r.URL.Query()
 	p := listing{From: "objects", Repo: q.Get("repo"), Upstream: q.Get("upstream"), Glob: q.Get("glob"), Walk: walkAsked(q.Get("walk"))}
-	v := view{Title: "Objects", Nav: "objects", Token: token}
+	pv := view{Title: "Objects", Nav: "objects", who: v}
 	if p.Repo == "" {
-		p.Limit, p.Repos = defaultLimit, u.repoNames()
-		v.Page = p
-		u.render(w, http.StatusOK, "objects", v)
+		p.Limit, p.Repos = defaultLimit, u.repoNames(v)
+		pv.Page = p
+		u.render(w, http.StatusOK, "objects", pv)
 		return
 	}
 	if p.Limit, p.Problem = limitOf(q.Get("limit")); p.Problem != "" {
-		v.Page = p
-		u.render(w, http.StatusBadRequest, "objects", v)
+		pv.Page = p
+		u.render(w, http.StatusBadRequest, "objects", pv)
 		return
 	}
-	res, err := u.d.Service.Objects(r.Context(), admin.ObjectsQuery{
+	res, err := u.svc(v).Objects(r.Context(), admin.ObjectsQuery{
 		Repo: p.Repo, Upstream: p.Upstream, Glob: p.Glob, Limit: p.Limit, Walk: p.Walk,
 	})
 	if err != nil {
-		u.serviceFailed(w, token, err, withWalk(r), pathObjects)
+		u.serviceFailed(w, v, err, withWalk(r), pathObjects)
 		return
 	}
-	p.fill(res)
-	v.Page = p
-	u.render(w, http.StatusOK, "objects", v)
+	p.fill(res, v)
+	pv.Page = p
+	u.render(w, http.StatusOK, "objects", pv)
 }
 
 // search is GET /_admin/search: q across every repo, with the same rows and
 // the same actions as the objects page (§5).
-func (u *UI) search(w http.ResponseWriter, r *http.Request, token string) {
+func (u *UI) search(w http.ResponseWriter, r *http.Request, v *visit) {
 	q := r.URL.Query()
 	p := listing{From: "search", Q: q.Get("q"), Walk: walkAsked(q.Get("walk")), Limit: defaultLimit}
-	v := view{Title: "Search", Nav: "search", Token: token}
+	pv := view{Title: "Search", Nav: "search", who: v}
 	if p.Q == "" {
-		v.Page = p
-		u.render(w, http.StatusOK, "search", v)
+		pv.Page = p
+		u.render(w, http.StatusOK, "search", pv)
 		return
 	}
 	if p.Limit, p.Problem = limitOf(q.Get("limit")); p.Problem != "" {
-		v.Page = p
-		u.render(w, http.StatusBadRequest, "search", v)
+		pv.Page = p
+		u.render(w, http.StatusBadRequest, "search", pv)
 		return
 	}
-	res, err := u.d.Service.Search(r.Context(), p.Q, p.Limit, p.Walk)
+	res, err := u.svc(v).Search(r.Context(), p.Q, p.Limit, p.Walk)
 	if err != nil {
-		u.serviceFailed(w, token, err, withWalk(r), pathSearch)
+		u.serviceFailed(w, v, err, withWalk(r), pathSearch)
 		return
 	}
-	p.fill(res)
-	v.Page = p
-	u.render(w, http.StatusOK, "search", v)
+	p.fill(res, v)
+	pv.Page = p
+	u.render(w, http.StatusOK, "search", pv)
 }
 
-func (p *listing) fill(res admin.ObjectsResult) {
+// fill turns the service's answer into rows, and offers the actions the
+// visit's level allows on the rows' repos.
+func (p *listing) fill(res admin.ObjectsResult, v *visit) {
 	p.Source = res.Source
 	p.Full = len(res.Objects) >= p.Limit
+	if p.Repo != "" {
+		p.Invalidate, p.Purge = v.may(p.Repo, auth.Write), v.may(p.Repo, auth.Delete)
+	}
 	for _, o := range res.Objects {
+		p.Invalidate = p.Invalidate || v.may(o.Repo, auth.Write)
+		p.Purge = p.Purge || v.may(o.Repo, auth.Delete)
 		row := objectRow{
 			Value: url.Values{"repo": {o.Repo}, "upstream": {o.Upstream}, "key": {o.Key}, "size": {strconv.FormatInt(o.Size, 10)}}.Encode(),
 			Repo:  o.Repo, Upstream: o.Upstream, Key: o.Key, Kind: o.Kind,
@@ -121,15 +133,18 @@ func (p *listing) fill(res admin.ObjectsResult) {
 
 // repoNames is the objects page's picker: the configured repos, then the
 // repos that are no longer configured but still hold objects, which the
-// dashboard's document lists and which can still be purged (step-1 §11.2).
-func (u *UI) repoNames() []string {
+// dashboard's document lists and which can still be purged (step-1 §11.2);
+// of those, the ones the visit can read.
+func (u *UI) repoNames(v *visit) []string {
 	var out []string
 	if u.d.Config != nil {
 		for _, r := range u.d.Config.Repos {
-			out = append(out, r.Name)
+			if v.reads(r.Name) {
+				out = append(out, r.Name)
+			}
 		}
 	}
-	for _, r := range u.status().Repos {
+	for _, r := range u.status(v).Repos {
 		if !slices.Contains(out, r.Name) {
 			out = append(out, r.Name)
 		}
@@ -290,18 +305,46 @@ type resultPage struct {
 
 // confirm is POST /_admin/confirm. Without step=perform it is the first step
 // and changes nothing; with it, it performs the plan it carries.
-func (u *UI) confirm(w http.ResponseWriter, r *http.Request, token string) {
+func (u *UI) confirm(w http.ResponseWriter, r *http.Request, v *visit) {
 	p, problem := parsePlan(r.PostForm)
 	if problem != "" {
-		u.render(w, http.StatusBadRequest, "message", view{Title: "Nothing to confirm", Token: token,
+		u.render(w, http.StatusBadRequest, "message", view{Title: "Nothing to confirm", who: v,
 			Page: messagePage{Heading: "Nothing to confirm", Text: problem, Back: p.backIfKnown()}})
 		return
 	}
 	if r.PostForm.Get("step") == "perform" {
-		u.perform(w, r, token, p)
+		u.perform(w, r, v, p)
 		return
 	}
-	u.review(w, r, token, p)
+	u.review(w, r, v, p)
+}
+
+// refusal says why the visit may not carry the plan out, "" when it may: the
+// level the action needs on every repo it names (auth spec §4.2). It is
+// checked before anything is counted, so that a page does not offer a
+// Confirm that authz would refuse; authz checks again, and audits the
+// refusal, at the perform step. A search's everything-matching names its
+// repos only once counted, and is checked as a selection then.
+func (p plan) refusal(v *visit) string {
+	need, verb := auth.Write, "invalidate"
+	if p.Purge {
+		need, verb = auth.Delete, "purge"
+	}
+	repos := []string{p.Repo}
+	if !p.Matching {
+		repos = nil
+		for _, it := range p.Items {
+			repos = append(repos, it.Repo)
+		}
+	} else if p.From == "search" {
+		return ""
+	}
+	for _, repo := range repos {
+		if !v.may(repo, need) {
+			return fmt.Sprintf("%s may not %s in repo %s: that needs %s on it.", v.caller.Principal.Name, verb, repo, need)
+		}
+	}
+	return ""
 }
 
 // backIfKnown is back, or the objects page when the form did not say where
@@ -316,7 +359,12 @@ func (p plan) backIfKnown() string {
 // review renders the confirmation page. The count of a glob is the one the
 // service reports, bounded like a listing: past countCap the page says "5000
 // or more" and does not claim to know the bytes.
-func (u *UI) review(w http.ResponseWriter, r *http.Request, token string, p plan) {
+func (u *UI) review(w http.ResponseWriter, r *http.Request, v *visit, p plan) {
+	if refusal := p.refusal(v); refusal != "" {
+		u.render(w, http.StatusForbidden, "message", view{Title: "Refused", who: v,
+			Page: messagePage{Heading: "Refused", Text: refusal, Back: p.back()}})
+		return
+	}
 	c := confirmPage{Purge: p.Purge, Verb: "Invalidate", Walk: p.Walk, Back: p.back(),
 		Effect: "the files stay; the next request for each is revalidated with its upstream"}
 	if p.Purge {
@@ -325,11 +373,11 @@ func (u *UI) review(w http.ResponseWriter, r *http.Request, token string, p plan
 	var bytes int64
 	switch {
 	case p.Matching && p.From == "objects":
-		res, err := u.d.Service.Objects(r.Context(), admin.ObjectsQuery{
+		res, err := u.svc(v).Objects(r.Context(), admin.ObjectsQuery{
 			Repo: p.Repo, Upstream: p.Upstream, Glob: p.Glob, Limit: countCap, Walk: p.Walk,
 		})
 		if err != nil {
-			u.actionFailed(w, token, err, p)
+			u.actionFailed(w, v, err, p)
 			return
 		}
 		c.Repo = p.Repo
@@ -347,7 +395,7 @@ func (u *UI) review(w http.ResponseWriter, r *http.Request, token string, p plan
 			}
 		}
 		if res.Count == 0 {
-			u.nothingToDo(w, token, p)
+			u.nothingToDo(w, v, p)
 			return
 		}
 		c.More = res.Count - len(c.Shown)
@@ -361,19 +409,24 @@ func (u *UI) review(w http.ResponseWriter, r *http.Request, token string, p plan
 		// A search is not a glob the service can act on: its matches become
 		// the selection, so that Confirm acts on exactly what this page
 		// shows.
-		res, err := u.d.Service.Search(r.Context(), p.Q, countCap, p.Walk)
+		res, err := u.svc(v).Search(r.Context(), p.Q, countCap, p.Walk)
 		if err != nil {
-			u.actionFailed(w, token, err, p)
+			u.actionFailed(w, v, err, p)
 			return
 		}
 		if len(res.Objects) == 0 {
-			u.nothingToDo(w, token, p)
+			u.nothingToDo(w, v, p)
 			return
 		}
 		for _, o := range res.Objects {
 			p.Items = append(p.Items, item{Repo: o.Repo, Upstream: o.Upstream, Key: o.Key, Size: o.Size})
 		}
 		p.Matching = false
+		if refusal := p.refusal(v); refusal != "" {
+			u.render(w, http.StatusForbidden, "message", view{Title: "Refused", who: v,
+				Page: messagePage{Heading: "Refused", Text: refusal, Back: p.back()}})
+			return
+		}
 		c.Scope = fmt.Sprintf("the %s the search for %q matches", countLine(len(p.Items)), p.Q)
 		if len(p.Items) >= countCap {
 			c.Note = fmt.Sprintf("The search matches %d objects or more; Confirm acts on the first %d, the ones counted here.", countCap, countCap)
@@ -401,11 +454,11 @@ func (u *UI) review(w http.ResponseWriter, r *http.Request, token string, p plan
 		c.Bytes = dashboard.HumanBytes(bytes)
 	}
 	c.Fields = append(p.fields(), field{"step", "perform"})
-	u.render(w, http.StatusOK, "confirm", view{Title: c.Verb + " " + c.Count, Nav: p.From, Token: token, Page: c})
+	u.render(w, http.StatusOK, "confirm", view{Title: c.Verb + " " + c.Count, Nav: p.From, who: v, Page: c})
 }
 
-func (u *UI) nothingToDo(w http.ResponseWriter, token string, p plan) {
-	u.render(w, http.StatusOK, "message", view{Title: "Nothing to do", Nav: p.From, Token: token,
+func (u *UI) nothingToDo(w http.ResponseWriter, v *visit, p plan) {
+	u.render(w, http.StatusOK, "message", view{Title: "Nothing to do", Nav: p.From, who: v,
 		Page: messagePage{Heading: "Nothing to do", Text: "Nothing matches any more.", Back: p.back()}})
 }
 
@@ -421,27 +474,27 @@ func countLine(n int) string {
 // rebuilt, the walk it offers is the same plan counted and performed over a
 // walk of the store, posted back to the first step so that the operator sees
 // the count again before confirming.
-func (u *UI) actionFailed(w http.ResponseWriter, token string, err error, p plan) {
+func (u *UI) actionFailed(w http.ResponseWriter, v *visit, err error, p plan) {
 	if !p.Walk {
 		if nr, ok := notReady(err); ok {
 			walked := p
 			walked.Walk = true
 			nr.Fields, nr.Back = walked.fields(), p.back()
-			u.render(w, http.StatusServiceUnavailable, "notready", view{Title: "Index rebuilding", Nav: p.From, Token: token, Page: nr})
+			u.render(w, http.StatusServiceUnavailable, "notready", view{Title: "Index rebuilding", Nav: p.From, who: v, Page: nr})
 			return
 		}
 	}
-	u.serviceFailed(w, token, err, "", p.back())
+	u.serviceFailed(w, v, err, "", p.back())
 }
 
 // perform is the second step: the plan, carried out. A selection is one
 // request per (repo, upstream), each naming its keys exactly, so that a key
 // is never looked for under an upstream it was not listed from.
-func (u *UI) perform(w http.ResponseWriter, r *http.Request, token string, p plan) {
+func (u *UI) perform(w http.ResponseWriter, r *http.Request, v *visit, p plan) {
 	if p.Matching && p.From == "search" {
 		// The first step turns a search's matches into a selection; a form
 		// that skips it has not been shown what it would act on.
-		u.render(w, http.StatusBadRequest, "message", view{Title: "Nothing to confirm", Token: token,
+		u.render(w, http.StatusBadRequest, "message", view{Title: "Nothing to confirm", who: v,
 			Page: messagePage{Heading: "Nothing to confirm", Text: "A search's matches are confirmed from the confirmation page.", Back: p.back()}})
 		return
 	}
@@ -455,22 +508,22 @@ func (u *UI) perform(w http.ResponseWriter, r *http.Request, token string, p pla
 			// as All, never as an empty pattern.
 			req.All = p.Glob == ""
 			var pr admin.PurgeResult
-			pr, err = u.d.Service.Purge(r.Context(), req)
+			pr, err = u.svc(v).Purge(r.Context(), req)
 			res.Done, bytes = pr.Deleted, pr.Bytes
 		} else {
 			var ir admin.InvalidateResult
-			ir, err = u.d.Service.Invalidate(r.Context(), admin.InvalidateRequest{Repo: p.Repo, Upstream: p.Upstream, Glob: p.Glob, Walk: p.Walk})
+			ir, err = u.svc(v).Invalidate(r.Context(), admin.InvalidateRequest{Repo: p.Repo, Upstream: p.Upstream, Glob: p.Glob, Walk: p.Walk})
 			res.Done = ir.Invalidated
 		}
 	} else {
 		for _, g := range groups(p.Items) {
 			if p.Purge {
 				var pr admin.PurgeResult
-				pr, err = u.d.Service.Purge(r.Context(), admin.PurgeRequest{Repo: g.repo, Upstream: g.upstream, Keys: g.keys, Walk: p.Walk})
+				pr, err = u.svc(v).Purge(r.Context(), admin.PurgeRequest{Repo: g.repo, Upstream: g.upstream, Keys: g.keys, Walk: p.Walk})
 				res.Done, bytes = res.Done+pr.Deleted, bytes+pr.Bytes
 			} else {
 				var ir admin.InvalidateResult
-				ir, err = u.d.Service.Invalidate(r.Context(), admin.InvalidateRequest{Repo: g.repo, Upstream: g.upstream, Keys: g.keys, Walk: p.Walk})
+				ir, err = u.svc(v).Invalidate(r.Context(), admin.InvalidateRequest{Repo: g.repo, Upstream: g.upstream, Keys: g.keys, Walk: p.Walk})
 				res.Done += ir.Invalidated
 			}
 			if err != nil {
@@ -483,17 +536,17 @@ func (u *UI) perform(w http.ResponseWriter, r *http.Request, token string, p pla
 		"selected", len(p.Items), "done", res.Done, "bytes", bytes, "walk", p.Walk, "client", u.clientAddr(r), "err", err)
 	if err != nil {
 		if res.Done == 0 {
-			u.actionFailed(w, token, err, p)
+			u.actionFailed(w, v, err, p)
 			return
 		}
 		res.Stopped = err.Error()
-		u.render(w, statusOf(err), "result", view{Title: "Stopped", Nav: p.From, Token: token, Page: res})
+		u.render(w, statusOf(err), "result", view{Title: "Stopped", Nav: p.From, who: v, Page: res})
 		return
 	}
 	if !p.Matching && len(p.Items) > res.Done {
 		res.Skipped = len(p.Items) - res.Done
 	}
-	u.render(w, http.StatusOK, "result", view{Title: "Done", Nav: p.From, Token: token, Page: res})
+	u.render(w, http.StatusOK, "result", view{Title: "Done", Nav: p.From, who: v, Page: res})
 }
 
 // group is the keys of one (repo, upstream) of a selection.

@@ -1,0 +1,27 @@
+{{define "content"}}{{with .Page}}
+<h1>Users</h1>
+{{template "notices" .}}
+<section class="panel">
+{{if .Users}}
+<div class="scroll">
+<table>
+  <tr><th>name</th><th>state</th><th>groups</th><th class="n">tokens</th><th>created</th></tr>
+  {{range .Users}}<tr{{if .Disabled}} class="warn"{{end}}><td><a href="/_admin/users/{{.Name}}">{{.Name}}</a></td><td>{{if .Disabled}}<span class="badge warn">disabled</span>{{else if .MustChange}}<span class="badge">must change password</span>{{else}}active{{end}}</td><td>{{.Groups}}</td><td class="n">{{.Tokens}}</td><td>{{.Created}}</td></tr>
+  {{end}}
+</table>
+</div>
+{{else}}<p class="muted">No user yet.</p>{{end}}
+</section>
+<section class="panel">
+<h3>create a user</h3>
+<form method="post" action="/_admin/users" class="filters">
+<input type="hidden" name="csrf" value="{{$.Token}}">
+<input type="hidden" name="do" value="create">
+  <label>name <input type="text" name="name" pattern="[a-z0-9][a-z0-9._\-]{0,62}" required></label>
+  <label>one-time password <input type="password" name="password" autocomplete="new-password" minlength="{{.MinLength}}" maxlength="256" required></label>
+  {{template "groupboxes" .Groups}}
+  <button type="submit">Create</button>
+</form>
+<p class="muted">Give the one-time password to the person: they must change it when they first sign in. Names are lower-case letters, digits, '.', '_' and '-'.</p>
+</section>
+{{end}}{{end}}

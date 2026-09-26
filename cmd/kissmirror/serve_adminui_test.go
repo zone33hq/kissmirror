@@ -34,7 +34,7 @@ const uiPassword = "kiss-mirror-admin-secret-4711"
 // change to the spec that this test notices.
 const (
 	plainHTTPSentence      = "the admin UI was signed in to over plain HTTP: the password travelled in clear on the network; put TLS on the listener, or in front of it with the proxy in trusted_proxies forwarding X-Forwarded-Proto"
-	plainHTTPStartSentence = "the admin UI is enabled over plain HTTP: every sign-in will send the password in clear on the network; put TLS on the listener, or in front of it with the proxy in trusted_proxies forwarding X-Forwarded-Proto"
+	plainHTTPStartSentence = "the listener is plain HTTP: every sign-in to the admin UI and every token a client sends will cross the network in clear; put TLS on the listener, or in front of it with the proxy in trusted_proxies forwarding X-Forwarded-Proto"
 )
 
 // countingUpstream serves fixed files and counts the requests for each path,
@@ -143,7 +143,7 @@ func (b *browser) post(path string, form url.Values, header ...string) (*http.Re
 // signIn posts the login form and returns the answer.
 func (b *browser) signIn(password string) *http.Response {
 	b.t.Helper()
-	resp, _ := b.post("/_admin/login", url.Values{"password": {password}})
+	resp, _ := b.post("/_admin/login", url.Values{"name": {"root"}, "password": {password}})
 	return resp
 }
 
@@ -521,21 +521,21 @@ func apiKeys(t *testing.T, in *instance, repo string) string {
 	return strings.Join(keys, " ")
 }
 
-// Without `admin_ui`, the binary is step 2's (acceptance 1): /_admin/ does
-// not exist, the dashboard has no sign-in link and forbids forms, and there
-// is no plain-HTTP warning.
-func TestServeWithoutTheAdminUI(t *testing.T) {
+// Without a password file and with no user yet (auth spec §10), the UI is
+// there but nobody can sign in: its sign-in page says to create a user on
+// the host, the dashboard offers the link to it, and the start does not warn
+// about plain HTTP, since no credential can cross it. Step 3's "no password,
+// no UI" became "no root and no user, no sign-in".
+func TestServeWithoutRootOrUsers(t *testing.T) {
 	up := upstreamServing(t, nil)
 	in := startServe(t, t.TempDir(), up.URL)
-	for _, p := range []string{"/_admin/login", "/_admin/", "/_admin", "/_admin/objects?repo=tools"} {
-		if resp, _ := in.get(p); resp.StatusCode != http.StatusNotFound {
-			t.Errorf("GET %s: %d, want 404", p, resp.StatusCode)
-		}
+	resp, body := in.get("/_admin/login")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "kissmirror user create") || strings.Contains(body, "<input") {
+		t.Errorf("GET /_admin/login: %d\n%s", resp.StatusCode, body)
 	}
-	resp, body := in.get("/")
-	if resp.StatusCode != http.StatusOK || strings.Contains(body, "Sign in") || strings.Contains(body, "/_admin/") ||
-		!strings.Contains(resp.Header.Get("Content-Security-Policy"), "form-action 'none'") {
-		t.Fatalf("the dashboard: %d, CSP %q\n%s", resp.StatusCode, resp.Header.Get("Content-Security-Policy"), body)
+	resp, body = in.get("/")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "Sign in") {
+		t.Fatalf("the dashboard: %d\n%s", resp.StatusCode, body)
 	}
 	if _, status := in.get("/_status"); strings.Contains(status, "admin UI") {
 		t.Errorf("/_status mentions the admin UI:\n%s", status)
@@ -543,8 +543,8 @@ func TestServeWithoutTheAdminUI(t *testing.T) {
 	if code := in.stop(); code != 0 {
 		t.Fatalf("exit code %d", code)
 	}
-	if strings.Contains(in.log.String(), "admin UI") {
-		t.Errorf("the log mentions the admin UI:\n%s", in.log.String())
+	if strings.Contains(in.log.String(), "plain HTTP") {
+		t.Errorf("the log warns about plain HTTP:\n%s", in.log.String())
 	}
 }
 
@@ -568,7 +568,7 @@ func TestServeAdminUIBehindATrustedProxy(t *testing.T) {
 	}
 
 	proxied := newBrowser(t, in)
-	resp, _ := proxied.post("/_admin/login", url.Values{"password": {uiPassword}}, "X-Forwarded-Proto", "https")
+	resp, _ := proxied.post("/_admin/login", url.Values{"name": {"root"}, "password": {uiPassword}}, "X-Forwarded-Proto", "https")
 	wantRedirect(t, "the sign-in through the proxy", resp, "/")
 	if c := sessionCookie(resp); !c.Secure {
 		t.Errorf("the cookie of a sign-in forwarded as https is not Secure: %v", resp.Header.Values("Set-Cookie"))
@@ -606,22 +606,25 @@ func TestServeAdminUIBehindATrustedProxy(t *testing.T) {
 }
 
 // The start-up warning of §4 is a log line for the one configuration where
-// no sign-in can arrive protected: the UI on, no TLS on the listener and no
-// trusted proxy that could be terminating it. It records no event; the event
-// is for a sign-in that did travel in clear. With TLS, with trusted proxies,
-// or without the UI, nothing is logged.
-func TestWarnAdminUIOverPlainHTTP(t *testing.T) {
+// no credential can arrive protected: no TLS on the listener and no trusted
+// proxy that could be terminating it, with the UI on or tokens in the store
+// (auth spec §15: the warning covers tokens too). It records no event; the
+// event is for a sign-in that did travel in clear. With TLS, with trusted
+// proxies, or with neither the UI nor a token, nothing is logged.
+func TestWarnPlainHTTP(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		password string
+		tokens   bool
 		tls      config.TLS
 		proxies  []string
 		warned   bool
 	}{
-		{"the UI over plain HTTP", uiPassword, config.TLS{}, nil, true},
-		{"the UI over TLS", uiPassword, config.TLS{Cert: "/c.pem", Key: "/k.pem"}, nil, false},
-		{"the UI over plain HTTP behind trusted proxies", uiPassword, config.TLS{}, []string{"10.0.0.0/8"}, false},
-		{"no UI", "", config.TLS{}, nil, false},
+		{"the UI over plain HTTP", uiPassword, false, config.TLS{}, nil, true},
+		{"tokens over plain HTTP", "", true, config.TLS{}, nil, true},
+		{"the UI over TLS", uiPassword, true, config.TLS{Cert: "/c.pem", Key: "/k.pem"}, nil, false},
+		{"the UI over plain HTTP behind trusted proxies", uiPassword, true, config.TLS{}, []string{"10.0.0.0/8"}, false},
+		{"no UI and no token", "", false, config.TLS{}, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{TLS: tc.tls}
@@ -630,7 +633,7 @@ func TestWarnAdminUIOverPlainHTTP(t *testing.T) {
 			}
 			cfg.AdminUI.SetPassword(tc.password)
 			var logged syncBuffer
-			warnAdminUIOverPlainHTTP(cfg, slog.New(slog.NewJSONHandler(&logged, nil)))
+			warnPlainHTTP(cfg, tc.tokens, slog.New(slog.NewJSONHandler(&logged, nil)))
 			log := logged.String()
 			if !tc.warned {
 				if log != "" {
@@ -644,4 +647,25 @@ func TestWarnAdminUIOverPlainHTTP(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A signed-in page's request line names the person, not anonymous (fix wave
+// M1): the admin UI notes its session for the front door's line.
+func TestServeAdminUIRequestLineNamesTheSession(t *testing.T) {
+	_, up := newCountingUpstream(t, nil)
+	in := startServeWithUI(t, up.URL)
+	op := newBrowser(t, in)
+	wantRedirect(t, "sign in", op.signIn(uiPassword), "/")
+	if resp, _ := op.get("/_admin/config"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the configuration page: %d", resp.StatusCode)
+	}
+	eventually(t, "the page's request line naming root", func() bool {
+		for _, line := range strings.Split(in.log.String(), "\n") {
+			var rec struct{ Msg, Path, Actor string }
+			if json.Unmarshal([]byte(line), &rec) == nil && rec.Msg == "request" && rec.Path == "/_admin/config" {
+				return rec.Actor == "root"
+			}
+		}
+		return false
+	})
 }

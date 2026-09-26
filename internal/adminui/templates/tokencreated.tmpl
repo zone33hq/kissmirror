@@ -1,0 +1,22 @@
+{{define "content"}}{{with .Page}}
+<section class="panel">
+<h1>Token created <span>{{.ID}}</span></h1>
+<p class="notice warn">This is the only time the secret is shown: it is kept nowhere. Copy it now. Leaving this page loses it; a lost token is revoked and replaced, never recovered.</p>
+<pre class="secret">{{.Secret}}</pre>
+<dl class="report">
+  <dt>owner</dt><dd>{{.Owner}}</dd>
+  <dt>name</dt><dd>{{.Name}}</dd>
+  <dt>scope</dt><dd>{{if .ReadOnly}}read-only{{else}}full{{end}}</dd>
+  <dt>expires</dt><dd>{{.Expires}}</dd>
+</dl>
+<p class="muted">Secret scanners can recognise it with <code>{{.Pattern}}</code>. Give each pipeline or runner group its own service-account token.</p>
+</section>
+{{range .Repos}}
+<details class="fold panel"><summary><b>{{.Name}}</b> <span class="badge">{{.Format}}</span></summary>
+{{range .Guides}}<h3>{{.Title}}</h3>
+{{range .Snippets}}<p class="muted">{{.Title}}</p><pre class="secret">{{.Body}}</pre>
+{{end}}{{end}}
+</details>
+{{end}}
+<p><a href="{{.Back}}">Done: back</a></p>
+{{end}}{{end}}

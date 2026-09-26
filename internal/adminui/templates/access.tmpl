@@ -1,0 +1,26 @@
+{{define "content"}}{{with .Page}}
+<h1>Access</h1>
+<form method="get" action="/_admin/access" class="filters">
+  <label>user, service account or token id <input type="text" name="target" value="{{.Target}}" required></label>
+  <button type="submit">Show</button>
+</form>
+{{with .Report}}
+<section class="panel">
+<dl class="report">
+  <dt>principal</dt><dd>{{.Principal.Name}} <span class="badge">{{$.Page.Kind}}</span>{{if .Disabled}} <span class="badge warn">disabled: no rights</span>{{end}}</dd>
+  {{with .Principal.TokenID}}<dt>token</dt><dd>{{.}}, {{$.Page.Scope}}, {{$.Page.Report.TokenState}}</dd>{{end}}
+  <dt>groups</dt><dd>{{range $i, $g := .Groups}}{{if $i}}, {{end}}{{$g}}{{else}}none{{end}}</dd>
+  <dt>admin</dt><dd>{{if .Admin}}yes, from {{.AdminGroup}}{{else}}no{{end}}</dd>
+</dl>
+<div class="scroll">
+<table>
+  <tr><th>repo</th><th>level</th><th>granted by</th></tr>
+  {{range $.Page.Rows}}<tr><td>{{.Repo}}{{with .Format}} <span class="badge">{{.}}</span>{{end}}</td><td>{{.Level}}</td><td>{{.Group}}</td></tr>
+  {{end}}
+  {{range .Dormant}}<tr class="warn"><td>{{.Repo}} <span class="badge warn">unknown repo</span></td><td>{{.Level}}, granting nothing</td><td>{{.Group}}</td></tr>
+  {{end}}
+</table>
+</div>
+</section>
+{{end}}
+{{end}}{{end}}

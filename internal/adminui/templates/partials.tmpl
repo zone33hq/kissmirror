@@ -1,0 +1,38 @@
+{{- /*
+The pieces several pages of auth spec §7.2 share. Each takes its own data
+(a tokenTable, a tokenForm, a page with Notice and Problem), which carries the
+session's form token as CSRF where it has a form: a partial sees only the
+value it is given.
+*/ -}}
+
+{{define "notices"}}{{with .Notice}}<p class="notice">{{.}}</p>{{end}}{{with .Problem}}<p class="notice warn">{{.}}</p>{{end}}{{end}}
+
+{{- /* tokentable lists tokens; a live one has a revoke button posting to
+the page it is on. */ -}}
+{{define "tokentable"}}{{if .Rows}}
+<div class="scroll">
+<table>
+  <tr>{{if .Owners}}<th>owner</th>{{end}}<th>id</th><th>name</th><th>scope</th><th>created</th><th>expires</th><th>last used</th><th>state</th><th></th></tr>
+  {{range .Rows}}<tr{{if .Warn}} class="warn"{{end}}>{{if $.Owners}}<td>{{if .OwnerURL}}<a href="{{.OwnerURL}}">{{.Owner}}</a>{{else}}{{.Owner}}{{end}}</td>{{end}}<td class="key">{{.ID}}</td><td>{{.Name}}</td><td>{{.Scope}}</td><td>{{.Created}} by {{.CreatedBy}}</td><td>{{.Expires}}</td><td>{{.LastUsed}}</td><td>{{if .Warn}}<span class="badge warn">{{.State}}</span>{{else}}{{.State}}{{end}}</td>
+  <td>{{if .Live}}<form method="post" action="{{$.Action}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="do" value="{{$.Do}}"><input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="danger">Revoke</button></form>{{end}}</td></tr>
+  {{end}}
+</table>
+</div>
+{{else}}<p class="muted">No token.</p>{{end}}{{end}}
+
+{{- /* tokenform creates a token: expiry is mandatory (§4.3). */ -}}
+{{define "tokenform"}}
+<form method="post" action="{{.Action}}" class="filters">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="do" value="token-create">
+  <label>name <input type="text" name="name" placeholder="gitlab runners" maxlength="100"></label>
+  <label>expires after, in days <input type="number" name="days" value="{{.Default}}" min="1" max="{{.Maximum}}" required></label>
+  <label class="check"><input type="checkbox" name="read_only" value="on"> read-only</label>
+  <button type="submit">Create a token</button>
+</form>
+<p class="muted">A token lives 1 to {{.Maximum}} days. Its secret is shown once, on the next page.</p>
+{{end}}
+
+{{- /* choices are checkboxes of one field, for groups and members. */ -}}
+{{define "groupboxes"}}{{range .}}<label class="check"><input type="checkbox" name="group" value="{{.Name}}"{{if .Checked}} checked{{end}}> {{.Name}}</label>
+{{else}}<span class="muted">no group yet</span>{{end}}{{end}}

@@ -1,0 +1,16 @@
+{{define "content"}}{{with .Page}}
+<section class="panel">
+<h1>{{.Heading}}</h1>
+<ul>{{range .Lines}}<li>{{.}}</li>{{end}}</ul>
+<p>This cannot be undone.</p>
+<form method="post" action="{{.Action}}">
+<input type="hidden" name="csrf" value="{{$.Token}}">
+<input type="hidden" name="do" value="delete">
+<input type="hidden" name="step" value="perform">
+<div class="actions">
+  <button type="submit" class="danger">Confirm</button>
+  <a href="{{.Back}}">Back</a>
+</div>
+</form>
+</section>
+{{end}}{{end}}

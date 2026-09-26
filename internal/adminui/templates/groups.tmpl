@@ -1,0 +1,24 @@
+{{define "content"}}{{with .Page}}
+<h1>Groups</h1>
+{{template "notices" .}}
+<section class="panel">
+<div class="scroll">
+<table>
+  <tr><th>name</th><th>description</th><th>admin</th><th>grants</th><th class="n">members</th></tr>
+  {{range .Groups}}<tr><td><a href="/_admin/groups/{{.Name}}">{{.Name}}</a>{{if .Builtin}} <span class="badge">built-in</span>{{end}}</td><td>{{.Description}}</td><td>{{if .Admin}}admin{{end}}</td><td>{{.Grants}}</td><td class="n">{{.Members}}</td></tr>
+  {{end}}
+</table>
+</div>
+</section>
+<section class="panel">
+<h3>create a group</h3>
+<form method="post" action="/_admin/groups" class="filters">
+<input type="hidden" name="csrf" value="{{$.Token}}">
+<input type="hidden" name="do" value="create">
+  <label>name <input type="text" name="name" pattern="[a-z0-9][a-z0-9._\-]{0,62}" required></label>
+  <label>description <input type="text" name="description" maxlength="200"></label>
+  <button type="submit">Create</button>
+</form>
+<p class="muted">A group starts with no grant and no member.</p>
+</section>
+{{end}}{{end}}

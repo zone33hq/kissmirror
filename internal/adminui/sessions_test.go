@@ -5,6 +5,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jonhicks/kissmirror/internal/auth"
 )
 
 // clock is a fake clock the tests move by hand: sessions and the limiter are
@@ -34,7 +36,7 @@ func TestSessionIdentifiersAreRandom256Bits(t *testing.T) {
 	s := newSessions(12*time.Hour, c.now)
 	seen := map[string]bool{}
 	for range 50 {
-		got := s.create()
+		got := s.create(auth.Root)
 		raw, err := base64.RawURLEncoding.DecodeString(got.id)
 		if err != nil || len(raw) != 32 {
 			t.Fatalf("session id %q is not 256 bits of URL-safe base64 (%v)", got.id, err)
@@ -55,7 +57,7 @@ func TestSessionIdentifiersAreRandom256Bits(t *testing.T) {
 func TestSessionIdleLimit(t *testing.T) {
 	c := newClock()
 	s := newSessions(2*time.Hour, c.now)
-	id := s.create().id
+	id := s.create(auth.Root).id
 
 	// Activity inside the idle limit keeps the session alive past it.
 	c.advance(90 * time.Minute)
@@ -80,7 +82,7 @@ func TestSessionIdleLimit(t *testing.T) {
 func TestSessionPeekDoesNotExtend(t *testing.T) {
 	c := newClock()
 	s := newSessions(time.Hour, c.now)
-	id := s.create().id
+	id := s.create(auth.Root).id
 	for range 3 {
 		c.advance(30 * time.Minute)
 		s.peek(id)
@@ -93,7 +95,7 @@ func TestSessionPeekDoesNotExtend(t *testing.T) {
 func TestSessionAbsoluteLimit(t *testing.T) {
 	c := newClock()
 	s := newSessions(168*time.Hour, c.now)
-	id := s.create().id
+	id := s.create(auth.Root).id
 	for elapsed := time.Duration(0); elapsed < absoluteLimit-time.Hour; elapsed += time.Hour {
 		c.advance(time.Hour)
 		if _, ok := s.touch(id); !ok {
@@ -109,12 +111,12 @@ func TestSessionAbsoluteLimit(t *testing.T) {
 func TestSessionCapEvictsTheOldest(t *testing.T) {
 	c := newClock()
 	s := newSessions(12*time.Hour, c.now)
-	first := s.create().id
+	first := s.create(auth.Root).id
 	c.advance(time.Second)
-	second := s.create().id
+	second := s.create(auth.Root).id
 	for range maxSessions - 1 {
 		c.advance(time.Second)
-		s.create()
+		s.create(auth.Root)
 	}
 	if n := s.len(); n != maxSessions {
 		t.Fatalf("%d sessions held, want the cap of %d", n, maxSessions)
@@ -132,7 +134,7 @@ func TestSessionCapEvictsTheOldest(t *testing.T) {
 func TestSessionEnd(t *testing.T) {
 	c := newClock()
 	s := newSessions(12*time.Hour, c.now)
-	id := s.create().id
+	id := s.create(auth.Root).id
 	s.end(id)
 	if _, ok := s.touch(id); ok {
 		t.Fatal("a session outlived its sign-out")
@@ -144,7 +146,7 @@ func TestSessionEnd(t *testing.T) {
 // old identifiers (spec §6).
 func TestSessionsDoNotSurviveARestart(t *testing.T) {
 	c := newClock()
-	id := newSessions(12*time.Hour, c.now).create().id
+	id := newSessions(12*time.Hour, c.now).create(auth.Root).id
 	if _, ok := newSessions(12*time.Hour, c.now).peek(id); ok {
 		t.Fatal("a new store accepted an identifier it never issued")
 	}
@@ -153,7 +155,7 @@ func TestSessionsDoNotSurviveARestart(t *testing.T) {
 func TestSessionUnknownAndEmptyIdentifiers(t *testing.T) {
 	c := newClock()
 	s := newSessions(12*time.Hour, c.now)
-	s.create()
+	s.create(auth.Root)
 	for _, id := range []string{"", "x", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"} {
 		if _, ok := s.touch(id); ok {
 			t.Errorf("%q was accepted", id)
@@ -166,4 +168,15 @@ func (s *sessions) len() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.byKey)
+}
+
+// A session keeps who signed in, never what they may do nor a token's cap:
+// the rights are read from the store on every request (auth spec §7.1).
+func TestSessionKeepsANameAndAKind(t *testing.T) {
+	s := newSessions(time.Hour, newClock().now)
+	id := s.create(auth.Principal{Name: "alice", Kind: auth.KindUser, TokenID: "3f9a0c21b7e4", ReadOnly: true}).id
+	got, ok := s.peek(id)
+	if !ok || got.principal != (auth.Principal{Name: "alice", Kind: auth.KindUser}) {
+		t.Errorf("session principal %+v", got.principal)
+	}
 }

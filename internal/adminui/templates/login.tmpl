@@ -1,12 +1,20 @@
 {{define "content"}}
 <section class="panel login">
 <h1>KissMirror admin</h1>
+{{with .Page}}
+{{if .Closed}}
+<p>No account can sign in yet: this instance has no root password and no user.</p>
+<p>Create the first user on the host, with <code>kissmirror user create &lt;name&gt;</code>, and put them in the <code>admins</code> group with <code>kissmirror user groups &lt;name&gt; admins</code>.</p>
+{{else}}
 <p class="muted">Sign in to administer this instance.</p>
-{{with .Page}}{{with .Refused}}<p class="notice warn">{{.}}</p>{{end}}{{end}}
+{{with .Refused}}<p class="notice warn">{{.}}</p>{{end}}
 <form method="post" action="/_admin/login">
-  <label>password <input type="password" name="password" autocomplete="current-password" required autofocus></label>
+  <label>name <input type="text" name="name" value="{{.Name}}" autocomplete="username" required{{if not .Name}} autofocus{{end}}></label>
+  <label>password <input type="password" name="password" autocomplete="current-password" required{{if .Name}} autofocus{{end}}></label>
   <button type="submit">Sign in</button>
 </form>
+{{end}}
+{{end}}
 <p class="muted"><a href="/">Back to the dashboard</a></p>
 </section>
 {{end}}

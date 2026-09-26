@@ -1,0 +1,32 @@
+{{define "content"}}{{with .Page}}
+<h1>Audit</h1>
+{{with .Problem}}<p class="notice warn">{{.}}</p>{{end}}
+{{if .NoLog}}<p class="muted">This instance has no audit log to read.</p>{{else}}
+<form method="get" action="/_admin/audit" class="filters">
+  <label>actor <input type="text" name="actor" value="{{.Actor}}"></label>
+  <label>action <input type="text" name="action" value="{{.Action}}" placeholder="token."></label>
+  <label>result <select name="result"><option value="">all</option>{{$r := .Result}}{{range .Results}}<option value="{{.}}"{{if eq . $r}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+  <label>since <input type="text" name="since" value="{{.Since}}" placeholder="2026-09-01"></label>
+  <label>until <input type="text" name="until" value="{{.Until}}" placeholder="2026-09-25"></label>
+  <button type="submit">Filter</button>
+</form>
+<p class="muted">Newest first, 100 a page. An action ending in a dot is every action it begins: <code>token.</code>. Dates are UTC days, until included.</p>
+{{if .Rows}}
+<div class="scroll">
+<table class="events">
+  <tr><th>when (UTC)</th><th class="n">seq</th><th>actor</th><th>via</th><th>address</th><th>action</th><th>target</th><th>result</th><th>detail</th></tr>
+  {{range .Rows}}<tr class="rec{{if .Warn}} warn{{end}}"><td>{{.Time}}</td><td class="n">{{.Seq}}</td><td>{{.Actor}} <span class="muted">{{.Kind}}</span></td><td>{{.Via}}</td><td>{{.IP}}</td><td>{{.Action}}</td><td class="key">{{.Target}}</td><td>{{.Result}}{{if .Count}} ×{{.Count}}{{end}}</td><td class="key">{{.Detail}}</td></tr>
+  {{end}}
+</table>
+</div>
+{{else}}<p class="muted">No record matches.</p>{{end}}
+<div class="links">{{if .Newest}}<a href="{{.Newest}}">newest</a>{{end}}{{if .Older}}<a href="{{.Older}}">older</a>{{end}}</div>
+{{end}}
+{{if .Days}}
+<section class="panel">
+<h3>daily files</h3>
+<p class="muted">Each day's file as it is on disk, to compare with the SIEM's copy or check with <code>kissmirror audit verify</code>.</p>
+<div class="links">{{range .Days}}<a href="/_admin/audit/{{.}}.jsonl">{{.}}</a>{{end}}</div>
+</section>
+{{end}}
+{{end}}{{end}}

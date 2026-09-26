@@ -35,23 +35,23 @@ type blobRow struct {
 }
 
 // blobs is GET /_admin/blobs.
-func (u *UI) blobs(w http.ResponseWriter, r *http.Request, token string) {
+func (u *UI) blobs(w http.ResponseWriter, r *http.Request, v *visit) {
 	q := r.URL.Query()
 	p := blobsPage{After: q.Get("after"), Walk: walkAsked(q.Get("walk"))}
-	if s := u.status().Store; s.Blobs > 0 {
+	if s := u.status(v).Store; s.Blobs > 0 {
 		// The dashboard's own sentence, from the same document.
 		p.Dedup = fmt.Sprintf("%s blobs, %s, referenced %s times, %s saved",
 			dashboard.Count(s.Blobs), dashboard.HumanBytes(s.BlobBytes), dashboard.Count(s.BlobReferences), dashboard.HumanBytes(s.BlobSavedBytes))
 	}
-	v := view{Title: "Blobs", Nav: "blobs", Token: token}
+	pv := view{Title: "Blobs", Nav: "blobs", who: v}
 	if p.Limit, p.Problem = limitOf(q.Get("limit")); p.Problem != "" {
-		v.Page = p
-		u.render(w, http.StatusBadRequest, "blobs", v)
+		pv.Page = p
+		u.render(w, http.StatusBadRequest, "blobs", pv)
 		return
 	}
-	res, err := u.d.Service.Blobs(r.Context(), p.After, p.Limit, p.Walk)
+	res, err := u.svc(v).Blobs(r.Context(), p.After, p.Limit, p.Walk)
 	if err != nil {
-		u.serviceFailed(w, token, err, withWalk(r), pathBlobs)
+		u.serviceFailed(w, v, err, withWalk(r), pathBlobs)
 		return
 	}
 	p.Source = res.Source
@@ -79,8 +79,8 @@ func (u *UI) blobs(w http.ResponseWriter, r *http.Request, token string) {
 	if p.After != "" {
 		p.First = page("")
 	}
-	v.Page = p
-	u.render(w, http.StatusOK, "blobs", v)
+	pv.Page = p
+	u.render(w, http.StatusOK, "blobs", pv)
 }
 
 // eventsPage is the event ring, newest first, and every upstream's health
@@ -106,9 +106,11 @@ type healthUpstream struct {
 }
 
 // events is GET /_admin/events. It reads the dashboard's document, so it
-// costs no query and says what / and /_status say.
-func (u *UI) events(w http.ResponseWriter, r *http.Request, token string) {
-	doc := u.status()
+// costs no query and says what / and /_status say: the repos the visit can
+// read, and the events about them or about no repo (auth spec §6.5's rule
+// for /_status), filtered by status.
+func (u *UI) events(w http.ResponseWriter, r *http.Request, v *visit) {
+	doc := u.status(v)
 	var p eventsPage
 	// The ring is at most 50 events and Recent returns them newest first
 	// (step-1 §11.3): the page keeps that order.
@@ -140,7 +142,7 @@ func (u *UI) events(w http.ResponseWriter, r *http.Request, token string) {
 		}
 		p.Repos = append(p.Repos, hr)
 	}
-	u.render(w, http.StatusOK, "events", view{Title: "Events", Nav: "events", Token: token, Page: p})
+	u.render(w, http.StatusOK, "events", view{Title: "Events", Nav: "events", who: v, Page: p})
 }
 
 // cleanupPage is the rules in force and the last report of a run from this
@@ -172,12 +174,12 @@ const cleanupReason = "admin"
 // cleanup is GET /_admin/cleanup (the rules and the last report) and POST
 // (run a pass now, then show its report). The service refuses while the
 // index rebuilds and runs one pass at a time, as the API does.
-func (u *UI) cleanup(w http.ResponseWriter, r *http.Request, token string) {
+func (u *UI) cleanup(w http.ResponseWriter, r *http.Request, v *visit) {
 	if r.Method == http.MethodPost {
-		res, err := u.d.Service.Cleanup(r.Context(), cleanupReason)
+		res, err := u.svc(v).Cleanup(r.Context(), cleanupReason)
 		if err != nil {
 			u.log.Warn("a cleanup run from the admin UI failed", "client", u.clientAddr(r), "err", err)
-			u.serviceFailed(w, token, err, "", pathCleanup)
+			u.serviceFailed(w, v, err, "", pathCleanup)
 			return
 		}
 		run := &cleanupRun{At: u.now().UTC().Format(time.RFC3339)}
@@ -211,7 +213,7 @@ func (u *UI) cleanup(w http.ResponseWriter, r *http.Request, token string) {
 			p.Repos = append(p.Repos, entry{repo.Name, days(repo.UnusedDays)})
 		}
 	}
-	u.render(w, http.StatusOK, "cleanup", view{Title: "Cleanup", Nav: "cleanup", Token: token, Page: p})
+	u.render(w, http.StatusOK, "cleanup", view{Title: "Cleanup", Nav: "cleanup", who: v, Page: p})
 }
 
 // days is an unused_days value in words: 0 keeps objects forever (§10).
@@ -269,15 +271,15 @@ type configPage struct {
 
 // config is GET /_admin/config. Show redacts every secret (step-1 §11.2 and
 // §4 here): the page prints what `kissmirror config show` would.
-func (u *UI) config(w http.ResponseWriter, r *http.Request, token string) {
+func (u *UI) config(w http.ResponseWriter, r *http.Request, v *visit) {
 	var b strings.Builder
 	if u.d.Config == nil {
 		b.WriteString("# this instance has no configuration to show\n")
 	} else if err := u.d.Config.Show(&b); err != nil {
-		u.serviceFailed(w, token, fmt.Errorf("adminui: the configuration could not be shown: %w", err), "", "/")
+		u.serviceFailed(w, v, fmt.Errorf("adminui: the configuration could not be shown: %w", err), "", "/")
 		return
 	}
-	u.render(w, http.StatusOK, "config", view{Title: "Configuration", Nav: "configuration", Token: token, Page: configPage{Text: b.String()}})
+	u.render(w, http.StatusOK, "config", view{Title: "Configuration", Nav: "configuration", who: v, Page: configPage{Text: b.String()}})
 }
 
 // guidesPage is the guides index of step-1 §11.7 with the operator's links:
@@ -297,11 +299,14 @@ type guideRepo struct {
 type guideLink struct{ Title, URL string }
 
 // guides is GET /_admin/guides. The guides themselves stay public at
-// /_guides/ (§5); this page only lists them.
-func (u *UI) guides(w http.ResponseWriter, r *http.Request, token string) {
+// /_guides/ (§5); this page only lists them, for the repos the visit reads.
+func (u *UI) guides(w http.ResponseWriter, r *http.Request, v *visit) {
 	p := guidesPage{Host: guides.HostFrom(r, u.d.Trusted), Index: guides.Path}
 	if u.d.Guides != nil && u.d.Config != nil {
 		for _, e := range u.d.Guides.List(u.d.Config) {
+			if !v.reads(e.Repo) {
+				continue
+			}
 			if n := len(p.Repos); n == 0 || p.Repos[n-1].Name != e.Repo {
 				p.Repos = append(p.Repos, guideRepo{Name: e.Repo, Format: e.Format})
 			}
@@ -309,5 +314,5 @@ func (u *UI) guides(w http.ResponseWriter, r *http.Request, token string) {
 			last.Links = append(last.Links, guideLink{Title: e.Title, URL: guides.Path + e.Repo + "/" + e.Env})
 		}
 	}
-	u.render(w, http.StatusOK, "guides", view{Title: "Guides", Nav: "guides", Token: token, Page: p})
+	u.render(w, http.StatusOK, "guides", view{Title: "Guides", Nav: "guides", who: v, Page: p})
 }

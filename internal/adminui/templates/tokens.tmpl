@@ -1,0 +1,11 @@
+{{define "content"}}{{with .Page}}
+<h1>Tokens</h1>
+{{template "notices" .}}
+<form method="get" action="/_admin/tokens" class="filters">
+  <label>state <select name="state"><option value="">all</option>{{$s := .State}}{{range .States}}<option value="{{.}}"{{if eq . $s}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+  <label>owner <input type="text" name="owner" value="{{.Owner}}"></label>
+  <button type="submit">Filter</button>
+</form>
+<p class="muted">expiring: within 14 days; unused: not used for 30 days, or never since its creation.</p>
+{{template "tokentable" .Tokens}}
+{{end}}{{end}}

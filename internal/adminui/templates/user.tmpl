@@ -1,0 +1,52 @@
+{{define "content"}}{{with .Page}}
+<h1>User <span>{{.Name}}</span></h1>
+{{template "notices" .}}
+<section class="panel">
+<dl class="report">
+  <dt>state</dt><dd>{{if .Disabled}}<span class="badge warn">disabled</span>{{else if .MustChange}}must change password{{else}}active{{end}}</dd>
+  <dt>created</dt><dd>{{.Created}}</dd>
+  <dt>password set</dt><dd>{{.PasswordChanged}}</dd>
+</dl>
+<div class="actions">
+<form method="post" action="/_admin/users/{{.Name}}"><input type="hidden" name="csrf" value="{{$.Token}}">
+{{if .Disabled}}<input type="hidden" name="do" value="enable"><button type="submit">Enable</button>
+{{else}}<input type="hidden" name="do" value="disable"><button type="submit" class="danger">Disable</button>{{end}}
+</form>
+<a href="/_admin/access?target={{.Name}}">effective rights</a>
+</div>
+{{if not .Disabled}}<p class="muted">Disabling makes the user's tokens fail at once and ends their sessions.</p>{{end}}
+</section>
+<section class="panel">
+<h3>groups</h3>
+<form method="post" action="/_admin/users/{{.Name}}" class="filters">
+<input type="hidden" name="csrf" value="{{$.Token}}">
+<input type="hidden" name="do" value="groups">
+  {{template "groupboxes" .Groups}}
+  <button type="submit">Save the groups</button>
+</form>
+</section>
+<section class="panel">
+<h3>reset the password</h3>
+{{if .Self}}<p class="muted">This is you: change your password on <a href="/_admin/account">your account page</a>.</p>
+{{else}}
+<form method="post" action="/_admin/users/{{.Name}}" class="filters">
+<input type="hidden" name="csrf" value="{{$.Token}}">
+<input type="hidden" name="do" value="reset">
+  <label>new one-time password <input type="password" name="password" autocomplete="new-password" minlength="{{.MinLength}}" maxlength="256" required></label>
+  <button type="submit">Reset</button>
+</form>
+<p class="muted">The user must change it at their next sign-in; their sessions end now.</p>
+{{end}}
+</section>
+<section class="panel">
+<h3>tokens</h3>
+{{template "tokentable" .Tokens}}
+{{template "tokenform" .NewToken}}
+</section>
+<section class="panel">
+<h3>delete</h3>
+<form method="post" action="/_admin/users/{{.Name}}"><input type="hidden" name="csrf" value="{{$.Token}}"><input type="hidden" name="do" value="delete">
+<div class="actions"><button type="submit" class="danger">Delete {{.Name}}</button><span class="muted">Revokes every token of the user; asks first.</span></div>
+</form>
+</section>
+{{end}}{{end}}
