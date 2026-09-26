@@ -184,6 +184,8 @@ type Log struct {
 	overflow       int
 	overflowMinute time.Time
 	closed         bool
+	// tightened says that Open made the directory 0700.
+	tightened bool
 
 	stop chan struct{}
 	done chan struct{}
@@ -224,7 +226,21 @@ func Open(dir string, o Options) (*Log, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("audit: %w", err)
 	}
-	l := &Log{dir: dir, o: o, prev: emptyHash, agg: map[aggKey]*aggEntry{}, stop: make(chan struct{}), done: make(chan struct{})}
+	// MkdirAll leaves an existing directory as it is: one open to other
+	// users is made private, like auth/ (auth spec §5.1, final review),
+	// since the trail names every principal and address.
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return nil, fmt.Errorf("audit: %w", err)
+	}
+	tightened := false
+	if fi.Mode().Perm()&0o077 != 0 {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("audit: %s is open to other users (%v) and cannot be made private: %w", dir, fi.Mode().Perm(), err)
+		}
+		tightened = true
+	}
+	l := &Log{dir: dir, o: o, prev: emptyHash, agg: map[aggKey]*aggEntry{}, stop: make(chan struct{}), done: make(chan struct{}), tightened: tightened}
 	days, err := listDays(dir)
 	if err != nil {
 		return nil, err
@@ -613,3 +629,9 @@ func (l *Log) Close() error {
 	<-l.done
 	return err
 }
+
+// Tightened reports whether Open found the directory open to other users
+// and made it 0700, for the start to warn about, as the auth store's
+// Tightened does: a sign that the data directory was copied or created by
+// hand with a looser umask (final review).
+func (l *Log) Tightened() bool { return l.tightened }

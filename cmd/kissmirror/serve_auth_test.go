@@ -316,3 +316,23 @@ func TestServeWarnsWhenAnonymousComesBackClosed(t *testing.T) {
 		t.Error("the anonymous /_status shows the admin-only event")
 	}
 }
+
+// An audit directory found open to other users is made private at the start,
+// which says so on the log as it does for auth/ (final review).
+func TestServeTightensALooseAuditDirectory(t *testing.T) {
+	up := upstreamServing(t, nil)
+	data := t.TempDir()
+	dir := filepath.Join(data, "audit")
+	startServe(t, data, up.URL).stop()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	in := startServe(t, data, up.URL)
+	in.stop()
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("audit/: %v, %v", fi.Mode().Perm(), err)
+	}
+	if !strings.Contains(in.log.String(), `"msg":"audit: a directory was open to other users; it is now 0700","path":"`+dir+`"`) {
+		t.Errorf("no warning on the log:\n%s", in.log.String())
+	}
+}

@@ -98,6 +98,10 @@ func openAuth(cfg *config.Config, data string, log *slog.Logger, reg *metrics.Re
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	// Like auth/ above (final review).
+	if auditLog.Tightened() {
+		log.Warn("audit: a directory was open to other users; it is now 0700", "path", filepath.Join(data, "audit"))
+	}
 	az := authz.New(authz.Options{Store: store, Audit: auditLog, Config: cfg, PasswordIterations: passwordIterations})
 	ctx := context.Background()
 	if err := az.Bootstrap(ctx); err != nil {

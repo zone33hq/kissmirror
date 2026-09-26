@@ -876,3 +876,37 @@ func TestClockStepBackwardDoesNotMovePastMidnight(t *testing.T) {
 		t.Fatalf("verify after reopen: Checked %d (want 3), Last %d (want 3), Problem %+v, err %v", v.Checked, v.Last, v.Problem, err)
 	}
 }
+
+// An audit directory that already exists open to other users is made 0700,
+// like auth/ (auth spec §5.1, final review): MkdirAll leaves an existing one
+// as it is, and the trail names every principal and address. Tightened says
+// so, for the start to warn.
+func TestOpenTightensALooseDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "audit")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Open(dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	fi, err := os.Stat(dir)
+	if err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("mode %v, %v", fi.Mode().Perm(), err)
+	}
+	if !l.Tightened() {
+		t.Error("Tightened is false")
+	}
+	again, err := Open(dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if again.Tightened() {
+		t.Error("Tightened on a private directory")
+	}
+}
