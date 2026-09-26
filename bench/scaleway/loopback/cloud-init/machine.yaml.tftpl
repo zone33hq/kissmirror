@@ -1,7 +1,8 @@
 #cloud-config
 # KissMirror loopback bench machine. cloud-init prepares the box: the tools,
 # the kernel settings of the two-machine bench, and the block volume at /data
-# (the first blank disk, formatted once and mounted by label). loopback.sh
+# (the first blank disk, formatted once and mounted by label; an ext4 label
+# holds at most 16 characters, hence kissmirror-lb). loopback.sh
 # pushes the binaries and runs test/bench/local.sh.
 ssh_authorized_keys:
   - ${ssh_public_key}
@@ -36,15 +37,15 @@ runcmd:
   - sysctl --system
   - |
     set -e
-    if ! dev=$(blkid -L kissmirror-loopback 2>/dev/null) || [ -z "$dev" ]; then
+    if ! dev=$(blkid -L kissmirror-lb 2>/dev/null) || [ -z "$dev" ]; then
       dev=""
       for d in $(lsblk -dn -o NAME,TYPE | awk '$2=="disk"{print $1}'); do
         if [ "$(lsblk -n "/dev/$d" | wc -l)" = 1 ] && [ -z "$(lsblk -dn -o FSTYPE "/dev/$d")" ]; then dev="/dev/$d"; break; fi
       done
       [ -n "$dev" ] || { lsblk >&2; echo "no blank disk for /data" >&2; exit 1; }
-      mkfs.ext4 -q -L kissmirror-loopback "$dev"
+      mkfs.ext4 -q -L kissmirror-lb "$dev"
     fi
     mkdir -p /data
-    grep -q "LABEL=kissmirror-loopback /data" /etc/fstab || echo "LABEL=kissmirror-loopback /data ext4 defaults,noatime 0 2" >> /etc/fstab
+    grep -q "LABEL=kissmirror-lb /data" /etc/fstab || echo "LABEL=kissmirror-lb /data ext4 defaults,noatime 0 2" >> /etc/fstab
     mountpoint -q /data || mount /data
     mkdir -p /data/bench /data/tmp
