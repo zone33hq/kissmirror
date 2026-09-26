@@ -216,20 +216,7 @@ func APIHandler(s Service, cfg *config.Config, status http.Handler) http.Handler
 	a := api{svc: s, cfg: cfg}
 	mux := http.NewServeMux()
 	route := func(path, method string, h func(http.ResponseWriter, *http.Request)) {
-		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != method && !(method == http.MethodGet && r.Method == http.MethodHead) {
-				w.Header().Set("Allow", method)
-				fail(w, http.StatusMethodNotAllowed, fmt.Sprintf("%s takes %s", path, method))
-				return
-			}
-			if !a.fromATool(w, r) {
-				return
-			}
-			if method == http.MethodPost && !jsonBody(w, r) {
-				return
-			}
-			h(w, r)
-		})
+		mux.Handle(path, Guard(cfg, path, method, h))
 	}
 	route(PathStatus, http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
 		if status == nil {
@@ -248,6 +235,29 @@ func APIHandler(s Service, cfg *config.Config, status http.Handler) http.Handler
 		fail(w, http.StatusNotFound, fmt.Sprintf("no admin endpoint %s %s", r.Method, r.URL.Path))
 	})
 	return mux
+}
+
+// Guard is what every endpoint of the admin API goes through before its
+// handler: the one method it takes (a GET also answers HEAD), the checks of
+// fromATool, and a JSON body on a POST. It is exported for the endpoints of
+// the auth step (package authapi), which live outside this package because
+// they call authz, which imports it; one set of guards is written once.
+func Guard(cfg *config.Config, path, method string, h http.HandlerFunc) http.Handler {
+	a := api{cfg: cfg}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != method && !(method == http.MethodGet && r.Method == http.MethodHead) {
+			w.Header().Set("Allow", method)
+			fail(w, http.StatusMethodNotAllowed, fmt.Sprintf("%s takes %s", path, method))
+			return
+		}
+		if !a.fromATool(w, r) {
+			return
+		}
+		if method == http.MethodPost && !jsonBody(w, r) {
+			return
+		}
+		h(w, r)
+	})
 }
 
 // api is the JSON front of the service.
@@ -439,6 +449,13 @@ func limitOf(s string) (int, error) {
 	}
 	return n, nil
 }
+
+// Decode, WriteJSON and Fail are decode, writeJSON and fail for the
+// endpoints outside this package (see Guard), so that every answer of the
+// admin API has one shape.
+func Decode(w http.ResponseWriter, r *http.Request, v any) bool { return decode(w, r, v) }
+func WriteJSON(w http.ResponseWriter, status int, v any)        { writeJSON(w, status, v) }
+func Fail(w http.ResponseWriter, status int, msg string)        { fail(w, status, msg) }
 
 // decode reads a JSON body. A body that is not JSON is the caller's mistake,
 // and unknown fields are refused: a purge whose "glob" was spelled "pattern"

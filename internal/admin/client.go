@@ -189,6 +189,14 @@ func (e *Error) Error() string { return e.Message }
 // failure a retry — and, for the index, walk=1 — can do something about.
 func (e *Error) NotReady() bool { return e.Status == http.StatusServiceUnavailable }
 
+// Do performs one call of any endpoint and decodes the answer into out, nil
+// to discard it. It is exported for the auth step's endpoints (package
+// authapi), whose documents this package cannot name. body is marshalled to
+// JSON; a json.RawMessage goes as it is.
+func (c *Client) Do(ctx context.Context, method, path string, values url.Values, body, out any) error {
+	return c.do(ctx, method, path, values, body, out)
+}
+
 // do performs one call and decodes the answer.
 func (c *Client) do(ctx context.Context, method, path string, values url.Values, body, out any) error {
 	if c.Base == "" {
