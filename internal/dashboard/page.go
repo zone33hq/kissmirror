@@ -37,7 +37,28 @@ func Handler(d Deps) http.Handler {
 		if !allowGetHead(w, r) {
 			return
 		}
-		p := build(d, r)
+		doc, viewer, ok := docFor(d, r)
+		var p pageData
+		switch {
+		case ok:
+			p = build(d, doc, r)
+		case signedIn(d, r):
+			// A person who signed in and whose groups read nothing: the
+			// sign-in worked, and sending them back to it would loop, so the
+			// page says why it is empty, under the top bar of the session.
+			p = build(d, StatusDoc{}, r)
+			p.ReadsNothing = true
+		case d.Operator != nil:
+			// Nothing readable (auth spec §6.5): a browser is sent to the
+			// sign-in page when there is one, where a person with an account
+			// can see more.
+			http.Redirect(w, r, LoginPath, http.StatusSeeOther)
+			return
+		default:
+			// Without one, it is asked for credentials.
+			refuse(w, viewer)
+			return
+		}
 		var b strings.Builder
 		if err := page.Execute(&b, p); err != nil {
 			http.Error(w, "the dashboard could not be rendered", http.StatusInternalServerError)
@@ -93,6 +114,9 @@ type pageData struct {
 	SignIn string
 	// Operator is the signed-in page's top bar, nil on the public page.
 	Operator *pageOperator
+	// ReadsNothing is the shell of a signed-in person who can read no
+	// repo: the top bar and a sentence, nothing of the instance.
+	ReadsNothing bool
 }
 
 // pageOperator is what the signed-in variant adds at the top (step-3 spec
@@ -186,8 +210,7 @@ type pageEvent struct {
 }
 
 // build turns the document into what the template shows.
-func build(d Deps, r *http.Request) pageData {
-	doc := Build(d)
+func build(d Deps, doc StatusDoc, r *http.Request) pageData {
 	host := ""
 	if r != nil {
 		host = guides.HostFrom(r, d.Trusted)
@@ -377,7 +400,11 @@ func operatorOf(d Deps, r *http.Request) (string, *pageOperator) {
 	if !signedIn {
 		return LoginPath, nil
 	}
-	return "", &pageOperator{Links: OperatorNav(), Logout: LogoutPath, Token: token}
+	links := OperatorNav()
+	if nav, ok := d.Operator.(Navigator); ok {
+		links = nav.NavLinks(r)
+	}
+	return "", &pageOperator{Links: links, Logout: LogoutPath, Token: token}
 }
 
 // guideFor is the repo's default guide — its format's first environment — and

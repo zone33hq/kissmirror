@@ -13,6 +13,10 @@ type Event struct {
 	Repo     string
 	Upstream string
 	Message  string
+	// AdminOnly keeps an event from everyone but an admin: a token's
+	// coming expiry names the token and its owner, which are not for
+	// anonymous monitoring (auth spec §4.3).
+	AdminOnly bool
 }
 
 const eventRing = 50

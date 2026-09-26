@@ -19,10 +19,10 @@ const (
 // records it as an event, once per instance, when a sign-in arrived without
 // TLS, neither the listener's nor that of a trusted proxy forwarding
 // X-Forwarded-Proto: https, so that a password really crossed the network in
-// clear. It lives here, like server.AdminNotLoopback lives in the server, so
-// that the one sentence is written once: the signed-out page leaves this event
-// out ("the dashboard's signed-out page carries no hint of it"), and it can
-// only recognise the event by its text.
+// clear. It lives here, like config.AdminNotLoopback lives in the
+// configuration, so that the one sentence is written once: the signed-out
+// page leaves this event out ("the dashboard's signed-out page carries no
+// hint of it"), and it can only recognise the event by its text.
 const AdminUIPlainHTTP = "the admin UI was signed in to over plain HTTP: the password travelled in clear on the network; put TLS on the listener, or in front of it with the proxy in trusted_proxies forwarding X-Forwarded-Proto"
 
 // NavLink is one entry of the operator's top bar.

@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/buildinfo"
 	"github.com/jonhicks/kissmirror/internal/cache"
 	"github.com/jonhicks/kissmirror/internal/config"
@@ -111,12 +112,35 @@ type Deps struct {
 	// Operator says whether a request carries a signed-in operator (step-3
 	// spec §5): the page then renders its signed-in variant. Nil: no admin UI.
 	Operator Operator
+
+	// Authz decides which repos a request may see (auth spec §6.5): the
+	// document and the page show the repos the viewer can read, and nothing
+	// at all to a viewer who can read none. Nil shows everything, as before
+	// this step.
+	Authz *authz.Service
 }
 
 // Operator is what the dashboard asks about a request's session; the admin
 // UI implements it. The dashboard never sees the session itself.
 type Operator interface {
 	SignedIn(r *http.Request) bool
+}
+
+// Callers is implemented by an Operator whose sessions belong to someone
+// (auth spec §7.1): the page then shows what the session's principal can
+// read, rather than what the request's own caller can, which for a browser
+// is anonymous. It is asked for by type assertion, like FormTokens.
+type Callers interface {
+	// Caller is the caller of the request's session, false without one.
+	Caller(r *http.Request) (authz.Caller, bool)
+}
+
+// Navigator is implemented by an Operator that draws the top bar for each
+// session (auth spec §7.2: a page the principal cannot use is not linked).
+// Without it the signed-in page links every page of OperatorNav.
+type Navigator interface {
+	// NavLinks is the session's top bar, nil without a session.
+	NavLinks(r *http.Request) []NavLink
 }
 
 func (d Deps) now() time.Time {
@@ -143,6 +167,11 @@ type StatusDoc struct {
 	FiguresAt         *time.Time `json:"figures_at"` // null before the first snapshot
 	Repos             []RepoDoc  `json:"repos"`
 	Events            []EventDoc `json:"events"`
+	// TokensExpiring lists the live tokens that expire within 14 days, for
+	// monitoring (auth spec §4.3); only an admin's document carries it,
+	// since token ids and owners are not for anonymous eyes. Added in the
+	// auth step under the same version: a field added, none renamed.
+	TokensExpiring []TokenDoc `json:"tokens_expiring,omitempty"`
 	// LastUseKnown says that the repos' last uses can be believed: the
 	// snapshot was built from a complete index and the index is still
 	// complete. The page reads it rather than deciding again, so that its
@@ -268,6 +297,18 @@ type EventDoc struct {
 	Repo     string    `json:"repo,omitempty"`
 	Upstream string    `json:"upstream,omitempty"`
 	Message  string    `json:"message"`
+	// AdminOnly is the event's metrics.Event.AdminOnly: Filter keeps it
+	// for an admin alone. Not in the JSON: a document that carries it is
+	// an admin's already.
+	AdminOnly bool `json:"-"`
+}
+
+// TokenDoc is one token of TokensExpiring: its public id, its owner and
+// when it expires.
+type TokenDoc struct {
+	ID        string    `json:"id"`
+	Owner     string    `json:"owner"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 // Build assembles the document. It never fails: a missing piece is a zero
@@ -352,6 +393,7 @@ func Build(d Deps) StatusDoc {
 		for _, e := range d.Events.Recent() {
 			doc.Events = append(doc.Events, EventDoc{
 				Time: e.Time.UTC(), Level: e.Level, Repo: e.Repo, Upstream: e.Upstream, Message: e.Message,
+				AdminOnly: e.AdminOnly,
 			})
 		}
 	}
@@ -525,9 +567,14 @@ func StatusHandler(d Deps) http.Handler {
 		if !allowGetHead(w, r) {
 			return
 		}
+		doc, p, ok := docFor(d, r)
+		if !ok {
+			refuse(w, p)
+			return
+		}
 		// Marshalled into memory first: a failure halfway would otherwise
 		// leave half a document under a 200.
-		b, err := json.Marshal(Build(d))
+		b, err := json.Marshal(doc)
 		if err != nil {
 			http.Error(w, "the status could not be rendered", http.StatusInternalServerError)
 			return

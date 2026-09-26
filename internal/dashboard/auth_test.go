@@ -1,0 +1,263 @@
+package dashboard
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/metrics"
+)
+
+var rootCaller = authz.Caller{Principal: auth.Root, Via: audit.ViaCLI}
+
+// authDeps is testDeps with an authz service over a real store: anonymous
+// closed, a service account "ci" that reads pypi only, one "ops" in admins,
+// a token of each, and one of ci's expiring in three days.
+func authDeps(t *testing.T) (Deps, map[string]string) {
+	t.Helper()
+	deps, _ := testDeps(t)
+	deps.Config.Auth = config.AuthSettings{TokenDefaultDays: 90, TokenMaxDays: 365}
+	dir := t.TempDir()
+	st, err := auth.OpenFileStore(filepath.Join(dir, "auth"), func() time.Time { return testTime })
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := audit.Open(filepath.Join(dir, "audit"), audit.Options{Now: func() time.Time { return testTime }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { log.Close() })
+	az := authz.New(authz.Options{Store: st, Audit: log, Config: deps.Config, Now: func() time.Time { return testTime }, PasswordIterations: 1})
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(az.Bootstrap(ctx))
+	must(az.RevokeGrant(ctx, rootCaller, auth.AnonymousGroup, auth.AllRepos))
+	must(az.CreateGroup(ctx, rootCaller, "python", ""))
+	must(az.Grant(ctx, rootCaller, "python", "pypi", auth.Read))
+	must(az.CreateServiceAccount(ctx, rootCaller, "ci", "", "", []string{"python"}))
+	must(az.CreateServiceAccount(ctx, rootCaller, "ops", "", "", []string{auth.AdminsGroup}))
+	secrets := map[string]string{}
+	for _, owner := range []string{"ci", "ops"} {
+		s, _, err := az.CreateToken(ctx, rootCaller, owner, "t", false, 0)
+		must(err)
+		secrets[owner] = s
+	}
+	_, soon, err := az.CreateToken(ctx, rootCaller, "ci", "soon", false, 3*24*time.Hour)
+	must(err)
+	secrets["soon"] = soon.ID
+	deps.Authz = az
+	deps.Events.Add(metrics.Event{Time: testTime, Level: "warn", Repo: "tools", Message: "tools went wrong"})
+	deps.Events.Add(metrics.Event{Time: testTime, Level: "warn", Message: "a token expires soon", AdminOnly: true})
+	return deps, secrets
+}
+
+// request is a GET whose caller is what the server would have stored.
+func request(t *testing.T, deps Deps, path, secret string) *http.Request {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, path, nil)
+	p := auth.Anonymous
+	if secret != "" {
+		var err error
+		if p, err = deps.Authz.Authenticate(r.Context(), "Bearer "+secret, "10.0.0.1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r.WithContext(authz.WithCaller(r.Context(), authz.Caller{Principal: p, Via: audit.ViaAPI}))
+}
+
+func statusOf(t *testing.T, deps Deps, secret string) (*httptest.ResponseRecorder, StatusDoc) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	StatusHandler(deps).ServeHTTP(w, request(t, deps, "/_status", secret))
+	var doc StatusDoc
+	if w.Code == http.StatusOK {
+		if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return w, doc
+}
+
+// /_status shows only the repos the caller can read, and the events of
+// those repos and of the instance (auth spec §6.5).
+func TestStatusShowsOnlyReadableRepos(t *testing.T) {
+	deps, secrets := authDeps(t)
+	w, doc := statusOf(t, deps, secrets["ci"])
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d", w.Code)
+	}
+	if len(doc.Repos) != 1 || doc.Repos[0].Name != "pypi" {
+		t.Errorf("repos %+v", doc.Repos)
+	}
+	for _, e := range doc.Events {
+		if e.Repo == "tools" || e.Message == "a token expires soon" {
+			t.Errorf("event %+v shown to ci", e)
+		}
+	}
+	if len(doc.Events) != 2 || doc.Store.Bytes == 0 {
+		t.Errorf("events %+v, store %+v", doc.Events, doc.Store)
+	}
+	if strings.Contains(w.Body.String(), "tokens_expiring") {
+		t.Errorf("a plain caller sees the expiring tokens:\n%s", w.Body)
+	}
+}
+
+// Token ids and owners are for admins only (ruling of the brief): /_status
+// lists the tokens expiring within 14 days to an admin, and the admin-only
+// events with them.
+func TestStatusListsExpiringTokensToAnAdmin(t *testing.T) {
+	deps, secrets := authDeps(t)
+	w, doc := statusOf(t, deps, secrets["ops"])
+	if w.Code != http.StatusOK || len(doc.Repos) != 2 {
+		t.Fatalf("status %d, repos %+v", w.Code, doc.Repos)
+	}
+	if len(doc.TokensExpiring) != 1 || doc.TokensExpiring[0].ID != secrets["soon"] || doc.TokensExpiring[0].Owner != "ci" ||
+		!doc.TokensExpiring[0].ExpiresAt.Equal(testTime.Add(3*24*time.Hour)) {
+		t.Errorf("tokens_expiring %+v", doc.TokensExpiring)
+	}
+	if len(doc.Events) != 4 {
+		t.Errorf("events %+v", doc.Events)
+	}
+}
+
+// Nothing readable: anonymous is asked for credentials, a token is refused.
+func TestStatusWithNothingReadable(t *testing.T) {
+	deps, _ := authDeps(t)
+	w, _ := statusOf(t, deps, "")
+	if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != `Basic realm="KissMirror"` {
+		t.Errorf("anonymous: %d %q", w.Code, w.Header().Get("WWW-Authenticate"))
+	}
+	ctx := context.Background()
+	if err := deps.Authz.RevokeGrant(ctx, rootCaller, "python", "pypi"); err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := deps.Authz.CreateToken(ctx, rootCaller, "ci", "t2", false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := statusOf(t, deps, s); w.Code != http.StatusForbidden {
+		t.Errorf("token: %d", w.Code)
+	}
+}
+
+// The admin socket's requests carry root: everything, tokens included.
+// Without authz, the document is what it always was.
+func TestStatusForRootAndWithoutAuthz(t *testing.T) {
+	deps, _ := authDeps(t)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/status", nil)
+	StatusHandler(deps).ServeHTTP(w, r.WithContext(authz.WithCaller(r.Context(), rootCaller)))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"tokens_expiring"`) {
+		t.Errorf("root: %d\n%s", w.Code, w.Body)
+	}
+	deps.Authz = nil
+	w = httptest.NewRecorder()
+	StatusHandler(deps).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/_status", nil))
+	var doc StatusDoc
+	json.Unmarshal(w.Body.Bytes(), &doc)
+	if w.Code != http.StatusOK || len(doc.Repos) != 2 || doc.TokensExpiring != nil {
+		t.Errorf("no authz: %d %+v", w.Code, doc)
+	}
+}
+
+// The page follows the same rule; with nothing readable it sends a browser
+// to the sign-in page when there is one, and asks for credentials when not.
+func TestPageShowsOnlyReadableRepos(t *testing.T) {
+	deps, secrets := authDeps(t)
+	w := httptest.NewRecorder()
+	Handler(deps).ServeHTTP(w, request(t, deps, "/", secrets["ci"]))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "pypi") || strings.Contains(w.Body.String(), "tools went wrong") {
+		t.Fatalf("status %d\n%s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), `id="repo-tools"`) {
+		t.Error("the page shows tools to ci")
+	}
+
+	w = httptest.NewRecorder()
+	Handler(deps).ServeHTTP(w, request(t, deps, "/", ""))
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("no UI, anonymous: %d", w.Code)
+	}
+	deps.Operator = sessionOperator{}
+	w = httptest.NewRecorder()
+	Handler(deps).ServeHTTP(w, request(t, deps, "/", ""))
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != LoginPath {
+		t.Errorf("UI, anonymous: %d %q", w.Code, w.Header().Get("Location"))
+	}
+}
+
+// A signed-in session's caller is the viewer (Callers): the page shows what
+// that person can read, whatever the request's own caller; and its top bar
+// is the one the UI draws for that session (Navigator).
+func TestPageReadsTheSession(t *testing.T) {
+	deps, _ := authDeps(t)
+	deps.Operator = sessionOperator{principal: &auth.Principal{Name: "ops", Kind: auth.KindServiceAccount}}
+	w := httptest.NewRecorder()
+	Handler(deps).ServeHTTP(w, request(t, deps, "/", ""))
+	body := w.Body.String()
+	if w.Code != http.StatusOK || !strings.Contains(body, "tools went wrong") {
+		t.Errorf("status %d\n%s", w.Code, body)
+	}
+	if !strings.Contains(body, `href="/_admin/tokens"`) || strings.Contains(body, `href="/_admin/blobs"`) {
+		t.Errorf("the top bar is not the session's:\n%s", body)
+	}
+}
+
+// A signed-in person whose groups read nothing gets the page's shell, with
+// the top bar their session has and a sentence saying why it is empty, not
+// a refusal: the sign-in worked, and sending them back to it would loop.
+func TestPageForASessionThatReadsNothing(t *testing.T) {
+	deps, _ := authDeps(t)
+	if err := deps.Authz.CreateServiceAccount(context.Background(), rootCaller, "nobody", "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	deps.Operator = sessionOperator{principal: &auth.Principal{Name: "nobody", Kind: auth.KindServiceAccount}}
+	w := httptest.NewRecorder()
+	Handler(deps).ServeHTTP(w, request(t, deps, "/", ""))
+	body := w.Body.String()
+	if w.Code != http.StatusOK || !strings.Contains(body, "You can read no repository; ask an administrator") {
+		t.Fatalf("status %d\n%s", w.Code, body)
+	}
+	if !strings.Contains(body, `href="/_admin/tokens"`) {
+		t.Errorf("no top bar:\n%s", body)
+	}
+	for _, hidden := range []string{"pypi", "tools", "uptime", "recent events", "No repository is enabled"} {
+		if strings.Contains(body, hidden) {
+			t.Errorf("the shell shows %q", hidden)
+		}
+	}
+}
+
+// sessionOperator is an admin UI of this step: signed in when it has a
+// principal, with a top bar of its own.
+type sessionOperator struct{ principal *auth.Principal }
+
+func (f sessionOperator) SignedIn(*http.Request) bool { return f.principal != nil }
+
+func (f sessionOperator) Caller(*http.Request) (authz.Caller, bool) {
+	if f.principal == nil {
+		return authz.Caller{}, false
+	}
+	return authz.Caller{Principal: *f.principal, Via: audit.ViaUI}, true
+}
+
+func (f sessionOperator) NavLinks(*http.Request) []NavLink {
+	if f.principal == nil {
+		return nil
+	}
+	return []NavLink{{"tokens", "/_admin/tokens"}}
+}

@@ -24,6 +24,9 @@
   {{- with .SignIn}}<a class="signin" href="{{.}}">Sign in</a>{{end}}
 </header>
 
+{{if .ReadsNothing}}
+<section class="repo"><p>You can read no repository; ask an administrator to add you to a group that reads one.</p></section>
+{{else}}
 <section class="facts">
   <div class="fact"><small>uptime</small><b>{{.Uptime}}</b></div>
   <div class="fact"><small>store</small><b>{{.Store.Size}}{{if .Store.Max}} / {{.Store.Max}}{{end}}</b></div>
@@ -80,6 +83,7 @@
 </div>
 {{else}}
 <p class="muted">Nothing notable has happened.</p>
+{{end}}
 {{end}}
 
 <footer>

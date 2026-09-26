@@ -120,9 +120,11 @@ func (w *Workers) RunCleanup(ctx context.Context, reason string) (Report, error)
 		w.cleanUnused, w.cleanOverSize, w.cleanLowDisk,
 	} {
 		if err := rule(ctx, p); err != nil {
+			w.cleanupRecord(ctx, p.rep, err)
 			return p.rep, err
 		}
 	}
+	w.cleanupRecord(ctx, p.rep, nil)
 	if p.rep.Deleted > 0 {
 		w.log.Info("cleanup deleted objects", "reason", reason,
 			"objects", p.rep.Deleted, "bytes", p.rep.Bytes, "failed", p.rep.Failed,

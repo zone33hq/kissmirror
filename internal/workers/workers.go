@@ -1,7 +1,8 @@
 // Package workers is the housekeeping of a running instance (spec §9.2,
 // §9.3, §10): the access stamps and the request counters into the index, the
 // figures the dashboard reads, the disk watch, cleanup, reconcile and the
-// index rebuild.
+// index rebuild; and, since the auth step, the tokens' last uses, their
+// expiry and the pruning of the audit log (auth.go).
 //
 // Every worker is a function that runs one pass — FlushStamps, RunCleanup,
 // RunReconcile and the rest — plus a ticker loop that calls it. The passes
@@ -115,8 +116,8 @@ type Engine interface {
 	SetLowDisk(low bool)
 }
 
-// Deps are what the workers run on. Everything but Logger and Clock is
-// required; Clock defaults to the system clock.
+// Deps are what the workers run on. Everything but Logger, Clock and the
+// three of the auth step is required; Clock defaults to the system clock.
 type Deps struct {
 	Config   *config.Config
 	Store    store.Store
@@ -127,6 +128,12 @@ type Deps struct {
 	Events   *metrics.Events
 	Logger   *slog.Logger
 	Clock    Clock
+
+	// TokenUses, Tokens and Audit are the auth step's (auth.go): the auth
+	// store, authz and the audit log. Each one missing turns its worker off.
+	TokenUses TokenUses
+	Tokens    TokenExpiry
+	Audit     AuditLog
 }
 
 // Clock is the workers' one source of time: every schedule, every pause and
@@ -228,6 +235,14 @@ type Workers struct {
 		mu        sync.Mutex
 		cleanup   time.Time
 		reconcile time.Time
+		prune     time.Time
+	}
+
+	// expiry is the day each expiring token last raised its event, so that
+	// the hourly pass raises one a day (auth.go).
+	expiry struct {
+		mu     sync.Mutex
+		raised map[string]string
 	}
 }
 
@@ -255,9 +270,10 @@ func Start(ctx context.Context, d Deps) (*Workers, error) {
 	}
 	w := &Workers{deps: d, log: d.Logger, clock: d.Clock, cleanupSem: make(chan struct{}, 1)}
 	w.registerMetrics()
+	w.registerAuthMetrics()
 	now := w.clock.Now()
 	w.snap.Store(&Snapshot{At: now})
-	w.started, w.due.cleanup = now, now
+	w.started, w.due.cleanup, w.due.prune = now, now, now
 	w.ctx, w.cancel = context.WithCancel(ctx)
 
 	// The two passes that publish figures run once before their first tick:
@@ -286,6 +302,7 @@ func Start(ctx context.Context, d Deps) (*Workers, error) {
 	w.every(cleanupEvery, false, w.cleanupPass)
 	w.every(reconcileEvery, false, w.reconcilePass)
 	w.every(rebuildEvery, false, func(ctx context.Context) { w.RunRebuild(ctx) })
+	w.startAuth()
 	return w, nil
 }
 
@@ -340,13 +357,18 @@ func (w *Workers) report(worker string, err error) {
 	w.log.Warn("a housekeeping pass failed", "worker", worker, "err", err)
 }
 
-// Close stops every loop, waits for them, and flushes the access stamps and
-// the request counters one last time (spec §9.2). The two flushes happen
-// after the loops have stopped, so that nothing is counted twice.
+// Close stops every loop, waits for them, and flushes the access stamps, the
+// request counters and the tokens' last uses one last time (spec §9.2, auth
+// spec §4.3). The flushes happen after the loops have stopped, so that
+// nothing is counted twice.
 func (w *Workers) Close() error {
 	w.cancel()
 	w.wg.Wait()
-	return errors.Join(w.FlushStamps(), w.FlushStats())
+	var uses error
+	if w.deps.TokenUses != nil {
+		uses = w.deps.TokenUses.FlushTokenUses(context.Background())
+	}
+	return errors.Join(w.FlushStamps(), w.FlushStats(), uses)
 }
 
 // registerMetrics registers the store and housekeeping families of spec
