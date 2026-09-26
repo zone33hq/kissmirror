@@ -316,9 +316,6 @@ func (l *Log) Write(ctx context.Context, r Record) error {
 	if l.closed {
 		return ErrClosed
 	}
-	if l.broken != nil {
-		return l.failed(fmt.Errorf("audit: log is broken: %w", l.broken))
-	}
 	now := l.o.Now().UTC()
 	l.flushDue(now, false)
 	return l.append(r, now)
@@ -340,8 +337,13 @@ func safeDetail(d map[string]any, logger *slog.Logger, action string) map[string
 	return d
 }
 
-// append writes one record; the lock is held.
+// append writes one record; the lock is held. If the log is broken after a
+// truncate failure, append is refused so Failure, Prune, and flushDue never
+// write to a file with a dangling partial line (task review I4).
 func (l *Log) append(r Record, now time.Time) error {
+	if l.broken != nil {
+		return l.failed(fmt.Errorf("audit: log is broken: %w", l.broken))
+	}
 	r.TS = now.Truncate(time.Millisecond)
 	// Clamp the timestamp to not go earlier than the last record: a clock step
 	// backward across midnight must not fork the chain (task review I4).

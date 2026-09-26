@@ -693,6 +693,10 @@ func TestUnrecordedDropsSecretAndHasNoSeqPrev(t *testing.T) {
 		}
 		if m["msg"] == "audit record not written; the change is applied" {
 			found = true
+			// The level must be ERROR (task review I4).
+			if level, ok := m["level"]; !ok || level != "ERROR" {
+				t.Errorf("unrecorded level missing or not ERROR: %v", m)
+			}
 			// No seq and no prev in the log stream (task review I4).
 			if _, ok := m["seq"]; ok {
 				t.Errorf("unrecorded has seq: %v", m)
@@ -703,6 +707,24 @@ func TestUnrecordedDropsSecretAndHasNoSeqPrev(t *testing.T) {
 			// The err field is present.
 			if _, ok := m["err"]; !ok {
 				t.Errorf("unrecorded missing err: %v", m)
+			}
+			// All record fields must be present with correct values (task review I4).
+			expectedFields := map[string]string{
+				"actor":      "alice",
+				"actor_kind": "user",
+				"via":        ViaUI,
+				"ip":         "10.1.0.7",
+				"action":     ActionUserDelete,
+				"target":     "user:bob",
+				"result":     ResultOK,
+			}
+			for field, expectedVal := range expectedFields {
+				val, ok := m[field]
+				if !ok {
+					t.Errorf("unrecorded missing field %s", field)
+				} else if val != expectedVal {
+					t.Errorf("unrecorded %s: %v, want %v", field, val, expectedVal)
+				}
 			}
 			// The secret key is dropped from detail.
 			detail, _ := m["detail"].(map[string]any)
@@ -754,14 +776,40 @@ func TestFailedTruncateStopsTheLog(t *testing.T) {
 	// The file holds the first line (complete) and a partial second line
 	// (from the failed write that couldn't be truncated). The next write
 	// failed and added no new line.
-	b, _ := os.ReadFile(filepath.Join(dir, "2026-09-25.jsonl"))
+	beforeBytes, _ := os.ReadFile(filepath.Join(dir, "2026-09-25.jsonl"))
 	// Count the complete newlines: should be 1 (the first line).
-	if bytes.Count(b, []byte("\n")) != 1 {
-		t.Fatalf("expected 1 newline, got %d in: %s", bytes.Count(b, []byte("\n")), string(b))
+	if bytes.Count(beforeBytes, []byte("\n")) != 1 {
+		t.Fatalf("expected 1 newline, got %d in: %s", bytes.Count(beforeBytes, []byte("\n")), string(beforeBytes))
 	}
 	// Verify passes: the chain is intact.
 	if v, err := Verify(dir, time.Time{}); err != nil || v.Problem != nil {
 		t.Fatalf("verify: %+v, %v", v.Problem, err)
+	}
+
+	// Now test that Failure, Close and Prune all refuse to write when broken.
+	// Reuse the same broken log instance.
+	// Failure() for a new key should fail and call OnWriteError, write nothing.
+	f.log.Failure(Record{Actor: "bob", ActorKind: "user", Via: ViaAPI, IP: "10.0.0.2",
+		Action: ActionAuthFailed, Target: "repo:npm", Result: ResultFailed}, "new_key")
+	if f.errs != 3 {
+		t.Fatalf("Failure OnWriteError: %d, want 3 (1st from ActionUserDelete, 2nd from ActionLogout, 3rd from Failure)", f.errs)
+	}
+
+	// Close() should flush pending aggregates but fail silently (drop and count).
+	f.log.Close()
+	if f.errs != 3 {
+		t.Fatalf("Close flushed aggregates but error count changed to %d", f.errs)
+	}
+
+	// Prune should return an error because broken.
+	if err := f.log.Prune(c.Now()); err == nil {
+		t.Fatal("Prune should return an error when log is broken")
+	}
+
+	// The file bytes should be exactly what they were after the truncate failure.
+	afterBytes, _ := os.ReadFile(filepath.Join(dir, "2026-09-25.jsonl"))
+	if !bytes.Equal(beforeBytes, afterBytes) {
+		t.Fatalf("file changed after Failure/Close/Prune on broken log:\nbefore: %d bytes\nafter: %d bytes", len(beforeBytes), len(afterBytes))
 	}
 }
 
@@ -822,5 +870,9 @@ func TestClockStepBackwardDoesNotMovePastMidnight(t *testing.T) {
 	json.Unmarshal([]byte(ls[2]), &rec3)
 	if rec3.Seq != 3 || rec3.TS.Before(rec2.TS) {
 		t.Fatalf("third record: seq %d (want 3), TS %v (before second %v)", rec3.Seq, rec3.TS, rec2.TS)
+	}
+	// Verify passes: all three records chain correctly after reopen (task review I4).
+	if v, err := Verify(dir, time.Time{}); err != nil || v.Problem != nil || v.Checked != 3 || v.Last != 3 {
+		t.Fatalf("verify after reopen: Checked %d (want 3), Last %d (want 3), Problem %+v, err %v", v.Checked, v.Last, v.Problem, err)
 	}
 }
