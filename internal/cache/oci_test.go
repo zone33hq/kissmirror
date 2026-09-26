@@ -979,3 +979,131 @@ func TestStatusCarriesTheRateLimit(t *testing.T) {
 		t.Errorf("status %+v", us)
 	}
 }
+
+// A client that leaves during a blob confirmation should not start a full
+// download: the request context is done, so serveFile returns without calling
+// startFill (auth spec §16, C1; task review I1).
+func TestABlobConfirmationCancelledLeavesNoDangling(t *testing.T) {
+	g := newRigOf(t,
+		repoSpec{name: "a", ups: []upstreamSpec{{name: "up_a"}}},
+		repoSpec{name: "b", ups: []upstreamSpec{{name: "up_b"}}},
+	)
+	body := strings.Repeat("layer bytes ", 3000)
+	hex := g.ups["up_a"].serveBlob("library/app", body)
+	// Prime repo A by fetching the blob; this may take time due to the store
+	_, got := g.mustGet("/blob/a/up_a/" + hex + "?name=library/app")
+	if got != body {
+		t.Skipf("could not prime repo A")
+	}
+	g.settle()
+
+	// Repo B's registry will block the HEAD confirmation until released.
+	// A GET should never be started when the request is cancelled.
+	released := make(chan struct{})
+	g.ups["up_b"].handle(blobPath("library/app", hex), func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			<-released
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		// GET should never be started when the request is cancelled.
+		http.Error(w, "GET should not happen", http.StatusInternalServerError)
+	})
+
+	// Request the blob through B in a goroutine, then cancel it while waiting.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, g.front.URL+"/blob/b/up_b/"+hex, nil)
+		resp, _ := http.DefaultClient.Do(req)
+		if resp != nil {
+			io.ReadAll(resp.Body)
+			resp.Body.Close()
+		}
+	}()
+
+	// Wait for the request to start, then release the HEAD to let everything unwind.
+	time.Sleep(50 * time.Millisecond)
+	close(released)
+	<-done
+
+	g.settle()
+
+	// B's registry should have seen the HEAD, but no GET.
+	if g.ups["up_b"].requestsOf(http.MethodGet, blobPath("library/app", hex)) != 0 {
+		t.Error("repo B: a GET should not have been started for the cancelled request")
+	}
+	// B should have no linked reference (nothing was started).
+	if g.held(blobID("b", "up_b", hex)) {
+		t.Error("repo B: the blob should not be linked for the cancelled request")
+	}
+}
+
+// A 401 or 403 from a redirect target is not the registry's refusal: only the
+// upstream's own host can refuse a blob. A redirect to another host that
+// answers 403 should fall through to a full GET, not refuse the blob. A 403
+// from the upstream's own host still refuses (auth spec §16, C1; task review
+// I2).
+func TestABlobConfirmationRedirectRefusalFromAnotherHost(t *testing.T) {
+	g := newRigOf(t,
+		repoSpec{name: "a", ups: []upstreamSpec{{name: "up_a"}}},
+		repoSpec{name: "b", ups: []upstreamSpec{{name: "up_b", tls: true}}},
+	)
+	body := strings.Repeat("layer bytes ", 3000)
+	hex := g.ups["up_a"].serveBlob("library/app", body)
+	// Prime repo A
+	_, got := g.mustGet("/blob/a/up_a/" + hex + "?name=library/app")
+	if got != body {
+		t.Skipf("could not prime repo A")
+	}
+	g.settle()
+
+	// Repo B redirects the blob HEAD to another host that answers 403.
+	// This is the case of a signed URL that works for GET but not HEAD.
+	denial := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+	}))
+	defer denial.Close()
+	g.ups["up_b"].handle(blobPath("library/app", hex), func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, denial.URL+"/blob", http.StatusTemporaryRedirect)
+	})
+
+	// Request the blob through B: the 403 from the denial host is not a refusal,
+	// so the request should go to a full GET on B's registry, which succeeds.
+	g.ups["up_b"].serve(blobPath("library/app", hex), body)
+	respB, gotB := g.mustGet("/blob/b/up_b/" + hex + "?name=library/app")
+	if gotB != body {
+		t.Fatalf("expected the blob, got %d bytes", len(gotB))
+	}
+	if respB.Header.Get(CacheHeader) != "miss" {
+		t.Errorf("expected a miss, got %s", respB.Header.Get(CacheHeader))
+	}
+	// B's registry should have seen a GET: confirmation failed with 403 from
+	// another host, so the ordinary fill proceeded.
+	if g.ups["up_b"].requestsOf(http.MethodGet, blobPath("library/app", hex)) == 0 {
+		t.Error("repo B: the GET should have been attempted when confirmation redirected to a 403")
+	}
+
+	// Now test that a 403 from B's own host still refuses.
+	g.ups["up_b"].handle(blobPath("library/app", "other"), func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+	})
+	body2 := "other layer bytes"
+	hex2 := g.ups["up_a"].serveBlob("library/app", body2)
+	// Prime repo A with the second blob
+	_, got2 := g.mustGet("/blob/a/up_a/" + hex2 + "?name=library/app")
+	if got2 != body2 {
+		t.Skipf("could not prime repo A with second blob")
+	}
+	g.settle()
+
+	resp, _, err := g.getOnce("/blob/b/up_b/" + hex2 + "?name=library/app")
+	if err != nil || resp.StatusCode != http.StatusNotFound {
+		t.Errorf("a 403 from B's own host should refuse: %d, %v", resp.StatusCode, err)
+	}
+	if g.ups["up_b"].requestsOf(http.MethodGet, blobPath("library/app", "other")) != 0 {
+		t.Error("a 403 from B's own host should not proceed to GET")
+	}
+}

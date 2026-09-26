@@ -133,6 +133,12 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 			case blobRefused:
 				return Fail(w, http.StatusNotFound, NotFound, id.Upstream, "not found upstream")
 			}
+			// A client that left during confirmation should not start a download
+			// (task review I1): return the same status the Resolve step does
+			// above for a client that left.
+			if r.Context().Err() != nil {
+				return Outcome{Status: clientClosedRequest, Upstream: id.Upstream}
+			}
 		}
 		src := source{
 			client: c, url: rawurl, want: want, name: q.negative, narrow: q.narrow,
