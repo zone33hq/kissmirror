@@ -1,6 +1,6 @@
 # KissMirror step 7: RPM pull-through
 
-Status: design approved in conversation on 2026-09-26; this document is the spec for the plan that follows (Plan N).
+Status: design approved in conversation on 2026-09-26; this document is the spec for the plan that follows (Plan N). §12 records what the code-first drafting, the integration against real clients and the review changed; it is authoritative where the sections above it differ.
 
 Related: the step-1 spec `2026-09-18-kissmirror-core-raw-pypi-design.md` (the store, the engine, the upstream client, the workers, the guides and the matrix, which this step extends and does not repeat), the OCI spec `2026-09-24-kissmirror-oci-design.md` (aliases), the defaults spec `2026-09-25-kissmirror-defaults-first-run-design.md` (the catalogue, `init`, `presets`), the apt spec `2026-09-25-kissmirror-apt-design.md` (the anchor and the third-party repositories this step mirrors for RPM) and the apk spec `2026-09-25-kissmirror-apk-design.md` (step 6, whose lookup, registry and bounds this step reuses, with its §12).
 
@@ -224,3 +224,45 @@ Acceptance:
 - The preset hosts keep publishing index files under names that begin with their checksum (`createrepo_c`'s default) and do not redirect package downloads; the live suite is the check. A repository that reuses an index file name is still correct behind the mirror, because index files are resolved through the served `repomd.xml`, but a client whose `repomd.xml` is older than the mirror's stored copy is proxied rather than served that file.
 - Amazon Linux keeps a `mirror.list` that resolves a release to one `guids/<hash>/` path, and its packages under `blobstore/<sha>/`.
 - The trusted network of step 1 holds until the auth step.
+
+## 12. Amendments after the code-first drafting and the review
+
+Made while Plan N was drafted (2026-09-26/27): two drafting lanes (the format run against the real upstreams on twelve real images and Fedora Rawhide; the fixture, harness, rows and live case), an integration pass against the real `dnf` clients of the matrix, an Opus review of the whole draft, one fix wave, a scoped re-review and a second fix round. Where this section and an earlier one differ, this section holds.
+
+**§4.1 Classes.** `RPM-GPG-KEY-*` and `gpg` (no extension) are other-class files, not listings.
+
+**§4.2 The anchor.** The `repomd.xml` reader also keeps each entry's `<size>`. The registry holds 4096 roots per repo. The generation noted after a serve is the one served: the note waits (`Settle`) for the serve's own fill before opening the store.
+
+**§4.3 Index files.**
+- An index path no noted generation lists waits for any `repomd.xml` download in progress for its root, then is looked up again, before it is proxied: after a push, dnf asks for the new primary index while the revalidated `repomd.xml` is still committing (found by the `rpm-push` row).
+- A held index copy is compared with the checksum `repomd.xml` gives, whatever its type (sha512 and sha1 are hashed from the held bytes, remembered per stored digest, at most 4096); a stale copy under a reused name is proxied, with one event per repo.
+- dnf reads a zchunk index (`*.zck`) by Range only, and the engine proxies a Range on a miss; so a Range on a `.zck` that a served `repomd.xml` lists with a `<size>` also starts a background fill of the whole file, verified against its checksum and refused as soon as it passes the listed size, keyed by repo, upstream, path and checksum (at most 4096), counted as done only once it succeeded and retried after a minute when it failed. Only listed zchunk files are filled this way.
+
+**§4.4 Package lookup.**
+- The text bound is 64 × `rpm.index_cache` (4 GiB at the default), not 16 ×: Oracle Linux's primary index is 1.09 GB of text for a 3.6 MB table.
+- The content of `<format>` in a primary index is skipped before `encoding/xml` sees it (it is most of the text: Oracle's parse fell from 14 s to 2.2 s); a CDATA `</format>` inside it can only end the skip early, which costs entries.
+- An XML index holding any directive (`<!DOCTYPE`, `<!ENTITY`) is refused whole as unreadable: `createrepo_c` never writes one, and a directive let one token grow to the text bound. Each kept field (`name`, `checksum`, `location href`; in `repomd.xml` also `type` and `size`) is bounded at 1 KiB; an entry past it is left out and counted.
+- Primary tables are keyed by root and checksum, not checksum alone (Rocky Linux's `9/` and `9.6/` serve byte-identical primaries).
+- At most two primary indexes are parsed at once, format-wide. A request waits for a parse slot at most 2 seconds (the server sets no write timeout, so a client's context alone would never end the wait), then its file is proxied and nothing is remembered; the primary index is fetched and verified before the wait, closed, and opened from the store again once a slot is taken, so a waiting request holds no open file. Requests that join a load share its outcome; a load whose parse panics is forgotten, and the requests that shared it proxy their file.
+- An older generation is a lookup source only through the tables the LRU already holds: its primary index is never parsed or fetched again, and an older generation whose `repomd.xml` table is no longer held is forgotten. The newest generation keeps its on-demand load.
+- A primary index whose fetch or verification failed is remembered for one minute (at most 1024, cleared at once past that), then tried again. A primary not held is fetched through `Engine.OpenFile`, verified against `repomd.xml`; a stale stored copy is deleted and fetched again.
+- A primary index whose location is not an index file under its own root is no lookup source, with one `warn` event per repo.
+- Amazon Linux's out-of-root scan goes through the repo's roots in last-serve order, using tables the LRU holds, reads at most one table not already held per request, and skips roots whose last table lists nothing outside them, so made-up `.rpm` paths cannot force a parse of every primary.
+- A package request that arrives while its root's `repomd.xml` is being revalidated may be proxied uncached once; dnf's own order (index before packages) is covered by the index-path wait of §4.3.
+
+**§7 Guides.**
+- Amazon Linux: the image has no `/etc/dnf/vars/releasever`; the guide takes the release from `rpm -q system-release` and resolves the `guids/<hash>/` paths from `mirror.list` fetched through the mirror, for the architecture, SRPMS and debuginfo lists.
+- Fedora: Rawhide keeps its repository files in `/usr/share/dnf5/repos.d/`; the guide copies them into `/etc/yum.repos.d/` and folds the `//` of their commented `baseurl`. The `*-cisco-openh264` repositories stay on Cisco's host (`skip_if_unavailable`), and the check prints them.
+- CentOS Stream: the debuginfo and source metalinks are commented out with no `baseurl`, which the pitfalls state.
+- EPEL: `epel-release` is installed with `dnf install -y epel-release` from the distribution's own signed repository (extras; extras-common on CentOS Stream) through the mirror, never by URL. The guide covers Rocky Linux, AlmaLinux and CentOS Stream; Oracle Linux (its own EPEL build) and RHEL are named as not covered.
+- Third-party snippets end with `dnf -y makecache` (PGDG's `repo_gpgcheck` key import would otherwise prompt); PGDG also gets `pgdg-common` and picks `PGDG-RPM-GPG-KEY-AARCH64-RHEL` on aarch64.
+- Every guide that fetches a signing key through the mirror carries a pitfall: over plain http the key is only as trustworthy as the network, so reach the mirror over https or ship the key in the image; the http pitfall says http loses nothing only while no key comes through the mirror.
+- The Dockerfiles use `rockylinux/rockylinux:9` (the library `rockylinux` image stopped at 9.3) and `registry.access.redhat.com/ubi9/ubi:latest`.
+
+**§8 Fixture and rows.**
+- Amazon Linux's `location href` climbs `../../../../blobstore/<sha>/`, as the real repository does.
+- The fixture serves every preset's layout, compressed as the real host is (zstd for Fedora and Docker CE, xz for EPEL, gzip for the others), Microsoft's multi-arch repository, `repomd.xml.asc` everywhere, empty repositories for the other sections, and a stand-in `epel-release-9-11.kissmirror.noarch.rpm` in Rocky Linux's and AlmaLinux's extras.
+- Rows: the Rocky rows use `rockylinux/rockylinux`; the Dockerfile rows cover five distributions (AlmaLinux and Fedora added); `rpm-epel` keeps Rocky's own sections through a row repo of Rocky Linux and installs `km-hello` from EPEL alone; the harness gains `rpm_repos` and allows `snippet_repos` for rpm rows.
+- The apk tamper check's flake (an EOF from a reused connection counted as a failure, about 3 runs in 25) is fixed with the rpm check written the same way: no connection kept alive, a failed request counted as the broken transfer it is.
+
+**§9 Live.** The third-party cases pick a package of the machine's architecture or `noarch` (Microsoft lists every architecture in one repository); the EPEL case installs `epel-release` from Rocky Linux's extras.
