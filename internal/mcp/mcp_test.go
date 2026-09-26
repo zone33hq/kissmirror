@@ -139,6 +139,11 @@ func TestToolsFollowTheRights(t *testing.T) {
 			t.Errorf("%s: annotations %+v, output schema %v", tool.Name, tool.Annotations, tool.OutputSchema != nil)
 		}
 	}
+	// The list depends on the caller, so no cache may share it (final
+	// review): the SDK's default hint is "public".
+	if res.CacheScope != "private" {
+		t.Errorf("tools/list cacheScope %q, want private", res.CacheScope)
+	}
 }
 
 // status, repos and events show only the repos the caller can read; the

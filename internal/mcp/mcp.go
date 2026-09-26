@@ -187,6 +187,12 @@ func (h *handler) server(r *http.Request) *sdk.Server {
 			// Tools only, and a list that never changes within a request:
 			// no logging, no listChanged.
 			Capabilities: &sdk.ServerCapabilities{Tools: &sdk.ToolCapabilities{}},
+			// The SDK marks every list "public" unless told otherwise, which
+			// lets any cache between the client and here serve one caller's
+			// answer to another. The tools offered depend on the caller's
+			// rights (an admin's list has audit), so every cacheable result
+			// is private to its caller (final review).
+			SetCacheable: func(_ context.Context, _ sdk.Request, c *sdk.Cacheable) { c.CacheScope = "private" },
 		})
 		t := &tools{
 			d: h.d, c: c, rights: h.d.Authz.Rights(c.Principal),
