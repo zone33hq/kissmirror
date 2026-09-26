@@ -3,7 +3,7 @@ export CGO_ENABLED = 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -X github.com/jonhicks/kissmirror/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-edge e2e-live demo e2e-demo crash bench loadgen \
+.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-edge e2e-upgrade e2e-live demo e2e-demo crash bench loadgen \
 	bench-cloud bench-cloud-up bench-cloud-down
 
 build:
@@ -62,6 +62,12 @@ e2e-quick: build
 
 e2e-edge: build
 	KISSMIRROR_E2E_TIER=edge $(GO) test -tags e2e -count=1 -v ./test/e2e/ -timeout $(E2E_QUICK_TIMEOUT)
+
+# e2e-upgrade runs the whole matrix against an upgraded instance (auth spec
+# acceptance criterion 1): the open instance's data directory is made by the
+# format-2 binary first, and every anonymous row must still pass.
+e2e-upgrade: build
+	KISSMIRROR_E2E_UPGRADE=1 $(GO) test -tags e2e -count=1 -v ./test/e2e/ -timeout $(E2E_TIMEOUT)
 
 # The live suite (spec §13.1, acceptance §13.2 item 1): the real binary with no
 # configuration file against pypi.org, with pip, uv and poetry in the matrix's
