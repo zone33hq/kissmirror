@@ -16,7 +16,7 @@
 
 - Go `1.26`. Module path `github.com/jonhicks/kissmirror`. **One new dependency**, `github.com/modelcontextprotocol/go-sdk v1.8.0`, which arrives with Task 11's `go.mod` and `go.sum` (whole files: do not `go get` a different version).
 - The binary builds with `CGO_ENABLED=0`; only race-detector runs set `CGO_ENABLED=1`. `gofmt -l .` prints nothing; `go vet` is silent on `./...`, with `-tags e2e` on `./...`, and with `-tags live`, `-tags crash` and `-tags bench` on `./test/...`, after every task.
-- **Token format** `km_<owner>_<secret>`: `<secret>` is 32 random bytes in unpadded base64url (43 characters), always the last 43 characters (owner names may hold `_`). Public id = the first 12 hex digits of `sha256(secret)`; the store keeps the full hex `sha256` and never the secret. Scanner pattern `km_[a-z0-9._-]{1,63}_[A-Za-z0-9_-]{43}` (`guides.TokenPattern`).
+- **Token format** `km_<owner>_<secret>`: `<secret>` is 32 random bytes in unpadded base64url (43 characters), always the last 43 characters (owner names may hold `_`). Public id = the first 12 hex digits of the sha256 of the whole token string (`km_<owner>_<secret>`); the store keeps that full hex sha256 and never the secret. Scanner pattern `km_[a-z0-9._-]{1,63}_[A-Za-z0-9_-]{43}` (`guides.TokenPattern`).
 - **Passwords**: PBKDF2-HMAC-SHA256 from `crypto/pbkdf2`, **600,000 iterations** (`auth.DefaultIterations`), 16-byte salt, 32-byte key, written `pbkdf2-sha256$<iterations>$<salt>$<key>` (unpadded standard base64); `CheckPassword` reads the count from the hash and compares in constant time. Length `auth.password_min_length` (12, range 8 to 256) to 256.
 - **`auth:` settings**: `token_default_days` **90** (1 to `token_max_days`), `token_max_days` **365** (1 to 3650), `password_min_length` 12, `audit_keep_days` **400** (1 to 36500). Expiry is mandatory. In code the block is `config.AuthSettings` (`config.Auth` is the upstream credential type).
 - **`admin_listen` must be loopback**: any other address fails configuration validation with `config.AdminNotLoopback`'s sentence (`config check` too), and `server.New` refuses it again as a backstop. The admin socket acts as `root`, `via: cli`.
@@ -144,8 +144,10 @@ internal/store/blob_test.go                              (replaced) Task 7
 internal/cache/harness_test.go                           (replaced) Task 7
 internal/cache/oci_test.go                               (replaced) Task 7
 test/crash/oci_test.go                                   (replaced) Task 7
+internal/upstream/client_test.go                         (replaced) Task 7
 internal/store/store.go                                  (replaced) Task 7
 internal/store/blob.go                                   (replaced) Task 7
+internal/upstream/client.go                              (replaced) Task 7
 internal/cache/engine.go                                 (replaced) Task 7
 internal/cache/flight.go                                 (replaced) Task 7
 internal/cache/blob.go                                   (replaced) Task 7
@@ -5361,7 +5363,9 @@ func TestOpenFileStoreCreatesTheLayoutAndTheBuiltinGroups(t *testing.T) {
 		}
 	}
 	created := s.Bootstrapped()
-	if len(created) != 2 || created[0].Name != AdminsGroup || created[1].Name != AnonymousGroup {
+	// Anonymous first: the bootstrap writes it before admins (auth spec
+	// §5.2, final review).
+	if len(created) != 2 || created[0].Name != AnonymousGroup || created[1].Name != AdminsGroup {
 		t.Fatalf("bootstrapped %v", created)
 	}
 	anon, ok := s.Snapshot().Group(AnonymousGroup)
@@ -5389,7 +5393,145 @@ func TestOpenFileStoreCreatesTheLayoutAndTheBuiltinGroups(t *testing.T) {
 	}
 }
 
+// The first start writes anonymous before admins, each in its own commit
+// (auth spec §5.2, final review): a crash or a full disk after the first
+// write leaves anonymous.json alone, never admins.json alone, which would
+// make the next open non-fresh and recreate anonymous closed, so that an
+// upgraded instance came up refusing every client.
+func TestFirstOpenWritesAnonymousBeforeAdmins(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "auth")
+	var written []string
+	writeHook = func(kind, key string) error {
+		written = append(written, kind+"/"+key)
+		if len(written) == 2 {
+			return errors.New("no space left on device")
+		}
+		return nil
+	}
+	t.Cleanup(func() { writeHook = nil })
+	if _, err := OpenFileStore(dir, func() time.Time { return t0 }); err == nil {
+		t.Fatal("the open succeeded although the second write failed")
+	}
+	if want := []string{"groups/anonymous", "groups/admins"}; !slices.Equal(written, want) {
+		t.Fatalf("writes %v, want %v", written, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "groups", "anonymous.json")); err != nil {
+		t.Fatalf("anonymous.json after the interrupted start: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "groups", "admins.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("admins.json after the interrupted start: %v", err)
+	}
+}
+
+// What an interrupted first start leaves, groups/anonymous.json alone, opens
+// with anonymous still reading every repo and admins recreated (auth spec
+// §5.2, final review): the instance stays open to its clients.
+func TestInterruptedFirstStartKeepsAnonymousOpen(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "auth")
+	if err := os.MkdirAll(filepath.Join(dir, "groups"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	anon := Group{Name: AnonymousGroup, Description: "requests without credentials", Grants: map[string]Level{AllRepos: Read}, CreatedAt: t0, UpdatedAt: t0}
+	b, _ := json.MarshalIndent(anon, "", "  ")
+	if err := os.WriteFile(filepath.Join(dir, "groups", "anonymous.json"), append(b, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := openStore(t, dir)
+	got, ok := s.Snapshot().Group(AnonymousGroup)
+	if !ok || !sameGrants(got.Grants, map[string]Level{AllRepos: Read}) {
+		t.Fatalf("anonymous: %+v", got)
+	}
+	admins, ok := s.Snapshot().Group(AdminsGroup)
+	if !ok || !admins.Admin || !sameGrants(admins.Grants, map[string]Level{AllRepos: Delete}) {
+		t.Fatalf("admins: %+v", admins)
+	}
+	if b := s.Bootstrapped(); len(b) != 1 || b[0].Name != AdminsGroup {
+		t.Fatalf("bootstrapped %v, want [admins]", b)
+	}
+	if s.AnonymousClosed() {
+		t.Fatal("AnonymousClosed after a recreation of admins only")
+	}
+}
+
 func sameGrants(a, b map[string]Level) bool { return reflect.DeepEqual(a, b) }
+
+// A store that already has records (users, service accounts, tokens, or groups)
+// reopens with a missing anonymous group that has no grants: closed, never '*:
+// read'. This prevents accidentally reopening access to all repos when anonymous
+// is lost (spec §5.2).
+func TestMissingAnonymousInStoredWithRecords(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	// Add a record: a user.
+	apply(t, s, Change{PutUsers: []User{newUser("alice")}})
+	// Remove the anonymous group file by hand.
+	os.Remove(filepath.Join(dir, "groups", "anonymous.json"))
+	// Reopen: anonymous should come back with no grants.
+	s2 := openStore(t, dir)
+	anon, ok := s2.Snapshot().Group(AnonymousGroup)
+	if !ok {
+		t.Fatal("anonymous group missing after reopen")
+	}
+	if !sameGrants(anon.Grants, map[string]Level{}) {
+		t.Fatalf("anonymous grants are %v, want empty", anon.Grants)
+	}
+	// Bootstrapped() reports the recreated group.
+	if b := s2.Bootstrapped(); len(b) != 1 || b[0].Name != AnonymousGroup {
+		t.Fatalf("bootstrapped: %v, want [anonymous]", b)
+	}
+	// And the start can warn that it came back closed (final review).
+	if !s2.AnonymousClosed() {
+		t.Fatal("AnonymousClosed is false after a closed recreation")
+	}
+	if openStore(t, dir).AnonymousClosed() {
+		t.Fatal("AnonymousClosed on an open that created nothing")
+	}
+	// Rights(auth.Anonymous) gives None on every repo.
+	if got := s2.Snapshot().Rights(Anonymous).Level("pypi", false); got != None {
+		t.Fatalf("Anonymous's level on pypi: %v, want None", got)
+	}
+	if got := s2.Snapshot().Rights(Anonymous).Level("*", false); got != None {
+		t.Fatalf("Anonymous's level on *: %v, want None", got)
+	}
+
+	// A store that holds only custom groups (no users, SAs, tokens, or
+	// built-in groups) is not fresh either: both built-in groups come back
+	// closed (spec §5.2, task review).
+	t.Run("only custom group", func(t *testing.T) {
+		dir2 := t.TempDir()
+		s3 := openStore(t, dir2)
+		// Add only a custom group.
+		apply(t, s3, Change{PutGroups: []Group{{Name: "dev", Grants: map[string]Level{"pypi": Write}, CreatedAt: t0, UpdatedAt: t0}}})
+		// Remove both built-in group files by hand.
+		os.Remove(filepath.Join(dir2, "groups", "anonymous.json"))
+		os.Remove(filepath.Join(dir2, "groups", "admins.json"))
+		// Reopen: both built-ins come back, anonymous closed.
+		s4 := openStore(t, dir2)
+		anon, ok := s4.Snapshot().Group(AnonymousGroup)
+		if !ok {
+			t.Fatal("anonymous group missing after reopen")
+		}
+		if !sameGrants(anon.Grants, map[string]Level{}) {
+			t.Fatalf("anonymous grants are %v, want empty", anon.Grants)
+		}
+		admins, ok := s4.Snapshot().Group(AdminsGroup)
+		if !ok {
+			t.Fatal("admins group missing after reopen")
+		}
+		if !admins.Admin || !sameGrants(admins.Grants, map[string]Level{AllRepos: Delete}) {
+			t.Fatalf("admins: %+v", admins)
+		}
+		// Bootstrapped() reports both.
+		b := s4.Bootstrapped()
+		if len(b) != 2 {
+			t.Fatalf("bootstrapped: %v, want 2 groups", b)
+		}
+		// Rights(auth.Anonymous) gives None on every repo.
+		if got := s4.Snapshot().Rights(Anonymous).Level("pypi", false); got != None {
+			t.Fatalf("Anonymous's level on pypi: %v, want None", got)
+		}
+	})
+}
 
 // Every kind of change, and the two consequences the store applies itself.
 func TestApplyEveryChange(t *testing.T) {
@@ -6576,6 +6718,10 @@ const (
 	idLen = 12
 )
 
+// TokenPrefix begins every token: what tells a credential meant as a token,
+// however mangled, from a password (auth spec §6.1 as amended, final review).
+const TokenPrefix = tokenPrefix
+
 // NewToken makes a token for owner. The secret is shown once and never
 // stored; the store keeps the hash, and the id is public (an audit line can
 // name a token nobody knows).
@@ -6865,6 +7011,7 @@ type FileStore struct {
 	mu           sync.Mutex // one writer
 	snap         atomic.Pointer[Snapshot]
 	bootstrapped []Group
+	anonClosed   bool
 	tightened    []string
 
 	usesMu sync.Mutex
@@ -6919,29 +7066,52 @@ func OpenFileStore(dir string, now func() time.Time) (*FileStore, error) {
 	s.snap.Store(newSnapshot(r))
 	var missing []Group
 	at := now().UTC()
-	for _, g := range builtinGroups(at) {
+	// A store is "fresh" when load found no record at all (auth spec §5.2,
+	// task review): no users, service accounts, tokens, or groups. On fresh
+	// open, both built-in groups are created with their normal grants; on a
+	// store that already holds any records, a missing admins is recreated as
+	// normal, but a missing anonymous is recreated with no grants — closed,
+	// never giving read on every repo.
+	fresh := len(r.users) == 0 && len(r.sas) == 0 && len(r.tokens) == 0 && len(r.groups) == 0
+	for _, g := range builtinGroups(at, fresh) {
 		if _, ok := r.groups[g.Name]; !ok {
 			missing = append(missing, g)
 		}
 	}
-	if len(missing) > 0 {
-		if err := s.Apply(context.Background(), Change{PutGroups: missing}); err != nil {
+	// One commit per group, anonymous first (auth spec §5.2, final review):
+	// one Apply sorts its groups, which wrote admins.json before
+	// anonymous.json, and a crash or a full disk between the two left a
+	// store that the next open found non-fresh and whose anonymous it
+	// recreated closed: an upgraded instance came up refusing every client.
+	// Written first, anonymous is what an interrupted first start leaves.
+	for _, g := range missing {
+		if err := s.Apply(context.Background(), Change{PutGroups: []Group{g}}); err != nil {
 			return nil, err
 		}
-		s.bootstrapped = missing
+		s.bootstrapped = append(s.bootstrapped, g)
+		if g.Name == AnonymousGroup && len(g.Grants) == 0 {
+			s.anonClosed = true
+		}
 	}
 	return s, nil
 }
 
-// builtinGroups are the two groups of spec §4.2 as the first start creates
-// them: anonymous reads every repo, so that an upgraded instance changes
-// nothing for its clients (§2); admins has the admin right and delete on
-// every repo, and no members yet.
-func builtinGroups(at time.Time) []Group {
-	return []Group{
-		{Name: AdminsGroup, Description: "administrators", Admin: true, Grants: map[string]Level{AllRepos: Delete}, CreatedAt: at, UpdatedAt: at},
-		{Name: AnonymousGroup, Description: "requests without credentials", Grants: map[string]Level{AllRepos: Read}, CreatedAt: at, UpdatedAt: at},
+// builtinGroups returns the two built-in groups of spec §4.2: admins with the
+// admin right and delete on every repo, and anonymous (auth spec §5.2, task
+// review). On a fresh store (no users, service accounts, or tokens found),
+// anonymous reads every repo, so that an upgraded instance changes nothing for
+// its clients (§2). On a store that already holds records, anonymous is created
+// with no grants — closed, never reopening access to all repos when lost and
+// recreated by hand.
+func builtinGroups(at time.Time, fresh bool) []Group {
+	admins := Group{Name: AdminsGroup, Description: "administrators", Admin: true, Grants: map[string]Level{AllRepos: Delete}, CreatedAt: at, UpdatedAt: at}
+	anonGrants := map[string]Level{}
+	if fresh {
+		anonGrants = map[string]Level{AllRepos: Read}
 	}
+	anon := Group{Name: AnonymousGroup, Description: "requests without credentials", Grants: anonGrants, CreatedAt: at, UpdatedAt: at}
+	// Anonymous first: OpenFileStore writes them in this order (final review).
+	return []Group{anon, admins}
 }
 
 // Check reads every record of dir without opening the store, and returns one
@@ -7096,8 +7266,17 @@ func (g Group) normal() Group {
 // Snapshot returns the current state.
 func (s *FileStore) Snapshot() *Snapshot { return s.snap.Load() }
 
-// Bootstrapped lists the built-in groups this open created.
+// Bootstrapped lists the built-in groups this open created, for authz to
+// audit once (ruling 13): admins if it was missing, and/or anonymous if it
+// was missing. Anonymous is created with no grants if the store already held
+// records (auth spec §5.2, task review).
 func (s *FileStore) Bootstrapped() []Group { return slices.Clone(s.bootstrapped) }
+
+// AnonymousClosed reports whether this open recreated a missing anonymous
+// group with no grants (auth spec §5.2, final review), for the start to warn
+// that every repo now needs a token: an instance that was open is closed
+// until an administrator grants anonymous read again.
+func (s *FileStore) AnonymousClosed() bool { return s.anonClosed }
 
 // Tightened lists the directories this open found open to other users and
 // made 0700, for the start to warn about: a sign that the data directory was
@@ -7358,6 +7537,11 @@ func Revert(before, after *Snapshot) Change { return diff(after.r, before.r) }
 // by CreateTemp; the directory is synced after the rename, so that the new
 // name survives a power cut.
 func (s *FileStore) write(kind, key string, v any) error {
+	if writeHook != nil {
+		if err := writeHook(kind, key); err != nil {
+			return fmt.Errorf("auth: %w", err)
+		}
+	}
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return fmt.Errorf("auth: %w", err)
@@ -7383,6 +7567,11 @@ func (s *FileStore) write(kind, key string, v any) error {
 	}
 	return syncDir(d)
 }
+
+// writeHook, when a test sets it, runs before every record is written and
+// fails the write with its error: how the tests prove the order of the
+// bootstrap's writes (auth spec §5.2, final review). Always nil outside tests.
+var writeHook func(kind, key string) error
 
 // remove deletes one record; a record already gone is not an error.
 func (s *FileStore) remove(kind, key string) error {
@@ -8057,10 +8246,10 @@ func TestDayRotation(t *testing.T) {
 	}
 }
 
-// failing is a file whose writes or syncs fail.
+// failing is a file whose writes, syncs or truncates fail.
 type failing struct {
 	file
-	failWrite, failSync bool
+	failWrite, failSync, failTruncate bool
 }
 
 func (f *failing) Write(b []byte) (int, error) {
@@ -8077,6 +8266,13 @@ func (f *failing) Sync() error {
 		return errors.New("fsync failed")
 	}
 	return f.file.Sync()
+}
+
+func (f *failing) Truncate(size int64) error {
+	if f.failTruncate {
+		return errors.New("truncate failed")
+	}
+	return f.file.Truncate(size)
 }
 
 // A record that is not durable is an error, and leaves nothing behind: the
@@ -8558,6 +8754,257 @@ func TestWriteAfterClose(t *testing.T) {
 		t.Fatalf("write after close: %v", err)
 	}
 }
+
+// Unrecorded is called for changes that were applied although their record
+// could not be written: the record goes to the log stream at error level, and
+// a detail key that would hold a secret is dropped (the same as append does)
+// so that secrets never reach the SIEM (fix wave I4).
+func TestUnrecordedDropsSecretAndHasNoSeqPrev(t *testing.T) {
+	dir := t.TempDir()
+	f := open(t, dir, &clock{t: t0})
+	ctx := context.Background()
+	// Write a normal record so the file exists.
+	f.log.Write(ctx, rec(ActionLogin))
+	// Unrecorded with a secret detail key.
+	r := rec(ActionUserDelete)
+	r.Detail = map[string]any{"password": "hunter2", "kept": "yes"}
+	unrecordedCalled := false
+	l, _ := Open(dir, Options{
+		Now:          f.clock.Now,
+		Logger:       slog.New(slog.NewJSONHandler(f.stream, nil)),
+		KeepDays:     30,
+		OnUnrecorded: func(Record) { unrecordedCalled = true },
+	})
+	l.Unrecorded(r, errors.New("test error"))
+	l.Close()
+
+	// The stream has an audit record at error level with the unrecorded line.
+	stream := f.stream.String()
+	var found bool
+	for _, line := range strings.Split(strings.TrimSpace(stream), "\n") {
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) != nil {
+			continue
+		}
+		if m["msg"] == "audit record not written; the change is applied" {
+			found = true
+			// The level must be ERROR (task review I4).
+			if level, ok := m["level"]; !ok || level != "ERROR" {
+				t.Errorf("unrecorded level missing or not ERROR: %v", m)
+			}
+			// No seq and no prev in the log stream (task review I4).
+			if _, ok := m["seq"]; ok {
+				t.Errorf("unrecorded has seq: %v", m)
+			}
+			if _, ok := m["prev"]; ok {
+				t.Errorf("unrecorded has prev: %v", m)
+			}
+			// The err field is present.
+			if _, ok := m["err"]; !ok {
+				t.Errorf("unrecorded missing err: %v", m)
+			}
+			// All record fields must be present with correct values (task review I4).
+			expectedFields := map[string]string{
+				"actor":      "alice",
+				"actor_kind": "user",
+				"via":        ViaUI,
+				"ip":         "10.1.0.7",
+				"action":     ActionUserDelete,
+				"target":     "user:bob",
+				"result":     ResultOK,
+			}
+			for field, expectedVal := range expectedFields {
+				val, ok := m[field]
+				if !ok {
+					t.Errorf("unrecorded missing field %s", field)
+				} else if val != expectedVal {
+					t.Errorf("unrecorded %s: %v, want %v", field, val, expectedVal)
+				}
+			}
+			// The secret key is dropped from detail.
+			detail, _ := m["detail"].(map[string]any)
+			if _, ok := detail["password"]; ok {
+				t.Errorf("unrecorded detail holds password: %v", detail)
+			}
+			if _, ok := detail["kept"]; !ok {
+				t.Errorf("unrecorded detail missing kept: %v", detail)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("unrecorded message not found in stream: %s", stream)
+	}
+	// The file holds nothing new (no record written).
+	ls := lines(t, dir, "2026-09-25")
+	if len(ls) != 1 {
+		t.Fatalf("%d lines in file, want 1: %v", len(ls), ls)
+	}
+	// OnUnrecorded was called exactly once.
+	if !unrecordedCalled {
+		t.Fatal("OnUnrecorded not called")
+	}
+}
+
+// A failed Truncate after a write failure leaves the log broken: the partial
+// line stays, and the next Write would corrupt the chain. Fix: the log marks
+// itself broken and refuses all future Writes until reopened (task review I4).
+func TestFailedTruncateStopsTheLog(t *testing.T) {
+	dir := t.TempDir()
+	c := &clock{t: t0}
+	f := open(t, dir, c)
+	ctx := context.Background()
+	f.log.Write(ctx, rec(ActionLogin))
+	// Inject a file that fails both write and truncate.
+	ff := &failing{file: f.log.f, failWrite: true, failTruncate: true}
+	f.log.f = ff
+	// The write fails.
+	if err := f.log.Write(ctx, rec(ActionUserDelete)); err == nil {
+		t.Fatal("write should have failed")
+	}
+	// The truncate was attempted but failed, so the log is broken.
+	// Reset the file to succeed, but the log still refuses.
+	ff.failWrite = false
+	ff.failTruncate = false
+	if err := f.log.Write(ctx, rec(ActionLogout)); err == nil {
+		t.Fatal("write after truncate failure should have failed")
+	}
+	// The file holds the first line (complete) and a partial second line
+	// (from the failed write that couldn't be truncated). The next write
+	// failed and added no new line.
+	beforeBytes, _ := os.ReadFile(filepath.Join(dir, "2026-09-25.jsonl"))
+	// Count the complete newlines: should be 1 (the first line).
+	if bytes.Count(beforeBytes, []byte("\n")) != 1 {
+		t.Fatalf("expected 1 newline, got %d in: %s", bytes.Count(beforeBytes, []byte("\n")), string(beforeBytes))
+	}
+	// Verify passes: the chain is intact.
+	if v, err := Verify(dir, time.Time{}); err != nil || v.Problem != nil {
+		t.Fatalf("verify: %+v, %v", v.Problem, err)
+	}
+
+	// Now test that Failure, Close and Prune all refuse to write when broken.
+	// Reuse the same broken log instance.
+	// Failure() for a new key should fail and call OnWriteError, write nothing.
+	f.log.Failure(Record{Actor: "bob", ActorKind: "user", Via: ViaAPI, IP: "10.0.0.2",
+		Action: ActionAuthFailed, Target: "repo:npm", Result: ResultFailed}, "new_key")
+	if f.errs != 3 {
+		t.Fatalf("Failure OnWriteError: %d, want 3 (1st from ActionUserDelete, 2nd from ActionLogout, 3rd from Failure)", f.errs)
+	}
+
+	// Close() should flush pending aggregates but fail silently (drop and count).
+	f.log.Close()
+	if f.errs != 3 {
+		t.Fatalf("Close flushed aggregates but error count changed to %d", f.errs)
+	}
+
+	// Prune should return an error because broken.
+	if err := f.log.Prune(c.Now()); err == nil {
+		t.Fatal("Prune should return an error when log is broken")
+	}
+
+	// The file bytes should be exactly what they were after the truncate failure.
+	afterBytes, _ := os.ReadFile(filepath.Join(dir, "2026-09-25.jsonl"))
+	if !bytes.Equal(beforeBytes, afterBytes) {
+		t.Fatalf("file changed after Failure/Close/Prune on broken log:\nbefore: %d bytes\nafter: %d bytes", len(beforeBytes), len(afterBytes))
+	}
+}
+
+// A clock step backward across UTC midnight (e.g., NTP correction) must not
+// move a record to an earlier day and fork the chain. Fix: clamp the record's
+// time to be no earlier than the last record's time, so it lands in the same
+// day file and seq continues (task review I4).
+func TestClockStepBackwardDoesNotMovePastMidnight(t *testing.T) {
+	dir := t.TempDir()
+	c := &clock{t: time.Date(2026, 9, 26, 0, 0, 5, 0, time.UTC)}
+	f := open(t, dir, c)
+	ctx := context.Background()
+	// First record at 2026-09-26T00:00:05Z.
+	r1 := rec(ActionLogin)
+	f.log.Write(ctx, r1)
+	// Step the clock back to 2026-09-25T23:59:58Z (before midnight).
+	c.Set(time.Date(2026, 9, 25, 23, 59, 58, 0, time.UTC))
+	// Write a second record: it should be clamped to 2026-09-26T00:00:05Z
+	// and land in 2026-09-26.jsonl, not 2026-09-25.jsonl.
+	r2 := rec(ActionLogout)
+	if err := f.log.Write(ctx, r2); err != nil {
+		t.Fatal(err)
+	}
+	f.log.Close()
+	ls := lines(t, dir, "2026-09-26")
+	if len(ls) != 2 {
+		t.Fatalf("%d lines in 2026-09-26.jsonl, want 2", len(ls))
+	}
+	var rec2 Record
+	json.Unmarshal([]byte(ls[1]), &rec2)
+	if rec2.Seq != 2 {
+		t.Fatalf("seq: %d, want 2", rec2.Seq)
+	}
+	// The second record's time should be >= the first's (clamped).
+	var rec1 Record
+	json.Unmarshal([]byte(ls[0]), &rec1)
+	if rec2.TS.Before(rec1.TS) {
+		t.Fatalf("second record's TS %v is before first's %v", rec2.TS, rec1.TS)
+	}
+	// Verify passes: the chain is intact, seq is 2, no fork.
+	if v, err := Verify(dir, time.Time{}); err != nil || v.Problem != nil || v.Checked != 2 || v.Last != 2 {
+		t.Fatalf("verify: %+v, %v", v, err)
+	}
+
+	// The same after a close and reopen.
+	c.Set(time.Date(2026, 9, 25, 23, 59, 50, 0, time.UTC))
+	g := open(t, dir, c)
+	r3 := rec(ActionPasswordChange)
+	if err := g.log.Write(ctx, r3); err != nil {
+		t.Fatal(err)
+	}
+	g.log.Close()
+	ls = lines(t, dir, "2026-09-26")
+	if len(ls) != 3 {
+		t.Fatalf("%d lines in 2026-09-26.jsonl after reopen, want 3", len(ls))
+	}
+	var rec3 Record
+	json.Unmarshal([]byte(ls[2]), &rec3)
+	if rec3.Seq != 3 || rec3.TS.Before(rec2.TS) {
+		t.Fatalf("third record: seq %d (want 3), TS %v (before second %v)", rec3.Seq, rec3.TS, rec2.TS)
+	}
+	// Verify passes: all three records chain correctly after reopen (task review I4).
+	if v, err := Verify(dir, time.Time{}); err != nil || v.Problem != nil || v.Checked != 3 || v.Last != 3 {
+		t.Fatalf("verify after reopen: Checked %d (want 3), Last %d (want 3), Problem %+v, err %v", v.Checked, v.Last, v.Problem, err)
+	}
+}
+
+// An audit directory that already exists open to other users is made 0700,
+// like auth/ (auth spec §5.1, final review): MkdirAll leaves an existing one
+// as it is, and the trail names every principal and address. Tightened says
+// so, for the start to warn.
+func TestOpenTightensALooseDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "audit")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Open(dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	fi, err := os.Stat(dir)
+	if err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("mode %v, %v", fi.Mode().Perm(), err)
+	}
+	if !l.Tightened() {
+		t.Error("Tightened is false")
+	}
+	again, err := Open(dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if again.Tightened() {
+		t.Error("Tightened on a private directory")
+	}
+}
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -8743,12 +9190,21 @@ type Log struct {
 	size int64  // of the open file, to cut a half-written line
 	seq  uint64
 	prev string
-	agg  map[aggKey]*aggEntry
+	// lastTS is the timestamp of the last record written: new records are
+	// clamped to be no earlier, so a clock step backward never moves a record
+	// to an earlier day (task review I4).
+	lastTS time.Time
+	// broken is non-nil if a truncate failed after a write failure: the log is
+	// then unsafe and all future writes are refused (task review I4).
+	broken error
+	agg    map[aggKey]*aggEntry
 	// overflow counts the failures of overflowMinute whose key found the map
 	// full: written as one record when the minute ends.
 	overflow       int
 	overflowMinute time.Time
 	closed         bool
+	// tightened says that Open made the directory 0700.
+	tightened bool
 
 	stop chan struct{}
 	done chan struct{}
@@ -8789,7 +9245,21 @@ func Open(dir string, o Options) (*Log, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("audit: %w", err)
 	}
-	l := &Log{dir: dir, o: o, prev: emptyHash, agg: map[aggKey]*aggEntry{}, stop: make(chan struct{}), done: make(chan struct{})}
+	// MkdirAll leaves an existing directory as it is: one open to other
+	// users is made private, like auth/ (auth spec §5.1, final review),
+	// since the trail names every principal and address.
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return nil, fmt.Errorf("audit: %w", err)
+	}
+	tightened := false
+	if fi.Mode().Perm()&0o077 != 0 {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("audit: %s is open to other users (%v) and cannot be made private: %w", dir, fi.Mode().Perm(), err)
+		}
+		tightened = true
+	}
+	l := &Log{dir: dir, o: o, prev: emptyHash, agg: map[aggKey]*aggEntry{}, stop: make(chan struct{}), done: make(chan struct{}), tightened: tightened}
 	days, err := listDays(dir)
 	if err != nil {
 		return nil, err
@@ -8806,7 +9276,7 @@ func Open(dir string, o Options) (*Log, error) {
 		if err := json.Unmarshal(line, &r); err != nil || r.Seq == 0 {
 			return nil, fmt.Errorf("audit: %s: the last line is not a record, so the log cannot continue its chain (run `kissmirror audit verify`)", filepath.Join(dir, day+fileExt))
 		}
-		l.seq, l.prev = r.Seq, hashLine(line)
+		l.seq, l.prev, l.lastTS = r.Seq, hashLine(line), r.TS
 		break
 	}
 	go l.ticker()
@@ -8870,7 +9340,8 @@ func lastLine(path string, cut bool) ([]byte, error) {
 // Write accepted survives a power cut. TS, Seq and Prev are filled here. An
 // error leaves nothing behind: a half-written line is cut, and the sequence
 // and the chain do not move. The caller of an identity change, a purge or a
-// sign-in refuses it on an error (fail closed).
+// sign-in refuses it on an error (fail closed). If a truncate failed, the log
+// is broken and refuses all future writes (task review I4).
 func (l *Log) Write(ctx context.Context, r Record) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -8885,19 +9356,37 @@ func (l *Log) Write(ctx context.Context, r Record) error {
 	return l.append(r, now)
 }
 
-// append writes one record; the lock is held.
-func (l *Log) append(r Record, now time.Time) error {
-	r.TS = now.Truncate(time.Millisecond)
-	r.Seq, r.Prev = l.seq+1, l.prev
-	if r.Detail != nil {
-		r.Detail = maps.Clone(r.Detail)
-		for _, k := range secretKeys {
-			if _, ok := r.Detail[k]; ok {
-				delete(r.Detail, k)
-				l.o.Logger.Error("an audit record's detail held a secret field; it was dropped", "action", r.Action, "key", k)
-			}
+// safeDetail returns a clone of detail with secret keys removed, logging
+// any dropped keys at error level (auth spec §8.1, task review I4).
+func safeDetail(d map[string]any, logger *slog.Logger, action string) map[string]any {
+	if d == nil {
+		return nil
+	}
+	d = maps.Clone(d)
+	for _, k := range secretKeys {
+		if _, ok := d[k]; ok {
+			delete(d, k)
+			logger.Error("an audit record's detail held a secret field; it was dropped", "action", action, "key", k)
 		}
 	}
+	return d
+}
+
+// append writes one record; the lock is held. If the log is broken after a
+// truncate failure, append is refused so Failure, Prune, and flushDue never
+// write to a file with a dangling partial line (task review I4).
+func (l *Log) append(r Record, now time.Time) error {
+	if l.broken != nil {
+		return l.failed(fmt.Errorf("audit: log is broken: %w", l.broken))
+	}
+	r.TS = now.Truncate(time.Millisecond)
+	// Clamp the timestamp to not go earlier than the last record: a clock step
+	// backward across midnight must not fork the chain (task review I4).
+	if !l.lastTS.IsZero() && r.TS.Before(l.lastTS) {
+		r.TS = l.lastTS
+	}
+	r.Seq, r.Prev = l.seq+1, l.prev
+	r.Detail = safeDetail(r.Detail, l.o.Logger, r.Action)
 	line, err := json.Marshal(r)
 	if err != nil {
 		return l.failed(fmt.Errorf("audit: %w", err))
@@ -8912,13 +9401,17 @@ func (l *Log) append(r Record, now time.Time) error {
 	if err != nil {
 		if n > 0 {
 			// The chain must not hold half a line: the next record would be
-			// chained to bytes nobody can read.
-			l.f.Truncate(l.size)
+			// chained to bytes nobody can read. If the truncate fails, mark
+			// the log broken so further writes are refused (task review I4).
+			if terr := l.f.Truncate(l.size); terr != nil {
+				l.broken = terr
+				l.o.Logger.Error("truncate failed; the log is broken", "err", terr)
+			}
 		}
 		return l.failed(fmt.Errorf("audit: %w", err))
 	}
 	l.size += int64(n)
-	l.seq, l.prev = r.Seq, hashLine(line)
+	l.seq, l.prev, l.lastTS = r.Seq, hashLine(line), r.TS
 	l.o.Logger.LogAttrs(context.Background(), slog.LevelInfo, "audit", streamAttrs(r)...)
 	if l.o.OnWrite != nil {
 		l.o.OnWrite()
@@ -8940,9 +9433,11 @@ func (l *Log) failed(err error) error {
 // kept rather than undone, and the stream is then the one place it is
 // written. The SIEM's copy has it; the file does not, and `audit verify`
 // cannot miss what the chain never held. Write has already counted the
-// failure.
+// failure. Secret detail keys are dropped so they never reach the log stream
+// (task review I4).
 func (l *Log) Unrecorded(r Record, err error) {
 	r.TS = l.o.Now().UTC().Truncate(time.Millisecond)
+	r.Detail = safeDetail(r.Detail, l.o.Logger, r.Action)
 	// No seq and no prev: the record has no place in the chain.
 	attrs := slices.DeleteFunc(streamAttrs(r), func(a slog.Attr) bool { return a.Key == "seq" || a.Key == "prev" })
 	attrs = append(attrs, slog.String("err", err.Error()))
@@ -9153,6 +9648,12 @@ func (l *Log) Close() error {
 	<-l.done
 	return err
 }
+
+// Tightened reports whether Open found the directory open to other users
+// and made it 0700, for the start to warn about, as the auth store's
+// Tightened does: a sign that the data directory was copied or created by
+// hand with a looser umask (final review).
+func (l *Log) Tightened() bool { return l.tightened }
 ```
 
 Create `internal/audit/read.go`:
@@ -9789,8 +10290,9 @@ func TestBootstrapAuditsTheBuiltinGroups(t *testing.T) {
 	if len(recs) != 2 {
 		t.Fatalf("%d records", len(recs))
 	}
-	checkRecord(t, recs[0], "system", audit.ActionGroupCreate, "group:admins", audit.ResultOK)
-	checkRecord(t, recs[1], "system", audit.ActionGroupCreate, "group:anonymous", audit.ResultOK)
+	// In the order the store wrote them, anonymous first (final review).
+	checkRecord(t, recs[0], "system", audit.ActionGroupCreate, "group:anonymous", audit.ResultOK)
+	checkRecord(t, recs[1], "system", audit.ActionGroupCreate, "group:admins", audit.ResultOK)
 	if recs[0].Via != audit.ViaSystem || recs[0].ActorKind != "system" {
 		t.Fatalf("via %s, kind %s", recs[0].Via, recs[0].ActorKind)
 	}
@@ -9852,7 +10354,7 @@ func TestAuthenticate(t *testing.T) {
 		header string
 		cause  error
 	}{
-		"a user's password":  {basic("alice", "alice-password-long"), ErrMalformed},
+		"basic, empty":       {basic("token", ""), ErrMalformed},
 		"basic, no colon":    {"Basic " + base64.StdEncoding.EncodeToString([]byte(secret)), ErrMalformed},
 		"basic, not base64":  {"Basic !!!", ErrMalformed},
 		"bearer, nothing":    {"Bearer", ErrMalformed},
@@ -9865,10 +10367,29 @@ func TestAuthenticate(t *testing.T) {
 		"disabled owner":     {"Bearer " + daves, auth.ErrOwnerDisabled},
 		"a token in a token": {"Bearer Bearer " + secret, ErrMalformed},
 	}
+	// A well-formed header whose credential is not token-shaped, a Nexus
+	// password or another tool's token, is ErrNotToken (auth spec §6.1 as
+	// amended, final review): the server serves it as anonymous where
+	// anonymous may. Anything that carries km_ was meant as a token, and a
+	// header that does not parse is malformed: both stay 401.
+	notTokens := map[string]string{
+		"a user's password":     basic("alice", "alice-password-long"),
+		"a Nexus password":      basic("deploy", "nexus-password"),
+		"another tool's bearer": "Bearer npm_0123456789abcdef",
+	}
+	for name, header := range notTokens {
+		failures[name] = struct {
+			header string
+			cause  error
+		}{header, ErrNotToken}
+	}
 	for name, f := range failures {
 		p, err := h.s.Authenticate(ctx, f.header, "10.0.0.1")
 		if !errors.Is(err, ErrInvalidCredentials) || !errors.Is(err, f.cause) || p != auth.Anonymous {
 			t.Errorf("%s: %+v, %v", name, p, err)
+		}
+		if _, listed := notTokens[name]; !listed && errors.Is(err, ErrNotToken) {
+			t.Errorf("%s: ErrNotToken, want a 401 whatever anonymous may do", name)
 		}
 	}
 	// The public id of a token that failed is known, for the audit record.
@@ -10020,6 +10541,7 @@ package authz
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"os"
@@ -10538,6 +11060,56 @@ func TestAccessRemovalsStayAppliedWhenTheAuditLogFails(t *testing.T) {
 	}
 	if m := h.s.Snapshot().Members("dev"); len(m) != 0 {
 		t.Errorf("dev's members after the refused additions: %v", m)
+	}
+}
+
+// revertFails is a store whose Apply fails from the nth call on: the undo of
+// a change whose record could not be written.
+type revertFails struct {
+	auth.Store
+	calls, failFrom int
+}
+
+func (s *revertFails) Apply(ctx context.Context, ch auth.Change) error {
+	s.calls++
+	if s.calls >= s.failFrom {
+		return errors.New("no space left on device")
+	}
+	return s.Store.Apply(ctx, ch)
+}
+
+// A granting change whose record cannot be written, and whose undo fails
+// too, is applied with no record (auth spec §8.4, final review): the log
+// stream gets it at error level through Unrecorded, which raises the event,
+// and the error says it is applied, unrecorded and not undone, never that
+// the change was not made.
+func TestAGrantThatCannotBeUndoneIsUnrecorded(t *testing.T) {
+	h := newHarness(t)
+	var stream bytes.Buffer
+	var lost []audit.Record
+	l, err := audit.Open(filepath.Join(t.TempDir(), "audit"), audit.Options{Now: h.clock.Now, Logger: slog.New(slog.NewJSONHandler(&stream, nil)),
+		OnUnrecorded: func(r audit.Record) { lost = append(lost, r) }})
+	must(t, err)
+	must(t, h.s.CreateGroup(ctx, root, "dev", ""))
+	h.s.log = l
+	l.Close()
+	h.s.store = &revertFails{Store: h.store, failFrom: 2}
+
+	err = h.s.Grant(ctx, root, "dev", "pypi", auth.Read)
+	if !errors.Is(err, ErrAuditUnrecorded) || errors.Is(err, ErrAuditUnavailable) {
+		t.Fatalf("error %v, want ErrAuditUnrecorded alone", err)
+	}
+	if want := "the change is applied, but the audit log could not record it and it could not be undone: "; !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("message %q, want it to begin %q", err, want)
+	}
+	if g, _ := h.s.Snapshot().Group("dev"); g.Grants["pypi"] != auth.Read {
+		t.Fatalf("dev's grants: %v", g.Grants)
+	}
+	if len(lost) != 1 || lost[0].Action != audit.ActionGroupGrant || lost[0].Target != "group:dev" {
+		t.Fatalf("handed to OnUnrecorded: %+v", lost)
+	}
+	if !strings.Contains(stream.String(), `"level":"ERROR"`) || !strings.Contains(stream.String(), `"action":"group.grant"`) {
+		t.Errorf("the log stream lacks the record:\n%s", stream.String())
 	}
 }
 ```
@@ -11596,11 +12168,19 @@ var (
 	// caller is told it is applied but not audited (§8.4 as amended, I7).
 	ErrAuditUnrecorded = errors.New("the change is applied, but the audit log could not record it")
 	// ErrInvalidCredentials is a sign-in that failed, or an Authorization
-	// header that is not a valid token: a 401, never an anonymous request.
+	// header that is not a valid token: a 401, never an anonymous request,
+	// unless its cause is ErrNotToken (final review).
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	// ErrMalformed is the cause of an ErrInvalidCredentials whose header is
 	// not a token at all: another scheme, bad base64, a password.
 	ErrMalformed = errors.New("the credentials are not a token")
+	// ErrNotToken is the ErrMalformed of a well-formed header whose
+	// credential is not token-shaped: a Basic password or a Bearer value
+	// with no km_ in it, such as the password a client still sends to what
+	// was Nexus. The server serves it as anonymous where anonymous has the
+	// level the request needs, and refuses it like any other elsewhere
+	// (auth spec §6.1 as amended, §2; final review).
+	ErrNotToken = fmt.Errorf("%w: no km_ token in them", ErrMalformed)
 )
 
 // Error is a refusal with the sentence to show.
@@ -11758,7 +12338,9 @@ const maxAuthorization = 4096
 // anonymous. Basic carries the token as its password, whatever the user name
 // (the guides write "token"); Bearer carries it alone. A header that is there
 // but is not a valid token, a user's password included, is a
-// *CredentialError: the endpoint answers 401 and audits it with AuthFailed.
+// *CredentialError: the endpoint answers 401 and audits it with AuthFailed,
+// except one whose cause is ErrNotToken where anonymous may do what the
+// request asks, which the server serves as anonymous (final review).
 // An accepted token's use is noted for its record (ruling 7).
 func (s *Service) Authenticate(ctx context.Context, authorization, ip string) (auth.Principal, error) {
 	if authorization == "" {
@@ -11802,6 +12384,12 @@ func parseAuthorization(h string) (string, error) {
 		return "", ErrMalformed
 	}
 	if _, ok := auth.ParseToken(secret); !ok {
+		// A credential that carries km_ was meant as a token, however
+		// mangled, and its client is told it is wrong; an empty one is no
+		// credential at all (final review).
+		if secret != "" && !strings.Contains(secret, auth.TokenPrefix) {
+			return "", ErrNotToken
+		}
 		return "", ErrMalformed
 	}
 	return secret, nil
@@ -12048,7 +12636,8 @@ type op struct {
 // change whose record cannot be written is reverted and refused with
 // ErrAuditUnavailable, unless it only removes access: that one is kept, the
 // log stream gets the record at error level (audit.Log.Unrecorded, which
-// raises the event), and the answer is ErrAuditUnrecorded. A change the
+// raises the event), and the answer is ErrAuditUnrecorded; so is a change
+// whose undo fails too, which stays applied like one. A change the
 // store refuses writes a failed record, best effort. The caller holds s.mu.
 func (s *Service) apply(ctx context.Context, c Caller, o op) error {
 	before := s.store.Snapshot()
@@ -12074,7 +12663,13 @@ func (s *Service) apply(ctx context.Context, c Caller, o op) error {
 		back := auth.Revert(before, s.store.Snapshot())
 		// The request may be gone by now; the undo must still happen.
 		if rerr := s.store.Apply(context.WithoutCancel(ctx), back); rerr != nil {
-			return fmt.Errorf("%w (%v), and the change could not be undone: %v", ErrAuditUnavailable, werr, rerr)
+			// The change stays applied with no record: the same state as a
+			// removal's, so the same answer (auth spec §8.4, final review).
+			// The log stream gets the record at error level and the event
+			// is raised, and the caller is told it is applied, never that
+			// it was not made.
+			s.log.Unrecorded(rec, werr)
+			return fmt.Errorf("%w and it could not be undone: %v; the undo failed: %v", ErrAuditUnrecorded, werr, rerr)
 		}
 		return fmt.Errorf("%w: %v", ErrAuditUnavailable, werr)
 	}
@@ -13586,7 +14181,9 @@ func TestTokensPage(t *testing.T) {
 		t.Fatalf("status %d", w.Code)
 	}
 	body := w.Body.String()
-	for _, want := range []string{"http://example.com/_mcp", "credentials_file", "&lt;TOKEN&gt;"} {
+	// The last one is the pitfall of a client that still sends its Nexus
+	// password (auth spec §6.1 as amended, final review).
+	for _, want := range []string{"http://example.com/_mcp", "credentials_file", "&lt;TOKEN&gt;", "is served as anonymous while anonymous reads the repo"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
 		}
@@ -14283,6 +14880,31 @@ func TestTokenFilesAndTheURLException(t *testing.T) {
 	}
 	if text := allText(t, guideData("https://m.example", false)); !strings.Contains(text, "index-url is the one") {
 		t.Error("no pitfall says why pip's index-url carries the token")
+	}
+}
+
+// The pip.conf.token snippet must name the user's home file and warn against
+// system and virtualenv files, per auth spec §11 and §16.
+func TestPipConfTokenNamesTheHomeFileAndWarnsAgainstSystemAndVirtualenv(t *testing.T) {
+	d := guideData("https://mirror.example:8443", false)
+	d.Token = secret
+	all := renderAll(t, d)
+	confToken := all["pip"]["pip.conf.token"]
+	anonConf := renderAll(t, guideData("https://mirror.example:8443", false))["pip"]["pip.conf"]
+
+	// pip.conf.token must name the user's home file
+	if !strings.Contains(confToken, "~/.config/pip/pip.conf") {
+		t.Errorf("pip.conf.token does not name the home file:\n%s", confToken)
+	}
+
+	// pip.conf.token must warn against system and virtualenv files
+	if !strings.Contains(confToken, "never") || !strings.Contains(confToken, "/etc/pip.conf") {
+		t.Errorf("pip.conf.token does not warn against /etc/pip.conf:\n%s", confToken)
+	}
+
+	// pip.conf (anonymous) must be unchanged
+	if anonConf != renderAll(t, guideData("https://mirror.example:8443", false))["pip"]["pip.conf"] {
+		t.Errorf("pip.conf (anonymous) should not change")
 	}
 }
 ```
@@ -16570,6 +17192,7 @@ Expiry is mandatory: a token stops working on its date, and the dashboard raises
 A leaked token is revoked in the admin UI or with `kissmirror token revoke <id>`; it fails on its next request. Its id, the first 12 hex digits of its sha256, is what the audit log and the request log name, and can be computed from the leaked token itself.
 Keep a token in the CI's secret store (a masked variable, a credential), never in a file that is committed: the snippets that go into a repository read it from the environment as `KISSMIRROR_TOKEN`.
 pip's `index-url` (in `pip.conf` or `PIP_INDEX_URL`) is the one place a guide puts a token in a URL, because pip has no other setting for a password but `.netrc` and a keyring. pip hides the password when it prints the URL, but a URL can end up in a log that does not; prefer the `.netrc` snippet where it works.
+A client that still sends an old password, the one it sent to Nexus for instance, or another tool's token, is served as anonymous while anonymous reads the repo, and refused with a 401 once the repo is closed to anonymous: give it a token before closing the anonymous group. A credential that looks like a KissMirror token (`km_…`) and is wrong is refused at once.
 A token travels in clear over plain HTTP. Put TLS on the listener, or in front of it, before closing the anonymous group.
 {{if eq .Scheme "http"}}This instance is reached over plain HTTP: Prometheus sends the token in clear to {{.HostPort}}.{{end}}
 MCP answers only with a token, as a Bearer header: it has no anonymous access and no OAuth sign-in.
@@ -17923,8 +18546,10 @@ export PIP_TRUSTED_HOST={{.Hostname}}
 {{end}}
 
 {{define "snippet:pip.conf.token"}}
-# The same file, for a closed repo: the token is the password of the
-# index-url. The file holds a secret: chmod 600 it.
+# ~/.config/pip/pip.conf, in your home, for a closed repo: the token is the
+# password of the index-url. The file holds a secret: chmod 600 it, and never
+# put it in /etc/pip.conf or a virtualenv's pip.conf, which other users or a
+# committed project can read.
 {{- if .Pinned}}
 # This index is the only one: do not add extra-index-url next to it.
 {{- end}}
@@ -19988,6 +20613,7 @@ The review's Critical finding (C1), amending the OCI spec's §6.1 "Linking" thro
 **Files:**
 - Replace: `internal/store/store.go`
 - Replace: `internal/store/blob.go`
+- Replace: `internal/upstream/client.go`
 - Replace: `internal/cache/engine.go`
 - Replace: `internal/cache/flight.go`
 - Replace: `internal/cache/blob.go`
@@ -19996,6 +20622,7 @@ The review's Critical finding (C1), amending the OCI spec's §6.1 "Linking" thro
 - Test: `internal/cache/harness_test.go` (replace)
 - Test: `internal/cache/oci_test.go` (replace)
 - Test: `test/crash/oci_test.go` (replace)
+- Test: `internal/upstream/client_test.go` (replace)
 
 **Interfaces:**
 - Consumes: nothing from earlier tasks.
@@ -21709,7 +22336,7 @@ func TestABlobHeldThroughAnotherRepoIsLinked(t *testing.T) {
 // A blob the store holds for another repo is not this repo's until its own
 // registry says so (auth spec §16, amendment C1): a reader of one repo must
 // not get, by digest, a layer only a closed repo brought in. A registry that
-// answers 404, 401 or 403 to the HEAD makes the blob not found here, with no
+// answers 404, 410, 401 or 403 to the HEAD makes the blob not found here, with no
 // download and no reference; one that fails is asked again the ordinary
 // way, by the fill, which fails as it would for any miss.
 func TestABlobHeldThroughAnotherRepoIsNotLinkedWithoutItsRegistry(t *testing.T) {
@@ -21725,7 +22352,7 @@ func TestABlobHeldThroughAnotherRepoIsNotLinkedWithoutItsRegistry(t *testing.T) 
 	path := blobPath("corp/app", hex)
 	openID := blobID("open", "public", hex)
 
-	for _, status := range []int{http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden} {
+	for _, status := range []int{http.StatusNotFound, http.StatusGone, http.StatusUnauthorized, http.StatusForbidden} {
 		g.ups["public"].handle(path, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) })
 		resp, got := g.mustGet("/blob/open/public/" + hex + "?name=corp/app")
 		if resp.StatusCode != http.StatusNotFound || got == body {
@@ -21735,8 +22362,8 @@ func TestABlobHeldThroughAnotherRepoIsNotLinkedWithoutItsRegistry(t *testing.T) 
 			t.Fatalf("registry %d: the reference was linked", status)
 		}
 	}
-	if heads, gets := g.ups["public"].requestsOf(http.MethodHead, path), g.ups["public"].requestsOf(http.MethodGet, path); heads != 3 || gets != 0 {
-		t.Errorf("the open repo's registry saw %d HEAD and %d GET, want three HEAD", heads, gets)
+	if heads, gets := g.ups["public"].requestsOf(http.MethodHead, path), g.ups["public"].requestsOf(http.MethodGet, path); heads != 4 || gets != 0 {
+		t.Errorf("the open repo's registry saw %d HEAD and %d GET, want four HEAD", heads, gets)
 	}
 	if resp, _, err := g.do(http.MethodHead, "/blob/open/public/"+hex+"?name=corp/app"); err != nil || resp.StatusCode != http.StatusNotFound {
 		t.Errorf("a client's HEAD: %v %v", resp, err)
@@ -22306,6 +22933,106 @@ func TestStatusCarriesTheRateLimit(t *testing.T) {
 		t.Errorf("status %+v", us)
 	}
 }
+
+// A client that leaves while its repo's registry is asked about a blob the
+// store holds through another repo gets no answer, and nothing more happens:
+// no download of bytes the store already has, on the engine's context, for
+// nobody, and no reference (auth spec §16, C1; task review). The HEAD itself
+// is a flight on the engine's context and runs to its end.
+func TestAClientThatLeavesDuringAConfirmationStartsNoDownload(t *testing.T) {
+	g := newRigOf(t,
+		repoSpec{name: "docker", ups: []upstreamSpec{{name: "hub"}}},
+		repoSpec{name: "mirror", ups: []upstreamSpec{{name: "other"}}},
+	)
+	body := strings.Repeat("a shared layer ", 3000)
+	hex := g.ups["hub"].serveBlob("library/app", body)
+	g.prime("/blob/docker/hub/"+hex, blobID("docker", "hub", hex))
+	path := blobPath("library/app", hex)
+	asked := make(chan struct{})
+	here := sync.OnceFunc(func() { close(asked) })
+	release := make(chan struct{})
+	g.ups["other"].handle(path, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			here()
+			<-release
+		}
+		w.Header().Set("Docker-Content-Digest", "sha256:"+hex)
+		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(body))
+	})
+
+	cctx, cancel := context.WithCancel(ctx)
+	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, g.front.URL+"/blob/mirror/other/"+hex, nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-asked
+	cancel()
+	<-done
+	// The request is over, as the engine sees it, before the registry
+	// answers: a 200 now confirms for nobody.
+	eventually(t, "the request to be counted", func() bool { return g.tallies.Snapshot()["mirror"].ClientRequests == 1 })
+	close(release)
+	g.settle()
+
+	if heads, gets := g.ups["other"].requestsOf(http.MethodHead, path), g.ups["other"].requestsOf(http.MethodGet, path); heads != 1 || gets != 0 {
+		t.Errorf("the mirror's registry saw %d HEAD and %d GET, want one HEAD and no download", heads, gets)
+	}
+	if g.held(blobID("mirror", "other", hex)) {
+		t.Error("the mirror holds a reference nobody asked for")
+	}
+	if c := g.tallies.Snapshot()["mirror"]; c.ClientRequests != 1 || c.Errors != 0 || c.Misses != 0 {
+		t.Errorf("a client that left while the registry was asked is neither an error nor a miss: %+v", c)
+	}
+}
+
+// A registry that redirects the HEAD of a blob to a storage back end whose
+// signed URL answers 403 to a HEAD has not refused the blob: only its own
+// host can (auth spec §16, C1; task review). The request goes the ordinary
+// way, and the fill's GET, which the registry serves, decides. A 403 from the
+// registry's own host still refuses (TestABlobHeldThroughAnotherRepoIsNot-
+// LinkedWithoutItsRegistry).
+func TestARedirectTargetCannotRefuseABlob(t *testing.T) {
+	g := newRigOf(t,
+		repoSpec{name: "docker", ups: []upstreamSpec{{name: "hub"}}},
+		repoSpec{name: "mirror", ups: []upstreamSpec{{name: "other", tls: true}}},
+	)
+	body := strings.Repeat("a shared layer ", 3000)
+	hex := g.ups["hub"].serveBlob("library/app", body)
+	g.prime("/blob/docker/hub/"+hex, blobID("docker", "hub", hex))
+	path := blobPath("library/app", hex)
+	var storageHeads atomic.Int32
+	storage := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			storageHeads.Add(1)
+		}
+		http.Error(w, "signature does not match", http.StatusForbidden)
+	}))
+	defer storage.Close()
+	g.ups["other"].handle(path, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			http.Redirect(w, r, storage.URL+"/signed?sig=for-get-only", http.StatusTemporaryRedirect)
+			return
+		}
+		w.Header().Set("Docker-Content-Digest", "sha256:"+hex)
+		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(body))
+	})
+
+	resp, got := g.mustGet("/blob/mirror/other/" + hex)
+	if resp.StatusCode != http.StatusOK || got != body || resp.Header.Get(CacheHeader) != "miss" {
+		t.Fatalf("a 403 from a redirect target: status %d, %s, %d bytes", resp.StatusCode, resp.Header.Get(CacheHeader), len(got))
+	}
+	if n := storageHeads.Load(); n != 1 {
+		t.Errorf("the storage back end saw %d HEAD, want the confirmation's one", n)
+	}
+	if heads, gets := g.ups["other"].requestsOf(http.MethodHead, path), g.ups["other"].requestsOf(http.MethodGet, path); heads != 1 || gets != 1 {
+		t.Errorf("the mirror's registry saw %d HEAD and %d GET, want one of each", heads, gets)
+	}
+	eventually(t, "the mirror's reference", func() bool { return g.held(blobID("mirror", "other", hex)) })
+}
 ```
 
 Replace `test/crash/oci_test.go`:
@@ -22610,9 +23337,1176 @@ func TestKillBetweenBlobAndReference(t *testing.T) {
 }
 ```
 
+Replace `internal/upstream/client_test.go`:
+
+```go
+package upstream
+
+import (
+	"bufio"
+	"context"
+	"encoding/pem"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/metrics"
+)
+
+var ctx = context.Background()
+
+type deps struct {
+	reg     *metrics.Registry
+	m       *Metrics
+	tallies *metrics.Tallies
+	events  *metrics.Events
+}
+
+func newDeps() *deps {
+	reg := metrics.NewRegistry()
+	return &deps{reg: reg, m: NewMetrics(reg), tallies: metrics.NewTallies(), events: metrics.NewEvents()}
+}
+
+func (d *deps) options() Options {
+	return Options{Metrics: d.m, Tallies: d.tallies, Events: d.events}
+}
+
+func newClient(t *testing.T, d *deps, baseURL string, auth *config.Auth, egress config.Egress, fileHosts ...string) *Client {
+	t.Helper()
+	up := &config.Upstream{Name: "up", URL: baseURL + "/", Auth: auth, FileHosts: fileHosts, MaxDownloads: 4}
+	c, err := New("pypi", up, egress, d.options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// loadAuth builds a resolved Auth through the configuration loader, the only
+// way to set its secret.
+func loadAuth(t *testing.T, yamlAuth string, env map[string]string) *config.Auth {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "k.yaml")
+	text := "data: /d\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x.example/\", auth: " + yamlAuth + " } ] } }\n"
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(config.Options{Path: path, Getenv: func(k string) (string, bool) { v, ok := env[k]; return v, ok }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg.Repo("tools").Upstreams[0].Auth
+}
+
+func body(t *testing.T, resp *http.Response) string {
+	t.Helper()
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestFetchHeadersAndScopedCredentials(t *testing.T) {
+	var own, other http.Header
+	ownSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		own = r.Header.Clone()
+		io.WriteString(w, "own")
+	}))
+	defer ownSrv.Close()
+	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		other = r.Header.Clone()
+		io.WriteString(w, "other")
+	}))
+	defer otherSrv.Close()
+
+	auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "s3cret"})
+	c := newClient(t, newDeps(), ownSrv.URL, auth, config.Egress{}, "127.0.0.1")
+
+	resp, err := c.Fetch(ctx, http.MethodGet, ownSrv.URL+"/simple/x/", http.Header{"If-None-Match": {`"abc"`}})
+	if err != nil || body(t, resp) != "own" {
+		t.Fatal(err)
+	}
+	if user, pass, ok := (&http.Request{Header: own}).BasicAuth(); !ok || user != "ci" || pass != "s3cret" {
+		t.Errorf("the upstream's own host must get the credentials: %v", own)
+	}
+	if own.Get("Accept-Encoding") != "identity" || !strings.HasPrefix(own.Get("User-Agent"), "kissmirror/") || own.Get("If-None-Match") != `"abc"` {
+		t.Errorf("headers: %v", own)
+	}
+
+	// A file URL on another host must never see the credentials.
+	resp, err = c.Fetch(ctx, http.MethodGet, otherSrv.URL+"/packages/x.whl", nil)
+	if err != nil || body(t, resp) != "other" {
+		t.Fatal(err)
+	}
+	if other.Get("Authorization") != "" {
+		t.Errorf("credentials leaked to another host: %v", other)
+	}
+
+	// Nor may a caller's own Authorization: the rule is the client's, and a
+	// header it was handed carries credentials just as far.
+	resp, err = c.Fetch(ctx, http.MethodGet, otherSrv.URL+"/packages/y.whl", http.Header{"Authorization": {"Basic Y2FsbGVyOnBhc3M="}})
+	if err != nil || body(t, resp) != "other" {
+		t.Fatal(err)
+	}
+	if other.Get("Authorization") != "" {
+		t.Errorf("a caller's credentials leaked to another host: %v", other)
+	}
+}
+
+// A page behind a reverse proxy without X-Forwarded-Proto lists its own
+// host over plain http: the credentials must not follow (spec §7.1).
+func TestCredentialsAreNotSentOnASchemeDowngrade(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	seen := make(chan string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		rd, head := bufio.NewReader(conn), strings.Builder{}
+		for {
+			line, err := rd.ReadString('\n')
+			head.WriteString(line)
+			if err != nil || line == "\r\n" {
+				break
+			}
+		}
+		seen <- head.String()
+		io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+	}()
+	auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "s3cret"})
+	// The upstream is https on that host and port; the page names http.
+	c := newClient(t, newDeps(), "https://"+ln.Addr().String(), auth, config.Egress{})
+	resp, err := c.Fetch(ctx, http.MethodGet, "http://"+ln.Addr().String()+"/files/x.whl", nil)
+	if err == nil {
+		resp.Body.Close()
+	}
+	if got := <-seen; strings.Contains(got, "Authorization:") {
+		t.Errorf("the credentials went out in clear on a scheme downgrade:\n%s", got)
+	}
+}
+
+// An upstream is read, never written, and only where the configuration says
+// it lives (spec §8.4).
+func TestFetchRefusesOtherMethodsAndOtherHosts(t *testing.T) {
+	var seen atomic.Int32
+	count := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen.Add(1) })
+	own, other := httptest.NewServer(count), httptest.NewServer(count)
+	defer own.Close()
+	defer other.Close()
+	d := newDeps()
+	c := newClient(t, d, own.URL, nil, config.Egress{})
+	for _, bad := range []struct {
+		what string
+		call func() error
+	}{
+		{"DELETE", func() error { _, err := c.Fetch(ctx, http.MethodDelete, own.URL+"/x", nil); return err }},
+		{"POST", func() error { _, err := c.Fetch(ctx, http.MethodPost, own.URL+"/x", nil); return err }},
+		{"a file on another host", func() error { _, err := c.Fetch(ctx, http.MethodGet, other.URL+"/x.whl", nil); return err }},
+		// A URL that is not http is refused here, so that the transport's
+		// "unsupported protocol scheme" never counts as a failure of the
+		// upstream and never helps to open the breaker.
+		{"an ftp URL", func() error { _, err := c.Fetch(ctx, http.MethodGet, "ftp://nexus.corp.example/x", nil); return err }},
+		{"a schemeless URL", func() error { _, err := c.Fetch(ctx, http.MethodGet, "//nexus.corp.example/x", nil); return err }},
+		{"a relative URL", func() error { _, err := c.Fetch(ctx, http.MethodGet, "/relative", nil); return err }},
+	} {
+		if err := bad.call(); err == nil {
+			t.Errorf("%s must be refused", bad.what)
+		}
+	}
+	// A refused URL is named without its query, whether it parses or not: the
+	// refusal reaches the log and the dashboard, and the URLs that get here
+	// come from upstream pages, which sign them.
+	for _, secret := range []string{"ftp://nexus.corp.example/x?sig=SECRET", "http://[::1/x?sig=SECRET"} {
+		err := func() error { _, err := c.Fetch(ctx, http.MethodGet, secret, nil); return err }()
+		if err == nil {
+			t.Fatalf("%s must be refused", secret)
+		}
+		if strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("a refusal carries the query of the URL: %v", err)
+		}
+	}
+	if seen.Load() != 0 {
+		t.Errorf("%d requests were sent anyway", seen.Load())
+	}
+	// None of them said anything about the upstream.
+	if c.BreakerOpen() || d.tallies.Snapshot()["pypi"].UpstreamErrors != 0 {
+		t.Error("a refusal must not count as a failure of the upstream")
+	}
+	// A host of file_hosts is reached, whatever its port.
+	u, err := url.Parse(other.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withHost := newClient(t, d, own.URL, nil, config.Egress{}, u.Hostname())
+	resp, err := withHost.Fetch(ctx, http.MethodGet, other.URL+"/x.whl", nil)
+	if err != nil {
+		t.Fatalf("a file_host must be reached: %v", err)
+	}
+	resp.Body.Close()
+	if seen.Load() != 1 {
+		t.Errorf("%d requests reached the file host", seen.Load())
+	}
+}
+
+// The watchdog times the upstream, never the consumer: a client of a
+// pass-through that stalls must not fail a body, nor open the breaker.
+func TestASlowConsumerIsNotAnUpstreamFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "200000")
+		w.Write(make([]byte, 200000)) // every byte is available at once
+	}))
+	defer srv.Close()
+	d := newDeps()
+	c := newClient(t, d, srv.URL, nil, config.Egress{})
+	c.idle = 50 * time.Millisecond
+	var wg sync.WaitGroup
+	errs := make(chan error, breakerThreshold+1)
+	for i := 0; i < breakerThreshold+1; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/f", nil)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer resp.Body.Close()
+			if _, err := io.ReadFull(resp.Body, make([]byte, 1000)); err != nil {
+				errs <- err
+				return
+			}
+			time.Sleep(4 * c.idle) // the client stalls, the upstream does not
+			if _, err := io.ReadAll(resp.Body); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("a stalled consumer failed its body: %v", err)
+	}
+	if c.BreakerOpen() || d.tallies.Snapshot()["pypi"].UpstreamErrors != 0 {
+		t.Errorf("breaker open=%v, %d upstream errors", c.BreakerOpen(), d.tallies.Snapshot()["pypi"].UpstreamErrors)
+	}
+}
+
+// One request, one failure: a 5xx is reported when it arrives, and its body
+// breaking afterwards must not report it again.
+func TestA5xxWhoseBodyBreaksIsOneFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(http.StatusInternalServerError)
+		io.WriteString(w, "half of an error page")
+		w.(http.Flusher).Flush()
+		conn, _, _ := w.(http.Hijacker).Hijack()
+		conn.Close()
+	}))
+	defer srv.Close()
+	d := newDeps()
+	c := newClient(t, d, srv.URL, nil, config.Egress{})
+	resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if got := d.tallies.Snapshot()["pypi"].UpstreamErrors; got != 1 {
+		t.Errorf("%d failures for one request", got)
+	}
+	if got := d.m.Requests.Value("pypi", "up", "5xx"); got != 1 {
+		t.Errorf("%d requests counted", got)
+	}
+}
+
+// A deadline that passed is how a request that took too long shows: it is a
+// failure of the upstream, unlike a caller who cancelled.
+func TestADeadlineThatPassesIsAFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	defer srv.Close()
+	d := newDeps()
+	c := newClient(t, d, srv.URL, nil, config.Egress{})
+	cctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if _, err := c.Fetch(cctx, http.MethodGet, srv.URL+"/x", nil); err == nil {
+		t.Fatal("want an error")
+	}
+	if d.m.Requests.Value("pypi", "up", "error") != 1 || d.tallies.Snapshot()["pypi"].UpstreamErrors != 1 {
+		t.Error("a deadline that passed must be counted as a failure")
+	}
+}
+
+// A caller who cancelled is not counted at all.
+func TestACancelledCallerIsNotCounted(t *testing.T) {
+	arrived := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(arrived)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	d := newDeps()
+	c := newClient(t, d, srv.URL, nil, config.Egress{})
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Fetch(cctx, http.MethodGet, srv.URL+"/x", nil)
+		done <- err
+	}()
+	<-arrived
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("want an error")
+	}
+	if d.m.Requests.Value("pypi", "up", "error") != 0 || d.tallies.Snapshot()["pypi"].UpstreamRequests != 0 {
+		t.Error("a caller who cancelled must not be counted at all")
+	}
+}
+
+// testClock is a time source the test moves by hand.
+type testClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *testClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *testClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+// The dashboard reads the last error; the event ring gets at most one line
+// per upstream per minute, whatever the rate of failures.
+func TestFailuresAreRememberedAndAnnouncedOnce(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	d, clk := newDeps(), &testClock{t: time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)}
+	o := d.options()
+	o.Now = clk.now
+	c, err := New("pypi", &config.Upstream{Name: "up", URL: srv.URL + "/", MaxDownloads: 4}, config.Egress{}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg, at := c.LastError(); msg != "" || !at.IsZero() {
+		t.Errorf("a fresh client has no last error: %q %v", msg, at)
+	}
+	for i := 0; i < 3; i++ {
+		resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/x", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	msg, at := c.LastError()
+	if !strings.Contains(msg, "502") || !at.Equal(clk.now()) {
+		t.Errorf("last error %q at %v", msg, at)
+	}
+	if ev := d.events.Recent(); len(ev) != 1 || ev[0].Level != "warn" || ev[0].Upstream != "up" {
+		t.Fatalf("three failures in a minute make one event: %+v", ev)
+	}
+	clk.advance(2 * time.Minute)
+	resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if ev := d.events.Recent(); len(ev) != 2 {
+		t.Errorf("a minute later the upstream is announced again: %+v", ev)
+	}
+
+	// The dashboard and the event ring are read by anyone: a request that
+	// failed on a pre-signed URL must not show its signature. The URL that
+	// fails here is the one a redirect led to.
+	dead, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := "http://" + dead.Addr().String()
+	dead.Close() // nothing listens there any more
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, gone+"/blob/abc?X-Amz-Signature=SECRETSIG#frag", http.StatusFound)
+	}))
+	defer front.Close()
+	d2, clk2 := newDeps(), &testClock{t: time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)}
+	o2 := d2.options()
+	o2.Now = clk2.now
+	c2, err := New("pypi", &config.Upstream{Name: "up", URL: front.URL + "/", FileHosts: []string{"127.0.0.1"}, MaxDownloads: 4}, config.Egress{}, o2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ferr := c2.Fetch(ctx, http.MethodGet, front.URL+"/files/private.whl", nil)
+	if ferr == nil {
+		t.Fatal("want an error")
+	}
+	failure, _ := c2.LastError()
+	where := []string{"the error", ferr.Error(), "LastError", failure}
+	for _, ev := range d2.events.Recent() {
+		where = append(where, "an event", ev.Message)
+	}
+	for i := 0; i+1 < len(where); i += 2 {
+		if strings.Contains(where[i+1], "SECRETSIG") || strings.Contains(where[i+1], "frag") {
+			t.Errorf("%s carries the query of the failing URL: %s", where[i], where[i+1])
+		}
+		if !strings.Contains(where[i+1], "/blob/abc") {
+			t.Errorf("%s should still say which path failed: %s", where[i], where[i+1])
+		}
+	}
+}
+
+// The series exists before anything happened, so that a dashboard draws the
+// upstream from the start.
+func TestTheBreakerGaugeExistsFromTheStart(t *testing.T) {
+	d := newDeps()
+	newClient(t, d, "http://nexus.corp.example", nil, config.Egress{})
+	var b strings.Builder
+	d.reg.WriteText(&b)
+	if !strings.Contains(b.String(), `kissmirror_upstream_breaker_open{repo="pypi",upstream="up"} 0`) {
+		t.Errorf("metrics:\n%s", b.String())
+	}
+}
+
+// One debug line per request, with neither the query nor a header.
+func TestTheLoggerSeesOneLinePerRequest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
+	defer srv.Close()
+	var log strings.Builder
+	o := newDeps().options()
+	o.Logger = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	c, err := New("pypi", &config.Upstream{Name: "up", URL: srv.URL + "/", MaxDownloads: 4}, config.Egress{}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/simple/x/?token=s3cret", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	line := log.String()
+	if strings.Count(line, "upstream request") != 1 || !strings.Contains(line, "method=GET") || !strings.Contains(line, "status=200") {
+		t.Errorf("log: %s", line)
+	}
+	if strings.Contains(line, "s3cret") || strings.Contains(line, "kissmirror/") {
+		t.Errorf("neither the query nor a header may be logged: %s", line)
+	}
+}
+
+func TestBearerToken(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.Header.Get("Authorization") }))
+	defer srv.Close()
+	auth := loadAuth(t, "{ token_env: TOK }", map[string]string{"TOK": "tok-123"})
+	c := newClient(t, newDeps(), srv.URL, auth, config.Egress{})
+	resp, err := c.Fetch(ctx, http.MethodHead, srv.URL+"/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got != "Bearer tok-123" {
+		t.Fatalf("Authorization = %q", got)
+	}
+}
+
+// Go keeps the Authorization header on a redirect into a sub-domain of the
+// host that was asked, so the upstream's password would reach a storage host
+// that merely shares its domain. Both hops go through a proxy, so that no
+// name has to resolve; the upstream is plain http, so that only the host rule
+// can be what drops the credentials.
+func TestCredentialsDoNotFollowARedirectToASubdomain(t *testing.T) {
+	var mu sync.Mutex
+	var seen []http.Header
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Header.Clone())
+		first := len(seen) == 1
+		mu.Unlock()
+		if first {
+			http.Redirect(w, r, "http://cdn.nexus.corp.example/blob", http.StatusFound)
+			return
+		}
+		io.WriteString(w, "bytes")
+	}))
+	defer proxy.Close()
+	auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "s3cret"})
+	c := newClient(t, newDeps(), "http://nexus.corp.example", auth, config.Egress{Proxy: proxy.URL})
+	resp, err := c.Fetch(ctx, http.MethodGet, "http://nexus.corp.example/simple/x/", nil)
+	if err != nil || body(t, resp) != "bytes" {
+		t.Fatalf("the redirect must be followed: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 {
+		t.Fatalf("%d requests went out", len(seen))
+	}
+	if user, pass, ok := (&http.Request{Header: seen[0]}).BasicAuth(); !ok || user != "ci" || pass != "s3cret" {
+		t.Errorf("the upstream's own host must get the credentials: %v", seen[0])
+	}
+	if got := seen[1].Get("Authorization"); got != "" {
+		t.Errorf("the credentials followed a redirect into a sub-domain: %q", got)
+	}
+}
+
+func TestRedirectToAnotherHostDropsTheCredentials(t *testing.T) {
+	var storage http.Header
+	storageSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		storage = r.Header.Clone()
+		io.WriteString(w, "bytes")
+	}))
+	defer storageSrv.Close()
+	// Same server, reached under another host name: Go compares host names.
+	elsewhere := strings.Replace(storageSrv.URL, "127.0.0.1", "localhost", 1)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere+"/signed", http.StatusFound)
+	}))
+	defer front.Close()
+
+	auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "s3cret"})
+	c := newClient(t, newDeps(), front.URL, auth, config.Egress{})
+	resp, err := c.Fetch(ctx, http.MethodGet, front.URL+"/release.tar.gz", nil)
+	if err != nil || body(t, resp) != "bytes" {
+		t.Fatalf("the redirect must be followed: %v", err)
+	}
+	if storage.Get("Authorization") != "" {
+		t.Fatalf("credentials followed the redirect: %v", storage)
+	}
+}
+
+func TestCountsAndClasses(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+			io.WriteString(w, "12345")
+		case "/304":
+			w.WriteHeader(http.StatusNotModified)
+		case "/gone":
+			w.WriteHeader(http.StatusGone)
+		case "/403":
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+	d := newDeps()
+	c := newClient(t, d, srv.URL, nil, config.Egress{})
+	for _, path := range []string{"/ok", "/304", "/gone", "/403", "/500"} {
+		resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body(t, resp)
+	}
+	for class, want := range map[string]uint64{"2xx": 1, "304": 1, "404": 1, "4xx": 1, "5xx": 1, "error": 0} {
+		if got := d.m.Requests.Value("pypi", "up", class); got != want {
+			t.Errorf("code_class %s = %d, want %d", class, got, want)
+		}
+	}
+	if got := d.m.Bytes.Value("pypi", "up"); got != 5 {
+		t.Errorf("bytes = %d", got)
+	}
+	want := metrics.Counts{UpstreamRequests: 5, UpstreamErrors: 1, BytesFetched: 5}
+	if got := d.tallies.Snapshot()["pypi"]; got != want {
+		t.Errorf("tallies = %+v", got)
+	}
+}
+
+func TestBreakerShortCircuits(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	d := newDeps()
+	c := newClient(t, d, srv.URL, nil, config.Egress{})
+	for i := 0; i < breakerThreshold; i++ {
+		resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/x", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	if _, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/x", nil); !errors.Is(err, ErrBreakerOpen) {
+		t.Fatalf("got %v, want ErrBreakerOpen", err)
+	}
+	if hits.Load() != breakerThreshold {
+		t.Errorf("an open breaker must not touch the network: %d hits", hits.Load())
+	}
+	if !c.BreakerOpen() || d.m.BreakerOpen.Value("pypi", "up") != 1 {
+		t.Error("the gauge must say open")
+	}
+	// One line for the failures, one for the breaker.
+	if ev := d.events.Recent(); len(ev) != 2 || ev[0].Level != "warn" || ev[0].Upstream != "up" ||
+		!strings.Contains(ev[0].Message, "circuit breaker opened") {
+		t.Errorf("events: %+v", ev)
+	}
+}
+
+// breakerRig is a client on a test clock, over a server that answers 502 on
+// /fail and whatever the test scripts on /probe.
+func breakerRig(t *testing.T, probe http.HandlerFunc) (*Client, *testClock, string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/fail", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+	mux.HandleFunc("/probe", probe)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	d, clk := newDeps(), &testClock{t: time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)}
+	o := d.options()
+	o.Now = clk.now
+	c, err := New("pypi", &config.Upstream{Name: "up", URL: srv.URL + "/", MaxDownloads: 4}, config.Egress{}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < breakerThreshold; i++ {
+		resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/fail", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	if !c.BreakerOpen() {
+		t.Fatal("five 5xx must open the breaker")
+	}
+	return c, clk, srv.URL
+}
+
+// The probe's headers close the breaker: the requests behind it do not wait
+// for the end of what can be a long download. Its body still owes the one
+// report of the request, and a body that breaks reopens the breaker.
+func TestAProbesHeadersUnblockTheOtherRequests(t *testing.T) {
+	release := make(chan struct{})
+	c, clk, base := breakerRig(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		io.WriteString(w, "start")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+			panic(http.ErrAbortHandler) // the body breaks halfway
+		case <-r.Context().Done(): // the client left: nothing keeps the server
+		}
+	})
+	clk.advance(31 * time.Second)
+
+	probe, err := c.Fetch(ctx, http.MethodGet, base+"/probe", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Body.Close()
+	if c.BreakerOpen() || c.Blocked() {
+		t.Fatal("the probe answered: the breaker closes at its headers, not at the end of its body")
+	}
+	// A second request goes through while the probe's body is still in flight.
+	// Its own body is left open on purpose: it owes a report too, and that
+	// report must not be what the probe's failure below is judged on.
+	second, err := c.Fetch(ctx, http.MethodGet, base+"/probe", nil)
+	if err != nil {
+		t.Fatalf("a request behind an answering probe: %v", err)
+	}
+	defer second.Body.Close()
+
+	close(release)
+	if _, err := io.ReadAll(probe.Body); err == nil {
+		t.Fatal("the probe's body must break")
+	}
+	if !c.BreakerOpen() {
+		t.Error("a probe whose body fails must reopen the breaker")
+	}
+}
+
+// A probe whose body ends well clears the failure count: it takes five fresh
+// failures to open the breaker again.
+func TestAProbeThatEndsWellClearsTheFailures(t *testing.T) {
+	c, clk, base := breakerRig(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "the object")
+	})
+	clk.advance(31 * time.Second)
+	resp, err := c.Fetch(ctx, http.MethodGet, base+"/probe", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := body(t, resp); b != "the object" {
+		t.Fatalf("the probe read %q", b)
+	}
+	if c.BreakerOpen() {
+		t.Fatal("a probe that answered and ended must leave the breaker closed")
+	}
+	for i := 0; i < breakerThreshold-1; i++ {
+		resp, err := c.Fetch(ctx, http.MethodGet, base+"/fail", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	if c.BreakerOpen() {
+		t.Error("four failures after a probe that succeeded must not open the breaker")
+	}
+	resp, err = c.Fetch(ctx, http.MethodGet, base+"/fail", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if !c.BreakerOpen() {
+		t.Error("the fifth failure must open the breaker again")
+	}
+}
+
+func TestTransportErrorIsAFailure(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL
+	srv.Close() // nothing listens there any more
+	d := newDeps()
+	c := newClient(t, d, url, nil, config.Egress{})
+	if _, err := c.Fetch(ctx, http.MethodGet, url+"/x", nil); err == nil {
+		t.Fatal("want an error")
+	}
+	if d.m.Requests.Value("pypi", "up", "error") != 1 || d.tallies.Snapshot()["pypi"].UpstreamErrors != 1 {
+		t.Error("a transport error must be counted as an error")
+	}
+}
+
+func TestIdleBodyFails(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		io.WriteString(w, "some bytes")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+	d := newDeps()
+	c := newClient(t, d, srv.URL, nil, config.Egress{})
+	c.idle = 100 * time.Millisecond
+	resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/big", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	_, err = io.ReadAll(resp.Body)
+	if err == nil || !strings.Contains(err.Error(), "no byte for") {
+		t.Fatalf("got %v, want an idle timeout", err)
+	}
+	if d.tallies.Snapshot()["pypi"].UpstreamErrors != 1 {
+		t.Error("an idle body must be counted as an upstream error")
+	}
+}
+
+// stalling answers 200, sends a few bytes and then says nothing: the upstream
+// the 60 s watchdog exists for. Its answer is a 2xx, its body a failure.
+func stalling(t *testing.T) *httptest.Server {
+	t.Helper()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		io.WriteString(w, "some bytes")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() {
+		close(release)
+		srv.Close()
+	})
+	return srv
+}
+
+// An upstream that answers 200 and then stalls must open the breaker: the
+// answer is only half known at its headers, so nothing is reported there and
+// the body reports the one outcome of the request.
+func TestIdleBodiesOpenTheBreaker(t *testing.T) {
+	srv := stalling(t)
+	d := newDeps()
+	c := newClient(t, d, srv.URL, nil, config.Egress{})
+	c.idle = 50 * time.Millisecond
+	for i := 0; i < breakerThreshold; i++ {
+		resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/big", nil)
+		if err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+		if _, err := io.ReadAll(resp.Body); err == nil {
+			t.Fatalf("request %d: want an idle timeout", i)
+		}
+		resp.Body.Close()
+	}
+	if !c.BreakerOpen() {
+		t.Fatal("bodies that keep going idle must open the breaker")
+	}
+	if _, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/big", nil); !errors.Is(err, ErrBreakerOpen) {
+		t.Fatalf("got %v, want ErrBreakerOpen", err)
+	}
+	// The answer was a 200: that is the class it is counted under, and
+	// UpstreamErrors is what says the request failed all the same.
+	if got := d.m.Requests.Value("pypi", "up", "2xx"); got != breakerThreshold {
+		t.Errorf("code_class 2xx = %d, want %d", got, breakerThreshold)
+	}
+	if got := d.tallies.Snapshot()["pypi"].UpstreamErrors; got != breakerThreshold {
+		t.Errorf("UpstreamErrors = %d, want %d", got, breakerThreshold)
+	}
+}
+
+// A caller that stops reading says nothing against the upstream: closing a
+// body before its end is the success of a request that was answered.
+func TestABodyClosedBeforeItsEndIsASuccess(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/big" {
+			w.Header().Set("Content-Length", "100000")
+			w.Write(make([]byte, 100000))
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	d := newDeps()
+	c := newClient(t, d, srv.URL, nil, config.Egress{})
+	for i := 0; i < breakerThreshold-1; i++ {
+		resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/502", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/big", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(resp.Body, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	// The run of failures was broken, so a fifth one does not open anything.
+	resp, err = c.Fetch(ctx, http.MethodGet, srv.URL+"/502", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if c.BreakerOpen() {
+		t.Error("a body closed before its end must reset the failure count")
+	}
+	if got := d.tallies.Snapshot()["pypi"].UpstreamErrors; got != breakerThreshold {
+		t.Errorf("UpstreamErrors = %d, want %d", got, breakerThreshold)
+	}
+}
+
+// handRead is a body whose reads the test releases one at a time, so that a
+// Close can be made to land exactly while a Read is doing its bookkeeping.
+type handRead struct {
+	release chan struct{}
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func (h *handRead) Read(p []byte) (int, error) {
+	select {
+	case <-h.release:
+		p[0] = 'x'
+		return 1, nil
+	case <-h.closed:
+		return 0, errors.New("read on a closed body")
+	}
+}
+
+func (h *handRead) Close() error {
+	h.once.Do(func() { close(h.closed) })
+	return nil
+}
+
+// The wrapper's state is written by Read and by Close, which run at the same
+// time whenever a download is aborted from another goroutine. Under -race
+// this says that they do not write it at once; it is also what says that
+// bytes are not counted twice.
+func TestAConcurrentCloseDoesNotRaceWithARead(t *testing.T) {
+	d := newDeps()
+	c := newClient(t, d, "http://nexus.corp.example", nil, config.Egress{})
+	for i := 0; i < 50; i++ {
+		h := &handRead{release: make(chan struct{}), closed: make(chan struct{})}
+		cctx, cancel := context.WithCancel(ctx)
+		b := c.watch(cctx, h, cancel, false)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			close(h.release) // every read from here on returns its byte
+			for {
+				if _, err := b.Read(make([]byte, 1)); err != nil {
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			b.Close()
+		}()
+		wg.Wait()
+	}
+	// One byte per read, and every read that returned one was counted once.
+	if got := d.tallies.Snapshot()["pypi"].BytesFetched; got != int64(d.m.Bytes.Value("pypi", "up")) {
+		t.Errorf("the tallies say %d bytes, the metrics %d", got, d.m.Bytes.Value("pypi", "up"))
+	}
+}
+
+// http.Response.Body promises that Close unblocks a Read waiting in another
+// goroutine, which is how a download is aborted.
+func TestCloseFromAnotherGoroutineEndsABlockedRead(t *testing.T) {
+	srv := stalling(t)
+	d := newDeps()
+	c := newClient(t, d, srv.URL, nil, config.Egress{})
+	resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/big", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The bytes that came; the read that follows waits for a byte that never
+	// arrives, well inside the idle timeout, which is the default 60 s here.
+	if _, err := io.ReadFull(resp.Body, make([]byte, len("some bytes"))); err != nil {
+		t.Fatal(err)
+	}
+	blocked := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(resp.Body)
+		blocked <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if err := resp.Body.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+	select {
+	case err := <-blocked:
+		if err == nil {
+			t.Error("a read of a closed body must fail")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close did not unblock the read")
+	}
+	if got := d.tallies.Snapshot()["pypi"].BytesFetched; got != int64(len("some bytes")) {
+		t.Errorf("BytesFetched = %d, want %d", got, len("some bytes"))
+	}
+}
+
+func TestACallerWhoGivesUpIsNotAFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		io.WriteString(w, "some bytes")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	d := newDeps()
+	c := newClient(t, d, srv.URL, nil, config.Egress{})
+	for i := 0; i < breakerThreshold+1; i++ {
+		cctx, cancel := context.WithCancel(ctx)
+		resp, err := c.Fetch(cctx, http.MethodGet, srv.URL+"/big", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		io.ReadAll(resp.Body)
+		resp.Body.Close()
+	}
+	if c.BreakerOpen() || d.tallies.Snapshot()["pypi"].UpstreamErrors != 0 {
+		t.Fatal("callers who give up must not open the breaker")
+	}
+}
+
+func TestProxyAndNoProxy(t *testing.T) {
+	var proxied []string
+	var proxyAuth string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied = append(proxied, r.URL.String())
+		proxyAuth = r.Header.Get("Proxy-Authorization")
+		io.WriteString(w, "via proxy")
+	}))
+	defer proxy.Close()
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "direct") }))
+	defer direct.Close()
+
+	path := filepath.Join(t.TempDir(), "k.yaml")
+	if err := os.WriteFile(path, []byte("data: /d\negress: { proxy: \""+proxy.URL+"\", proxy_auth: { username: svc, password_env: PP }, no_proxy: [\"127.0.0.1\"] }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(config.Options{Path: path, Getenv: func(string) (string, bool) { return "hunter2", true }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newClient(t, newDeps(), "http://pypi.invalid", nil, cfg.Egress, "127.0.0.1")
+
+	resp, err := c.Fetch(ctx, http.MethodGet, "http://pypi.invalid/simple/x/", nil)
+	if err != nil || body(t, resp) != "via proxy" {
+		t.Fatalf("the request must go through the proxy: %v", err)
+	}
+	if len(proxied) != 1 || proxied[0] != "http://pypi.invalid/simple/x/" || !strings.HasPrefix(proxyAuth, "Basic ") {
+		t.Errorf("proxied %v, Proxy-Authorization %q", proxied, proxyAuth)
+	}
+	resp, err = c.Fetch(ctx, http.MethodGet, direct.URL+"/x", nil)
+	if err != nil || body(t, resp) != "direct" {
+		t.Fatalf("a no_proxy host must be reached directly: %v", err)
+	}
+}
+
+func TestBypassProxy(t *testing.T) {
+	list := []string{"nexus.corp.example", ".internal.example", " Example.ORG "}
+	for host, want := range map[string]bool{
+		"nexus.corp.example": true, "a.nexus.corp.example": true, "corp.example": false,
+		"x.internal.example": true, "internal.example": false,
+		"example.org": true, "pypi.org": false,
+	} {
+		if got := bypassProxy(list, host); got != want {
+			t.Errorf("bypassProxy(%q) = %v, want %v", host, got, want)
+		}
+	}
+	if !bypassProxy([]string{"*"}, "anything") || bypassProxy(nil, "anything") {
+		t.Error("star and empty list")
+	}
+}
+
+func TestCAFile(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "tls") }))
+	defer srv.Close()
+
+	c := newClient(t, newDeps(), srv.URL, nil, config.Egress{})
+	if _, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/x", nil); err == nil {
+		t.Fatal("an unknown authority must be refused")
+	}
+
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	der := srv.Certificate().Raw
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c = newClient(t, newDeps(), srv.URL, nil, config.Egress{CAFile: ca})
+	resp, err := c.Fetch(ctx, http.MethodGet, srv.URL+"/x", nil)
+	if err != nil || body(t, resp) != "tls" {
+		t.Fatalf("the private authority of ca_file must be trusted: %v", err)
+	}
+
+	if _, err := New("pypi", &config.Upstream{Name: "up", URL: srv.URL + "/"}, config.Egress{CAFile: filepath.Join(t.TempDir(), "absent.pem")}, Options{}); err == nil {
+		t.Error("a missing ca_file must fail New")
+	}
+}
+
+// N1, the same leak by another door: the upstream itself redirects to plain
+// http on its own host name, which Go would follow with the credentials
+// because it compares host names only.
+func TestCredentialsDoNotFollowARedirectToPlainHTTP(t *testing.T) {
+	var plain http.Header
+	plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plain = r.Header.Clone()
+		io.WriteString(w, "bytes")
+	}))
+	defer plainSrv.Close()
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plainSrv.URL+"/simple/x/", http.StatusMovedPermanently)
+	}))
+	defer tlsSrv.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsSrv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "s3cret"})
+	c := newClient(t, newDeps(), tlsSrv.URL, auth, config.Egress{CAFile: ca}, "127.0.0.1")
+	resp, err := c.Fetch(ctx, http.MethodGet, tlsSrv.URL+"/simple/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := body(t, resp); got != "bytes" {
+		t.Fatalf("the redirect must still be followed: %q", got)
+	}
+	if plain.Get("Authorization") != "" {
+		t.Errorf("the credentials followed an https -> http redirect: %q", plain.Get("Authorization"))
+	}
+}
+
+// An upstream configured as plain http that redirects to https keeps its
+// credentials: the rule is a downgrade rule, not a scheme rule.
+func TestCredentialsFollowAnUpgradeToHTTPS(t *testing.T) {
+	var seen http.Header
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Clone()
+		io.WriteString(w, "bytes")
+	}))
+	defer tlsSrv.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsSrv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, tlsSrv.URL+"/simple/x/", http.StatusMovedPermanently)
+	}))
+	defer front.Close()
+	auth := loadAuth(t, "{ username: ci, password_env: PW }", map[string]string{"PW": "s3cret"})
+	c := newClient(t, newDeps(), front.URL, auth, config.Egress{CAFile: ca}, "127.0.0.1")
+	resp, err := c.Fetch(ctx, http.MethodGet, front.URL+"/simple/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body(t, resp)
+	if user, pass, ok := (&http.Request{Header: seen}).BasicAuth(); !ok || user != "ci" || pass != "s3cret" {
+		t.Errorf("an upgrade to https must keep the credentials: %v", seen)
+	}
+}
+
+// OwnHost is the upstream's scheme and host, port included, compared as the
+// credential rule compares them: a file host, a storage back end on another
+// port or the same host over plain http do not speak for the upstream (auth
+// spec §16, C1).
+func TestOwnHost(t *testing.T) {
+	c := newClient(t, newDeps(), "https://Registry.example:8443/v2", nil, config.Egress{}, "files.example")
+	for raw, want := range map[string]bool{
+		"https://registry.example:8443/v2/x/blobs/sha256:00": true,
+		"https://REGISTRY.example:8443/other":                true,
+		"https://registry.example/v2/x":                      false,
+		"https://registry.example:9000/v2/x":                 false,
+		"http://registry.example:8443/v2/x":                  false,
+		"https://files.example/x":                            false,
+		"https://storage.example/signed?sig=abc":             false,
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.OwnHost(u); got != want {
+			t.Errorf("OwnHost(%s) = %v, want %v", raw, got, want)
+		}
+	}
+	if c.OwnHost(nil) {
+		t.Error("OwnHost(nil) = true")
+	}
+}
+```
+
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `go test -count=1 ./internal/store/ ./internal/cache/`
+Run: `go test -count=1 ./internal/store/ ./internal/cache/ ./internal/upstream/`
 Expected: build failures: `s.HasBlob undefined (type *FS has no field or method HasBlob)` (store) and `g.eng.confirms undefined (type *Engine has no field or method confirms)` (cache).
 
 - [ ] **Step 3: Write the implementation**
@@ -23210,6 +25104,799 @@ func (s *FS) removeOrphanBlob(ctx context.Context, o Orphan) error {
 }
 ```
 
+Replace `internal/upstream/client.go`:
+
+```go
+package upstream
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/buildinfo"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/metrics"
+)
+
+// Timeouts of spec §7.1. There is no overall limit on a body: a body only
+// fails when no byte arrives for idleTimeout.
+const (
+	connectTimeout = 10 * time.Second
+	tlsTimeout     = 10 * time.Second
+	headerTimeout  = 30 * time.Second
+	idleTimeout    = 60 * time.Second
+)
+
+// The health check of a pooled HTTP/2 connection. A connection that has
+// received no frame for pingAfter is sent a PING, and closed if the answer
+// does not come within pingTimeout; the requests waiting on it fail then.
+//
+// Without it, a connection whose network is gone — a partition, a container
+// cut from its egress network — stays in the pool, open, because nothing ever
+// tells the client: no FIN, no RST. The next request goes down it, and waits
+// the whole response header timeout (30 s), once per attempt of a page (about
+// 91 s with its retries), while a new connection would have failed at once.
+// With it, a dead connection is found within pingAfter + pingTimeout of its
+// last frame (20 s), which is the bound on the first request that needs the
+// upstream after the cut: a page with its retries takes about 21 s, since the
+// retries dial afresh and fail at once, and so does every request after it,
+// until the breaker opens. A connection that has been idle, and dead, for
+// longer than that is found by the same PINGs before any request arrives.
+//
+// The PING tests the connection, not the upstream's patience: it is answered
+// by the peer's HTTP/2 layer whatever its handlers are doing, so a slow
+// upstream — a token realm that thinks, a repository manager that takes 20 s
+// to its headers, a body that trickles — keeps answering it, and the timeouts
+// of spec §7.1 still decide about those. A PING is only sent on a connection
+// that has been silent for pingAfter, one every 5 s at most: nothing a server
+// counts as abuse.
+//
+// pingTimeout is not a round trip's worth. The answer to a PING travels
+// behind the DATA frames already queued on the connection, up to its flow
+// control window, so on a slow link a large body's data can hold it for
+// seconds while the connection is perfectly alive; and a PING that times out
+// closes the connection with every stream on it, each a failure for the
+// breaker. 15 s is Go's own default for PingTimeout, of the order gRPC's
+// keepalive uses, and still far below the 91 s it replaces. Vars, so that
+// tests can shorten them.
+//
+// HTTP/1.1 has no equivalent: there, a request on a dead pooled connection
+// waits the header timeout. What bounds the damage is that a failure closes
+// the other idle connections (send), so that it is waited once, not once per
+// connection of the pool.
+var (
+	pingAfter   = 5 * time.Second
+	pingTimeout = 15 * time.Second
+)
+
+// failureEventEvery bounds how often the failures of one upstream reach the
+// event ring: an upstream that is down must not push everything else out of
+// the dashboard (spec §11.3).
+const failureEventEvery = time.Minute
+
+// countBytes is how many bytes a body accumulates before they reach the
+// counters. Counting every read of a 32 KiB buffer costs more than it says.
+const countBytes = 1 << 20
+
+// ErrBreakerOpen is returned without touching the network while the
+// upstream's breaker is open.
+var ErrBreakerOpen = errors.New("upstream: the circuit breaker is open")
+
+// Metrics are the metric families of the upstream clients (spec §11.4). One
+// set serves every client of the process.
+type Metrics struct {
+	Requests    *metrics.Counter
+	Duration    *metrics.Histogram
+	Bytes       *metrics.Counter
+	BreakerOpen *metrics.Gauge
+	// RateLimit and RateRemaining are Docker Hub's pull budget, as its last
+	// answer gave it (OCI spec §7.3). An upstream that never sent the headers
+	// has no series.
+	RateLimit     *metrics.Gauge
+	RateRemaining *metrics.Gauge
+}
+
+// NewMetrics registers the families.
+func NewMetrics(r *metrics.Registry) *Metrics {
+	return &Metrics{
+		Requests:      r.Counter("kissmirror_upstream_requests_total", "Requests sent to upstreams, by class of answer.", "repo", "upstream", "code_class"),
+		Duration:      r.Histogram("kissmirror_upstream_request_duration_seconds", "Time to the response headers of upstream requests.", metrics.DurationBuckets, "repo", "upstream"),
+		Bytes:         r.Counter("kissmirror_upstream_bytes_total", "Body bytes received from upstreams.", "repo", "upstream"),
+		BreakerOpen:   r.Gauge("kissmirror_upstream_breaker_open", "1 while the circuit breaker of an upstream is open.", "repo", "upstream"),
+		RateLimit:     r.Gauge("kissmirror_upstream_ratelimit_limit", "The pull limit an upstream last announced (Docker Hub's ratelimit-limit).", "repo", "upstream"),
+		RateRemaining: r.Gauge("kissmirror_upstream_ratelimit_remaining", "The pulls an upstream last said were left (Docker Hub's ratelimit-remaining).", "repo", "upstream"),
+	}
+}
+
+// Options are what a Client shares with the rest of the process. Every
+// field can be left zero.
+type Options struct {
+	Metrics *Metrics
+	Tallies *metrics.Tallies
+	Events  *metrics.Events
+	Logger  *slog.Logger // one debug line per upstream request; nil for none
+	Now     func() time.Time
+}
+
+// Client talks to one upstream of one repo.
+type Client struct {
+	Repo     string
+	Upstream *config.Upstream
+
+	base    *url.URL
+	http    *http.Client
+	breaker *Breaker
+	o       Options
+	idle    time.Duration
+	sleep   func(context.Context, time.Duration) error
+
+	errMu     sync.Mutex
+	lastErr   string
+	lastErrAt time.Time
+	lastEvent time.Time // when the last failure was announced
+
+	tokens tokens // the Bearer tokens of the registry, per scope (registry.go)
+
+	rateMu        sync.Mutex
+	rateLimit     int64
+	rateRemaining int64
+	rateAt        time.Time
+	budgetEvent   time.Time // when a low budget was last announced
+}
+
+// New builds the client of an upstream (spec §7.1).
+func New(repo string, up *config.Upstream, egress config.Egress, o Options) (*Client, error) {
+	base, err := url.Parse(up.URL)
+	if err != nil {
+		return nil, fmt.Errorf("upstream %s/%s: %w", repo, up.Name, err)
+	}
+	proxy, err := proxyFunc(egress)
+	if err != nil {
+		return nil, fmt.Errorf("upstream %s/%s: %w", repo, up.Name, err)
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	tr := &http.Transport{
+		Proxy:                 proxy,
+		DialContext:           (&net.Dialer{Timeout: connectTimeout, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   tlsTimeout,
+		ResponseHeaderTimeout: headerTimeout,
+		MaxIdleConnsPerHost:   up.MaxDownloads,
+		IdleConnTimeout:       90 * time.Second,
+		ForceAttemptHTTP2:     true,
+		HTTP2:                 &http.HTTP2Config{SendPingTimeout: pingAfter, PingTimeout: pingTimeout},
+	}
+	if egress.CAFile != "" {
+		pool, err := caPool(egress.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("upstream %s/%s: %w", repo, up.Name, err)
+		}
+		tr.TLSClientConfig = &tls.Config{RootCAs: pool}
+	}
+	c := &Client{
+		Repo: repo, Upstream: up, base: base, o: o, idle: idleTimeout, sleep: sleepCtx, tokens: newTokens(),
+		// The zero CheckRedirect follows up to 10 redirects, and drops the
+		// Authorization header when a redirect leaves the host, so that
+		// credentials never reach a storage back end.
+		http: &http.Client{Transport: tr},
+	}
+	c.http.CheckRedirect = c.checkRedirect
+	c.breaker = NewBreaker(o.Now, c.breakerChanged)
+	if o.Metrics != nil {
+		// The series exists from the start, so that a dashboard does not have
+		// to wait for the first failure to draw the upstream.
+		o.Metrics.BreakerOpen.Set(0, repo, up.Name)
+	}
+	return c, nil
+}
+
+// checkRedirect keeps Go's limit of ten redirects and holds the credentials
+// to the host name and scheme that were asked (step 1's rule, restated by
+// OCI spec §7.2). Go is not strict enough on either count: it keeps the
+// Authorization header for any sub-domain of the host that was asked, so a
+// redirect to a storage host under the same domain would carry the upstream's
+// password, and it decides from the host name alone, so a redirect to plain
+// http on the same name would send it in clear. The scheme half is
+// deliberately downgrade-only, so that an upstream configured as http:// that
+// redirects to https keeps working, and the host is compared without its
+// port, so that a redirect between two ports of one name keeps them.
+//
+// The anchor is the first hop of the request, via[0], and not the upstream's
+// URL, because the same client asks two kinds of host. An ordinary request
+// starts on the upstream (checkURL sees to that, and send only sets
+// credentials for the upstream's own scheme and host), so there the two are
+// the same. A token request starts on the realm, whose host is by design
+// another one (auth.docker.io for registry-1.docker.io): held to the
+// upstream's host, a realm that redirects on its own host would lose its own
+// basic credentials and answer 401.
+//
+// A blob download (FetchBlob) has a rule of its own, in blobRedirect, and a
+// POST follows none at all (post.go).
+func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
+	if isPost(req.Context()) {
+		return http.ErrUseLastResponse
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if isBlobFetch(req.Context()) {
+		return c.blobRedirect(req)
+	}
+	asked := via[0].URL
+	if !strings.EqualFold(req.URL.Hostname(), asked.Hostname()) ||
+		(asked.Scheme == "https" && req.URL.Scheme != "https") {
+		req.Header.Del("Authorization")
+	}
+	return nil
+}
+
+// caPool returns the system roots plus the certificates of the bundle.
+func caPool(path string) (*x509.CertPool, error) {
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("egress.ca_file: %w", err)
+	}
+	if !pool.AppendCertsFromPEM(b) {
+		return nil, fmt.Errorf("egress.ca_file: %s holds no PEM certificate", path)
+	}
+	return pool, nil
+}
+
+// proxyFunc returns the proxy selection of spec §7.1: egress.proxy with its
+// no_proxy list when set, else the environment.
+func proxyFunc(e config.Egress) (func(*http.Request) (*url.URL, error), error) {
+	if e.Proxy == "" {
+		return http.ProxyFromEnvironment, nil
+	}
+	u, err := url.Parse(e.Proxy)
+	if err != nil {
+		return nil, errors.New("egress.proxy: not a URL")
+	}
+	if e.ProxyAuth != nil {
+		u.User = url.UserPassword(e.ProxyAuth.Username, e.ProxyAuth.Password())
+	}
+	return func(r *http.Request) (*url.URL, error) {
+		if bypassProxy(e.NoProxy, r.URL.Hostname()) {
+			return nil, nil
+		}
+		return u, nil
+	}, nil
+}
+
+// bypassProxy reports whether host matches an entry of no_proxy: "*", the
+// host itself, or a domain it belongs to ("corp.example" and ".corp.example"
+// both match "nexus.corp.example").
+func bypassProxy(noProxy []string, host string) bool {
+	host = strings.ToLower(host)
+	for _, entry := range noProxy {
+		entry = strings.ToLower(strings.TrimSpace(entry))
+		if entry == "*" || entry == host {
+			return true
+		}
+		if entry != "" && strings.HasSuffix(host, "."+strings.TrimPrefix(entry, ".")) {
+			return true
+		}
+	}
+	return false
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func (c *Client) now() time.Time { return c.o.Now() }
+
+func (c *Client) breakerChanged(open bool) {
+	v, level, msg := 0.0, "info", "the upstream answers again, circuit breaker closed"
+	if open {
+		v, level, msg = 1, "warn", "the upstream keeps failing, circuit breaker opened for 30 s"
+	}
+	if c.o.Metrics != nil {
+		c.o.Metrics.BreakerOpen.Set(v, c.Repo, c.Upstream.Name)
+	}
+	if c.o.Events != nil {
+		c.o.Events.Add(metrics.Event{Level: level, Repo: c.Repo, Upstream: c.Upstream.Name, Message: msg})
+	}
+}
+
+// BreakerOpen reports whether the breaker is open, for the dashboard. The
+// engine does not ask first: Fetch and Page return ErrBreakerOpen without
+// touching the network, which it treats as any upstream error (spec §6.3
+// step 3).
+func (c *Client) BreakerOpen() bool { return c.breaker.Open() }
+
+// Blocked reports whether a request would be refused right now, without
+// taking the breaker's probe: the engine asks before it queues for a download
+// slot, so that an outage is answered from the store at once.
+func (c *Client) Blocked() bool { return c.breaker.Blocked() }
+
+// CloseIdle closes the connections this client keeps open for reuse. It is
+// called when whatever owns the client shuts down: a request in flight is not
+// touched, and a later request opens a connection again.
+func (c *Client) CloseIdle() { c.http.CloseIdleConnections() }
+
+// LastError returns the last failure of this upstream and when it happened,
+// for the dashboard. It is empty while the upstream has not failed.
+func (c *Client) LastError() (msg string, at time.Time) {
+	c.errMu.Lock()
+	defer c.errMu.Unlock()
+	return c.lastErr, c.lastErrAt
+}
+
+// Fetch sends one GET or HEAD, without retry, asking for the bytes as they
+// are stored upstream (Accept-Encoding: identity): it serves fills and
+// pass-through. The caller must close the body, which is what ends the
+// request for the breaker (see watch). Cancelling ctx aborts the body.
+func (c *Client) Fetch(ctx context.Context, method, rawurl string, header http.Header) (*http.Response, error) {
+	// An upstream is read, never written: anything else is a bug of the
+	// caller, and nothing is sent.
+	if method != http.MethodGet && method != http.MethodHead {
+		return nil, fmt.Errorf("upstream %s/%s: %s is not a method an upstream is asked", c.Repo, c.Upstream.Name, method)
+	}
+	return c.do(ctx, method, rawurl, header, true, nil)
+}
+
+// redactURL returns a URL without its query string, its fragment or a
+// password in its userinfo, for an error, an event or a log line: the URLs
+// that reach the client come from upstream pages and can carry a signature or
+// a token. A URL that does not parse is cut before its first "?" or "#",
+// which is all that can be said about it safely.
+func redactURL(rawurl string) string {
+	if u, err := url.Parse(rawurl); err == nil {
+		u.RawQuery, u.Fragment = "", ""
+		return u.Redacted()
+	}
+	if i := strings.IndexAny(rawurl, "?#"); i >= 0 {
+		return rawurl[:i]
+	}
+	return rawurl
+}
+
+// checkURL refuses a URL whose host is neither the upstream's own nor one of
+// its file_hosts: a page that names a host of its choosing must not make
+// KissMirror fetch from it (spec §8.4). Redirects are still followed, and
+// drop the credentials when they leave the host. A refused URL is named
+// without its query, exactly as a transport error is: these errors reach the
+// log, the events and the dashboard.
+func (c *Client) checkURL(rawurl string) error {
+	u, err := url.Parse(rawurl)
+	if err != nil {
+		// The *url.Error of the parser repeats the raw URL, query and all.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			ue.URL = redactURL(ue.URL)
+		}
+		return fmt.Errorf("upstream %s/%s: %w", c.Repo, c.Upstream.Name, err)
+	}
+	// A URL that is not http is refused here rather than by the transport,
+	// whose "unsupported protocol scheme" would be counted as a failure of the
+	// upstream and would end up opening the breaker.
+	if u.Scheme != "http" && u.Scheme != "https" {
+		clean := *u
+		clean.RawQuery, clean.Fragment = "", ""
+		return fmt.Errorf("upstream %s/%s: %q is not an http URL", c.Repo, c.Upstream.Name, clean.Redacted())
+	}
+	if strings.EqualFold(u.Host, c.base.Host) {
+		return nil
+	}
+	for _, h := range c.Upstream.FileHosts {
+		if strings.EqualFold(u.Hostname(), h) {
+			return nil
+		}
+	}
+	return fmt.Errorf("upstream %s/%s: %s is neither the upstream's host nor one of its file_hosts", c.Repo, c.Upstream.Name, u.Host)
+}
+
+// OwnHost reports whether u is on the upstream's own scheme and host, the
+// port included: the one place credentials go, and the one host whose answer
+// speaks for the upstream (auth spec §16, C1), rather than for a storage back
+// end a redirect led to.
+func (c *Client) OwnHost(u *url.URL) bool {
+	return u != nil && u.Scheme == c.base.Scheme && strings.EqualFold(u.Host, c.base.Host)
+}
+
+// do sends one request, and answers a Bearer challenge once (OCI spec
+// §7.1): a 401 that names a token realm fetches a token for its scope, and
+// the request is sent again with it. A token already held for the image the
+// URL names goes with the first attempt, so that a registry challenges once
+// per scope and not once per request. A second 401 is the upstream's answer
+// and is returned as it is; so is a 401 that names no realm, which is the
+// Basic auth of step 1. A realm that refuses the scope (a 403, or a 401 to a
+// request without credentials) leaves the first 401 as the answer, without
+// its body (refusedAnswer), rather than an error: for ghcr.io that refusal is
+// the only "not found" there is, and the tag lookup must see a status to
+// read it as one (OCI spec §7.1).
+//
+// body is the body of a POST, nil for none. It is a slice rather than a
+// reader so that the retry after a challenge sends it whole a second time.
+func (c *Client) do(ctx context.Context, method, rawurl string, header http.Header, identity bool, body []byte) (*http.Response, error) {
+	if err := c.checkURL(rawurl); err != nil {
+		return nil, err
+	}
+	scope := scopeOf(rawurl)
+	bearer := c.tokens.get(scope, c.now())
+	resp, err := c.send(ctx, method, rawurl, header, identity, bearer, body)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
+	}
+	ch, ok := parseChallenge(resp.Header)
+	if !ok {
+		return resp, nil
+	}
+	// The challenge is replaced by the retry: nobody reads its body, and a
+	// bounded drain gives the connection back for the retry to use.
+	Drain(resp.Body)
+	resp.Body.Close()
+	if bearer != "" {
+		// The registry refused a token it issued: it rotated its keys, or
+		// the token's life was shorter than it said. It is not asked for again.
+		c.tokens.forget(scope, bearer)
+		c.tokens.forget(ch.scope, bearer)
+	}
+	token, err := c.token(ctx, ch)
+	var refused *realmRefusedError
+	if errors.As(err, &refused) {
+		// The realm refused the scope: the challenge is the registry's
+		// answer, as a second 401 would be, and is not retried.
+		return refusedAnswer(resp), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return c.send(ctx, method, rawurl, header, identity, token, body)
+}
+
+// send sends one request through the breaker, counts it, and wraps the body
+// so that it is counted and fails when it stays idle. bearer is a registry
+// token to send instead of the credentials of auth, "" for none; body is the
+// body of a POST, nil for none.
+func (c *Client) send(ctx context.Context, method, rawurl string, header http.Header, identity bool, bearer string, body []byte) (*http.Response, error) {
+	allowed, probe := c.breaker.Allow()
+	if !allowed {
+		return nil, ErrBreakerOpen
+	}
+	caller := ctx
+	ctx, cancel := context.WithCancel(ctx)
+	// A fresh reader per attempt: a bytes.Reader also gives the request its
+	// Content-Length.
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawurl, rd)
+	if err != nil {
+		cancel()
+		c.breaker.Report(Abandoned)
+		return nil, fmt.Errorf("upstream %s/%s: %w", c.Repo, c.Upstream.Name, err)
+	}
+	for k, v := range header {
+		req.Header[k] = append([]string(nil), v...)
+	}
+	req.Header.Set("User-Agent", "kissmirror/"+buildinfo.Version)
+	if identity {
+		req.Header.Set("Accept-Encoding", "identity")
+	}
+	// Credentials go to the upstream's own scheme and host only: a file URL
+	// on another host (files.pythonhosted.org) must never see them, and
+	// neither must the same host over plain http, which a page behind a
+	// reverse proxy can well list. The host is compared the way checkURL
+	// compares it, so that the two rules agree. Out of scope, a caller's own
+	// Authorization goes too: the rule belongs to the client, not to its
+	// caller, and a copied header would carry credentials just as far.
+	//
+	// A registry token takes the place of the configured credentials: they
+	// went to the realm, which is what issued it (registry.go).
+	if !c.OwnHost(req.URL) {
+		req.Header.Del("Authorization")
+	} else if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	} else if a := c.Upstream.Auth; a != nil {
+		if a.Token() != "" {
+			req.Header.Set("Authorization", "Bearer "+a.Token())
+		} else {
+			req.SetBasicAuth(a.Username, a.Password())
+		}
+	}
+
+	start := time.Now()
+	resp, err := c.http.Do(req)
+	took := time.Since(start)
+	if err != nil {
+		cancel()
+		// The URL inside a transport error keeps its query, which can be the
+		// signature of a pre-signed storage URL a redirect led to: it must
+		// reach neither the events, nor the dashboard, nor the logs.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			ue.URL = redactURL(ue.URL)
+		}
+		err = fmt.Errorf("upstream %s/%s: %w", c.Repo, c.Upstream.Name, err)
+		c.trace(method, req.URL, 0, err, took)
+		// A caller who gave up says nothing about the upstream and is not
+		// counted at all: neither in requests_total, nor in the duration
+		// histogram, which his patience would otherwise stretch. A deadline
+		// that passed is a failure like any other: it is how a request that
+		// took too long shows.
+		if errors.Is(caller.Err(), context.Canceled) {
+			c.breaker.Report(Abandoned)
+			return nil, err
+		}
+		c.observe(took)
+		c.count("error", true, err)
+		c.breaker.Report(Failure)
+		// The idle connections of a failing upstream are suspect: when the
+		// network is gone they are all dead, and each would make a request
+		// wait the header timeout before anyone knows. They are closed, and
+		// the next request dials, which fails at once or finds the upstream
+		// back. A request in flight on another connection is not touched.
+		// Until the next request starts, an HTTP/1.1 connection that turns
+		// idle is closed too (the transport's rule after
+		// CloseIdleConnections), so a healthy upstream that failed once pays
+		// a new handshake for each of those, not just one.
+		c.http.CloseIdleConnections()
+		return nil, err
+	}
+	c.observe(took)
+	c.trace(method, req.URL, resp.StatusCode, nil, took)
+	c.noteRateLimit(resp.Header)
+	// Exactly one report per allowed request. A 5xx is the upstream's own
+	// verdict and is reported here, its body silent afterwards. Every other
+	// answer is only half known at its headers — it can still break or go
+	// idle — so nothing is reported here and the watched body reports once,
+	// when it ends. The counters do not wait: a request whose body then fails
+	// stays in requests_total under the class of the answer it gave, and
+	// UpstreamErrors is what says it failed.
+	//
+	// The probe of an open breaker is the exception, and it is not a report:
+	// an upstream that answers is reachable again, so the breaker closes at
+	// these headers instead of at the end of what can be a long download,
+	// during which every other request would be refused. The one report the
+	// probe owes still follows, from its body.
+	if resp.StatusCode >= 500 {
+		c.count("5xx", true, fmt.Errorf("upstream %s/%s: answered %d for %s", c.Repo, c.Upstream.Name, resp.StatusCode, req.URL.Path))
+		c.breaker.Report(Failure)
+	} else {
+		c.count(codeClass(resp.StatusCode), false, nil)
+		if probe {
+			c.breaker.Probed()
+		}
+	}
+	resp.Body = c.watch(caller, resp.Body, cancel, resp.StatusCode >= 500)
+	return resp, nil
+}
+
+// observe records the time to the response headers.
+func (c *Client) observe(took time.Duration) {
+	if c.o.Metrics != nil {
+		c.o.Metrics.Duration.Observe(took.Seconds(), c.Repo, c.Upstream.Name)
+	}
+}
+
+// trace writes one debug line per upstream request. The query is dropped,
+// because it can carry a signature or a token, and no header is ever logged.
+func (c *Client) trace(method string, u *url.URL, status int, err error, took time.Duration) {
+	if c.o.Logger == nil {
+		return
+	}
+	clean := *u
+	clean.RawQuery, clean.Fragment = "", ""
+	args := []any{"repo", c.Repo, "upstream", c.Upstream.Name, "method", method, "url", clean.Redacted(), "duration", took}
+	if err != nil {
+		args = append(args, "err", err)
+	} else {
+		args = append(args, "status", status)
+	}
+	c.o.Logger.Debug("upstream request", args...)
+}
+
+// codeClass is the code_class label of spec §11.4.
+func codeClass(status int) string {
+	switch {
+	case status >= 200 && status < 300:
+		return "2xx"
+	case status == http.StatusNotModified:
+		return "304"
+	case status == http.StatusNotFound || status == http.StatusGone:
+		return "404"
+	case status >= 400 && status < 500:
+		return "4xx"
+	case status >= 500:
+		return "5xx"
+	}
+	return "error"
+}
+
+// count records one request for the metrics and the tallies, and remembers
+// and announces err, the failure of the request, or nil. It says nothing to
+// the breaker: that report is made once per request, by do for a 5xx or a
+// transport error and by the watched body for every other answer.
+func (c *Client) count(class string, failed bool, err error) {
+	if c.o.Metrics != nil {
+		c.o.Metrics.Requests.Inc(c.Repo, c.Upstream.Name, class)
+	}
+	if c.o.Tallies != nil {
+		delta := metrics.Counts{UpstreamRequests: 1}
+		if failed {
+			delta.UpstreamErrors = 1
+		}
+		c.o.Tallies.Add(c.Repo, delta)
+	}
+	if err != nil {
+		c.failed(err)
+	}
+}
+
+// failed remembers the last failure of the upstream for the dashboard and
+// announces it, at most once a minute per upstream.
+func (c *Client) failed(err error) {
+	now := c.now()
+	c.errMu.Lock()
+	c.lastErr, c.lastErrAt = err.Error(), now
+	say := c.lastEvent.IsZero() || now.Sub(c.lastEvent) >= failureEventEvery
+	if say {
+		c.lastEvent = now
+	}
+	c.errMu.Unlock()
+	if say && c.o.Events != nil {
+		c.o.Events.Add(metrics.Event{Level: "warn", Repo: c.Repo, Upstream: c.Upstream.Name, Message: err.Error()})
+	}
+}
+
+// watch wraps a body: its bytes are counted, it fails when no byte arrives
+// for the idle timeout (spec §7.1), and it carries the one report this
+// request owes the breaker (spec §7.2, "every request that was allowed must
+// end with one Report"). reported says that the report was already made, at
+// header time, because the answer was a 5xx: such a body stays silent.
+//
+// Whichever comes first ends the request for the breaker: the first read
+// error is a Failure — Abandoned when it is the caller's cancellation — the
+// end of the body is a Success, and so is a Close before the end, because an
+// upstream does nothing wrong when the caller stops reading. Nothing is
+// reported twice.
+//
+// The caller must close the body, always, and the sooner the better: until it
+// does, the request has not ended. After an outage that no longer holds the
+// upstream back: the probe's headers close the breaker (Breaker.Probed), so
+// the other requests go through while its body is still in flight, and the
+// report that body owes only decides what comes next — a failure reopens the
+// breaker, the end of the body clears the failure count.
+func (c *Client) watch(caller context.Context, body io.ReadCloser, cancel context.CancelFunc, reported bool) io.ReadCloser {
+	b := &watchedBody{rc: body, c: c, caller: caller, cancel: cancel, reported: reported}
+	// The watchdog times the upstream, never the consumer: it is armed just
+	// before a read blocks and stopped as soon as the read returns. It is
+	// created with a delay no read will ever reach, and stopped at once.
+	b.timer = time.AfterFunc(time.Hour, func() {
+		b.timedOut.Store(true)
+		cancel()
+	})
+	b.timer.Stop()
+	return b
+}
+
+// watchedBody is safe for the Close from another goroutine that
+// http.Response.Body promises, which is how a download is aborted: mu guards
+// the counters and the report, and is never held across the blocking read.
+type watchedBody struct {
+	rc       io.ReadCloser
+	c        *Client
+	caller   context.Context
+	cancel   context.CancelFunc
+	timer    *time.Timer
+	timedOut atomic.Bool
+
+	mu       sync.Mutex
+	pending  int64 // bytes read but not counted yet
+	reported bool  // the breaker has had this request's one report
+}
+
+func (b *watchedBody) Read(p []byte) (int, error) {
+	b.timer.Reset(b.c.idle)
+	n, err := b.rc.Read(p)
+	b.timer.Stop()
+	if err != nil && err != io.EOF && b.timedOut.Load() {
+		err = fmt.Errorf("upstream %s/%s: no byte for %s: %w", b.c.Repo, b.c.Upstream.Name, b.c.idle, err)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if n > 0 {
+		b.pending += int64(n)
+		if b.pending >= countBytes {
+			b.flush()
+		}
+	}
+	switch {
+	case err == nil:
+	case err == io.EOF:
+		b.flush()
+		b.report(Success, nil)
+	default:
+		b.flush()
+		// A body that breaks is a failure of the upstream, unless it is the
+		// caller who cancelled: he says nothing about it.
+		if b.timedOut.Load() || !errors.Is(b.caller.Err(), context.Canceled) {
+			b.report(Failure, err)
+		} else {
+			b.report(Abandoned, nil)
+		}
+	}
+	return n, err
+}
+
+// report gives the breaker the single report this request owes it, and counts
+// the failure it ended in, if any. It does nothing once the report was made.
+// b.mu is held.
+func (b *watchedBody) report(o Outcome, err error) {
+	if b.reported {
+		return
+	}
+	b.reported = true
+	if o == Failure {
+		if b.c.o.Tallies != nil {
+			b.c.o.Tallies.Add(b.c.Repo, metrics.Counts{UpstreamErrors: 1})
+		}
+		if err != nil {
+			b.c.failed(err)
+		}
+	}
+	b.c.breaker.Report(o)
+}
+
+// flush moves the bytes read since the last flush to the counters: once per
+// megabyte and at the end of the body, not on every read. b.mu is held.
+func (b *watchedBody) flush() {
+	if b.pending == 0 {
+		return
+	}
+	if b.c.o.Metrics != nil {
+		b.c.o.Metrics.Bytes.Add(uint64(b.pending), b.c.Repo, b.c.Upstream.Name)
+	}
+	if b.c.o.Tallies != nil {
+		b.c.o.Tallies.Add(b.c.Repo, metrics.Counts{BytesFetched: b.pending})
+	}
+	b.pending = 0
+}
+
+// Close ends the request. A body closed before its end is a Success for the
+// breaker: the upstream did nothing wrong. rc.Close runs outside mu, because
+// it is what unblocks a Read that is waiting in another goroutine.
+func (b *watchedBody) Close() error {
+	b.timer.Stop()
+	b.mu.Lock()
+	b.flush()
+	b.report(Success, nil)
+	b.mu.Unlock()
+	err := b.rc.Close()
+	b.cancel()
+	return err
+}
+```
+
 Replace `internal/cache/engine.go`:
 
 ```go
@@ -23570,6 +26257,14 @@ func (e *Engine) confirmBlob(ctx context.Context, c *upstream.Client, id store.I
 
 // askBlob sends the HEAD of a confirmation flight and records the status,
 // or the failure. It is bounded like a page request.
+//
+// A registry may redirect the HEAD of a blob, like its GET, to a storage
+// back end on another host, whose signed URL can well answer 403 to a HEAD
+// it was not signed for. Such a 401, 403, 404 or 410 is not the registry
+// saying no, so only the upstream's own host can refuse; another host's
+// refusal is recorded as no answer, and the fill's GET decides (auth spec
+// §16, C1; task review). A 200 confirms from any host: the registry sent
+// the HEAD there because it has the blob.
 func (e *Engine) askBlob(fl *flight, c *upstream.Client, id store.ID, rawurl string) {
 	ctx, cancel := context.WithTimeout(e.ctx, pageTimeout)
 	defer cancel()
@@ -23579,11 +26274,15 @@ func (e *Engine) askBlob(fl *flight, c *upstream.Client, id store.ID, rawurl str
 		return
 	}
 	resp.Body.Close()
-	fl.status = resp.StatusCode
 	switch resp.StatusCode {
 	case http.StatusNotFound, http.StatusGone, http.StatusUnauthorized, http.StatusForbidden:
+		if !c.OwnHost(resp.Request.URL) {
+			e.log.Debug("blob confirmation: a redirect target refused the HEAD, the fill decides", "id", id.String(), "status", resp.StatusCode)
+			return
+		}
 		e.log.Debug("reference not linked: the registry does not have it", "id", id.String(), "status", resp.StatusCode)
 	}
+	fl.status = resp.StatusCode
 }
 
 // linkBlob gives id, a blob reference that is not held, a sidecar of its own
@@ -24095,6 +26794,13 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 			case blobRefused:
 				return Fail(w, http.StatusNotFound, NotFound, id.Upstream, "not found upstream")
 			}
+			// A client that left while the registry was asked gets no
+			// answer, as one that left during Resolve: the fill below would
+			// run on the engine's context and download, for nobody, a blob
+			// the store already holds (auth spec §16, C1; task review).
+			if r.Context().Err() != nil {
+				return Outcome{Status: clientClosedRequest, Upstream: id.Upstream}
+			}
 		}
 		src := source{
 			client: c, url: rawurl, want: want, name: q.negative, narrow: q.narrow,
@@ -24254,13 +26960,13 @@ func formatInt(n int64) string { return strconv.FormatInt(n, 10) }
 
 - [ ] **Step 4: Run the tests**
 
-Run: `gofmt -l . ; go vet ./... && go vet -tags e2e ./... && go vet -tags live ./test/... && go vet -tags crash ./test/... && go vet -tags bench ./test/... && CGO_ENABLED=1 go test -race -count=1 ./internal/store/ ./internal/cache/`
+Run: `gofmt -l . ; go vet ./... && go vet -tags e2e ./... && go vet -tags live ./test/... && go vet -tags crash ./test/... && go vet -tags bench ./test/... && CGO_ENABLED=1 go test -race -count=1 ./internal/store/ ./internal/cache/ ./internal/upstream/`
 Expected: `gofmt` prints nothing, `vet` is silent, PASS. The crash test of this task (`test/crash/oci_test.go`) is tagged `crash`: `go vet -tags crash ./test/...` builds it here, and `make crash` runs it (Task 15 runs the whole suite).
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add internal/cache/blob.go internal/cache/engine.go internal/cache/file.go internal/cache/flight.go internal/cache/harness_test.go internal/cache/oci_test.go internal/store/blob.go internal/store/blob_test.go internal/store/store.go test/crash/oci_test.go
+git add internal/cache/blob.go internal/cache/engine.go internal/cache/file.go internal/cache/flight.go internal/cache/harness_test.go internal/cache/oci_test.go internal/store/blob.go internal/store/blob_test.go internal/store/store.go internal/upstream/client.go internal/upstream/client_test.go test/crash/oci_test.go
 git commit -m "fix(store,cache): a blob held through another repo is linked only after this repo's registry confirms the digest with a HEAD, shared by concurrent requests, so that a reader of one repo cannot fetch another repo's layers by digest"
 ```
 
@@ -24733,6 +27439,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25429,6 +28136,134 @@ func TestAuthEmptyOrRepeatedAuthorizationIsInvalid(t *testing.T) {
 		t.Errorf("an empty header survived: %v", got.Header)
 	}
 }
+
+// A client that still sends the credential it sent to Nexus, a password or
+// another tool's token, is served as anonymous while anonymous reads what it
+// asks for (auth spec §6.1 as amended, final review; §2: nothing breaks on
+// upgrade): counted invalid and named on the request line, but neither
+// audited nor held by the limiter, since it is no attempt at a token. Where
+// anonymous lacks the level it keeps its 401, and a token-shaped credential
+// that fails keeps its 401 everywhere.
+func TestAuthNonTokenCredentialsOnAnOpenInstance(t *testing.T) {
+	nexus := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:nexus-password"))
+	npm := "Bearer npm_0123456789abcdef"
+	newOpenRig := func(t *testing.T) *rig {
+		status := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("{}")) })
+		g := newRig(t, func(o *rigOptions) {
+			o.Auth, o.Status, o.Dashboard = true, status, status
+			o.Configure = func(c *config.Config) {
+				c.Repos = append(c.Repos, &config.Repo{Name: "docker", Format: config.FormatOCI})
+				c.OCI.DefaultRepo = "docker"
+			}
+		})
+		g.serveFile("/a.txt", "hello")
+		g.setStub(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "stub") })
+		return g
+	}
+	holds := func(g *rig) int {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return len(g.holds)
+	}
+	// failures closes the log, which flushes the aggregated minute, and
+	// counts the auth.failed attempts it holds.
+	failures := func(g *rig) int {
+		must(g.t, g.audit.Close())
+		n := 0
+		for _, r := range g.auditRecords() {
+			if r.Action == audit.ActionAuthFailed {
+				n += r.Count
+			}
+		}
+		return n
+	}
+
+	t.Run("open", func(t *testing.T) {
+		g := newOpenRig(t)
+		lines := 0
+		for _, h := range []string{nexus, npm} {
+			for _, path := range []string{"/tools/a.txt", "/v2/", "/_metrics", "/_status", "/"} {
+				resp, _ := g.get(path, "Authorization", h)
+				lines++
+				if resp.StatusCode != http.StatusOK {
+					t.Errorf("%.12s… on %s: %d, want 200 as anonymous", h, path, resp.StatusCode)
+				}
+			}
+		}
+		eventually(t, "the request lines", func() bool { return g.requestLines() == lines })
+		line, _ := g.logs.find("request")
+		if line["actor"] != "anonymous" || line["token"] != nil {
+			t.Errorf("request line: %v", line)
+		}
+		if _, body := g.get("/_metrics"); !strings.Contains(body, fmt.Sprintf(`kissmirror_auth_requests_total{result="invalid"} %d`, lines)) {
+			t.Errorf("the metrics do not count the %d as invalid:\n%s", lines, body)
+		}
+		// Five failures are free before the limiter holds: seven more show
+		// that these are not counted.
+		for range 7 {
+			g.get("/tools/a.txt", "Authorization", nexus)
+		}
+		if n := holds(g); n != 0 {
+			t.Errorf("%d holds after the old passwords", n)
+		}
+		// A token-shaped credential that fails is a 401 on the open repo.
+		unknown := "Bearer km_ci_" + strings.Repeat("A", 43)
+		if resp, _ := g.get("/tools/a.txt", "Authorization", unknown); resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("unknown token on an open repo: %d", resp.StatusCode)
+		}
+		if n := failures(g); n != 1 {
+			t.Errorf("%d audited failures, want the unknown token's alone", n)
+		}
+	})
+
+	t.Run("closed", func(t *testing.T) {
+		g := newOpenRig(t)
+		must(t, g.az.RevokeGrant(ctx, rootCaller, auth.AnonymousGroup, auth.AllRepos))
+		must(t, g.az.Grant(ctx, rootCaller, auth.AnonymousGroup, "stubs", auth.Read))
+		for _, h := range []string{nexus, npm} {
+			for _, path := range []string{"/tools/a.txt", "/v2/", "/_metrics"} {
+				if resp, _ := g.get(path, "Authorization", h); resp.StatusCode != http.StatusUnauthorized {
+					t.Errorf("%.12s… on %s where anonymous cannot read: %d, want 401", h, path, resp.StatusCode)
+				}
+			}
+		}
+		// The repo anonymous still reads serves it.
+		if resp, body := g.get("/stubs/x", "Authorization", nexus); resp.StatusCode != http.StatusOK || body != "stub" {
+			t.Errorf("old password on a repo anonymous reads: %d %q", resp.StatusCode, body)
+		}
+		if n := failures(g); n != 6 {
+			t.Errorf("%d audited failures, want the six 401s", n)
+		}
+		if n := holds(g); n != 1 {
+			t.Errorf("%d holds, want the sixth failure's", n)
+		}
+	})
+}
+
+// A path alias is decided as the repo it routes to (auth spec §6.2, final
+// review, Review Focus 2): an alias of a closed repo asks for a token, and a
+// reader's token reads through it.
+func TestAuthAnAliasIsDecidedAsItsRepo(t *testing.T) {
+	g := newRig(t, func(o *rigOptions) {
+		o.Auth = true
+		o.Configure = func(c *config.Config) { c.Repo("tools").Aliases = []string{"/repository/tools-all"} }
+	})
+	g.serveFile("/a.txt", "hello")
+	g.closeAnonymous()
+	reader := g.tokenWith("ci", false, map[string]auth.Level{"tools": auth.Read}, false)
+	other := g.tokenWith("other", false, map[string]auth.Level{"stubs": auth.Read}, false)
+	resp, _ := g.get("/repository/tools-all/a.txt")
+	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") != `Basic realm="KissMirror"` {
+		t.Fatalf("anonymous through the alias: %d %q", resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+	}
+	if resp, body := g.get("/repository/tools-all/a.txt", "Authorization", basic(reader)); resp.StatusCode != http.StatusOK || body != "hello" {
+		t.Fatalf("a reader through the alias: %d %q", resp.StatusCode, body)
+	}
+	if resp, body := g.get("/repository/tools-all/a.txt", "Authorization", basic(other)); resp.StatusCode != http.StatusForbidden ||
+		strings.TrimSpace(body) != "other may not read repo tools" {
+		t.Fatalf("another repo's reader through the alias: %d %q", resp.StatusCode, body)
+	}
+}
 ```
 
 Replace `internal/server/admin_test.go`:
@@ -25645,7 +28480,8 @@ import (
 //
 // An invalid credential is not answered where it is found. The endpoint
 // decides, because only it knows whether it cares: a repo, /, /_status and
-// /_metrics refuse it with a 401 and audit it; /_mcp only counts it toward
+// /_metrics refuse it with a 401 and audit it, except a credential that is no
+// token where anonymous may (notToken, final review); /_mcp only counts it toward
 // the limiter and hands the request over as anonymous, since MCP answers its
 // own 401 (with the Bearer challenge) and records the failure with via mcp;
 // /_health and /_guides/ are public and never look; /_admin/ signs people in
@@ -25697,6 +28533,18 @@ func authOf(r *http.Request) *authState {
 	st, _ := r.Context().Value(authKey{}).(*authState)
 	return st
 }
+
+// notToken says that the header was there but carried no token at all: a
+// password or another tool's token, which a client upgraded from Nexus
+// still sends (auth spec §6.1 as amended, §2; final review). Such a request
+// is served as anonymous wherever anonymous has what it needs: counted
+// invalid and named on the request line as any invalid credential, but not
+// audited and not held by the limiter, since it guesses no token. Where
+// anonymous lacks the level, it is refused like any invalid credential.
+// The caller is already anonymous (Authenticate's answer), so every admit
+// below asks its usual question of it. /_mcp does not use it: MCP needs a
+// token.
+func (st *authState) notToken() bool { return errors.Is(st.err, authz.ErrNotToken) }
 
 // result is the label of kissmirror_auth_requests_total.
 func (st *authState) result() string {
@@ -25775,12 +28623,16 @@ func (s *Server) admitRepo(w http.ResponseWriter, r *http.Request, repo string, 
 	if st == nil {
 		return true
 	}
-	if st.err != nil {
+	if st.err != nil && !st.notToken() {
 		s.refuseCredentials(w, r, st, repo, v2, challengeBasic)
 		return false
 	}
 	if s.authz.Allowed(st.caller.Principal, repo, auth.Read) {
 		return true
+	}
+	if st.err != nil {
+		s.refuseCredentials(w, r, st, repo, v2, challengeBasic)
+		return false
 	}
 	s.refuseRight(w, st, repo, v2)
 	return false
@@ -25804,7 +28656,7 @@ func (s *Server) admitProbe(w http.ResponseWriter, r *http.Request, repos []stri
 	if st == nil {
 		return true
 	}
-	if st.err != nil {
+	if st.err != nil && !st.notToken() {
 		s.refuseCredentials(w, r, st, "", true, challengeBasic)
 		return false
 	}
@@ -25815,6 +28667,10 @@ func (s *Server) admitProbe(w http.ResponseWriter, r *http.Request, repos []stri
 		if s.authz.Allowed(st.caller.Principal, repo, auth.Read) {
 			return true
 		}
+	}
+	if st.err != nil {
+		s.refuseCredentials(w, r, st, "", true, challengeBasic)
+		return false
 	}
 	st.refused = true
 	challenge(w, true, challengeBasic)
@@ -25831,13 +28687,17 @@ func (s *Server) admitMetrics(w http.ResponseWriter, r *http.Request) bool {
 	if st == nil {
 		return true
 	}
-	if st.err != nil {
+	if st.err != nil && !st.notToken() {
 		s.refuseCredentials(w, r, st, "", false, challengeBasic)
 		return false
 	}
 	rights := s.authz.Rights(st.caller.Principal)
 	if rights.Admin() || rights.Level(auth.AllRepos, false) >= auth.Read {
 		return true
+	}
+	if st.err != nil {
+		s.refuseCredentials(w, r, st, "", false, challengeBasic)
+		return false
 	}
 	if st.caller.Principal.TokenID == "" {
 		st.refused = true
@@ -25851,11 +28711,12 @@ func (s *Server) admitMetrics(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // admitCredentials refuses a request whose credentials are invalid and lets
-// every other one through: what /, /_status and /_mcp ask before their own
-// handler decides what the caller may see.
+// every other one through: what / and /_status ask before their own handler
+// decides what the caller may see. Anonymous is always let through there, to
+// see what it may, so a credential that is no token is too (final review).
 func (s *Server) admitCredentials(w http.ResponseWriter, r *http.Request, scheme string) bool {
 	st := authOf(r)
-	if st == nil || st.err == nil {
+	if st == nil || st.err == nil || st.notToken() {
 		return true
 	}
 	s.refuseCredentials(w, r, st, "", false, scheme)
@@ -28006,7 +30867,9 @@ func TestPageForASessionThatReadsNothing(t *testing.T) {
 	if !strings.Contains(body, `href="/_admin/tokens"`) {
 		t.Errorf("no top bar:\n%s", body)
 	}
-	for _, hidden := range []string{"pypi", "tools", "uptime", "recent events", "No repository is enabled"} {
+	// Nor a badge of an index being rebuilt, which the empty document would
+	// claim (final review).
+	for _, hidden := range []string{"pypi", "tools", "uptime", "recent events", "No repository is enabled", "index rebuilding"} {
 		if strings.Contains(body, hidden) {
 			t.Errorf("the shell shows %q", hidden)
 		}
@@ -29094,7 +31957,9 @@ func Handler(d Deps) http.Handler {
 			// A person who signed in and whose groups read nothing: the
 			// sign-in worked, and sending them back to it would loop, so the
 			// page says why it is empty, under the top bar of the session.
-			p = build(d, StatusDoc{}, r)
+			// IndexReady: the shell shows no figure, so it has no index
+			// to call rebuilding (final review).
+			p = build(d, StatusDoc{IndexReady: true}, r)
 			p.ReadsNothing = true
 		case d.Operator != nil:
 			// Nothing readable (auth spec §6.5): a browser is sent to the
@@ -31327,6 +34192,55 @@ func TestExportImport(t *testing.T) {
 	}
 }
 
+// A failed import writes both ok and failed records to the audit log, even
+// if the failed record cannot be written (auth spec §8.4 as amended, I7).
+func TestInvalidImport(t *testing.T) {
+	g := newRig(t)
+	g.must(g.post(PathUserCreate, UserRequest{Name: "alice", Password: "a-long-password"}, nil))
+	g.must(g.post(PathTokenCreate, TokenRequest{Owner: "alice"}, nil))
+	var doc json.RawMessage
+	g.must(g.get(PathExport, nil, &doc))
+
+	// Corrupt the export by removing alice but keeping her token.
+	var export struct {
+		Users           []json.RawMessage `json:"users"`
+		ServiceAccounts []json.RawMessage `json:"service_accounts"`
+		Groups          []json.RawMessage `json:"groups"`
+		Tokens          []json.RawMessage `json:"tokens"`
+	}
+	if err := json.Unmarshal(doc, &export); err != nil {
+		t.Fatal(err)
+	}
+	export.Users = []json.RawMessage{} // Remove alice but keep her token
+	corrupted, _ := json.Marshal(export)
+
+	h := newRig(t)
+	if err := h.post(PathImport, json.RawMessage(corrupted), nil); httpStatus(err) != http.StatusBadRequest {
+		t.Errorf("invalid import status: %v", err)
+	}
+
+	// The audit log should have both ok and failed records (newest first).
+	var page AuditResult
+	h.must(h.get(PathAudit, url.Values{"action": {audit.ActionAuthImport}}, &page))
+	if len(page.Records) != 2 {
+		t.Fatalf("expected 2 audit records for auth.import, got %d", len(page.Records))
+	}
+	if page.Records[0].Result != audit.ResultFailed {
+		t.Errorf("record 0 should be failed, got %s", page.Records[0].Result)
+	}
+	if page.Records[1].Result != audit.ResultOK {
+		t.Errorf("record 1 should be ok, got %s", page.Records[1].Result)
+	}
+	if _, ok := page.Records[0].Detail["error"]; !ok {
+		t.Error("failed record missing error detail")
+	}
+
+	// The store should be empty (the import was rejected before writing).
+	if !h.az.Snapshot().Empty() {
+		t.Error("the store was modified after a failed import")
+	}
+}
+
 // check and verify read the data directory, as the offline commands do.
 func TestCheckAndVerify(t *testing.T) {
 	g := newRig(t)
@@ -32866,7 +35780,11 @@ func (a api) importDoc(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := a.o.Store.Import(r.Context(), bytes.NewReader(body)); err != nil {
 		rec.Result, rec.Detail = audit.ResultFailed, map[string]any{"error": err.Error()}
-		a.o.Audit.Write(context.WithoutCancel(r.Context()), rec)
+		if werr := a.o.Audit.Write(context.WithoutCancel(r.Context()), rec); werr != nil {
+			// The ok record above says the import ran; the failure must reach the log
+			// stream even when the file cannot take it (auth spec §8.4 as amended, I7).
+			a.o.Audit.Unrecorded(rec, werr)
+		}
 		failErr(w, err)
 		return
 	}
@@ -33466,6 +36384,11 @@ func TestToolsFollowTheRights(t *testing.T) {
 			t.Errorf("%s: annotations %+v, output schema %v", tool.Name, tool.Annotations, tool.OutputSchema != nil)
 		}
 	}
+	// The list depends on the caller, so no cache may share it (final
+	// review): the SDK's default hint is "public".
+	if res.CacheScope != "private" {
+		t.Errorf("tools/list cacheScope %q, want private", res.CacheScope)
+	}
 }
 
 // status, repos and events show only the repos the caller can read; the
@@ -33569,11 +36492,15 @@ func TestSearchPagesWithACursor(t *testing.T) {
 			t.Errorf("%v: pages %v, %d objects", args, pages, len(seen))
 		}
 	}
-	if err := call(t, s, "search", map[string]any{"cursor": "x"}, nil); err == nil {
-		t.Error("search with nothing to search for")
+	// Bad cursors are invalid params (protocol error), not tool errors.
+	_, err := s.CallTool(ctx, &sdk.CallToolParams{Name: "search", Arguments: map[string]any{"repo": "pypi", "cursor": "x"}})
+	var rpc *jsonrpc.Error
+	if !errors.As(err, &rpc) || rpc.Code != jsonrpc.CodeInvalidParams {
+		t.Errorf("malformed cursor: %v", err)
 	}
-	if err := call(t, s, "search", map[string]any{"name": "requests", "cursor": "-1"}, nil); err == nil {
-		t.Error("a negative cursor")
+	_, err = s.CallTool(ctx, &sdk.CallToolParams{Name: "search", Arguments: map[string]any{"name": "requests", "cursor": "-1"}})
+	if !errors.As(err, &rpc) || rpc.Code != jsonrpc.CodeInvalidParams {
+		t.Errorf("negative cursor: %v", err)
 	}
 	// A cursor is an offset the tool answers again from the start, so it
 	// is bounded: beyond MaxOffset the call is refused as invalid params
@@ -33587,6 +36514,33 @@ func TestSearchPagesWithACursor(t *testing.T) {
 		if !errors.As(err, &rpc) || rpc.Code != jsonrpc.CodeInvalidParams || !strings.Contains(rpc.Message, "narrow") {
 			t.Errorf("%s with a cursor past MaxOffset: %v", tool, err)
 		}
+	}
+}
+
+// A scoped search (across readable repos only) that is stopped by authz's
+// scan bound says truncated with no cursor, telling the caller to narrow
+// the search (add a repo, use a longer name).
+func TestScopedSearchStoppedByAuthBound(t *testing.T) {
+	h := newHarness(t)
+	// Many objects in the unreadable "secret" repo come ahead of readable ones.
+	// For an unscoped search, authz scans limit*10 rows (here 2010 for limit=201).
+	// We add enough objects so the scan bound is hit before finding enough.
+	for i := range 2500 {
+		h.admin.add("secret", "internal", fmt.Sprintf("pkg-%04d", i), 1)
+	}
+	// Only a few in the readable "pypi" repo, beyond the scan bound.
+	for i := 2500; i < 2600; i++ {
+		h.admin.add("pypi", "pypi.org", fmt.Sprintf("pkg-%04d", i), 1)
+	}
+	s := h.connect(t, "agent-ops") // reads pypi and npm, not secret
+	var out SearchOut
+	// Search for "pkg" across readable repos. authz.Search scans up to the bound,
+	// finding only unreadable objects (from secret), so it hits the bound before
+	// finding readable ones. The answer says truncated: true but no cursor,
+	// asking the caller to narrow the search.
+	must(t, call(t, s, "search", map[string]any{"name": "pkg"}, &out))
+	if !out.Truncated || out.Cursor != "" {
+		t.Fatalf("search stopped by auth bound: truncated=%v, cursor=%q, objects=%d", out.Truncated, out.Cursor, len(out.Objects))
 	}
 }
 
@@ -34110,6 +37064,12 @@ func (h *handler) server(r *http.Request) *sdk.Server {
 			// Tools only, and a list that never changes within a request:
 			// no logging, no listChanged.
 			Capabilities: &sdk.ServerCapabilities{Tools: &sdk.ToolCapabilities{}},
+			// The SDK marks every list "public" unless told otherwise, which
+			// lets any cache between the client and here serve one caller's
+			// answer to another. The tools offered depend on the caller's
+			// rights (an admin's list has audit), so every cacheable result
+			// is private to its caller (final review).
+			SetCacheable: func(_ context.Context, _ sdk.Request, c *sdk.Cacheable) { c.CacheScope = "private" },
 		})
 		t := &tools{
 			d: h.d, c: c, rights: h.d.Authz.Rights(c.Principal),
@@ -34336,7 +37296,7 @@ func (t *tools) register(s *sdk.Server) {
 		add(t, s, "status", "The instance: version, uptime, disk and store totals, dedup, and each readable repo's upstreams with their breaker, last error and pull budget.", t.status)
 		add(t, s, "events", "The recent events (upstream errors, breakers, hash mismatches), newest first, for the readable repos and the instance.", t.events)
 		add(t, s, "repos", "Each readable repo's format and figures: hits, misses, bytes, hit ratio, last 24 hours, most downloaded packages, idle, platforms.", t.repos)
-		add(t, s, "search", fmt.Sprintf("Cached objects by repo and name or glob, at most %d per answer; pass the answer's cursor to continue.", MaxSearchItems), t.search)
+		add(t, s, "search", fmt.Sprintf("Cached objects by repo and name or glob, at most %d per answer; pass the answer's cursor to continue. Truncated without a cursor means the caller scanned a bound: narrow the search (a repo, a longer name).", MaxSearchItems), t.search)
 		add(t, s, "object", "One cached object's record in a repo: key, kind, size, sha256, upstream, fetched time, last access, hits.", t.object)
 		add(t, s, "guide", "How to point a client at a repo of this instance: the snippets of one environment, with a <TOKEN> placeholder.", t.guide)
 	}
@@ -34494,7 +37454,10 @@ func (t *tools) search(ctx context.Context, in SearchIn) (SearchOut, error) {
 	}
 	objects := res.Objects[min(off, len(res.Objects)):]
 	var out SearchOut
-	out.Objects, out.Truncated, out.Cursor = page(objects, off, MaxSearchItems)
+	var pageTruncated bool
+	out.Objects, pageTruncated, out.Cursor = page(objects, off, MaxSearchItems)
+	// Truncated when either the authz scan hit its bound or page() cut the answer.
+	out.Truncated = res.Truncated || pageTruncated
 	return out, nil
 }
 
@@ -35348,6 +38311,26 @@ func TestServeRecordsAConfigurationChange(t *testing.T) {
 func authRun(in *instance, args ...string) (int, string, string) {
 	return runCLI(append(args, "--admin", "http://"+in.adminAddr)...)
 }
+
+// An audit directory found open to other users is made private at the start,
+// which says so on the log as it does for auth/ (final review).
+func TestServeTightensALooseAuditDirectory(t *testing.T) {
+	up := upstreamServing(t, nil)
+	data := t.TempDir()
+	dir := filepath.Join(data, "audit")
+	startServe(t, data, up.URL).stop()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	in := startServe(t, data, up.URL)
+	in.stop()
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("audit/: %v, %v", fi.Mode().Perm(), err)
+	}
+	if !strings.Contains(in.log.String(), `"msg":"audit: a directory was open to other users; it is now 0700","path":"`+dir+`"`) {
+		t.Errorf("no warning on the log:\n%s", in.log.String())
+	}
+}
 ```
 
 Replace `cmd/kissmirror/contrib_test.go`:
@@ -36157,6 +39140,10 @@ const auditUnwritable = "the audit log cannot be written: identity changes that 
 // stream has the whole record.
 const auditUnrecorded = "%s of %s by %s is applied, but the audit log could not record it; the log stream has the record"
 
+// anonymousClosed is the warning of a start that recreated the anonymous
+// group with no grants (auth spec §5.2, final review).
+const anonymousClosed = "the anonymous group was missing and has been recreated with no grants: every repo now needs a token; grant anonymous read again if this instance was open"
+
 // unrecordedEvent is the event of a change kept without its record. Only an
 // admin sees it: it names who changed what, which the audit page shows to
 // admins alone, and anonymous monitoring must not read the trail from the
@@ -36182,6 +39169,15 @@ func openAuth(cfg *config.Config, data string, log *slog.Logger, reg *metrics.Re
 	for _, p := range store.Tightened() {
 		log.Warn("auth: a directory was open to other users; it is now 0700", "path", p)
 	}
+	// A store holding records whose anonymous group is gone gets it back
+	// closed (auth spec §5.2): an instance that was open now refuses every
+	// client without a token. The operator is told, on the log and in an
+	// event that only admins see, like the other identity events (final
+	// review).
+	if store.AnonymousClosed() {
+		log.Warn(anonymousClosed)
+		events.Add(metrics.Event{Level: "warn", AdminOnly: true, Message: anonymousClosed})
+	}
 	records := reg.Counter("kissmirror_audit_records_total", "Audit records written.")
 	writeErrors := reg.Counter("kissmirror_audit_write_errors_total", "Audit records that could not be written.")
 	// Both series exist from the start, at zero, so that an alert on the
@@ -36206,6 +39202,10 @@ func openAuth(cfg *config.Config, data string, log *slog.Logger, reg *metrics.Re
 	})
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	// Like auth/ above (final review).
+	if auditLog.Tightened() {
+		log.Warn("audit: a directory was open to other users; it is now 0700", "path", filepath.Join(data, "audit"))
 	}
 	az := authz.New(authz.Options{Store: store, Audit: auditLog, Config: cfg, PasswordIterations: passwordIterations})
 	ctx := context.Background()
@@ -41577,15 +44577,20 @@ func TestWarnPlainHTTP(t *testing.T) {
 		name     string
 		password string
 		tokens   bool
+		users    bool
 		tls      config.TLS
 		proxies  []string
 		warned   bool
 	}{
-		{"the UI over plain HTTP", uiPassword, false, config.TLS{}, nil, true},
-		{"tokens over plain HTTP", "", true, config.TLS{}, nil, true},
-		{"the UI over TLS", uiPassword, true, config.TLS{Cert: "/c.pem", Key: "/k.pem"}, nil, false},
-		{"the UI over plain HTTP behind trusted proxies", uiPassword, true, config.TLS{}, []string{"10.0.0.0/8"}, false},
-		{"no UI and no token", "", false, config.TLS{}, nil, false},
+		{"the UI over plain HTTP", uiPassword, false, false, config.TLS{}, nil, true},
+		{"tokens over plain HTTP", "", true, false, config.TLS{}, nil, true},
+		// Users sign in with passwords, with no root password and no token
+		// (final review).
+		{"users over plain HTTP", "", false, true, config.TLS{}, nil, true},
+		{"users over TLS", "", false, true, config.TLS{Cert: "/c.pem", Key: "/k.pem"}, nil, false},
+		{"the UI over TLS", uiPassword, true, false, config.TLS{Cert: "/c.pem", Key: "/k.pem"}, nil, false},
+		{"the UI over plain HTTP behind trusted proxies", uiPassword, true, true, config.TLS{}, []string{"10.0.0.0/8"}, false},
+		{"no UI, no token and no user", "", false, false, config.TLS{}, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{TLS: tc.tls}
@@ -41594,7 +44599,7 @@ func TestWarnPlainHTTP(t *testing.T) {
 			}
 			cfg.AdminUI.SetPassword(tc.password)
 			var logged syncBuffer
-			warnPlainHTTP(cfg, tc.tokens, slog.New(slog.NewJSONHandler(&logged, nil)))
+			warnPlainHTTP(cfg, tc.tokens, tc.users, slog.New(slog.NewJSONHandler(&logged, nil)))
 			log := logged.String()
 			if !tc.warned {
 				if log != "" {
@@ -45968,7 +48973,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 			log.Info("listening", "repo", repo.Name, "addr", addr, "tls", cfg.TLS.Enabled())
 		}
 	}
-	warnPlainHTTP(cfg, len(az.Snapshot().Tokens()) > 0, log)
+	warnPlainHTTP(cfg, len(az.Snapshot().Tokens()) > 0, len(az.Snapshot().Users()) > 0, log)
 	warnNPMWithoutServices(cfg, log, events)
 	warnAPTWithoutCompanions(cfg, log, events)
 	if hooks.ready != nil {
@@ -46023,16 +49028,17 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 const plainHTTPStart = "the listener is plain HTTP: every sign-in to the admin UI and every token a client sends will cross the network in clear; put TLS on the listener, or in front of it with the proxy in trusted_proxies forwarding X-Forwarded-Proto"
 
 // warnPlainHTTP logs the start-up warning of step-3 spec §4 when a
-// credential can reach this instance, the admin UI being enabled or tokens
-// existing, with neither TLS on the listener nor a trusted proxy: no
+// credential can reach this instance, the admin UI being enabled, tokens
+// existing, or users existing, who sign in with passwords whether or not
+// root has one (final review), with neither TLS on the listener nor a trusted proxy: no
 // credential can then arrive protected, and the trusted network is the only
 // protection it has (§9). With a trusted proxy the instance may well sit
 // behind one that terminates TLS, which the configuration cannot tell, so it
 // says nothing; the UI itself records the event when a sign-in does arrive
 // in clear, which is the finding, rather than at every start. The log line
 // names neither a password, nor its file, nor a token.
-func warnPlainHTTP(cfg *config.Config, tokens bool, log *slog.Logger) {
-	if !(cfg.AdminUI.Enabled() || tokens) || cfg.TLS.Enabled() || len(cfg.TrustedProxies) > 0 {
+func warnPlainHTTP(cfg *config.Config, tokens, users bool, log *slog.Logger) {
+	if !(cfg.AdminUI.Enabled() || tokens || users) || cfg.TLS.Enabled() || len(cfg.TrustedProxies) > 0 {
 		return
 	}
 	log.Warn(plainHTTPStart)
@@ -46129,6 +49135,10 @@ const auditUnwritable = "the audit log cannot be written: identity changes that 
 // stream has the whole record.
 const auditUnrecorded = "%s of %s by %s is applied, but the audit log could not record it; the log stream has the record"
 
+// anonymousClosed is the warning of a start that recreated the anonymous
+// group with no grants (auth spec §5.2, final review).
+const anonymousClosed = "the anonymous group was missing and has been recreated with no grants: every repo now needs a token; grant anonymous read again if this instance was open"
+
 // unrecordedEvent is the event of a change kept without its record. Only an
 // admin sees it: it names who changed what, which the audit page shows to
 // admins alone, and anonymous monitoring must not read the trail from the
@@ -46154,6 +49164,15 @@ func openAuth(cfg *config.Config, data string, log *slog.Logger, reg *metrics.Re
 	for _, p := range store.Tightened() {
 		log.Warn("auth: a directory was open to other users; it is now 0700", "path", p)
 	}
+	// A store holding records whose anonymous group is gone gets it back
+	// closed (auth spec §5.2): an instance that was open now refuses every
+	// client without a token. The operator is told, on the log and in an
+	// event that only admins see, like the other identity events (final
+	// review).
+	if store.AnonymousClosed() {
+		log.Warn(anonymousClosed)
+		events.Add(metrics.Event{Level: "warn", AdminOnly: true, Message: anonymousClosed})
+	}
 	records := reg.Counter("kissmirror_audit_records_total", "Audit records written.")
 	writeErrors := reg.Counter("kissmirror_audit_write_errors_total", "Audit records that could not be written.")
 	// Both series exist from the start, at zero, so that an alert on the
@@ -46178,6 +49197,10 @@ func openAuth(cfg *config.Config, data string, log *slog.Logger, reg *metrics.Re
 	})
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	// Like auth/ above (final review).
+	if auditLog.Tightened() {
+		log.Warn("audit: a directory was open to other users; it is now 0700", "path", filepath.Join(data, "audit"))
 	}
 	az := authz.New(authz.Options{Store: store, Audit: auditLog, Config: cfg, PasswordIterations: passwordIterations})
 	ctx := context.Background()
@@ -46279,6 +49302,7 @@ Create `cmd/kissmirror/auth_cmd_test.go`:
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46293,7 +49317,7 @@ func withStdin(t *testing.T, text string, terminal bool, f func()) {
 	defer func() { stdin, stdinIsTerminal = oldIn, oldTerm }()
 	// The terminal's echo is left alone: the test has none to turn off.
 	oldEcho := echoTerminal
-	echoTerminal = func(bool) {}
+	echoTerminal = func(bool) error { return nil }
 	defer func() { echoTerminal = oldEcho }()
 	f()
 }
@@ -46370,6 +49394,38 @@ func TestUserPasswords(t *testing.T) {
 	}
 }
 
+// When echo cannot be turned off (restricted pty, odd terminal), readPassword
+// refuses before reading from the user, so nothing is lost. The test uses a
+// fake that fails for the `false` call and verifies nothing is read.
+func TestUserPasswordsWhenEchoFails(t *testing.T) {
+	up := upstreamServing(t, nil)
+	in := startServe(t, t.TempDir(), up.URL)
+	withStdin(t, "a-long-password\n", true, func() {
+		// Capture the echo calls to verify the sequence.
+		var echoCalls []bool
+		oldEcho := echoTerminal
+		echoTerminal = func(on bool) error {
+			echoCalls = append(echoCalls, on)
+			if !on {
+				return errors.New("terminal does not support stty")
+			}
+			return nil
+		}
+		defer func() { echoTerminal = oldEcho }()
+		code, _, errs := authRun(in, "user", "create", "alice")
+		if code != 1 || !strings.Contains(errs, "--password-stdin") {
+			t.Fatalf("should refuse: %d %s", code, errs)
+		}
+		if len(echoCalls) == 0 || echoCalls[0] != false {
+			t.Errorf("should have tried to turn echo off: %v", echoCalls)
+		}
+		// Verify echo was never restored before the failure.
+		if len(echoCalls) > 1 {
+			t.Errorf("echo on should not be called before the error: %v", echoCalls)
+		}
+	})
+}
+
 // Groups, service accounts, tokens and access, as an operator sets up a CI
 // runner; then the audit log shows every step, as root, via cli.
 func TestIdentityCommands(t *testing.T) {
@@ -46427,7 +49483,11 @@ func TestIdentityCommands(t *testing.T) {
 	if code, out, _ := authRun(in, "audit", "verify"); code != 0 || !strings.HasPrefix(out, "ok: ") {
 		t.Fatalf("verify: %d %s", code, out)
 	}
-	for _, args := range [][]string{{"sa", "delete", "ci-build"}, {"group", "revoke", "builders", "gone"}, {"group", "delete", "builders"}} {
+	// The revocation's confirmation says what changed (final review).
+	if code, out, errs := authRun(in, "group", "revoke", "builders", "gone"); code != 0 || strings.TrimSpace(errs) != "group builders no longer has a grant on gone" {
+		t.Fatalf("group revoke: %d %q %s", code, out, errs)
+	}
+	for _, args := range [][]string{{"sa", "delete", "ci-build"}, {"group", "delete", "builders"}} {
 		if code, _, errs := authRun(in, args...); code != 0 {
 			t.Fatalf("%v: %s", args, errs)
 		}
@@ -47268,6 +50328,68 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 func authRun(in *instance, args ...string) (int, string, string) {
 	return runCLI(append(args, "--admin", "http://"+in.adminAddr)...)
 }
+
+// A store that holds records but lost its anonymous group recreates it with
+// no grants (auth spec §5.2): every repo then needs a token. The start says
+// so on the log and in an admin-only event (final review), since an
+// instance that was open is now refusing every client that sends none.
+func TestServeWarnsWhenAnonymousComesBackClosed(t *testing.T) {
+	up := upstreamServing(t, map[string]string{"/a.txt": "hello"})
+	data := t.TempDir()
+	in := startServe(t, data, up.URL)
+	if code, out, errs := authRun(in, "sa", "create", "ci"); code != 0 {
+		t.Fatalf("sa create: %d\n%s%s", code, out, errs)
+	}
+	in.stop()
+	// A first start creates anonymous open, and says nothing of it.
+	if strings.Contains(in.log.String(), "every repo now needs a token") {
+		t.Fatal("the first start warned that anonymous is closed")
+	}
+	if err := os.Remove(filepath.Join(data, "auth", "groups", "anonymous.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	var events *metrics.Events
+	in = startServeHooks(t, data, serveYAML(data, up.URL, ""), serveHooks{events: func(e *metrics.Events) { events = e }})
+	defer in.stop()
+	if resp, _ := in.get("/tools/a.txt"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous after a closed recreation: %d", resp.StatusCode)
+	}
+	const warning = "the anonymous group was missing and has been recreated with no grants: every repo now needs a token; grant anonymous read again if this instance was open"
+	if !strings.Contains(in.log.String(), warning) || !strings.Contains(in.log.String(), `"level":"WARN"`) {
+		t.Errorf("no warning on the log:\n%s", in.log.String())
+	}
+	i := slices.IndexFunc(events.Recent(), func(e metrics.Event) bool { return e.Message == warning })
+	if i < 0 {
+		t.Fatalf("no event: %+v", events.Recent())
+	}
+	if e := events.Recent()[i]; !e.AdminOnly || e.Level != "warn" {
+		t.Errorf("event %+v, want an admin-only warning", e)
+	}
+	if _, body := in.get("/_status"); strings.Contains(body, "recreated with no grants") {
+		t.Error("the anonymous /_status shows the admin-only event")
+	}
+}
+
+// An audit directory found open to other users is made private at the start,
+// which says so on the log as it does for auth/ (final review).
+func TestServeTightensALooseAuditDirectory(t *testing.T) {
+	up := upstreamServing(t, nil)
+	data := t.TempDir()
+	dir := filepath.Join(data, "audit")
+	startServe(t, data, up.URL).stop()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	in := startServe(t, data, up.URL)
+	in.stop()
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("audit/: %v, %v", fi.Mode().Perm(), err)
+	}
+	if !strings.Contains(in.log.String(), `"msg":"audit: a directory was open to other users; it is now 0700","path":"`+dir+`"`) {
+		t.Errorf("no warning on the log:\n%s", in.log.String())
+	}
+}
 ```
 
 Replace `cmd/kissmirror/serve_access_test.go`:
@@ -47608,10 +50730,12 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -47930,7 +51054,28 @@ func readPassword(stderr io.Writer, name string, fromStdin bool) (string, error)
 	in := bufio.NewReader(stdin)
 	ask := func(prompt string) (string, error) {
 		fmt.Fprint(stderr, prompt)
-		echoTerminal(false)
+		// Turn echo off and refuse if the terminal is restricted (task review).
+		if err := echoTerminal(false); err != nil {
+			return "", fmt.Errorf("cannot turn the terminal's echo off (%v): pass --password-stdin to give the password on standard input", err)
+		}
+		// If the user interrupts, turn echo back on before exiting (task review).
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-sig:
+				echoTerminal(true)
+				fmt.Fprintln(stderr)
+				os.Exit(130)
+			case <-done:
+			}
+		}()
+		defer close(done)
+		defer signal.Stop(sig)
+		// Restore echo before leaving, ignoring an error: the terminal was left
+		// in -echo by stty before the password was read (if reading failed), and
+		// restoring it is best-effort when one command already failed.
 		defer func() { echoTerminal(true); fmt.Fprintln(stderr) }()
 		line, err := in.ReadString('\n')
 		if err != nil {
@@ -47954,16 +51099,16 @@ func readPassword(stderr io.Writer, name string, fromStdin bool) (string, error)
 
 // echoTerminal turns the terminal's echo off or on (see the file comment);
 // the tests replace it.
-var echoTerminal = echo
+var echoTerminal func(on bool) error = echo
 
-func echo(on bool) {
+func echo(on bool) error {
 	arg := "-echo"
 	if on {
 		arg = "echo"
 	}
 	cmd := exec.Command("stty", arg)
 	cmd.Stdin = os.Stdin
-	cmd.Run()
+	return cmd.Run()
 }
 
 func runSA(args []string, stdout, stderr io.Writer) int {
@@ -48085,7 +51230,7 @@ func runGroup(args []string, stdout, stderr io.Writer) int {
 			return c.usageError()
 		}
 		return c.done(c.post(authapi.PathGroupRevoke, authapi.GrantRequest{Group: rest[0], Repo: rest[1]}, nil),
-			"group %s has no grant on %s", rest[0], rest[1])
+			"group %s no longer has a grant on %s", rest[0], rest[1])
 	case "admin":
 		if len(rest) != 2 || (rest[1] != "on" && rest[1] != "off") {
 			return c.usageError()
@@ -59396,7 +62541,7 @@ export CGO_ENABLED = 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -X github.com/jonhicks/kissmirror/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-edge e2e-live demo e2e-demo crash bench loadgen \
+.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-edge e2e-upgrade e2e-live demo e2e-demo crash bench loadgen \
 	bench-cloud bench-cloud-up bench-cloud-down
 
 build:
@@ -59455,6 +62600,12 @@ e2e-quick: build
 
 e2e-edge: build
 	KISSMIRROR_E2E_TIER=edge $(GO) test -tags e2e -count=1 -v ./test/e2e/ -timeout $(E2E_QUICK_TIMEOUT)
+
+# e2e-upgrade runs the whole matrix against an upgraded instance (auth spec
+# acceptance criterion 1): the open instance's data directory is made by the
+# format-2 binary first, and every anonymous row must still pass.
+e2e-upgrade: build
+	KISSMIRROR_E2E_UPGRADE=1 $(GO) test -tags e2e -count=1 -v ./test/e2e/ -timeout $(E2E_TIMEOUT)
 
 # The live suite (spec §13.1, acceptance §13.2 item 1): the real binary with no
 # configuration file against pypi.org, with pip, uv and poetry in the matrix's
@@ -59636,6 +62787,24 @@ docker run --rm -v "$PWD":/src:ro golang:1.26 sh -c '
   su u -s /bin/sh -c "cd /work && HOME=/tmp GOCACHE=/tmp/gocache CGO_ENABLED=1 go test -race -count=2 ./internal/auth/ ./internal/audit/ ./internal/authz/ ./internal/server/ ./internal/adminui/ ./internal/mcp/ ./internal/store/ ./cmd/kissmirror/"'
 ```
 
+## Execution and re-synchronisation (2026-09-26)
+
+This plan was executed subagent-driven on branch `plan-k-auth`: each task transcribed from its brief, checked byte for byte against the draft, reviewed (Opus for the security-bearing tasks, Sonnet for the rest), then a whole-branch review on Opus with one fix wave and a scoped re-review. The reviews amended the code in Tasks 3, 4, 6, 7, 10, 11 and 14 and in the final fix wave; **this document was then re-assembled from the branch**, so every block below is the merged code, and the per-task verifier was re-run on it (each task RED then GREEN on a clean checkout of `fdabec4`, end state equal to the branch). What changed, in one line each (the spec's §17 records the rulings):
+
+- Task 3 (`internal/auth`): a lost `anonymous` group on a store that already holds any record comes back with no grants (never `*: read`); a store is fresh only when it holds no record of any kind; the first open writes `anonymous` before `admins`, one commit each, so an interrupted first start leaves the instance open; `AnonymousClosed()` lets `serve` warn and raise an admin-only event.
+- Task 4 (`internal/audit`): `Unrecorded` drops secret detail keys and is tested; a failed cut-back after a failed write marks the log broken and every later append, aggregates and prunes included, is refused; a record's timestamp is never earlier than the previous one; an existing `audit/` directory is tightened to 0700 (`Tightened()`).
+- Task 5 (`internal/authz`, final fix wave): a granting change whose record and undo both fail goes to `Unrecorded` and is reported as applied, not recorded, not undone; a credential that is not token-shaped is `ErrNotToken` (wrapping `ErrMalformed`).
+- Task 6: the pip token snippet names `~/.config/pip/pip.conf` alone and warns against the system and virtualenv files; the Tokens guide says an old Nexus password is served as anonymous while anonymous reads the repo.
+- Task 7 (`internal/cache`, `internal/upstream`): a client that leaves during a blob's confirmation starts no download; a refusal counts only from the registry's own host (`upstream.Client.OwnHost`, shared with the credential rule); a redirect target's refusal is no answer.
+- Task 8 (`internal/server`, final fix wave): a non-token credential is served as anonymous wherever anonymous has the level (counted `invalid`, not audited, not limited); a path alias with a token is tested.
+- Task 9 (`internal/dashboard`): the shell of a session that reads nothing shows no index-rebuilding badge.
+- Task 10 (`internal/admin/authapi`): a failed import's record that cannot be written goes to `Unrecorded`.
+- Task 11 (`internal/mcp`): a scoped search that stopped at the scan bound says `truncated`; bad cursors are invalid params; cacheable results are private to their caller.
+- Task 13/14 (`cmd/kissmirror`): the plain-HTTP start warning also fires when users exist; `group revoke` confirms "no longer has a grant"; a password prompt refuses when echo cannot be turned off and an interrupt turns echo back on; `serve` warns about tightened `audit/` and a closed recreated `anonymous`.
+- Task 15: `make e2e-upgrade`.
+
+Results on the merged branch: `go test -race ./internal/... ./cmd/...` green; `make crash` green; `make e2e` 107 PASS / 4 SKIP (edge) / 0 FAIL.
+
 ## Results on the draft (`ca8eedd`)
 
 - Full offline matrix: 107 pass, 4 skip (edge rows), 0 fail, 425 s, on `808e732`. Later changes did not touch the e2e suite: fix wave 2 (cmd, config, audit, server, contrib), the shared confirmation HEAD in `internal/cache`, and a root skip in an audit test. The same matrix with `KISSMIRROR_E2E_UPGRADE=1` passed in lane E's run (344 s).
@@ -59679,6 +62848,10 @@ No rule serves dockerd on a mixed listener. The kept rule never breaks an anonym
 - `internal/cache` `TestCloseCancelsDownloads` and `internal/workers` `TestRebuildDoesNotJoinTheFillTheIndexStartedItself`: each failed once under load during the drafting and passed on every rerun. Neither is touched by this plan beyond Task 7's engine change. Treat a repeat as a finding.
 
 ## Open follow-ups (not blocking)
+
+- `/` and `/_status` serve a non-token credential as anonymous even when anonymous reads nothing: the refusal then carries no audit record or limiter count (spec §17, known limit).
+- Events carry package and host names inside their message text; a structured subject field would let MCP return them as fields only (spec §17).
+- The per-task and final reviews' deferred minor findings are listed in the execution ledger's final report (the merge commit message points to them).
 
 - A group's description cannot be edited after creation: `authz` has no `group.update`, and the UI has no field for it.
 - `admin.ObjectsResult.Truncated` is set by the filtered search but not shown by the admin UI's search page or the MCP `search` tool, which end the list without saying there may be more.
