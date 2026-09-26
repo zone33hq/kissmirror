@@ -1,0 +1,22 @@
+{{/*
+Blocks shared by every environment: the pitfalls of apk spec §7, one line
+each, since a pitfall is one line of the guide.
+*/}}
+
+{{define "pitfall:http"}}
+{{- if .Insecure}}This instance is addressed over plain http, which apk takes: it verifies the signed index and every package's checksum itself, so http loses nothing apk relies on.
+{{- else}}This instance is addressed over https, which Alpine and Wolfi images can reach with the certificates they ship; with a private certificate authority, add its certificate to the image first. Plain http works as well: apk verifies the signed index and every package's checksum itself.
+{{- end}}
+{{- end}}
+
+{{define "fetch"}}
+# fetch FILE URL: with wget or curl, whichever the image has.
+fetch() { if command -v wget >/dev/null; then wget -q -O "$1" "$2"; else curl -fsS -o "$1" "$2"; fi; }
+{{- end}}
+
+{{define "pitfalls:common"}}
+`apk add --no-cache` still fetches the index through the mirror, and that is what makes the packages cached: a package file is stored when the mirror served the index that lists it.
+An image whose index was fetched elsewhere, or before the mirror last started, gets its packages proxied, not cached, until `apk update` or the next `apk add --no-cache` runs through the mirror.
+{{template "pitfall:http" .}}
+A repositories file rewritten in a `RUN` step carries the mirror's URL into that image layer unless the same `RUN` puts the original back, as the Dockerfile guides' last line does.
+{{end}}

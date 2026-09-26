@@ -161,9 +161,9 @@ func TestSelectStarterErrors(t *testing.T) {
 			continue
 		}
 		for _, want := range []string{
-			"formats: pypi, oci, npm, apt;",
+			"formats: pypi, oci, npm, apt, apk;",
 			"repos: pypi, docker, ghcr, quay, gcr, mcr, k8s, ecr-public, npm, debian, debian-security, ubuntu, " +
-				"ubuntu-security, ubuntu-ports, docker-ce, microsoft, postgresql, nodesource, ppa;",
+				"ubuntu-security, ubuntu-ports, docker-ce, microsoft, postgresql, nodesource, ppa, alpine, wolfi, chainguard;",
 			"or all",
 		} {
 			if !strings.Contains(err.Error(), want) {

@@ -118,6 +118,15 @@ type Row struct {
 	// generation after the first run: an archive push (apt spec §9.3).
 	APTGeneration string `yaml:"apt_generation"`
 
+	// APKPreset, APKTTL and APKGeneration are the apk rows' counterparts
+	// (apk spec §8.2): the preset of the row's own repo, pointed at the
+	// row's family on the apk fixture (fixture.APKPrivate for a company
+	// repository, which has none), its ttl (10m by default, 0s for the push
+	// row), and the generation the family moves to after the first run.
+	APKPreset     string `yaml:"apk_preset"`
+	APKTTL        string `yaml:"apk_ttl"`
+	APKGeneration string `yaml:"apk_generation"`
+
 	// Family is the fixture project family this row installs; it defaults to
 	// the row's id, so that rows can run in parallel and still assert what
 	// their own client made the fixture serve.
@@ -289,6 +298,11 @@ type Fixture struct {
 	// apt_packages_min, apt_packages_last, apt_package_repeats_max and
 	// apt_indexes_min.
 	fixture.APTExpect `yaml:",inline"`
+
+	// The apk rows' keys, counted over the row's family on the apk fixture:
+	// apk_packages_min, apk_packages_last, apk_package_repeats_max,
+	// apk_indexes_min and apk_indexes_last.
+	fixture.APKExpect `yaml:",inline"`
 }
 
 func loadMatrix(path string) (*Matrix, error) {
@@ -392,6 +406,12 @@ func (r *Row) normalise() error {
 	}
 	if r.Format == "apt" {
 		return r.normaliseAPT()
+	}
+	if r.Format != "apk" && (r.APKPreset != "" || r.APKTTL != "" || r.APKGeneration != "") {
+		return fmt.Errorf("apk_preset, apk_ttl and apk_generation are for apk rows")
+	}
+	if r.Format == "apk" {
+		return r.normaliseAPK()
 	}
 	if r.Format != "oci" {
 		if r.Repo != "" || r.Registry != "" || len(r.SnippetRepos) > 0 || r.MoveTag != nil {

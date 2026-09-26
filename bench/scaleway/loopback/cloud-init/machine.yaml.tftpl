@@ -1,0 +1,51 @@
+#cloud-config
+# KissMirror loopback bench machine. cloud-init prepares the box: the tools,
+# the kernel settings of the two-machine bench, and the block volume at /data
+# (the first blank disk, formatted once and mounted by label; an ext4 label
+# holds at most 16 characters, hence kissmirror-lb). loopback.sh
+# pushes the binaries and runs test/bench/local.sh.
+ssh_authorized_keys:
+  - ${ssh_public_key}
+package_update: true
+packages:
+  - curl
+  - jq
+  - sysstat
+  - glances
+  - util-linux
+write_files:
+  - path: /etc/sysctl.d/99-kissmirror-bench.conf
+    permissions: "0644"
+    content: |
+      # As the two-machine bench's server: many connections, large buffers.
+      net.core.somaxconn = 65535
+      net.ipv4.tcp_max_syn_backlog = 65535
+      net.core.netdev_max_backlog = 250000
+      net.core.rmem_max = 16777216
+      net.core.wmem_max = 16777216
+      net.ipv4.tcp_rmem = 4096 87380 16777216
+      net.ipv4.tcp_wmem = 4096 65536 16777216
+      net.ipv4.tcp_fin_timeout = 15
+      net.ipv4.ip_local_port_range = 10000 65535
+      fs.file-max = 1000000
+  - path: /etc/security/limits.d/99-kissmirror-bench.conf
+    permissions: "0644"
+    content: |
+      root soft nofile 1000000
+      root hard nofile 1000000
+runcmd:
+  - sysctl --system
+  - |
+    set -e
+    if ! dev=$(blkid -L kissmirror-lb 2>/dev/null) || [ -z "$dev" ]; then
+      dev=""
+      for d in $(lsblk -dn -o NAME,TYPE | awk '$2=="disk"{print $1}'); do
+        if [ "$(lsblk -n "/dev/$d" | wc -l)" = 1 ] && [ -z "$(lsblk -dn -o FSTYPE "/dev/$d")" ]; then dev="/dev/$d"; break; fi
+      done
+      [ -n "$dev" ] || { lsblk >&2; echo "no blank disk for /data" >&2; exit 1; }
+      mkfs.ext4 -q -L kissmirror-lb "$dev"
+    fi
+    mkdir -p /data
+    grep -q "LABEL=kissmirror-lb /data" /etc/fstab || echo "LABEL=kissmirror-lb /data ext4 defaults,noatime 0 2" >> /etc/fstab
+    mountpoint -q /data || mount /data
+    mkdir -p /data/bench /data/tmp

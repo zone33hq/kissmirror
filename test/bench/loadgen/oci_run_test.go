@@ -106,7 +106,7 @@ func TestRunOCIRefuses(t *testing.T) {
 		want string
 	}{
 		"mix":    {append([]string{"--format", "oci", "--mix", "50:50"}, base...), "--mix does not apply"},
-		"format": {append([]string{"--format", "apt"}, base...), "raw or oci"},
+		"format": {append([]string{"--format", "deb"}, base...), "raw or oci"},
 		"tree":   {append([]string{"--format", "oci"}, base...), "manifest.json"},
 		"repo":   {append([]string{"--format", "oci"}, append(append([]string{}, base...), "--mirror", f.mirror.URL+"/bench/")...), "has a path"},
 	} {

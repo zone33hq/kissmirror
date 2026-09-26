@@ -115,13 +115,13 @@ func coldCmd(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	var (
 		tree     = fs.String("tree", "bench-tree", "directory the images live in; the round is generated into it when missing")
-		profile  = fs.String("profile", "profiles/oci.json", "the image shapes of the cold set (a file, else the copy built into loadgen)")
+		profile  = fs.String("profile", "profiles/oci.json", "the image (or package) shapes of the cold set (a file, else the copy built into loadgen); a package format's default is profiles/<format>.json")
 		seed     = fs.Uint64("seed", 1, "seed of the generator and of the clients' platform choice")
-		round    = fs.Int("round", 0, "the cold round: repositories cold<R>/<name>-<c>, digests no other round has; 0 (the default) is one more than the highest round the tree holds")
-		copies   = fs.Int("cold-copies", 1, "copies of every image of the profile in the round")
+		round    = fs.Int("round", 0, "the cold round: repositories cold<R>/<name>-<c> (packages cold<R>-bench<c>-<name>), digests no other round has; 0 (the default) is one more than the highest round the tree holds")
+		copies   = fs.Int("cold-copies", 1, "copies of every image (or package) of the profile in the round")
 		listen   = fs.String("listen", ":9080", "address the registry is served on (the mirror's oci repo points here)")
 		mirror   = fs.String("mirror", "", "the mirror's base URL, e.g. http://host:8080")
-		prefix   = fs.String("prefix", "", "the repo's segment in /v2/<prefix>/<image>; empty for the mirror's default OCI repo")
+		prefix   = fs.String("prefix", "", "oci: the repo's segment in /v2/<prefix>/<image>, empty for the mirror's default OCI repo; a package format: the repo's path (default: the format's name)")
 		platform = fs.String("platform", "linux/amd64", "the platform every pull asks for, or any (one of the image's, at random)")
 		shape    = fs.String("shape", shapeStorm, "storm (every client pulls the same image at once, image after image) or spread (the set dealt round-robin, all at once)")
 		clients  = fs.Int("clients", 20, "concurrent clients, three connections each")
@@ -131,6 +131,8 @@ func coldCmd(args []string, stdout, stderr io.Writer) error {
 		metrics  = fs.String("metrics", "", "the mirror's metrics endpoint; the default is <mirror>/_metrics")
 		noScrape = fs.Bool("no-metrics", false, "do not scrape /_metrics around the phase")
 		out      = fs.String("out", "", "write the results as JSON to this file")
+		format   = fs.String("format", formatOCI, "oci (images and a registry) "+pkgFormatHelp()+" (packages and their upstream)")
+		lockfile = fs.Bool("lockfile", false, "a package format that has lockfiles (npm): install the files only, and leave the metadata for the mirror to fetch")
 	)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -147,6 +149,30 @@ func coldCmd(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("loadgen: --round must be at least 1 (or 0 for the next round of the tree)")
 	case *shape != shapeStorm && *shape != shapeSpread:
 		return fmt.Errorf("loadgen: --shape %q is not storm or spread", *shape)
+	}
+	if *format != formatOCI {
+		f, ok := lookupPkgFormat(*format)
+		if !ok {
+			return unknownFormat(*format, false)
+		}
+		if flagSet(fs, "platform") {
+			return fmt.Errorf("loadgen: --platform does not apply to --format %s", *format)
+		}
+		o := pkgColdOptions{
+			Tree: *tree, Profile: *profile, Listen: *listen, Mirror: *mirror, Prefix: *prefix, Shape: *shape,
+			Label: *label, Metrics: *metrics, Out: *out, Seed: *seed, Round: *round, Copies: *copies, Clients: *clients,
+			Timeout: *timeout, Insecure: *insecure, Scrape: !*noScrape, Lockfile: *lockfile,
+		}
+		if !flagSet(fs, "profile") {
+			o.Profile = f.defaultProfile()
+		}
+		if o.Prefix == "" {
+			o.Prefix = f.name()
+		}
+		return coldPkg(f, o, stdout)
+	}
+	if *lockfile {
+		return fmt.Errorf("loadgen: --lockfile does not apply to --format oci")
 	}
 	if err := checkOCIMirror(*mirror); err != nil {
 		return err

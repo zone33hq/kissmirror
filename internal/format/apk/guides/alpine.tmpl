@@ -1,0 +1,43 @@
+{{define "purpose"}}
+{{- if .AlpineHas}}
+Point an Alpine system at this instance: every branch and section of dl-cdn.alpinelinux.org through {{.Alpine}}. Only the host and the path change, so the branch, the sections and the keys stay what the system had.
+{{- else}}
+Point an Alpine system at this instance once {{.Alpine}} is listed under `repos:`: until then its repositories stay on dl-cdn.alpinelinux.org.
+{{- end}}
+{{end}}
+
+{{define "snippet:repositories.alpine"}}
+# As root, on Alpine Linux: the image lists main and community of its
+# branch (v3.x, or edge) on dl-cdn.alpinelinux.org (cdn.alpinelinux.org on
+# edge), and the sed points each line at the mirror, whatever the branch.
+{{- if .AlpineNote}}
+# {{.AlpineNote}}
+{{- end}}
+{{- if .AlpineSed}}
+sed -i -E {{.AlpineSed}} /etc/apk/repositories
+{{- end}}
+apk update
+{{end}}
+
+{{define "snippet:apk.check"}}
+apk update
+# The repositories that name the mirror.
+# grep exits 1 when none does: under sh -e that stops the script, and that
+# is the check failing.
+grep -F '{{.Host}}/' /etc/apk/repositories
+# Those left on Alpine's CDN, if any.
+grep -F 'cdn.alpinelinux.org' /etc/apk/repositories || echo "every Alpine repository goes through {{.Host}}"
+{{end}}
+
+{{define "check"}}
+{{- if .AlpineHas}}
+`apk update` names {{.AlpineURL}}/<branch>/main and community in its lines, and `wget -qS -O /dev/null {{.AlpineURL}}/v3.24/main/x86_64/APKINDEX.tar.gz` shows an `X-KissMirror-Cache` header. Install a package on two machines: the dashboard at {{.Host}}/ counts a miss for the first and a hit for the second in the {{.Alpine}} row.
+{{- else}}
+Until {{.Alpine}} is listed under `repos:`, `apk update` fetches Alpine's indexes from dl-cdn.alpinelinux.org, and `grep -F '{{.Host}}/' /etc/apk/repositories` prints nothing.
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+{{if .AlpineHas}}The sed rewrites dl-cdn.alpinelinux.org and cdn.alpinelinux.org (which alpine:edge names) only: a system set up with another Alpine mirror names that mirror's URL instead, which you replace with {{.AlpineURL}}/ by hand.{{end}}
+{{template "pitfalls:common" .}}
+{{end}}

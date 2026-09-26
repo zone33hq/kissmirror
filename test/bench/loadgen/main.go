@@ -40,6 +40,17 @@
 //
 // Each phase owns its upstream's lifetime: nothing serves while run measures.
 //
+// With --format npm (bench packages spec; pypi and apt the same way) the
+// three phases drive packages: generated from a profile of real ones, served
+// by an upstream of the format's own shape, and installed as the format's
+// client installs — metadata, then files. The figure is metadata service,
+// which a hit renders or reads rather than sends with sendfile:
+//
+//	loadgen seed --format npm --tree DIR --listen :9080 --mirror http://host:8080
+//	loadgen cold --format npm --tree DIR --listen :9080 --mirror http://host:8080 --clients 20
+//	loadgen run  --format npm --tree DIR --mirror http://host:8080 --clients 50 --duration 60s
+//	loadgen repo-config --format npm --upstream http://seed:9080/
+//
 // With KISSMIRROR_TOKEN set, every request of every phase carries it as a
 // Bearer token, /_metrics included: the benchmark of auth spec §12.1 against
 // an instance whose anonymous group reads nothing.
@@ -62,7 +73,14 @@ Usage:
   loadgen seed [flags]   generate the tree, serve it as a raw upstream, fill the cache
                          (--format oci: generate images, serve them as a registry, pull them all)
   loadgen cold [flags]   oci: serve the registry, pull-storm a round of images the mirror never saw
-  loadgen run  [flags]   N clients for D seconds against the filled cache (--format oci: image pulls)
+                         (--format <package format>: install-storm a round of packages)
+  loadgen run  [flags]   N clients for D seconds against the filled cache (--format oci: image pulls,
+                         --format <package format>: installs)
+  loadgen repo-config --format <package format> --upstream URL
+                         the bench repo's entry of the mirror's configuration, for the scripts
+
+The package formats are generated packages behind an upstream of their own, installed the
+way their clients install (bench packages spec); "loadgen seed -h" lists the ones built in.
 
 Run "loadgen seed -h", "loadgen cold -h" or "loadgen run -h" for the flags of a phase.
 
@@ -96,10 +114,12 @@ func dispatch(args []string, stdout, stderr io.Writer) error {
 		return runCmd(args[1:], stdout, stderr)
 	case "cold":
 		return coldCmd(args[1:], stdout, stderr)
+	case "repo-config":
+		return repoConfigCmd(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprintln(stdout, usage)
 		return nil
 	}
 	fmt.Fprintln(stderr, usage)
-	return fmt.Errorf("loadgen: %q is not a phase (seed, cold, run)", args[0])
+	return fmt.Errorf("loadgen: %q is not a phase (seed, cold, run) or repo-config", args[0])
 }

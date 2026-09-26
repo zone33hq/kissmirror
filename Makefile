@@ -28,6 +28,7 @@ FUZZ_TARGETS = ./internal/glob:FuzzMatch ./internal/config:FuzzMerge ./internal/
 	./internal/format/npm:FuzzRewrite ./internal/format/npm:FuzzName ./internal/format/npm:FuzzStripLegacy \
 	./internal/format/apt:FuzzParseInRelease ./internal/format/apt:FuzzParseIndex \
 	./internal/auth:FuzzParseToken ./internal/auth:FuzzValidGrantRepo ./internal/authz:FuzzParseAuthorization
+FUZZ_TARGETS += ./internal/format/apk:FuzzAPKIndex ./internal/format/apk:FuzzAPKVerify
 fuzz:
 	@for t in $(FUZZ_TARGETS); do \
 		pkg=$${t%%:*}; name=$${t##*:}; \
@@ -107,16 +108,20 @@ loadgen:
 # release comes from bench-cloud — a laptop is not the reference node of HA
 # design §8, and this target records nothing.
 # SCENARIO=oci benches container images instead of files (bench OCI spec §6):
-# seed, a cold pull storm, then warm pulls, on the small profile. TOKEN=1 closes
+# seed, a cold pull storm, then warm pulls, on the small profile.
+# SCENARIO=npm, pypi or apt benches a package format the same way (bench
+# packages spec §7); WORKING_SET=overflow seeds enough copies of the small
+# profile to overflow the format's render cache twice over. TOKEN=1 closes
 # the anonymous group and sends a service account's Bearer token on every
 # request (auth spec §12.1): run it beside a run without, whose figure it must
 # stay within 5 % of.
 BENCH_DURATION ?= 30s
 BENCH_CLIENTS ?= 50
 SCENARIO ?= raw
+WORKING_SET ?= fit
 TOKEN ?= 0
 bench: build loadgen
-	SCENARIO=$(SCENARIO) TOKEN=$(TOKEN) DURATION=$(BENCH_DURATION) CLIENTS=$(BENCH_CLIENTS) test/bench/local.sh
+	SCENARIO=$(SCENARIO) WORKING_SET=$(WORKING_SET) TOKEN=$(TOKEN) DURATION=$(BENCH_DURATION) CLIENTS=$(BENCH_CLIENTS) test/bench/local.sh
 
 # The Scaleway benchmark (bench/scaleway/README.md). bench-cloud is the
 # ephemeral run: it creates the two machines, measures, reports and destroys

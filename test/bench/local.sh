@@ -27,6 +27,30 @@
 # when a blob is fetched from the registry twice) and run (warm pulls). Its
 # tunables: PROFILE (profiles/oci-small.json, about 240 MB a set), COPIES (1),
 # COLD_CLIENTS (20), and CLIENTS and DURATION as above.
+#
+# SCENARIO=npm, pypi or apt (bench packages spec §7) benches a package
+# format: the bench repo is named for the format, its entry is what
+# `loadgen repo-config` prints (the format's upstream, ttl a year), and the
+# phases are seed, cold (an install storm on a round the mirror has never
+# seen, which fails when an upstream path is fetched twice) and two warm
+# runs of DURATION each: the installs' metadata only (--metadata-only, the
+# headline: metadata requests/s and their p99), then whole installs
+# (installs/s and the file throughput). Its tunables: PROFILE
+# (profiles/<format>-small.json), WORKING_SET (fit, or overflow: enough
+# copies to make the working set at least twice the format's render cache),
+# COLD_CLIENTS (20), and CLIENTS and DURATION as above. On a laptop the
+# figures are partly the client's: every metadata body is hashed on the same
+# cores the mirror runs on.
+#
+# The full profiles (PROFILE=profiles/npm.json and the like) belong on Linux:
+# in Docker, or on the cloud bench. On macOS a cold storm of multi-megabyte
+# documents over loopback can exhaust the kernel's network buffers; a write
+# then fails with ENOBUFS ("no buffer space available"), the connection
+# drops, and clients read cut bodies ("unexpected EOF") that Linux, which
+# makes the writer wait instead, never produces. The mirror logs each cut
+# document ("npm: document cut", a warning). Found 2026-09-26: six Linux
+# runs of the storm that cut bodies on macOS were clean. The small profiles
+# are fine anywhere.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -45,19 +69,45 @@ SEED_PORT="${SEED_PORT:-19080}"
 ADMIN_PORT="${ADMIN_PORT:-18081}"
 TOKEN="${TOKEN:-0}"
 SCENARIO="${SCENARIO:-raw}"
-PROFILE="${PROFILE:-profiles/oci-small.json}"
 COPIES="${COPIES:-1}"
 COLD_CLIENTS="${COLD_CLIENTS:-20}"
+WORKING_SET="${WORKING_SET:-fit}"
+# MIRROR_CPUS and CLIENT_CPUS pin the mirror and the load generator to CPU
+# lists (taskset -c syntax, e.g. 0-15 and 16-47), so that on one big machine
+# the two do not share cores and the mirror's figure is its own
+# (bench/scaleway/loopback.sh). Unset, nothing is pinned; where taskset is
+# missing (macOS), the run says so and goes on unpinned.
+MIRROR_CPUS="${MIRROR_CPUS:-}"
+CLIENT_CPUS="${CLIENT_CPUS:-}"
 
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 log() { printf '\033[1;34m[bench]\033[0m %s\n' "$*" >&2; }
 
+# PKG is set for the package formats, whose phases and configuration are
+# the same for every format: loadgen knows the difference.
+PKG=""
 case "$SCENARIO" in
-  raw | oci) ;;
-  *) die "SCENARIO=$SCENARIO: the scenarios are raw and oci" ;;
+  raw) ;;
+  oci) PROFILE="${PROFILE:-profiles/oci-small.json}" ;;
+  npm | pypi | apt) PKG="$SCENARIO"; PROFILE="${PROFILE:-profiles/$SCENARIO-small.json}" ;;
+  *) die "SCENARIO=$SCENARIO: the scenarios are raw, oci, npm, pypi and apt" ;;
 esac
 [ -x "$BIN" ] || die "$BIN is missing: run 'make build' first"
 [ -x "$LOADGEN" ] || die "$LOADGEN is missing: run 'make bench' (it builds it)"
+
+# The prefixes that pin each process, empty when nothing is pinned. They are
+# expanded as ${A[@]+"${A[@]}"}: bash 3.2, macOS's, calls an empty array
+# unbound under set -u.
+MIRROR_RUN=()
+CLIENT_RUN=()
+if [ -n "$MIRROR_CPUS$CLIENT_CPUS" ]; then
+  if command -v taskset >/dev/null 2>&1; then
+    [ -n "$MIRROR_CPUS" ] && MIRROR_RUN=(taskset -c "$MIRROR_CPUS")
+    [ -n "$CLIENT_CPUS" ] && CLIENT_RUN=(taskset -c "$CLIENT_CPUS")
+  else
+    log "MIRROR_CPUS/CLIENT_CPUS given but taskset is missing here: running unpinned"
+  fi
+fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/kissmirror-bench.XXXXXX")"
 PID=""
@@ -100,6 +150,10 @@ repos:
         url: "http://127.0.0.1:$SEED_PORT"
         ttl: 8760h
 CFG
+elif [ -n "$PKG" ]; then
+  # The format's own bench repo, as loadgen writes it: the repo is named for
+  # the format, which is also the prefix the phases use by default.
+  "$LOADGEN" repo-config --format "$PKG" --upstream "http://127.0.0.1:$SEED_PORT/" >> "$WORK/kissmirror.yaml"
 else
   cat >> "$WORK/kissmirror.yaml" <<CFG
 repos:
@@ -115,7 +169,7 @@ fi
 log "starting the mirror on 127.0.0.1:$MIRROR_PORT (data in $WORK/data)"
 # --allow-case-insensitive-fs: the work directory is under /tmp, which on macOS
 # is case-insensitive. A development machine is exactly what this target is for.
-"$BIN" serve --config "$WORK/kissmirror.yaml" --allow-case-insensitive-fs > "$WORK/kissmirror.log" 2>&1 &
+${MIRROR_RUN[@]+"${MIRROR_RUN[@]}"} "$BIN" serve --config "$WORK/kissmirror.yaml" --allow-case-insensitive-fs > "$WORK/kissmirror.log" 2>&1 &
 PID=$!
 
 for _ in $(seq 1 100); do
@@ -140,31 +194,56 @@ fi
 if [ "$SCENARIO" = oci ]; then
   MIRROR="http://127.0.0.1:$MIRROR_PORT"
   log "seeding $COPIES cop(ies) of $PROFILE, then filling the cache"
-  "$LOADGEN" seed --format oci \
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" seed --format oci \
     --tree "$WORK/tree" --listen "127.0.0.1:$SEED_PORT" --mirror "$MIRROR" \
     --profile "$PROFILE" --copies "$COPIES" --concurrency 8
 
   log "cold: $COLD_CLIENTS clients pull-storm round 1, image after image"
-  "$LOADGEN" cold \
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" cold \
     --tree "$WORK/tree" --listen "127.0.0.1:$SEED_PORT" --mirror "$MIRROR" \
     --profile "$PROFILE" --clients "$COLD_CLIENTS" --shape storm --label loopback \
     --out "$WORK/cold.json"
 
   log "running $CLIENTS clients for $DURATION (warm pulls, nothing upstream)"
-  "$LOADGEN" run --format oci \
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" run --format oci \
     --tree "$WORK/tree" --mirror "$MIRROR" \
     --clients "$CLIENTS" --duration "$DURATION" --label loopback \
     --out "$WORK/results.json"
+elif [ -n "$PKG" ]; then
+  MIRROR="http://127.0.0.1:$MIRROR_PORT"
+  log "seeding the $WORKING_SET working set of $PROFILE, then installing every package through the mirror"
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" seed --format "$PKG" \
+    --tree "$WORK/tree" --listen "127.0.0.1:$SEED_PORT" --mirror "$MIRROR" \
+    --profile "$PROFILE" --working-set "$WORKING_SET" --concurrency 8 \
+    --out "$WORK/seed.json"
+
+  log "cold: $COLD_CLIENTS clients install-storm round 1, package after package"
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" cold --format "$PKG" \
+    --tree "$WORK/tree" --listen "127.0.0.1:$SEED_PORT" --mirror "$MIRROR" \
+    --profile "$PROFILE" --clients "$COLD_CLIENTS" --shape storm --label loopback \
+    --out "$WORK/cold.json"
+
+  log "running $CLIENTS clients for $DURATION (the installs' metadata only, nothing upstream)"
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" run --format "$PKG" --metadata-only \
+    --tree "$WORK/tree" --mirror "$MIRROR" \
+    --clients "$CLIENTS" --duration "$DURATION" --label "loopback, $WORKING_SET" \
+    --out "$WORK/results-metadata.json"
+
+  log "running $CLIENTS clients for $DURATION (whole installs, nothing upstream)"
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" run --format "$PKG" \
+    --tree "$WORK/tree" --mirror "$MIRROR" \
+    --clients "$CLIENTS" --duration "$DURATION" --label "loopback, $WORKING_SET" \
+    --out "$WORK/results.json"
 else
   log "seeding $SMALL x $SMALL_SIZE and $LARGE x $LARGE_SIZE, then filling the cache"
-  "$LOADGEN" seed \
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" seed \
     --tree "$WORK/tree" --listen "127.0.0.1:$SEED_PORT" \
     --mirror "http://127.0.0.1:$MIRROR_PORT/bench/" \
     --small "$SMALL" --small-size "$SMALL_SIZE" --large "$LARGE" --large-size "$LARGE_SIZE" \
     --concurrency 8
 
   log "running $CLIENTS clients for $DURATION"
-  "$LOADGEN" run \
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" run \
     --tree "$WORK/tree" --mirror "http://127.0.0.1:$MIRROR_PORT/bench/" \
     --clients "$CLIENTS" --duration "$DURATION" --mix "$MIX" --label loopback \
     --out "$WORK/results.json"

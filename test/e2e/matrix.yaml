@@ -2094,6 +2094,438 @@ rows:
         apt_package_repeats_max: 1
         apt_indexes_min: 1
 
+  # ---------------------------------------------------------------- apk (apk spec §8.2)
+  #
+  # The apk rows install from the signed repositories of
+  # test/e2e/fixture/apk/ (gen.sh): km-hello, arch-specific, which prints
+  # "KM-APK-OK <gen> <arch> data=1.0-r0" and depends on km-data. Each row has
+  # a repo of its own, `repo:` (the row's id by default; the catalogue's
+  # names alpine, wolfi and chainguard for one row each), whose
+  # `apk_preset:` URL points at the row's family on the apk fixture. The
+  # guides are therefore rendered for the real host, and a row writes
+  # /etc/apk/repositories naming it (https://dl-cdn.alpinelinux.org/alpine/
+  # <branch>/main and community, https://packages.wolfi.dev/os,
+  # https://apk.cgr.dev/chainguard), with the fixture's key in
+  # /etc/apk/keys/ (.APKKeyFile, which the harness writes); then it runs the
+  # guide's snippets verbatim, so the rewrite itself is under test. Every row
+  # runs twice, in two containers (a build row builds twice with
+  # --no-cache): the second must fetch no package file from the fixture.
+  # cdn.alpinelinux.org (dl-cdn's too) in the output is a line the rewrite
+  # left on the real host.
+  #
+  # Template values of the apk rows, besides .Host, .HostPort and .Work:
+  #   .APKKey .APKKeyFile .Mirror
+  # The digests were taken on 2026-09-25, the same way as above; Alpine
+  # 3.22's is the one gen.sh runs in. No row needs the network: nothing but
+  # the fixture's repositories is in any repositories file.
+
+  - id: apk-alpine321
+    title: "Alpine 3.21 — apk-tools 2.14, the repositories file rewritten by the guide"
+    image: alpine
+    tag: "3.21"
+    digest: sha256:ce64758a109eb420d874a118f87920e625e12d3634e03b4a5573fd9f6e5d3507
+    format: apk
+    apk_preset: dl-cdn.alpinelinux.org
+    guide: alpine
+    snippets: [repositories.alpine, apk.check]
+    runs: 2
+    setup: |
+      cat > /etc/apk/repositories <<'KM_REPOS'
+      https://dl-cdn.alpinelinux.org/alpine/v3.21/main
+      https://dl-cdn.alpinelinux.org/alpine/v3.21/community
+      KM_REPOS
+    script: |
+      sh -e snippets/repositories.alpine
+      apk update
+      apk add km-hello
+      km-hello
+      sh -e snippets/apk.check
+    assert:
+      stdout_contains: ["KM-APK-OK g1", "data=1.0-r0", "{{.Mirror}}/v3.21/main"]
+      stdout_absent: ["cdn.alpinelinux.org", "UNTRUSTED", "BAD signature", "ERROR:"]
+      fixture:
+        apk_packages_min: 2
+        apk_packages_last: 0
+        apk_package_repeats_max: 1
+        apk_indexes_min: 1
+
+  - id: apk-alpine322
+    title: "Alpine 3.22 — apk-tools 2.14, the last apk-tools 2 release"
+    image: alpine
+    tag: "3.22"
+    digest: sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
+    tier: quick
+    format: apk
+    apk_preset: dl-cdn.alpinelinux.org
+    guide: alpine
+    snippets: [repositories.alpine, apk.check]
+    runs: 2
+    setup: |
+      cat > /etc/apk/repositories <<'KM_REPOS'
+      https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+      https://dl-cdn.alpinelinux.org/alpine/v3.22/community
+      KM_REPOS
+    script: |
+      sh -e snippets/repositories.alpine
+      apk update
+      apk add km-hello
+      km-hello
+      sh -e snippets/apk.check
+    assert:
+      stdout_contains: ["KM-APK-OK g1", "data=1.0-r0", "{{.Mirror}}/v3.22/main"]
+      stdout_absent: ["cdn.alpinelinux.org", "UNTRUSTED", "BAD signature", "ERROR:"]
+      fixture:
+        apk_packages_min: 2
+        apk_packages_last: 0
+        apk_package_repeats_max: 1
+        apk_indexes_min: 1
+
+  - id: apk-alpine323
+    title: "Alpine 3.23 — apk-tools 3.0, fetching the same v2 index"
+    image: alpine
+    tag: "3.23"
+    digest: sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9a8c010a0
+    format: apk
+    apk_preset: dl-cdn.alpinelinux.org
+    guide: alpine
+    snippets: [repositories.alpine, apk.check]
+    runs: 2
+    setup: |
+      cat > /etc/apk/repositories <<'KM_REPOS'
+      https://dl-cdn.alpinelinux.org/alpine/v3.23/main
+      https://dl-cdn.alpinelinux.org/alpine/v3.23/community
+      KM_REPOS
+    script: |
+      sh -e snippets/repositories.alpine
+      apk update
+      apk add km-hello
+      km-hello
+      sh -e snippets/apk.check
+    assert:
+      stdout_contains: ["KM-APK-OK g1", "data=1.0-r0", "{{.Mirror}}/v3.23/main"]
+      stdout_absent: ["cdn.alpinelinux.org", "UNTRUSTED", "BAD signature", "ERROR:"]
+      fixture:
+        apk_packages_min: 2
+        apk_packages_last: 0
+        apk_package_repeats_max: 1
+        apk_indexes_min: 1
+
+  - id: apk-alpine324
+    title: "Alpine 3.24 — apk-tools 3.0, through the catalogue's alpine repo"
+    image: alpine
+    tag: "3.24"
+    digest: sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+    tier: quick
+    format: apk
+    apk_preset: dl-cdn.alpinelinux.org
+    repo: alpine
+    guide: alpine
+    snippets: [repositories.alpine, apk.check]
+    runs: 2
+    setup: |
+      cat > /etc/apk/repositories <<'KM_REPOS'
+      https://dl-cdn.alpinelinux.org/alpine/v3.24/main
+      https://dl-cdn.alpinelinux.org/alpine/v3.24/community
+      KM_REPOS
+    script: |
+      sh -e snippets/repositories.alpine
+      apk update
+      apk add km-hello
+      km-hello
+      sh -e snippets/apk.check
+    assert:
+      stdout_contains: ["KM-APK-OK g1", "data=1.0-r0", "{{.Mirror}}/v3.24/main"]
+      stdout_absent: ["cdn.alpinelinux.org", "UNTRUSTED", "BAD signature", "ERROR:"]
+      fixture:
+        apk_packages_min: 2
+        apk_packages_last: 0
+        apk_package_repeats_max: 1
+        apk_indexes_min: 1
+
+  - id: apk-arm64
+    title: "Alpine 3.24 on arm64 — the aarch64 directories, through the same rewrite"
+    image: alpine
+    tag: "3.24"
+    digest: sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+    arch: arm64
+    format: apk
+    apk_preset: dl-cdn.alpinelinux.org
+    guide: alpine
+    snippets: [repositories.alpine]
+    runs: 2
+    setup: |
+      cat > /etc/apk/repositories <<'KM_REPOS'
+      https://dl-cdn.alpinelinux.org/alpine/v3.24/main
+      https://dl-cdn.alpinelinux.org/alpine/v3.24/community
+      KM_REPOS
+    script: |
+      sh -e snippets/repositories.alpine
+      apk update
+      apk add km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APK-OK g1 aarch64", "data=1.0-r0"]
+      stdout_absent: ["cdn.alpinelinux.org", "UNTRUSTED", "BAD signature", "ERROR:"]
+      fixture:
+        apk_packages_min: 2
+        apk_packages_last: 0
+        apk_package_repeats_max: 1
+        apk_indexes_min: 1
+
+  # The fixture answers Wolfi's indexes with Cache-Control: no-store, as
+  # packages.wolfi.dev does: the second container's apk update must still
+  # be answered from the cache, the repo's ttl ruling (apk spec §4.2). The
+  # image is wolfi-base with the repositories file of a Wolfi image built
+  # with apko or melange, which names packages.wolfi.dev/os; the packages
+  # are unsigned, as Wolfi's are (apk spec §4.5).
+  - id: apk-wolfi
+    title: "Wolfi (packages.wolfi.dev/os on wolfi-base) — the RSA256 index, unsigned packages, through the catalogue's wolfi repo"
+    image: cgr.dev/chainguard/wolfi-base
+    tag: latest
+    digest: sha256:08df5982c3d27e70a4ce1607e3bb9af09d746f8722cf135a7694afef879fc5a2
+    format: apk
+    apk_preset: packages.wolfi.dev
+    repo: wolfi
+    guide: wolfi
+    snippets: [repositories.wolfi]
+    runs: 2
+    setup: |
+      cat > /etc/apk/repositories <<'KM_REPOS'
+      https://packages.wolfi.dev/os
+      KM_REPOS
+    script: |
+      sh -e snippets/repositories.wolfi
+      apk update
+      apk add km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APK-OK g1", "data=1.0-r0", "{{.Mirror}}"]
+      stdout_absent: ["packages.wolfi.dev", "UNTRUSTED", "BAD signature", "ERROR:"]
+      fixture:
+        apk_packages_min: 2
+        apk_packages_last: 0
+        apk_package_repeats_max: 1
+        apk_indexes_min: 1
+        apk_indexes_last: 0
+
+  # wolfi-base as it ships: /etc/apk/repositories names
+  # https://apk.cgr.dev/chainguard, whose fixture layout answers every
+  # package download with a 303 to a storage bucket, as apk.cgr.dev does to
+  # Cloudflare R2: the mirror follows it, verifies and stores the file.
+  - id: apk-chainguard
+    title: "Chainguard (wolfi-base) — apk.cgr.dev's redirected package downloads, through the catalogue's chainguard repo"
+    image: cgr.dev/chainguard/wolfi-base
+    tag: latest
+    digest: sha256:08df5982c3d27e70a4ce1607e3bb9af09d746f8722cf135a7694afef879fc5a2
+    format: apk
+    apk_preset: apk.cgr.dev
+    repo: chainguard
+    guide: chainguard
+    snippets: [repositories.chainguard]
+    runs: 2
+    setup: |
+      cat > /etc/apk/repositories <<'KM_REPOS'
+      https://apk.cgr.dev/chainguard
+      KM_REPOS
+    script: |
+      sh -e snippets/repositories.chainguard
+      apk update
+      apk add km-hello
+      km-hello
+      cat /etc/apk/repositories
+    assert:
+      stdout_contains: ["KM-APK-OK g1", "data=1.0-r0", "{{.Mirror}}"]
+      stdout_absent: ["apk.cgr.dev", "UNTRUSTED", "BAD signature", "ERROR:"]
+      fixture:
+        apk_packages_min: 2
+        apk_packages_last: 0
+        apk_package_repeats_max: 1
+        apk_indexes_min: 1
+        apk_indexes_last: 0
+
+  - id: apk-dockerfile
+    title: "docker build with the Dockerfile guide on Alpine 3.24, twice with --no-cache (acceptance criterion 4): nothing of the mirror in the image"
+    kind: build
+    image: alpine
+    tag: "3.24"
+    digest: sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+    format: apk
+    apk_preset: dl-cdn.alpinelinux.org
+    guide: dockerfile
+    snippets: [dockerfile.alpine]
+    runs: 2
+    bases:
+      - ref: alpine:3.24 # 2026-09-25
+        digest: sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+    build:
+      dockerfile: dockerfile.alpine
+      own_args:
+        PACKAGES: km-hello
+      context:
+        kissmirror-test.rsa.pub: "{{.APKKey}}"
+        repositories: |
+          https://dl-cdn.alpinelinux.org/alpine/v3.24/main
+          https://dl-cdn.alpinelinux.org/alpine/v3.24/community
+      after_from: |
+        COPY kissmirror-test.rsa.pub {{.APKKeyFile}}
+        COPY repositories /etc/apk/repositories
+      run_after: |
+        km-hello
+        if grep -rqsF "{{.HostPort}}" /etc/apk /lib/apk /var/cache/apk; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
+    assert:
+      stdout_contains: ["KM-APK-OK g1", "data=1.0-r0", "KM-NO-LEAK"]
+      stdout_absent: ["KM-LEAKED", "UNTRUSTED", "BAD signature", "ERROR:"]
+      fixture:
+        apk_packages_min: 2
+        apk_packages_last: 0
+        apk_package_repeats_max: 1
+        apk_indexes_min: 1
+
+  - id: apk-dockerfile-chainguard
+    title: "docker build with the chainguard guide's Dockerfile on wolfi-base, twice with --no-cache"
+    kind: build
+    image: cgr.dev/chainguard/wolfi-base
+    tag: latest
+    digest: sha256:08df5982c3d27e70a4ce1607e3bb9af09d746f8722cf135a7694afef879fc5a2
+    format: apk
+    apk_preset: apk.cgr.dev
+    guide: chainguard
+    snippets: [dockerfile.chainguard]
+    runs: 2
+    bases:
+      - ref: cgr.dev/chainguard/wolfi-base # 2026-09-25
+        digest: sha256:08df5982c3d27e70a4ce1607e3bb9af09d746f8722cf135a7694afef879fc5a2
+    build:
+      dockerfile: dockerfile.chainguard
+      own_args:
+        PACKAGES: km-hello
+      context:
+        kissmirror-test.rsa.pub: "{{.APKKey}}"
+        repositories: |
+          https://apk.cgr.dev/chainguard
+      after_from: |
+        COPY kissmirror-test.rsa.pub {{.APKKeyFile}}
+        COPY repositories /etc/apk/repositories
+      run_after: |
+        km-hello
+        if grep -rqsF "{{.HostPort}}" /etc/apk /lib/apk /var/cache/apk; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
+    assert:
+      stdout_contains: ["KM-APK-OK g1", "data=1.0-r0", "KM-NO-LEAK"]
+      stdout_absent: ["KM-LEAKED", "UNTRUSTED", "BAD signature", "ERROR:"]
+      fixture:
+        apk_packages_min: 2
+        apk_packages_last: 0
+        apk_package_repeats_max: 1
+        apk_indexes_min: 1
+
+  # The fixture moves to g2 after the first container: km-hello 1.0-r1
+  # replaces 1.0-r0, whose file the fixture no longer serves. The second
+  # container installs 1.0-r1 through a revalidated index (ttl 0s), the
+  # third installs it again from the store, and every container fetches
+  # 1.0-r0 from the mirror, which only its store can answer after the push.
+  - id: apk-push
+    title: "a push between two updates (repo ttl 0s): the new release installed and stored, the old one still served"
+    image: alpine
+    tag: "3.24"
+    digest: sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+    format: apk
+    apk_preset: dl-cdn.alpinelinux.org
+    apk_ttl: 0s
+    apk_generation: g2
+    guide: alpine
+    snippets: [repositories.alpine]
+    runs: 3
+    setup: |
+      cat > /etc/apk/repositories <<'KM_REPOS'
+      https://dl-cdn.alpinelinux.org/alpine/v3.24/main
+      https://dl-cdn.alpinelinux.org/alpine/v3.24/community
+      KM_REPOS
+    script: |
+      sh -e snippets/repositories.alpine
+      apk update
+      apk add km-hello
+      km-hello
+      wget -q -O /tmp/old.apk "{{.Mirror}}/v3.24/main/$(apk --print-arch)/km-hello-1.0-r0.apk" && echo KM-OLD-SERVED
+    assert:
+      stdout_contains: ["KM-APK-OK", "KM-OLD-SERVED"]
+      last_stdout_contains: ["KM-APK-OK g2", "data=1.0-r0"]
+      stdout_absent: ["cdn.alpinelinux.org", "UNTRUSTED", "BAD signature", "ERROR:"]
+      fixture:
+        apk_packages_min: 2
+        # The third container's install: 1.0-r1 was stored by the second.
+        apk_packages_last: 0
+        apk_package_repeats_max: 1
+        apk_indexes_min: 2
+
+  # A company repository as its own repo (apk spec §5.3): no preset, the
+  # upstream the fixture's private/ root, signed RSA256 by the fixture's key,
+  # with unsigned packages as melange writes them, <arch>/ at the repo's
+  # root (REPO_PATH empty). The key is fetched through the mirror by the
+  # guide. The image's own repositories are emptied, so that the company's
+  # is the only one.
+  - id: apk-private
+    title: "a company apk repository as its own repo on Alpine 3.24 — the guide's added line"
+    image: alpine
+    tag: "3.24"
+    digest: sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+    format: apk
+    apk_preset: private
+    guide: private
+    snippets: [repositories.private]
+    runs: 2
+    setup: |
+      : > /etc/apk/repositories
+    script: |
+      KEY=kissmirror-test.rsa.pub sh -e snippets/repositories.private
+      cat /etc/apk/repositories
+      apk update
+      apk add km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APK-OK g1", "data=1.0-r0", "{{.Mirror}}"]
+      stdout_absent: ["UNTRUSTED", "BAD signature", "ERROR:"]
+      fixture:
+        apk_packages_min: 2
+        apk_packages_last: 0
+        apk_package_repeats_max: 1
+        apk_indexes_min: 1
+
+  # The development release: nightly, never blocking (`tier: edge`). Its tag
+  # moves; the digest is bumped with the others. The row writes what the
+  # image's own repositories file names, https://cdn.alpinelinux.org/edge/
+  # with no /alpine (checked 2026-09-25), which the guide's sed rewrites to
+  # the repo as it does dl-cdn.alpinelinux.org/alpine/.
+  - id: apk-edge
+    title: "Alpine edge — the next apk-tools"
+    image: alpine
+    tag: edge
+    digest: sha256:020dfcbaaf4cc1078bf2d9c7ba31a8466e334061dcd2f248001d68f79e52c000
+    tier: edge
+    format: apk
+    apk_preset: dl-cdn.alpinelinux.org
+    guide: alpine
+    snippets: [repositories.alpine, apk.check]
+    runs: 2
+    setup: |
+      cat > /etc/apk/repositories <<'KM_REPOS'
+      https://cdn.alpinelinux.org/edge/main
+      https://cdn.alpinelinux.org/edge/community
+      KM_REPOS
+    script: |
+      sh -e snippets/repositories.alpine
+      apk update
+      apk add km-hello
+      km-hello
+      sh -e snippets/apk.check
+    assert:
+      stdout_contains: ["KM-APK-OK g1", "data=1.0-r0"]
+      stdout_absent: ["cdn.alpinelinux.org", "UNTRUSTED", "BAD signature", "ERROR:"]
+      fixture:
+        apk_packages_min: 2
+        apk_packages_last: 0
+        apk_package_repeats_max: 1
+        apk_indexes_min: 1
+
   # ---------------------------------------------------------------- with a token (auth spec §12.1)
   #
   # The rows with `auth:` run against the closed instance: the same

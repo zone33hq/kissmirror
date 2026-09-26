@@ -1,0 +1,34 @@
+{{define "purpose"}}
+Install an Alpine image's packages through this instance while it builds, and ship an image that does not name the mirror.
+{{end}}
+
+{{define "snippet:dockerfile.alpine"}}
+# Builds through KissMirror by default; from Alpine's own CDN with:
+#   docker build --build-arg APK_MIRROR= .
+FROM alpine:3.24
+ARG APK_MIRROR={{.Host}}
+ARG PACKAGES="ca-certificates curl"
+# The sed points the image's repositories at the mirror. The last line is
+# optional: it puts the original file back, so that the image does not
+# carry the mirror's URL.
+{{- if .AlpineNote}}
+# {{.AlpineNote}}
+{{- end}}
+RUN set -e; \
+{{- if .AlpineSedBuild}}
+    [ -z "$APK_MIRROR" ] || sed -i.kissmirror.bak -E {{.AlpineSedBuild}} /etc/apk/repositories; \
+{{- end}}
+    apk add --no-cache $PACKAGES; \
+    [ ! -f /etc/apk/repositories.kissmirror.bak ] || mv /etc/apk/repositories.kissmirror.bak /etc/apk/repositories
+{{end}}
+
+{{define "check"}}
+Build twice with `docker build --no-cache .`: the dashboard at {{.Host}}/ counts misses for the first build and hits for the second. `docker run --rm <image> grep -F {{.Host}} /etc/apk/repositories` prints nothing when the last line ran.
+{{end}}
+
+{{define "pitfalls"}}
+The mirror is a build argument whose default is the mirror: a CI job builds through it with no flag, and `--build-arg APK_MIRROR=` builds from Alpine's own CDN where the mirror cannot be reached.
+The sed, the install and the restore are one `RUN`: split across several, the rewritten repositories file stays in a layer of the image even when a later step puts it back.
+{{if .AlpineHas}}The rewrite sends Alpine to {{.Alpine}}: with a repo named otherwise on this instance, change the name in the sed.{{end}}
+{{template "pitfalls:common" .}}
+{{end}}

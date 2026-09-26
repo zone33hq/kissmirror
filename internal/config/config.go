@@ -15,6 +15,7 @@ const (
 	FormatOCI  = "oci"
 	FormatNPM  = "npm"
 	FormatAPT  = "apt"
+	FormatAPK  = "apk"
 )
 
 // Config is the resolved configuration: defaults applied, presets expanded,
@@ -49,6 +50,8 @@ type Config struct {
 	// Auth holds the settings of the auth spec §10: token lives, the
 	// password length, how long the audit log is kept.
 	Auth AuthSettings
+	// APK holds the format-wide settings of the apk spec §5.2.
+	APK APK
 
 	// trusted is TrustedProxies parsed once, at load. It is unexported so
 	// that it can never disagree with the strings above: TrustsProxy reads
