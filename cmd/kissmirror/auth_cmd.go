@@ -512,7 +512,7 @@ func runGroup(args []string, stdout, stderr io.Writer) int {
 			return c.usageError()
 		}
 		return c.done(c.post(authapi.PathGroupRevoke, authapi.GrantRequest{Group: rest[0], Repo: rest[1]}, nil),
-			"group %s has no grant on %s", rest[0], rest[1])
+			"group %s no longer has a grant on %s", rest[0], rest[1])
 	case "admin":
 		if len(rest) != 2 || (rest[1] != "on" && rest[1] != "off") {
 			return c.usageError()
