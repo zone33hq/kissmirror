@@ -22,8 +22,10 @@ export PIP_TRUSTED_HOST={{.Hostname}}
 {{end}}
 
 {{define "snippet:pip.conf.token"}}
-# The same file, for a closed repo: the token is the password of the
-# index-url. The file holds a secret: chmod 600 it.
+# ~/.config/pip/pip.conf, in your home, for a closed repo: the token is the
+# password of the index-url. The file holds a secret: chmod 600 it, and never
+# put it in /etc/pip.conf or a virtualenv's pip.conf, which other users or a
+# committed project can read.
 {{- if .Pinned}}
 # This index is the only one: do not add extra-index-url next to it.
 {{- end}}

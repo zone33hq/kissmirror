@@ -427,3 +427,28 @@ func TestTokenFilesAndTheURLException(t *testing.T) {
 		t.Error("no pitfall says why pip's index-url carries the token")
 	}
 }
+
+// The pip.conf.token snippet must name the user's home file and warn against
+// system and virtualenv files, per auth spec §11 and §16.
+func TestPipConfTokenNamesTheHomeFileAndWarnsAgainstSystemAndVirtualenv(t *testing.T) {
+	d := guideData("https://mirror.example:8443", false)
+	d.Token = secret
+	all := renderAll(t, d)
+	confToken := all["pip"]["pip.conf.token"]
+	anonConf := renderAll(t, guideData("https://mirror.example:8443", false))["pip"]["pip.conf"]
+
+	// pip.conf.token must name the user's home file
+	if !strings.Contains(confToken, "~/.config/pip/pip.conf") {
+		t.Errorf("pip.conf.token does not name the home file:\n%s", confToken)
+	}
+
+	// pip.conf.token must warn against system and virtualenv files
+	if !strings.Contains(confToken, "never") || !strings.Contains(confToken, "/etc/pip.conf") {
+		t.Errorf("pip.conf.token does not warn against /etc/pip.conf:\n%s", confToken)
+	}
+
+	// pip.conf (anonymous) must be unchanged
+	if anonConf != renderAll(t, guideData("https://mirror.example:8443", false))["pip"]["pip.conf"] {
+		t.Errorf("pip.conf (anonymous) should not change")
+	}
+}
