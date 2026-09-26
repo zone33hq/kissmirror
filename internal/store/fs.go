@@ -21,10 +21,17 @@ const (
 	// raised to make it refuse a step-2 directory with its "not supported"
 	// message instead of damaging it slowly. A version-1 directory is
 	// upgraded at open (see checkFormat).
-	FormatVersion = 2
-	// formatStep1 is the version of a step-1 data directory, whose layout
-	// is a subset of this one's.
+	//
+	// Version 3 adds auth/ and audit/ beside the trees (auth spec §5.5):
+	// identities and the audit trail. A step-2 binary would serve such a
+	// directory with no authentication at all, so the marker is raised again
+	// to make it refuse. A version-2 directory is upgraded at open, like a
+	// version-1 one: the store's own layout did not change.
+	FormatVersion = 3
+	// formatStep1 and formatStep2 are the versions of a step-1 and a step-2
+	// data directory, whose layouts are subsets of this one's.
 	formatStep1 = 1
+	formatStep2 = 2
 	formatFile  = "kissmirror.json"
 	lockName    = ".lock"
 )
@@ -154,11 +161,16 @@ func (s *FS) cleanTmp() error {
 //
 // A step-1 directory (format 1) is adopted as it is, because its layout is
 // a subset of format 2's (spec §4.1, OCI spec §6.1), and its marker is
-// rewritten to 2 before anything else is written, so that a step-1 binary
+// rewritten before anything else is written, so that a step-1 binary
 // refuses the directory from then on. A rollback to step 1 therefore needs
 // the marker put back to 1 by hand; step 1's reconcile then removes every
 // blob reference sidecar after its grace hour, and leaves blobs/ on disk,
 // unwalked, uncounted and never cleaned, until a step-2 binary reconciles it.
+//
+// A step-2 directory (format 2) is adopted the same way (auth spec §5.5):
+// format 3 only adds auth/ and audit/, which the auth and audit packages
+// create. A rollback to step 2 needs the marker put back to 2 by hand, and
+// the operator then knowingly runs without authentication.
 func (s *FS) checkFormat() error {
 	path := filepath.Join(s.root, formatFile)
 	b, err := os.ReadFile(path)
@@ -178,7 +190,7 @@ func (s *FS) checkFormat() error {
 	if err := json.Unmarshal(b, &doc); err != nil {
 		return fmt.Errorf("store: %s: %w", path, err)
 	}
-	if doc.Format == formatStep1 {
+	if doc.Format == formatStep1 || doc.Format == formatStep2 {
 		return s.writeFormat(path)
 	}
 	if doc.Format != FormatVersion {

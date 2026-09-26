@@ -46,6 +46,9 @@ type Config struct {
 	AdminUI AdminUI
 	// APT holds the format-wide settings of the apt spec §5.2.
 	APT APT
+	// Auth holds the settings of the auth spec §10: token lives, the
+	// password length, how long the audit log is kept.
+	Auth AuthSettings
 
 	// trusted is TrustedProxies parsed once, at load. It is unexported so
 	// that it can never disagree with the strings above: TrustsProxy reads

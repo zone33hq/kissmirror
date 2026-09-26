@@ -242,3 +242,14 @@ oci:
 # the files it lists past that point are proxied, not cached.
 apt:
   index_cache: 64MiB
+
+# Tokens, passwords and the audit log (auth spec §10). Identities are not
+# configuration: users, service accounts, groups and tokens live in
+# <data>/auth/ and are managed from the admin UI or the CLI. There is no
+# switch to turn authentication off: an open instance is one whose anonymous
+# group reads every repo, which is how an upgraded instance starts.
+auth:
+  token_default_days: 90
+  token_max_days: 365
+  password_min_length: 12
+  audit_keep_days: 400

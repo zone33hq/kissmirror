@@ -33,8 +33,10 @@ type showDoc struct {
 	// idle limit a reload gets must be this one, not a later default. Its
 	// password is an unexported field, which YAML never sees; only the name
 	// of the file or of the variable is written (step-3 spec §4).
-	AdminUI AdminUI    `yaml:"admin_ui"`
-	Repos   *yaml.Node `yaml:"repos"`
+	AdminUI AdminUI `yaml:"admin_ui"`
+	// Auth is written whole, for the reason APT is.
+	Auth  AuthSettings `yaml:"auth"`
+	Repos *yaml.Node   `yaml:"repos"`
 }
 
 // Show writes the effective configuration as YAML. The output is a valid
@@ -69,7 +71,7 @@ func (c *Config) Show(w io.Writer) error {
 		Dashboard: c.Dashboard, ShutdownDrain: c.ShutdownDrain,
 		TrustedProxies: c.TrustedProxies,
 		Log:            c.Log, Egress: c.Egress, Cleanup: c.Cleanup, OCI: c.OCI, AdminUI: c.AdminUI, Repos: repos,
-		APT: c.APT,
+		APT: c.APT, Auth: c.Auth,
 	}
 	enc := yaml.NewEncoder(w)
 	enc.SetIndent(2)

@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -88,6 +89,45 @@ func TestValidationFailures(t *testing.T) {
 				t.Errorf("error %q does not name the file", err)
 			}
 		})
+	}
+}
+
+// An admin_listen off loopback is refused at load (auth spec §6.6, amended
+// by the fix wave, I4 and N2): `kissmirror config check` says so, and serve
+// stops before it opens the data directory or audits a start it will not
+// make. The message is the server's, which keeps the check as a backstop.
+func TestAdminListenMustBeLoopback(t *testing.T) {
+	for _, addr := range []string{"0.0.0.0:8081", ":8081", "10.0.0.1:8081", "[::]:8081"} {
+		_, err := loadString(t, fmt.Sprintf("data: /d\nadmin_listen: %q\n", addr), nil)
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("admin_listen %q %s", addr, AdminNotLoopback)) {
+			t.Errorf("admin_listen %s: %v", addr, err)
+		}
+	}
+	for _, addr := range []string{"127.0.0.1:8081", "[::1]:8081", "127.0.0.2:0"} {
+		if _, err := loadString(t, fmt.Sprintf("data: /d\nadmin_listen: %q\n", addr), nil); err != nil {
+			t.Errorf("admin_listen %s: %v", addr, err)
+		}
+	}
+}
+
+func TestIsLoopback(t *testing.T) {
+	for _, tc := range []struct {
+		addr string
+		want bool
+	}{
+		{"127.0.0.1:8081", true},
+		{"127.5.5.5:8081", true},
+		{"[::1]:8081", true},
+		{"localhost:8081", true},
+		{":8081", false},
+		{"0.0.0.0:8081", false},
+		{"[::]:8081", false},
+		{"10.0.0.1:8081", false},
+		{"nonsense", false},
+	} {
+		if got := IsLoopback(tc.addr); got != tc.want {
+			t.Errorf("IsLoopback(%q) = %v, want %v", tc.addr, got, tc.want)
+		}
 	}
 }
 

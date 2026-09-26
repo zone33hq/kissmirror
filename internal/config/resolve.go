@@ -73,6 +73,12 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 			return nil, err
 		}
 	}
+	// Here and not only in server.New, which keeps it as a backstop: a
+	// refusal at load is what `config check` reports, and serve stops before
+	// it opens the data directory or audits a start it will not make.
+	if !IsLoopback(cfg.AdminListen) {
+		return nil, fmt.Errorf("admin_listen %q %s", cfg.AdminListen, AdminNotLoopback)
+	}
 	// Parsed at load, not per request: a malformed network must stop the
 	// process, not silently widen or narrow what the log believes.
 	if err := cfg.SetTrustedProxies(raw.TrustedProxies); err != nil {
@@ -99,6 +105,9 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 		return nil, err
 	}
 	if cfg.APT, err = resolveAPT(raw.APT); err != nil {
+		return nil, err
+	}
+	if cfg.Auth, err = resolveAuthSettings(raw.Auth); err != nil {
 		return nil, err
 	}
 
@@ -148,6 +157,45 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 // serviceRE matches a port given as a service name, as /etc/services spells
 // it.
 var serviceRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
+
+// AdminNotLoopback is why an admin listener off loopback is refused (auth
+// spec §6.6, amended by the fix wave, I4; it was a warning in step 1,
+// §11.1). The admin API acts as root, with no authentication of its own:
+// "loopback is the credential" holds only on loopback. It is exported
+// because server.New refuses the same address with the same sentence, for a
+// Config that was not loaded from a file.
+const AdminNotLoopback = "is not a loopback address: the admin API acts as root over users and tokens, and over the cache, " +
+	"with no authentication of its own, so anyone who reached it would be root. Bind admin_listen to loopback " +
+	"(127.0.0.1:8081 or [::1]:8081) and reach it from another machine through SSH (ssh -L 8081:127.0.0.1:8081 <host>)"
+
+// IsLoopback reports whether a listen address is reachable only from this
+// host: an explicit loopback address, or a host name that resolves to
+// loopback alone. An address with no host — ":8081" — is every interface,
+// which is not loopback.
+//
+// It is exported because server.New asks the same question as a backstop,
+// and two answers to "is this loopback?" would eventually disagree.
+func IsLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	// A name: it is loopback only when everything it resolves to is. A name
+	// that does not resolve is not assumed to be safe.
+	ips, err := net.LookupIP(host)
+	if err != nil || len(ips) == 0 {
+		return false
+	}
+	for _, ip := range ips {
+		if !ip.IsLoopback() {
+			return false
+		}
+	}
+	return true
+}
 
 // checkListen accepts a "host:port" listen address. An empty host means
 // every interface; the port is a number or a service name.

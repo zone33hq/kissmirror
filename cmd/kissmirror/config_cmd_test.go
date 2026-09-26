@@ -55,6 +55,19 @@ func TestConfigCheckReportsErrors(t *testing.T) {
 	}
 }
 
+// An admin listener off loopback is a configuration error (auth spec §6.6,
+// N2): `config check` refuses it with serve's reason, before any start.
+func TestConfigCheckRefusesANonLoopbackAdminListener(t *testing.T) {
+	path := writeConfig(t, "data: /d\nadmin_listen: \"0.0.0.0:8081\"\n")
+	code, out, errs := runCLI("config", "check", path)
+	if code != 1 || out != "" {
+		t.Fatalf("code %d, stdout %q", code, out)
+	}
+	if !strings.Contains(errs, path) || !strings.Contains(errs, `admin_listen "0.0.0.0:8081" is not a loopback address`) {
+		t.Fatalf("stderr %q", errs)
+	}
+}
+
 // services is an npm key: `config check` refuses it on a pypi upstream, and
 // the message names the file, the upstream and the key (npm spec §5.2, §10
 // criterion 8).
