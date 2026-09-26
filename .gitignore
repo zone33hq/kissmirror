@@ -16,6 +16,7 @@ coverage.*
 # versions, so two people benchmarking get the same ones — and neither is
 # bench/results/, which is the recorded figure per release (§13.1).
 bench/scaleway/.terraform/
+bench/scaleway/loopback/.terraform/
 bench/scaleway/.terraform.tfstate*
 bench/scaleway/out/
 bench/scaleway/__pycache__/
