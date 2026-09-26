@@ -390,7 +390,10 @@ chown kissmirror:kissmirror /etc/kissmirror/tls.key /etc/kissmirror/tls.crt
 chmod 600 /etc/kissmirror/tls.key
 cp /etc/kissmirror/http.yaml /etc/kissmirror/kissmirror.yaml
 systemctl daemon-reload
-systemctl enable --now kissmirror
+# enable --now starts a stopped service but leaves a running one alone; the
+# restart is what makes a re-provision for another scenario take effect now.
+systemctl enable kissmirror
+systemctl restart kissmirror
 kissmirror version || true
 REMOTE
   wait_health http
