@@ -1,9 +1,12 @@
 package npm
 
 import (
+	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/cache"
@@ -228,6 +231,24 @@ func (h *repoHandler) send(w http.ResponseWriter, r *http.Request, a reply, base
 	if r.Method == http.MethodHead {
 		return cache.Outcome{Result: res, Status: http.StatusOK, Upstream: upstream}
 	}
-	n, _ := writeExpanded(w, a.body, text)
+	n, err := writeExpanded(w, a.body, text)
+	if err != nil {
+		h.logCut(r, n, expandedLen(len(a.body), a.bases, text), err)
+	}
 	return cache.Outcome{Result: res, Status: http.StatusOK, Upstream: upstream, Bytes: int64(n)}
+}
+
+// logCut says that a document's transfer broke partway. The status and the
+// Content-Length went out before the break, so the client's cut body leaves
+// no other trace. A client that went away (EPIPE, ECONNRESET) is routine,
+// every run with a deadline has some, and is logged at debug; anything else
+// is the host failing its clients, such as a kernel refusing to buffer the
+// write (ENOBUFS, found with the package bench on macOS), and is a warning.
+func (h *repoHandler) logCut(r *http.Request, sent, length int, err error) {
+	level := slog.LevelWarn
+	if errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) {
+		level = slog.LevelDebug
+	}
+	h.f.deps.Logger.Log(r.Context(), level, "npm: document cut", "repo", h.repo.Name, "path", r.URL.Path,
+		"sent", sent, "length", length, "err", err)
 }

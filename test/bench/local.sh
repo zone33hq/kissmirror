@@ -34,6 +34,16 @@
 # COLD_CLIENTS (20), and CLIENTS and DURATION as above. On a laptop the
 # figures are partly the client's: every metadata body is hashed on the same
 # cores the mirror runs on.
+#
+# The full profiles (PROFILE=profiles/npm.json and the like) belong on Linux:
+# in Docker, or on the cloud bench. On macOS a cold storm of multi-megabyte
+# documents over loopback can exhaust the kernel's network buffers; a write
+# then fails with ENOBUFS ("no buffer space available"), the connection
+# drops, and clients read cut bodies ("unexpected EOF") that Linux, which
+# makes the writer wait instead, never produces. The mirror logs each cut
+# document ("npm: document cut", a warning). Found 2026-09-26: six Linux
+# runs of the storm that cut bodies on macOS were clean. The small profiles
+# are fine anywhere.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
