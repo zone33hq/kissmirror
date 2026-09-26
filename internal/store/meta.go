@@ -61,7 +61,8 @@ type Meta struct {
 	Size     int64  `json:"size"`
 	SHA256   string `json:"sha256"`
 	// Verified is the algorithm the download was checked against, as the
-	// format named it: sha256, sha512 or sha1 (npm spec §4.4). It is empty
+	// format named it: sha256, sha512 or sha1 (npm spec §4.4), or the name
+	// of a format's verifier, apk (apk spec §6). It is empty
 	// when the format named no hash, and for an object that no file download
 	// brought: a page, a tag and the manifest its lookup commits, a blob
 	// reference linked to bytes another download verified. SHA256 is the

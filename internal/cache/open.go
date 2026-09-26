@@ -28,7 +28,9 @@ var ErrUnavailable = errors.New("cache: cannot hold the file now")
 // them), ErrUnavailable (the file cannot be held now), the caller's context
 // error, and any other error for an upstream or store failure: a hash
 // mismatch is one of those, and it stores nothing, and so is a hash from
-// Resolve that does not read as "<algo>:<hex>", which fetches nothing.
+// Resolve that does not read as "<algo>:<hex>", which fetches nothing. A
+// verifier from ResolveVerifier that refuses the bytes is a hash mismatch
+// too, and wraps the verifier's error (apk spec §6).
 //
 // It answers no client, so nothing is counted as a request here; the
 // object's access stamp is recorded, since an index that lookups read is an
@@ -51,8 +53,12 @@ func (e *Engine) OpenFile(ctx context.Context, q FileRequest) (store.Object, *st
 	if c == nil {
 		return nil, nil, fmt.Errorf("cache: unknown upstream %s of %s", q.Upstream.Name, q.Repo.Name)
 	}
+	if q.Resolve != nil && q.ResolveVerifier != nil {
+		return nil, nil, errTwoResolves
+	}
 	var rawurl string
 	var want expected
+	var verifier Verifier
 	resolved := false
 	// A second round only happens when an object appeared, or vanished,
 	// between two looks at the store, as in serveFile.
@@ -67,7 +73,7 @@ func (e *Engine) OpenFile(ctx context.Context, q FileRequest) (store.Object, *st
 		}
 		if !resolved {
 			var hash string
-			if rawurl, hash, err = q.Resolve(ctx); err != nil {
+			if rawurl, hash, verifier, err = q.resolve(ctx); err != nil {
 				return nil, nil, err
 			}
 			// The hash is read as serveFile reads it (npm spec §4.4): one
@@ -83,7 +89,7 @@ func (e *Engine) OpenFile(ctx context.Context, q FileRequest) (store.Object, *st
 			return nil, nil, fmt.Errorf("%w: %s", ErrUnavailable, id.Key)
 		}
 		src := source{
-			client: c, url: rawurl, want: want,
+			client: c, url: rawurl, want: want, verifier: verifier,
 			meta: store.Meta{Kind: q.Kind, Name: q.Package, ContentType: q.ContentType},
 		}
 		f, err := e.startFill(id, src)

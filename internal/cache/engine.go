@@ -342,6 +342,10 @@ type source struct {
 	held   *store.Meta // the copy held, for a conditional request; nil for none
 	meta   store.Meta  // Kind, Name and the default ContentType of the object
 
+	// verifier is the format's check of the bytes in place of want (apk
+	// spec §6); nil for none. A source has one or the other, never both.
+	verifier Verifier
+
 	// What the OCI format adds (OCI spec §6.1, §6.2, §7.2).
 	blob   bool        // fetched with FetchBlob, whose redirects may go to any https host
 	header http.Header // headers of the upstream request: the Accept of a manifest
@@ -373,7 +377,8 @@ type fill struct {
 	written int64
 	done    bool
 	err     error
-	// verified says that the bytes matched the expected hash. Until then a
+	// verified says that the bytes matched the expected hash, or that the
+	// format's verifier accepted them (apk spec §6). Until then a
 	// reader is not handed the last byte of a body whose length was declared,
 	// so that a body that fails the check is never received whole
 	// (servable).
