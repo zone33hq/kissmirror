@@ -55,8 +55,8 @@ func TestInitErrors(t *testing.T) {
 		{"init", "--formats", "npn"}, {"init", "--formats", ""}, {"init", "--formats=pypi,"},
 	} {
 		code, out, errs := runCLI(args...)
-		if code != 2 || out != "" || !strings.Contains(errs, "formats: pypi, oci, npm, apt;") ||
-			!strings.Contains(errs, "repos: pypi, docker, ghcr, quay, gcr, mcr, k8s, ecr-public, npm, debian, debian-security, ubuntu, ubuntu-security, ubuntu-ports, docker-ce, microsoft, postgresql, nodesource, ppa;") {
+		if code != 2 || out != "" || !strings.Contains(errs, "formats: pypi, oci, npm, apt, apk;") ||
+			!strings.Contains(errs, "repos: pypi, docker, ghcr, quay, gcr, mcr, k8s, ecr-public, npm, debian, debian-security, ubuntu, ubuntu-security, ubuntu-ports, docker-ce, microsoft, postgresql, nodesource, ppa, alpine, wolfi, chainguard;") {
 			t.Errorf("%q: code %d, stdout %q, stderr %q", args, code, out, errs)
 		}
 	}

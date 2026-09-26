@@ -27,3 +27,7 @@ repos:
   # postgresql:       # PostgreSQL (PGDG), suites <codename>-pgdg
   # nodesource:       # NodeSource; point apt at /nodesource/node_<major>.x, suite nodistro
   # ppa:              # any Launchpad PPA; point apt at /ppa/<owner>/<name>/ubuntu
+  # apk
+  # alpine:           # Alpine Linux, every branch (v3.x, edge) and section (main, community, testing)
+  # wolfi:            # Wolfi, Chainguard's rolling apk distribution; point apk at /wolfi
+  # chainguard:       # Chainguard's public apk repository, what wolfi-base installs from; point apk at /chainguard

@@ -29,7 +29,8 @@ func TestCatalogue(t *testing.T) {
 	}
 	want := []string{"pypi", "docker", "ghcr", "quay", "gcr", "mcr", "k8s", "ecr-public", "npm",
 		"debian", "debian-security", "ubuntu", "ubuntu-security", "ubuntu-ports",
-		"docker-ce", "microsoft", "postgresql", "nodesource", "ppa"}
+		"docker-ce", "microsoft", "postgresql", "nodesource", "ppa",
+		"alpine", "wolfi", "chainguard"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("catalogue order: %v, want %v", names, want)
 	}
@@ -53,7 +54,7 @@ func TestCatalogue(t *testing.T) {
 // order in which `presets` and `init` group the entries, and the list their
 // errors give.
 func TestCatalogueFormats(t *testing.T) {
-	if got := CatalogueFormats(); !reflect.DeepEqual(got, []string{FormatPyPI, FormatOCI, FormatNPM, FormatAPT}) {
+	if got := CatalogueFormats(); !reflect.DeepEqual(got, []string{FormatPyPI, FormatOCI, FormatNPM, FormatAPT, FormatAPK}) {
 		t.Errorf("formats: %v", got)
 	}
 	got := CatalogueFormats()
@@ -288,7 +289,7 @@ func TestBuiltinRepoKeepsItsFormat(t *testing.T) {
 		"repos: { quay: { format: pypi, enabled: false } }": "repos.quay: format pypi differs from the built-in repo quay (oci); give your own repo another name",
 		// An empty format is not another format: it is the ordinary
 		// invalid-format error, without an empty name in the sentence.
-		`repos: { pypi: { format: "" } }`: `repos.pypi: format must be "pypi", "raw", "oci", "npm" or "apt", not ""`,
+		`repos: { pypi: { format: "" } }`: `repos.pypi: format must be "pypi", "raw", "oci", "npm", "apt" or "apk", not ""`,
 	} {
 		_, err := loadString(t, "data: /d\n"+text+"\n", nil)
 		if err == nil || !strings.HasSuffix(err.Error(), want) {

@@ -21,6 +21,7 @@ type rawConfig struct {
 	OCI            rawOCI               `yaml:"oci"`
 	AdminUI        rawAdminUI           `yaml:"admin_ui"`
 	APT            rawAPT               `yaml:"apt"`
+	APK            rawAPK               `yaml:"apk"`
 
 	// userDefaultRepo says whether the user's own file sets
 	// oci.default_repo. The built-in value names the built-in docker repo,
