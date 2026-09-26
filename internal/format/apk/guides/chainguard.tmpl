@@ -1,0 +1,55 @@
+{{define "purpose"}}
+{{- if .ChainguardHas}}
+Point wolfi-base, or any image that names apk.cgr.dev/chainguard, at this instance: Chainguard's public repository, every architecture, through {{.Chainguard}}. The image carries Chainguard's keys, so only the repositories line changes.
+{{- else}}
+Point wolfi-base at this instance once {{.Chainguard}} is listed under `repos:`: until then its repository stays on apk.cgr.dev.
+{{- end}}
+{{end}}
+
+{{define "snippet:repositories.chainguard"}}
+# As root, on cgr.dev/chainguard/wolfi-base or an image built from it: its
+# /etc/apk/repositories names https://apk.cgr.dev/chainguard, and it carries
+# the keys that sign that repository's index.
+{{- if .ChainguardNote}}
+# {{.ChainguardNote}}
+{{- end}}
+{{- if .ChainguardSed}}
+sed -i -E {{.ChainguardSed}} /etc/apk/repositories
+{{- end}}
+apk update
+{{end}}
+
+{{define "snippet:dockerfile.chainguard"}}
+# Builds through KissMirror by default; from apk.cgr.dev with:
+#   docker build --build-arg APK_MIRROR= .
+FROM cgr.dev/chainguard/wolfi-base
+ARG APK_MIRROR={{.Host}}
+ARG PACKAGES="ca-certificates curl"
+# The sed points the image's repository at the mirror. The last line is
+# optional: it puts the original file back, so that the image does not
+# carry the mirror's URL.
+{{- if .ChainguardNote}}
+# {{.ChainguardNote}}
+{{- end}}
+RUN set -e; \
+{{- if .ChainguardSedBuild}}
+    [ -z "$APK_MIRROR" ] || sed -i.kissmirror.bak -E {{.ChainguardSedBuild}} /etc/apk/repositories; \
+{{- end}}
+    apk add --no-cache $PACKAGES; \
+    [ ! -f /etc/apk/repositories.kissmirror.bak ] || mv /etc/apk/repositories.kissmirror.bak /etc/apk/repositories
+{{end}}
+
+{{define "check"}}
+{{- if .ChainguardHas}}
+`apk update` names {{.ChainguardURL}}, and the dashboard at {{.Host}}/ counts the downloads in the {{.Chainguard}} row. Build the Dockerfile twice with `docker build --no-cache .`: the second build is all hits.
+{{- else}}
+Until {{.Chainguard}} is listed under `repos:`, `apk update` fetches Chainguard's index from apk.cgr.dev, and `grep -F '{{.Host}}/' /etc/apk/repositories` prints nothing.
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+wolfi-base names https://apk.cgr.dev/chainguard, not packages.wolfi.dev: the wolfi guide's sed leaves such an image on the internet, and this one is the guide for it. The sed rewrites apk.cgr.dev/chainguard only.
+apk.cgr.dev answers every package download with a redirect to Cloudflare R2: the mirror follows it, so an egress firewall in front of the mirror must allow the R2 host as well, which `kissmirror presets` prints. The clients reach the mirror only.
+The image carries no wget or curl and needs none: its keys are already in /etc/apk/keys.
+{{template "pitfalls:common" .}}
+{{end}}

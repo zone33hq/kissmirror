@@ -264,7 +264,7 @@ func (e *Engine) receive(f *fill, resp *http.Response) error {
 
 	// The store's content digest is always a sha256; an index that gives
 	// another algorithm has it computed alongside (npm spec §4.4).
-	sum, check := sha256.New(), f.src.want.extra()
+	sum, check, verifier := sha256.New(), f.src.want.extra(), f.src.verifier
 	bufp := buffers.Get().(*[]byte)
 	defer buffers.Put(bufp)
 	var written int64
@@ -278,6 +278,14 @@ func (e *Engine) receive(f *fill, resp *http.Response) error {
 			sum.Write((*bufp)[:n])
 			if check != nil {
 				check.Write((*bufp)[:n])
+			}
+			if verifier != nil {
+				// A Write that fails has refused the file already: nothing
+				// more is read (apk spec §4.5: a file longer than the index
+				// says, a control member that does not match).
+				if _, verr := verifier.Write((*bufp)[:n]); verr != nil {
+					return e.refused(f, tmp, verr)
+				}
 			}
 			written += int64(n)
 			f.mu.Lock()
@@ -310,6 +318,11 @@ func (e *Engine) receive(f *fill, resp *http.Response) error {
 			return fmt.Errorf("cache: hash mismatch on %s: got %s, the index says %s", f.id.Key, got, f.src.want)
 		}
 	}
+	if verifier != nil {
+		if verr := verifier.Verify(); verr != nil {
+			return e.refused(f, tmp, verr)
+		}
+	}
 	f.mu.Lock()
 	f.verified = true // the readers may have the last byte now, before the commit
 	f.cond.Broadcast()
@@ -317,6 +330,9 @@ func (e *Engine) receive(f *fill, resp *http.Response) error {
 
 	m := f.src.meta
 	m.URL, m.Size, m.SHA256, m.Verified = f.src.url, written, digest, f.src.want.algo
+	if verifier != nil {
+		m.Verified = verifier.Name()
+	}
 	m.ContentType = contentType(firstNonEmpty(resp.Header.Get("Content-Type"), m.ContentType))
 	m.ETag, m.LastModified = resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
 	m.FetchedAt = e.now()
@@ -415,8 +431,11 @@ func (f *fill) waitDone(ctx context.Context) error {
 }
 
 // withheld reports whether the last byte of the body is kept from the
-// readers: a hash is expected and has not been checked yet. f.mu is held.
-func (f *fill) withheld() bool { return f.src.want.algo != "" && !f.verified }
+// readers: a hash is expected, or a format's verifier has the bytes (apk
+// spec §6), and the check has not passed yet. f.mu is held.
+func (f *fill) withheld() bool {
+	return (f.src.want.algo != "" || f.src.verifier != nil) && !f.verified
+}
 
 // servable is how many bytes the readers may be handed. f.mu is held.
 func (f *fill) servable() int64 {
@@ -453,7 +472,8 @@ func (f *fill) wake() {
 // still waits.
 //
 // A body whose hash is checked (a pypi file the index gives a hash for, an
-// OCI blob or manifest, whose digest is its name) keeps its last byte from
+// OCI blob or manifest, whose digest is its name), or that a format's
+// verifier checks (an apk package, apk spec §6), keeps its last byte from
 // the readers until the check passed: a client that has every byte but one
 // has not got the body, and one that fails the check is received as a
 // broken transfer, never as a complete answer (OCI spec §6.1, "nothing is

@@ -29,6 +29,11 @@ type FileRequest struct {
 	// ErrNotFound is a 404, ErrDenied a 403, anything else a 502, and so is a
 	// hash that does not read.
 	Resolve func(ctx context.Context) (url, hash string, err error)
+	// ResolveVerifier is Resolve for a file whose index gives no hash of the
+	// whole body (apk spec §4.5, §6): it returns the URL and a Verifier that
+	// the fill feeds every byte to, in order, in place of the hash check. A
+	// request sets Resolve or ResolveVerifier, never both.
+	ResolveVerifier func(ctx context.Context) (url string, v Verifier, err error)
 
 	// Set by ServeBlob and ServeManifest, which are ServeFile for an object
 	// named by its digest (OCI spec §12: "a FileRequest whose Resolve returns
@@ -72,8 +77,13 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 	if c == nil {
 		return Fail(w, http.StatusInternalServerError, Failed, id.Upstream, "unknown upstream")
 	}
+	if q.Resolve != nil && q.ResolveVerifier != nil {
+		e.log.Error("file request", "id", id.String(), "err", errTwoResolves)
+		return Fail(w, http.StatusInternalServerError, Failed, id.Upstream, "the format sets both Resolve and ResolveVerifier")
+	}
 	var rawurl string
 	var want expected
+	var verifier Verifier
 	resolved := false
 	// A second round only happens when an object appeared, or vanished,
 	// between two looks at the store.
@@ -91,7 +101,7 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 		}
 		if !resolved {
 			var hash string
-			if rawurl, hash, err = q.Resolve(r.Context()); err != nil {
+			if rawurl, hash, verifier, err = q.resolve(r.Context()); err != nil {
 				// Resolving reads a page, which the client can leave in the
 				// middle of: that is a request with no result, not an error.
 				if r.Context().Err() != nil {
@@ -127,7 +137,7 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 			}
 		}
 		src := source{
-			client: c, url: rawurl, want: want, name: q.negative, narrow: q.narrow,
+			client: c, url: rawurl, want: want, verifier: verifier, name: q.negative, narrow: q.narrow,
 			meta: store.Meta{Kind: q.Kind, Name: q.Package, ContentType: q.ContentType, Platform: q.platform},
 			blob: q.blob, header: q.header,
 		}

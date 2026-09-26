@@ -113,6 +113,25 @@ presets:
     format: apt
     url: https://ppa.launchpadcontent.net/
     ttl: 5m
+  # apk repositories (apk spec §5.1). ttl is the freshness of APKINDEX.tar.gz
+  # and of the files beside the repositories; package files are immutable,
+  # and verified through the index the mirror served. dl-cdn.alpinelinux.org
+  # and packages.wolfi.dev serve package downloads themselves; apk.cgr.dev
+  # answers them with a 303 to Cloudflare R2, the file_hosts an egress
+  # firewall must allow.
+  dl-cdn.alpinelinux.org:
+    format: apk
+    url: https://dl-cdn.alpinelinux.org/alpine/
+    ttl: 5m
+  packages.wolfi.dev:
+    format: apk
+    url: https://packages.wolfi.dev/os/
+    ttl: 5m
+  apk.cgr.dev:
+    format: apk
+    url: https://apk.cgr.dev/chainguard/
+    ttl: 5m
+    file_hosts: [9236a389bd48b984df91adc1bc924620.r2.cloudflarestorage.com]
 
 # The built-in repo catalogue (defaults first-run spec §2.2): the tested
 # definition of each built-in repo. A catalogue entry exists on an instance
@@ -221,6 +240,24 @@ catalogue:
     note: any Launchpad PPA; point apt at /ppa/<owner>/<name>/ubuntu
     upstreams:
       - preset: ppa.launchpadcontent.net
+  # apk repositories (apk spec §5.1): one repo per upstream, since signed
+  # indexes cannot be merged. Where a client points at more than
+  # <mirror>/<repo>, the note says the path.
+  alpine:
+    format: apk
+    note: Alpine Linux, every branch (v3.x, edge) and section (main, community, testing)
+    upstreams:
+      - preset: dl-cdn.alpinelinux.org
+  wolfi:
+    format: apk
+    note: Wolfi, Chainguard's rolling apk distribution; point apk at /wolfi
+    upstreams:
+      - preset: packages.wolfi.dev
+  chainguard:
+    format: apk
+    note: Chainguard's public apk repository, what wolfi-base installs from; point apk at /chainguard
+    upstreams:
+      - preset: apk.cgr.dev
 
 # The repos of an instance with no configuration file, or with a file that
 # has no repos: of its own: a working demo. A user's repos: replaces this map
@@ -241,4 +278,13 @@ oci:
 # times that. An index larger than the whole of it is read up to it only, and
 # the files it lists past that point are proxied, not cached.
 apt:
+  index_cache: 64MiB
+
+# The memory kept for the APKINDEX tables a package lookup has parsed (apk
+# spec §4.4, §5.2), counted as the bytes of their entries: Wolfi's index of
+# about 112 000 packages costs about 10 MB. The process takes two to three
+# times that. An index larger than the whole of it is not a lookup source at
+# all: every file it lists is proxied, not cached, with a warning event,
+# until index_cache is raised past it or the index shrinks.
+apk:
   index_cache: 64MiB

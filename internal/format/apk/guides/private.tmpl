@@ -1,0 +1,34 @@
+{{define "purpose"}}
+Use a company apk repository through {{if .Private}}{{.Private}}{{else}}a repo of its own on this instance{{end}}: signed indexes cannot be merged, so the repository is its own repo and its own line in `/etc/apk/repositories`, after the distribution's.
+{{end}}
+
+{{define "snippet:repositories.private"}}
+# As root. The repository is a repo of its own under repos:, and gets a
+# line of its own after the distribution's. REPO_PATH is where its index is
+# below the repo (v3.24/acme for v3.24/acme/<arch>/APKINDEX.tar.gz), empty
+# when <arch>/ is at the repo's root, as melange writes it; KEY is its
+# public key's path below the repo, which apk needs in /etc/apk/keys.
+{{- if .Private}}
+REPO="${REPO:-{{.Private}}}"
+{{- else}}
+REPO="${REPO:?set REPO to the name of the company repository's repo under repos:}"
+{{- end}}
+REPO_PATH="${REPO_PATH-}"
+KEY="${KEY:?set KEY to the path of the repository's public key below the repo, such as keys/acme.rsa.pub}"
+LINE="{{.Host}}/$REPO${REPO_PATH:+/$REPO_PATH}"
+{{- template "fetch"}}
+fetch "/etc/apk/keys/$(basename "$KEY")" "{{.Host}}/$REPO/$KEY"
+grep -qxF "$LINE" /etc/apk/repositories || echo "$LINE" >> /etc/apk/repositories
+apk update
+{{end}}
+
+{{define "check"}}
+`apk update` names {{.Host}}/{{if .Private}}{{.Private}}{{else}}<repo>{{end}}/<path> and counts its packages, and the dashboard at {{.Host}}/ counts the downloads in the {{if .Private}}{{.Private}}{{else}}repo's{{end}} row.
+{{end}}
+
+{{define "pitfalls"}}
+A repository kept beside the distribution's in one repo is a pin on its path (`names: [v3.24/acme/*]` on the company upstream): each index is still its own, and its packages follow the upstream whose index listed them.
+The key is fetched with wget or curl, whichever the image has; Wolfi and Chainguard images, wolfi-base among them, have neither. In a Dockerfile, `ADD` fetches it instead, as the first step after `FROM`: `ADD {{.Host}}/{{if .Private}}{{.Private}}{{else}}<repo>{{end}}/<key> /etc/apk/keys/`.
+The key is fetched once; a repository that rotates its key needs the new one in /etc/apk/keys before its next index is signed with it.
+{{template "pitfalls:common" .}}
+{{end}}
