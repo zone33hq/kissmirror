@@ -294,9 +294,12 @@ type unreadable struct{ err error }
 func (u unreadable) Error() string { return u.err.Error() }
 func (u unreadable) Unwrap() error { return u.err }
 
-// errOversize is an index larger than apk.index_cache: it is kept parsed but
-// not in the LRU, so the lookup that loaded it does not keep it, and the next
-// lookup is also a miss. It is remembered alongside unreadable.
+// errOversize is an index larger than apk.index_cache: the lookup that
+// parsed it answers from that table once, but the table itself is kept
+// nowhere, in the LRU or otherwise, so every package of that index is
+// proxied as unlisted from the next miss on. It is remembered alongside
+// unreadable, by the index's sha256, so a miss after the first does not
+// re-inflate it only to find the same result.
 var errOversize = unreadable{errors.New("apk: the index is larger than apk.index_cache and cannot be kept in memory")}
 
 type lookupEntry struct {
@@ -384,25 +387,18 @@ func (c *lookups) load(ctx context.Context, sum string, fn func() (table, int64,
 		}
 		c.unreadable[sum] = err
 	}
-	// Remember oversize indexes too
-	if err == errOversize {
-		if len(c.oversize) >= maxUnreadable {
-			clear(c.oversize)
-		}
-		c.oversize[sum] = err
-	}
 	c.mu.Unlock()
 	close(call.done)
 	return t, err
 }
 
 // put keeps a table, evicting the least recently used ones past the bound.
-// A table larger than the whole bound is used by the requests that loaded it
-// and not kept, but it is remembered as oversize so the next miss is also
-// not kept (M1). c.mu is held.
+// A table larger than the whole bound is used once, by the requests that
+// loaded it, and not kept: it is remembered as oversize instead, so every
+// later miss of that index is proxied too, not parsed again. c.mu is held.
 func (c *lookups) put(sum string, t table, cost int64) {
 	if cost > c.max {
-		// Remember this index as oversize so later lookups do not re-inflate it
+		// Remember this index as oversize so later lookups do not re-inflate it.
 		if len(c.oversize) >= maxUnreadable {
 			clear(c.oversize)
 		}

@@ -283,7 +283,8 @@ apt:
 # The memory kept for the APKINDEX tables a package lookup has parsed (apk
 # spec §4.4, §5.2), counted as the bytes of their entries: Wolfi's index of
 # about 112 000 packages costs about 10 MB. The process takes two to three
-# times that. An index larger than the whole of it is read up to it only,
-# and the files it lists past that point are proxied, not cached.
+# times that. An index larger than the whole of it is not a lookup source at
+# all: every file it lists is proxied, not cached, with a warning event,
+# until index_cache is raised past it or the index shrinks.
 apk:
   index_cache: 64MiB

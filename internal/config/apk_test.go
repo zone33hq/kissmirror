@@ -61,7 +61,7 @@ repos:
 	}
 }
 
-// The two built-in apk repos (apk spec §5.1) are catalogue entries: they
+// The three built-in apk repos (apk spec §5.1) are catalogue entries: they
 // exist only when listed under repos:, and each one listed bare is an apk
 // repo on its preset.
 func TestAPKBuiltinReposOnlyWhenListed(t *testing.T) {

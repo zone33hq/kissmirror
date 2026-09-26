@@ -48,10 +48,13 @@ var errIndexTextBound = errors.New("apk: the index inflates past its bound")
 // index past it is not a lookup source (errIndexTextBound), whatever it
 // lists before. Entries are added while the table costs no more than
 // budget; once an entry causes the cost to exceed the budget, it is still
-// added, and the table is then larger than the whole LRU, which does not
-// keep it (lookups.put): what it holds is still what the lookup that read
-// it answers from, and a file the index lists past that point is proxied as
-// unlisted, rather than a huge or hostile index being held whole in memory.
+// added, and no further one is. The table is then larger than the whole
+// LRU, so lookups.put does not keep it: it remembers the index as oversize
+// instead, and every package it lists, not only the ones past that point,
+// is proxied as unlisted from the next miss on, since a remembered oversize
+// index answers straight from that memory, without parsing it again
+// (lookups.load), rather than a huge or hostile index being held whole in
+// memory or re-inflated on every miss.
 //
 // unusable counts the stanzas kept out of the table: no S, a C that is not
 // a Q1, no P or no V.
