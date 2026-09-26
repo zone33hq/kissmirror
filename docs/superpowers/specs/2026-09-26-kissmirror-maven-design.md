@@ -1,6 +1,6 @@
 # KissMirror step 8: Maven pull-through
 
-Status: design approved in conversation on 2026-09-26; this document is the spec for the plan that follows (Plan O).
+Status: design approved in conversation on 2026-09-26; this document is the spec for the plan that follows (Plan O). §12 records what the code-first drafting, the integration against real clients and the review changed; it is authoritative where the sections above it differ.
 
 Related: the step-1 spec `2026-09-18-kissmirror-core-raw-pypi-design.md` (the store, the engine, the upstream client, `names` and pins, the guides and the matrix, which this step extends and does not repeat), the OCI spec `2026-09-24-kissmirror-oci-design.md` (aliases, which give the Nexus drop-in), the defaults spec `2026-09-25-kissmirror-defaults-first-run-design.md` (the catalogue, `init`, `presets`), the npm spec `2026-09-25-kissmirror-npm-design.md` (the shape this format follows: revalidated documents, immutable verified files) and the apk spec `2026-09-25-kissmirror-apk-design.md` (the listing rule of its §12).
 
@@ -206,3 +206,42 @@ Acceptance:
 - The presets keep publishing `.sha1` (Central) or `.sha256` (Google) beside every artifact, and the Plugin Portal keeps redirecting only to the hosts of its `file_hosts`; the live suite is the check.
 - An upstream never changes an artifact published under a release version; snapshots are the exception the snapshot class handles.
 - The trusted network of step 1 holds until the auth step.
+
+## 12. Amendments after the code-first drafting and the review
+
+Made while Plan O was drafted (2026-09-26): two drafting lanes, an integration pass against real Maven, Gradle and sbt clients and the live upstreams, an Opus review of the whole draft, one fix wave, a scoped re-review and a second fix round. Where this section and an earlier one differ, this section holds.
+
+**§4.1 Classes.**
+- Besides the apk listing rule, a path below the root that fits neither the artifact layout nor a metadata name is passed through and never stored: directory names such as `31.1-jre`, `javax.inject` or `6.0.0.Final` pass the apk rule, and Central answers such a directory with a 302 to its listing, which would otherwise be stored at the parent key of every artifact below it.
+- The other class holds only files at the repo root and under directories whose name starts with `.` (`.meta/`, `.index/`).
+- `.meta/prefixes.txt` stays a revalidated raw object; its `.sha1`, `.md5`, `.sha256` and `.sha512` are computed like the metadata's (never fetched, never stored), because Central publishes none and Maven 4 warns "Checksum validation failed" without them (Maven's resolver otherwise reads Central's `X-Checksum-*` headers, which the mirror does not forward).
+- A listing's pins and deny list match the directory it names, with a trailing `/` and any checksum or signature suffix cut, so `com/acme`, `com/acme/` and `com/acme.sha1` follow `com/acme/*`.
+
+**§4.2 Computed checksums.** They are digests of the whole held copy, streamed from the store through a new engine call, `cache.(*Page).Open`, with no copy of the file in memory per request; they stop reading when the client's request ends (recorded as 499); a held file larger than `upstream.MaxPage` (64 MiB) answers 502 for its computed checksums without being read, and is itself served whole.
+
+**§4.3 Artifacts.**
+- A `.sha256` that exists but does not read falls back to `.sha1`, as a 404 does.
+- A bounded memory of upstream 404s (an LRU of 16384 entries per repo, upstream and path, honoured for `not_found_ttl`) covers artifact and checksum files, so a second build asks the upstreams nothing (Gradle probes `.module` and marker `.jar` files that do not exist). The memory saves requests but never decides that an artifact is stored unverified: when no checksum was found, the checksum files skipped because of the memory are asked again, and a checksum file the store holds is never skipped. A checksum or signature file that the upstream does not publish beside an artifact the mirror holds answers 404 from the memory until `not_found_ttl` expires.
+- With several upstreams, "the first upstream that has the path" is the first with a checksum file; for an upstream that publishes none, the first that has the artifact. A checksum or signature file is served from the upstream that serves its artifact (the one holding it, or the one that would fill it).
+- `ErrUnavailable` while obtaining the checksum answers 502, except on a nearly full disk, where the artifact is proxied unverified and not stored.
+
+**§5.3 Pins, prefixes and aliases.**
+- `.meta/prefixes.txt` and its computed checksums answer 404, without asking an upstream, on a repo with more than one upstream or with any `names` pin: the file describes one upstream, and Maven 4's prefix filter would otherwise refuse to ask the mirror for a pinned company group. A repo with one unpinned upstream serves it as the upstream wrote it. The private guide names the pitfall.
+- A `names` entry with ':' or without '/' (other than `*`) on a maven upstream is warned about, not refused, by `kissmirror config check` (stderr, exit 0) and by serve's start (a WARN log line and a `warn` event), with the path form suggested (`com.acme.*` → `com/acme/*`); such entries pin nothing.
+- Aliases are written with a leading slash: `aliases: [/repository/maven-central]`.
+
+**§7 Guides.**
+- `settings.xml` lifts `maven-default-http-blocker` for a plain-http instance (Maven 3.8.1 and later refuse an http mirror otherwise).
+- There are no token snippets: a pitfall shows a `<server>` block with `${env.KISSMIRROR_TOKEN}`, and `settings.private.xml` carries its own profile.
+- The Gradle init script routes plugin repositories in `beforeSettings`: declared repositories are rewritten as they are added, and the mirror's portal (`kissmirrorGradlePlugins`) stands in for Gradle's implicit portal and is removed as soon as the build names a plugin repository of its own, so a settings `plugins {}` block (which `gradle init` writes) resolves through the mirror and the build's order is kept; `settingsEvaluated` still rewrites plugin and `dependencyResolutionManagement` repositories.
+- The checks print the client's log when the client fails; the maven check greps `Downloaded from kissmirror-maven-central:`.
+- The sbt snippet also exports `-Dsbt.repository.config=$HOME/.sbt/repositories`, for images whose `HOME` differs from `user.home`.
+- The Dockerfiles have no `# syntax=` line (it would pull a frontend from Docker Hub).
+
+**§8 Fixture and rows.**
+- Rows share the catalogue repos; a row's family is a segment of its artifacts' group (a `KMFAMILY` placeholder replaced in paths and in POM, metadata and `.module` text, checksums recomputed over the served bytes).
+- The fixture serves four layouts: Central's (with a `.meta/prefixes.txt` without `com/`), Google's, the Plugin Portal's (303 to a sha256-named path, `.sha256` to `maven2/`) and a company repository behind Basic auth.
+- Stand-in artifacts replace real Central and Portal ones: a `km-maven-plugin` bound to `package`, a stand-in `maven-dependency-plugin` 3.7.0, `commons-lang3` 3.17.0, the Gradle plugins `org.kissmirror.hello` and `com.github.ben-manes.versions` 0.51.0, and a settings plugin `org.gradle.toolchains.foojay-resolver-convention` 1.0.0. `gen.sh` pins Maven 3.9.16 on JDK 17 and Gradle 8.14.5 by digest.
+- Sixteen rows: beyond §8.2, `gradle-settings`, `gradle-settings-plugin`, `maven-nexus-alias` and `maven-4-private` (Maven 4 with a pinned company group); Maven 4 is 4.0.0-rc-5; the sbt edge row takes Scala from Central directly (`network:`) and runs as root.
+
+**§9 Live.** The reachability probe sends a User-Agent: Central answers 429 to Go's default.
