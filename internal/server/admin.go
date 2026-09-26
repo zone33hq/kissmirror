@@ -2,9 +2,12 @@ package server
 
 import (
 	"errors"
-	"net"
+	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/jonhicks/kissmirror/internal/config"
 )
 
 // The admin listener of spec §11.1. It is a second http.Server on a second
@@ -16,14 +19,9 @@ import (
 // It carries no TLS (loopback, and a certificate for 127.0.0.1 is a fiction)
 // and it is not drained (nothing load-balances it).
 
-// AdminNotLoopback is the warning of spec §11.1. It is exported because
-// `serve` records the same finding as an event, word for word: two sentences
-// for one condition would eventually disagree.
-const AdminNotLoopback = "the admin listener is not on loopback and the admin API has no authentication: " +
-	"anyone who reaches this address can purge the cache"
-
 // setUpAdmin builds the second server when there is a handler and an address
-// for it, and warns when that address is not loopback.
+// for it, and refuses an address that is not loopback: config.Load refuses
+// it first, and this is the backstop for a Config built in code.
 func (s *Server) setUpAdmin(o Options) error {
 	if o.Admin == nil {
 		return nil
@@ -37,8 +35,8 @@ func (s *Server) setUpAdmin(o Options) error {
 		// one: the operator would find out by running `kissmirror admin`.
 		return errNoAdminAddr
 	}
-	if !IsLoopback(addr) {
-		s.log.Warn(AdminNotLoopback, "admin_listen", addr)
+	if !config.IsLoopback(addr) {
+		return fmt.Errorf("admin_listen %q %s", addr, config.AdminNotLoopback)
 	}
 	s.adminAddr = addr
 	s.adminSrv = &http.Server{
@@ -74,10 +72,16 @@ func (s *Server) logAdmin(next http.Handler) http.Handler {
 			// body, and that is what the caller saw.
 			status = http.StatusOK
 		}
-		s.log.Info("request", "listener", "admin", "method", r.Method, "path", boundedPath(r),
+		attrs := []any{"listener", "admin", "method", r.Method, "path", boundedPath(r),
 			"status", status, "bytes", aw.n,
-			"duration_ms", float64(time.Since(started).Microseconds())/1000,
-			"client", RemoteAddr(r))
+			"duration_ms", float64(time.Since(started).Microseconds()) / 1000,
+			"client", RemoteAddr(r)}
+		if s.authz != nil {
+			// The admin socket acts as root (auth spec §6.6), and its lines
+			// say so like every other line names its actor (§6.7).
+			attrs = append(attrs, "actor", auth.RootName)
+		}
+		s.log.Info("request", attrs...)
 	})
 }
 
@@ -131,35 +135,6 @@ func (s *Server) closeAdmin() {
 		return
 	}
 	s.adminOnce.Do(func() { srv.Close() })
-}
-
-// IsLoopback reports whether a listen address is reachable only from this
-// host: an explicit loopback address, or a host name that resolves to
-// loopback alone. An address with no host — ":8081" — is every interface,
-// which is not loopback.
-//
-// It is exported because `serve` records the same finding as an event, and
-// two answers to "is this loopback?" would eventually disagree.
-func IsLoopback(addr string) bool {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil || host == "" {
-		return false
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback()
-	}
-	// A name: it is loopback only when everything it resolves to is. A name
-	// that does not resolve is not assumed to be safe.
-	ips, err := net.LookupIP(host)
-	if err != nil || len(ips) == 0 {
-		return false
-	}
-	for _, ip := range ips {
-		if !ip.IsLoopback() {
-			return false
-		}
-	}
-	return true
 }
 
 // errNoAdminAddr is the wiring mistake above.

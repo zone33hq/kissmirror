@@ -51,6 +51,14 @@ func (s *Server) instrument(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), origPathKey{}, r.URL.Path)
 		ctx = context.WithValue(ctx, dispatchKey{}, &toRepo)
 		r = r.WithContext(ctx)
+		// Once per request, before routing (auth spec §6): every endpoint
+		// below reads the finding, and the metric counts it once, with
+		// what the endpoint made of it.
+		if s.authz != nil {
+			var st *authState
+			r, st = s.authenticate(r)
+			defer func() { s.authRequests.Inc(st.result()) }()
+		}
 		cw := newWriter(w, s.grace, s.rate, s.chunk)
 		// net/http does not clear a write deadline between two requests of
 		// the same connection, and it flushes the end of the response after
@@ -98,6 +106,7 @@ func (s *Server) logRequest(r *http.Request, cw *writer, took time.Duration) {
 	if remote := RemoteAddr(r); remote != client {
 		attrs = append(attrs, "remote", remote)
 	}
+	attrs = append(attrs, authAttrs(r)...)
 	// The same message as the engine's line, with neither repo nor result:
 	// that is what "this request named no repo" looks like in the log.
 	s.log.Log(r.Context(), level, "request", attrs...)

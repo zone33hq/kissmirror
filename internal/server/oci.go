@@ -31,17 +31,30 @@ func (s *Server) routeOCI(w http.ResponseWriter, r *http.Request, rt routes) {
 	rest := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/v2"), "/")
 	first, after, _ := strings.Cut(rest, "/")
 	if h := rt.oci[first]; h != nil && first != rt.defaultName {
+		if !s.admitRepo(w, r, first, true) {
+			return
+		}
 		dispatched(r)
 		// The escaped form is dropped with the prefix: the format reads the
 		// decoded path, and the name grammar refuses anything that needed
 		// escaping. The prefix itself goes with the request, for the URLs
 		// the format writes back to the client.
-		h.ServeHTTP(w, format.WithPrefix(withPath(r, "/v2/"+after, ""), "/v2/"+first))
+		h.ServeHTTP(w, format.WithPrefix(withPath(withoutCredentials(r), "/v2/"+after, ""), "/v2/"+first))
 		return
 	}
 	if rt.defaultOCI != nil {
+		// The probe is the listener's question, not the default repo's
+		// (auth spec §6.3); everything else under rule 2 is the default
+		// repo's content.
+		if rest == "" {
+			if !s.admitProbe(w, r, rt.ociNames) {
+				return
+			}
+		} else if !s.admitRepo(w, r, rt.defaultName, true) {
+			return
+		}
 		dispatched(r)
-		rt.defaultOCI.ServeHTTP(w, withV2Slash(r))
+		rt.defaultOCI.ServeHTTP(w, withV2Slash(withoutCredentials(r)))
 		return
 	}
 	http.NotFound(w, r)
@@ -51,14 +64,23 @@ func (s *Server) routeOCI(w http.ResponseWriter, r *http.Request, rt routes) {
 // /v2/ is that repo, with no rule 1, since Nexus's connector-port clients
 // name images without any repo prefix; everything else, the reserved paths,
 // the dashboard and the other repos included, is a 404.
-func listenerRouter(h http.Handler) http.Handler {
+func (s *Server) listenerRouter(repo string, h http.Handler) http.Handler {
+	probe := []string{repo}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if p := r.URL.Path; p != "/v2" && !strings.HasPrefix(p, "/v2/") {
+		p := r.URL.Path
+		if p != "/v2" && !strings.HasPrefix(p, "/v2/") {
 			http.NotFound(w, r)
 			return
 		}
+		if p == "/v2" || p == "/v2/" {
+			if !s.admitProbe(w, r, probe) {
+				return
+			}
+		} else if !s.admitRepo(w, r, repo, true) {
+			return
+		}
 		dispatched(r)
-		h.ServeHTTP(w, withV2Slash(r))
+		h.ServeHTTP(w, withV2Slash(withoutCredentials(r)))
 	})
 }
 

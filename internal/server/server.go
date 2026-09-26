@@ -3,7 +3,8 @@
 // /_metrics, /_guides/, and /_admin/ when the admin UI of step 3 is on), the
 // request log, and the shutdown with a drain. It
 // also routes /v2/ to the oci repos, resolves path aliases, and runs the
-// listeners oci repos may have of their own (OCI spec §4).
+// listeners oci repos may have of their own (OCI spec §4). And it asks who
+// every request is from, once, before any of that (auth spec §6, auth.go).
 //
 // It owns nothing of what it serves: the formats answer for the repos, the
 // engine counts and logs what it serves, and this package only decides who
@@ -38,11 +39,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/buildinfo"
 	"github.com/jonhicks/kissmirror/internal/cache"
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/jonhicks/kissmirror/internal/limiter"
 	"github.com/jonhicks/kissmirror/internal/metrics"
 )
 
@@ -92,6 +95,26 @@ type Options struct {
 	// the UI answers every method of its own pages.
 	AdminUI http.Handler
 
+	// Authz is the one decision point of the auth spec (§2): the server
+	// authenticates every request with it and checks read on every repo
+	// (§6). Nil keeps the open instance of the earlier steps, with no
+	// principal at all, which is what the tests of the rest of this package
+	// build; `serve` always passes one.
+	Authz *authz.Service
+	// Limiter counts failed credentials by address (§6.2). `serve` passes
+	// the one the admin UI's sign-in counts with, so that a password and a
+	// token tried from one address add up; nil builds one with the
+	// ten-second wait.
+	Limiter *limiter.Limiter
+	// MCP is the read-only MCP endpoint (auth spec §9), mounted at /_mcp on
+	// the main listener only when not nil, like AdminUI.
+	MCP http.Handler
+	// Session is the admin UI's session of a request, if it has one
+	// (adminui.UI.Caller): /_guides/ shows a signed-in person the guides of
+	// the repos they can read, as the dashboard does (auth spec §6.5). Nil:
+	// the request's own credentials alone decide.
+	Session func(*http.Request) (authz.Caller, bool)
+
 	// WriteGrace and WriteRate are the rolling write deadline: a write of n
 	// bytes is given WriteGrace + n/WriteRate. WriteChunk is how much of a
 	// cached file one deadline covers, so that a long transfer is given its
@@ -140,6 +163,12 @@ type Server struct {
 	// the public listener.
 	repoListeners []*repoListener
 
+	// authz, limiter and authRequests are the authentication of auth.go;
+	// authz nil is an instance without any.
+	authz        *authz.Service
+	limiter      *limiter.Limiter
+	authRequests *metrics.Counter
+
 	mu      sync.Mutex
 	ln      net.Listener
 	adminLn net.Listener
@@ -171,11 +200,20 @@ func New(o Options) (*Server, error) {
 		grace: o.WriteGrace, rate: o.WriteRate, chunk: o.WriteChunk, engine: o.Engine, now: o.Now,
 		trusted:     o.Config.TrustsProxy,
 		logRequests: o.Config.Log.Requests,
+		authz:       o.Authz,
+	}
+	if o.Authz != nil {
+		s.limiter = o.Limiter
+		if s.limiter == nil {
+			s.limiter = limiter.New(time.Now, failedCredentialsWait)
+		}
+		s.authRequests = o.Registry.Counter("kissmirror_auth_requests_total",
+			"Requests by what their credentials were worth: anonymous, token, invalid, refused, limited.", "result")
 	}
 
 	rt := routes{
 		repos: map[string]http.Handler{}, oci: map[string]http.Handler{},
-		registry: o.Registry, dashboard: o.Dashboard, status: o.Status, adminUI: o.AdminUI,
+		registry: o.Registry, dashboard: o.Dashboard, status: o.Status, adminUI: o.AdminUI, mcp: o.MCP,
 	}
 	for _, repo := range o.Config.Repos {
 		f := o.Formats[repo.Format]
@@ -196,6 +234,7 @@ func New(o Options) (*Server, error) {
 			continue
 		}
 		rt.oci[repo.Name] = h
+		rt.ociNames = append(rt.ociNames, repo.Name)
 		if repo.Listen != "" {
 			s.repoListeners = append(s.repoListeners, &repoListener{repo: repo.Name, addr: repo.Listen, handler: h})
 		}
@@ -208,9 +247,13 @@ func New(o Options) (*Server, error) {
 		rt.defaultName = o.Config.OCI.DefaultRepo
 	}
 	if o.Guides != nil {
-		// No access yet: every guide is shown to everyone, as before the
-		// auth step; the server's authentication decides it later.
-		rt.guides = guides.Handler(o.Guides, o.Config, nil)
+		// An instance built without authz shows every guide, as before
+		// the auth step; otherwise the viewer's rights decide (§6.5).
+		var access guides.Access
+		if s.authz != nil {
+			access = guideAccess{s: s, session: o.Session}
+		}
+		rt.guides = guides.Handler(o.Guides, o.Config, access)
 	}
 	s.handler = s.instrument(s.recoverer(s.router(rt)))
 
@@ -236,7 +279,7 @@ func New(o Options) (*Server, error) {
 		// The same wrappers as the public listener: one front door, one
 		// request log, one set of metrics (OCI spec §4.4).
 		rl.srv = &http.Server{
-			Handler:           s.instrument(s.recoverer(listenerRouter(rl.handler))),
+			Handler:           s.instrument(s.recoverer(s.listenerRouter(rl.repo, rl.handler))),
 			ReadHeaderTimeout: readHeaderTimeout,
 			ReadTimeout:       readTimeout,
 			IdleTimeout:       idleTimeout,
@@ -257,9 +300,12 @@ type routes struct {
 	// oci holds the oci repos, whose handlers take /v2/<name>/... (OCI spec
 	// §4.1), and defaultOCI the one that owns bare /v2/<name>, named
 	// defaultName; nil and "" for none.
-	oci               map[string]http.Handler
-	defaultOCI        http.Handler
-	defaultName       string
+	oci         map[string]http.Handler
+	defaultOCI  http.Handler
+	defaultName string
+	// ociNames is every oci repo of the main listener, which the /v2/
+	// probe asks anonymous about (auth spec §6.3).
+	ociNames          []string
 	aliases           []pathAlias
 	guides            http.Handler
 	registry          *metrics.Registry
@@ -267,7 +313,16 @@ type routes struct {
 	// adminUI serves /_admin and /_admin/ (step-3 spec §8); nil when no
 	// password is configured, which leaves both a 404.
 	adminUI http.Handler
+	// mcp serves /_mcp (auth spec §9.1); nil leaves it a 404.
+	mcp http.Handler
 }
+
+// mcpPath is the MCP endpoint (auth spec §9.1).
+const mcpPath = "/_mcp"
+
+// failedCredentialsWait is the limiter's wait after five failures from one
+// address (auth spec §6.2, step-3 spec §6).
+const failedCredentialsWait = 10 * time.Second
 
 // router dispatches a request to a repo or to a fixed endpoint. Repo names
 // cannot begin with '_' (store.ValidateRepo), so the reserved paths of spec
@@ -277,6 +332,11 @@ func (s *Server) router(rt routes) http.Handler {
 		p := r.URL.Path
 		switch {
 		case p == "/":
+			// Whom the page shows what is the dashboard's decision (§6.5);
+			// credentials that are worth nothing are refused before it.
+			if !s.admitCredentials(w, r, challengeBasic) {
+				return
+			}
 			if rt.dashboard != nil {
 				rt.dashboard.ServeHTTP(w, r)
 				return
@@ -289,9 +349,23 @@ func (s *Server) router(rt routes) http.Handler {
 			case p == "/_health":
 				s.serveHealth(w, r)
 			case p == "/_metrics":
-				serveMetrics(w, r, rt.registry)
+				if s.admitMetrics(w, r) {
+					serveMetrics(w, r, rt.registry)
+				}
 			case p == "/_status" && rt.status != nil:
-				rt.status.ServeHTTP(w, r)
+				// The document shows only the repos the caller can read
+				// (§6.5): the dashboard filters it from the caller.
+				if s.admitCredentials(w, r, challengeBasic) {
+					rt.status.ServeHTTP(w, r)
+				}
+			case p == mcpPath && rt.mcp != nil:
+				// A token, always (§9.1), which MCP decides itself: it
+				// answers 401 to a caller without one and records the
+				// failure with via mcp. The front door only counts a failed
+				// credential toward the limiter, which MCP cannot reach.
+				if s.holdFailure(w, r) {
+					rt.mcp.ServeHTTP(w, r)
+				}
 			case rt.guides != nil && (p == strings.TrimSuffix(guides.Path, "/") || strings.HasPrefix(p, guides.Path)):
 				rt.guides.ServeHTTP(w, r)
 			case rt.adminUI != nil && (p == "/_admin" || strings.HasPrefix(p, "/_admin/")):
@@ -313,10 +387,15 @@ func (s *Server) router(rt routes) http.Handler {
 			}
 			name, _, _ := strings.Cut(strings.TrimPrefix(p, "/"), "/")
 			if h := rt.repos[name]; h != nil {
+				// A refusal never reaches the format, so it is instrument's
+				// to log, with the actor.
+				if !s.admitRepo(w, r, name, false) {
+					return
+				}
 				// The engine logs this one, with its repo and its cache
 				// result; instrument must not log it a second time.
 				dispatched(r)
-				h.ServeHTTP(w, r)
+				h.ServeHTTP(w, withoutCredentials(r))
 				return
 			}
 			// An unknown or disabled repo answers 404 (spec §8.1). It is not

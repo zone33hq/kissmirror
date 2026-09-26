@@ -57,6 +57,9 @@ func RequestLog(log *slog.Logger, trusted func(remote string) bool, requests str
 		if o.Upstream != "" {
 			attrs = append(attrs, "upstream", o.Upstream)
 		}
+		// Who asked (auth spec §6.7): the front door's finding travels in
+		// the request's context, which the format hands the engine.
+		attrs = append(attrs, authAttrs(r)...)
 		if o.Aborted() {
 			// The body could not be delivered whole and the connection was
 			// dropped: the status alone would say 200.

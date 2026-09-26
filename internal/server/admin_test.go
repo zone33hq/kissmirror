@@ -2,7 +2,6 @@ package server
 
 import (
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -129,38 +128,27 @@ func TestAdminListenerClosesOnShutdown(t *testing.T) {
 	})
 }
 
-// Binding the admin API away from loopback is warned about at start: it has
-// no authentication, so the address is the whole of its protection.
-func TestAdminListenerWarnsWhenItIsNotLoopback(t *testing.T) {
+// Binding the admin API away from loopback stops the start (auth spec §6.6,
+// amended by the fix wave, I4): it acts as root over users, tokens and the
+// cache with no authentication of its own, so the address is the whole of
+// its protection. The refusal says why and what to do instead.
+func TestAdminListenerRefusesANonLoopbackAddress(t *testing.T) {
 	var reached bool
-	logs := &logRecorder{}
-	cfg := &config.Config{Listen: "127.0.0.1:0", AdminListen: "0.0.0.0:0"}
-	srv, err := New(Options{
-		Config: cfg, Registry: metrics.NewRegistry(), Logger: slog.New(logs),
-		Admin: adminStub(&reached),
-	})
-	if err != nil {
-		t.Fatal(err)
+	for _, addr := range []string{"0.0.0.0:0", ":8081", "10.0.0.1:8081", "[::]:8081"} {
+		_, err := New(Options{
+			Config: &config.Config{Listen: "127.0.0.1:0", AdminListen: addr}, Registry: metrics.NewRegistry(),
+			Admin: adminStub(&reached),
+		})
+		if err == nil || !strings.Contains(err.Error(), addr) || !strings.Contains(err.Error(), "root over users and tokens") ||
+			!strings.Contains(err.Error(), "SSH") {
+			t.Errorf("admin_listen %s: %v", addr, err)
+		}
 	}
-	_ = srv
-	attrs, ok := logs.find(AdminNotLoopback)
-	if !ok {
-		t.Fatal("no warning about a non-loopback admin listener")
-	}
-	if attrs["admin_listen"] != "0.0.0.0:0" {
-		t.Errorf("admin_listen %v", attrs["admin_listen"])
-	}
-
-	// And nothing is said about the default.
-	quiet := &logRecorder{}
 	if _, err := New(Options{
 		Config:   &config.Config{Listen: "127.0.0.1:0", AdminListen: "127.0.0.1:0"},
-		Registry: metrics.NewRegistry(), Logger: slog.New(quiet), Admin: adminStub(&reached),
+		Registry: metrics.NewRegistry(), Admin: adminStub(&reached),
 	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := quiet.find(AdminNotLoopback); ok {
-		t.Error("a loopback admin listener was warned about")
+		t.Fatalf("a loopback admin listener: %v", err)
 	}
 }
 
@@ -183,26 +171,5 @@ func TestNoAdminHandlerNoListener(t *testing.T) {
 	g := newRig(t)
 	if addr := g.srv.AdminAddr(); addr != "" {
 		t.Fatalf("admin addr %q", addr)
-	}
-}
-
-func TestIsLoopback(t *testing.T) {
-	for _, tc := range []struct {
-		addr string
-		want bool
-	}{
-		{"127.0.0.1:8081", true},
-		{"127.5.5.5:8081", true},
-		{"[::1]:8081", true},
-		{"localhost:8081", true},
-		{":8081", false},
-		{"0.0.0.0:8081", false},
-		{"[::]:8081", false},
-		{"10.0.0.1:8081", false},
-		{"nonsense", false},
-	} {
-		if got := IsLoopback(tc.addr); got != tc.want {
-			t.Errorf("IsLoopback(%q) = %v, want %v", tc.addr, got, tc.want)
-		}
 	}
 }

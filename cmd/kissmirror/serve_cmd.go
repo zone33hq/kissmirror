@@ -266,14 +266,6 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 			log.Info("listening", "repo", repo.Name, "addr", addr, "tls", cfg.TLS.Enabled())
 		}
 	}
-	if !server.IsLoopback(cfg.AdminListen) {
-		// The log line above says where it is; this one is what the dashboard
-		// shows, because an admin API reachable from the network is the one
-		// configuration mistake that hands the cache to anyone (spec §11.1).
-		// The sentence is the server's own, word for word: two of them for one
-		// condition would eventually disagree.
-		events.Add(metrics.Event{Level: "warn", Message: server.AdminNotLoopback})
-	}
 	warnAdminUIOverPlainHTTP(cfg, log)
 	warnNPMWithoutServices(cfg, log, events)
 	warnAPTWithoutCompanions(cfg, log, events)

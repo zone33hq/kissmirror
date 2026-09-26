@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/cache"
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/format"
@@ -19,6 +21,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/format/raw"
 	"github.com/jonhicks/kissmirror/internal/guides"
 	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/limiter"
 	"github.com/jonhicks/kissmirror/internal/metrics"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
@@ -155,6 +158,14 @@ type rigOptions struct {
 	// RealOCI serves oci repos with the oci format itself rather than with
 	// echoFormat, for the tests that go through the whole stack.
 	RealOCI bool
+	// Auth builds the instance with an authz service over a real auth store
+	// and audit log (auth spec §6): without it the server is the open one of
+	// the earlier steps, which is what every older test here is about.
+	Auth bool
+	// MCP is the handler mounted at /_mcp, a stub like AdminUI.
+	MCP http.Handler
+	// Session stands for the admin UI's session lookup (Options.Session).
+	Session func(*http.Request) (authz.Caller, bool)
 }
 
 // rig is a whole instance: a real engine over a real store, the raw format,
@@ -173,10 +184,23 @@ type rig struct {
 	mu       sync.Mutex
 	files    map[string]string
 	hits     map[string]int
+	methods  map[string]int // "<method> <path>": what a test that tells a HEAD from a GET reads
 	outcomes []cache.Outcome
 
 	client *http.Client
 	served chan error
+
+	// az, authDir and lim are the auth of an Auth rig: the service, the
+	// data directory holding auth/ and audit/, and the limiter of failed
+	// credentials, whose waits are recorded in holds instead of slept.
+	az      *authz.Service
+	audit   *audit.Log
+	authDir string
+	lim     *limiter.Limiter
+	holds   []time.Duration
+	// upHeaders is every header the upstream received, so that a test can
+	// say that no client credential ever reached it (auth spec §6.4).
+	upHeaders []http.Header
 }
 
 func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
@@ -185,13 +209,15 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 	for _, fn := range opts {
 		fn(&o)
 	}
-	g := &rig{t: t, logs: &logRecorder{}, files: map[string]string{}, hits: map[string]int{}}
+	g := &rig{t: t, logs: &logRecorder{}, files: map[string]string{}, hits: map[string]int{}, methods: map[string]int{}}
 	def := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "stub\n") })
 	g.stub.Store(&def)
 
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		g.hits[r.URL.Path]++
+		g.methods[r.Method+" "+r.URL.Path]++
+		g.upHeaders = append(g.upHeaders, r.Header.Clone())
 		body, ok := g.files[r.URL.Path]
 		g.mu.Unlock()
 		if !ok {
@@ -250,6 +276,9 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 	for _, tmpl := range rawFormat.Guides() {
 		guideReg.Add(rawFormat.Name(), tmpl)
 	}
+	if o.Auth {
+		g.setUpAuth(t)
+	}
 	if o.Admin != nil && o.AdminListen == "" {
 		o.AdminListen = "127.0.0.1:0"
 	}
@@ -268,6 +297,10 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 		Admin:       o.Admin,
 		AdminListen: o.AdminListen,
 		AdminUI:     o.AdminUI,
+		MCP:         o.MCP,
+		Session:     o.Session,
+		Authz:       g.az,
+		Limiter:     g.lim,
 		WriteGrace:  o.WriteGrace, WriteRate: o.WriteRate, WriteChunk: o.WriteChunk,
 	})
 	if err != nil {
