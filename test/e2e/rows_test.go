@@ -60,6 +60,11 @@ type vars struct {
 	// build row puts it in its context), where the prelude of a run row
 	// puts it, and the row's repo as a client names it.
 	APTKey, APTKeyFile, Mirror string
+
+	// The apk rows': the fixture's public key, PEM (a build row puts it in
+	// its context), and where the prelude of a run row puts it; Mirror is
+	// the row's repo as for an apt row.
+	APKKey, APKKeyFile string
 }
 
 func (in *instance) varsFor(r *Row) vars {
@@ -89,6 +94,10 @@ func (in *instance) varsFor(r *Row) vars {
 	}
 	if r.Format == "apt" {
 		v.APTKey, v.APTKeyFile, v.Mirror = string(fixture.APTKey()), aptKeyFile, host+"/"+r.Repo
+		return v
+	}
+	if r.Format == "apk" {
+		v.APKKey, v.APKKeyFile, v.Mirror = string(fixture.APKKey()), apkKeyFile, host+"/"+r.Repo
 		return v
 	}
 	if r.Format == "oci" {
@@ -153,6 +162,8 @@ func (in *instance) repoFor(t *testing.T, r *Row, snippet string) *config.Repo {
 		repo = in.byName[r.snippetRepo(snippet)]
 	case "apt":
 		repo = in.byName[r.Repo]
+	case "apk":
+		repo = in.byName[r.Repo]
 	}
 	if repo == nil {
 		t.Fatalf("row %s: no repo for snippet %q in the configuration", r.ID, snippet)
@@ -200,6 +211,9 @@ func (in *instance) prelude(t *testing.T, r *Row, v vars, snips map[string]guide
 	}
 	if r.Format == "apt" {
 		aptPrelude(&b)
+	}
+	if r.Format == "apk" {
+		apkPrelude(&b)
 	}
 	for s, where := range r.Place {
 		if _, ok := snips[s]; !ok {

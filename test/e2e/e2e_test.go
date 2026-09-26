@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/format/apk"
 	"github.com/jonhicks/kissmirror/internal/format/apt"
 	"github.com/jonhicks/kissmirror/internal/format/npm"
 	"github.com/jonhicks/kissmirror/internal/format/oci"
@@ -103,6 +104,9 @@ func referenceRegistry() (*guides.Registry, map[string]*config.Repo) {
 		"apt": {Name: "debian", Format: "apt", Upstreams: []*config.Upstream{
 			{Name: "deb.debian.org", Preset: "deb.debian.org", URL: "https://deb.debian.org/debian/"},
 		}},
+		"apk": {Name: "alpine", Format: "apk", Upstreams: []*config.Upstream{
+			{Name: "dl-cdn.alpinelinux.org", Preset: "dl-cdn.alpinelinux.org", URL: "https://dl-cdn.alpinelinux.org/alpine/"},
+		}},
 	}
 }
 
@@ -123,6 +127,9 @@ func newGuides() *guides.Registry {
 	}
 	for _, tpl := range apt.Templates() {
 		reg.Add("apt", tpl)
+	}
+	for _, tpl := range apk.Templates() {
+		reg.Add("apk", tpl)
 	}
 	return reg
 }
@@ -191,6 +198,7 @@ func TestE2E(t *testing.T) {
 
 	assertPinsHeld(t, in)
 	assertNPMPinsHeld(t, in)
+	assertAPKTamper(t, in)
 }
 
 // assertPinsHeld is acceptance criterion 5: a pinned name never reaches
@@ -255,6 +263,9 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 		if i == 1 && r.APTGeneration != "" {
 			in.aptPush(t, r)
 		}
+		if i == 1 && r.APKGeneration != "" {
+			in.apkPush(t, r)
+		}
 		before := u.Snapshot()
 		out, code := docker(t, fmt.Sprintf("%s#%d", r.ID, i+1), script, in.runArgs(r)...)
 		assertOutput(t, r, v, out, code, i+1)
@@ -275,6 +286,8 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 		assertNPM(t, r, v, first, last, total, in.npmFor(r).ClientRequests().Since(clientStart))
 	case "apt":
 		assertAPT(t, r, first, last, total)
+	case "apk":
+		assertAPK(t, r, first, last, total)
 	default:
 		assertFixture(t, r, v, first, last, total)
 	}
@@ -373,6 +386,9 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 		return
 	case "apt":
 		assertAPT(t, r, first, last, total)
+		return
+	case "apk":
+		assertAPK(t, r, first, last, total)
 		return
 	}
 	assertFixture(t, r, v, first, last, total)

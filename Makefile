@@ -27,6 +27,7 @@ FUZZ_TARGETS = ./internal/glob:FuzzMatch ./internal/config:FuzzMerge ./internal/
 	./internal/format/pypi:FuzzParseHTML ./internal/format/pypi:FuzzNegotiate \
 	./internal/format/npm:FuzzRewrite ./internal/format/npm:FuzzName ./internal/format/npm:FuzzStripLegacy \
 	./internal/format/apt:FuzzParseInRelease ./internal/format/apt:FuzzParseIndex
+FUZZ_TARGETS += ./internal/format/apk:FuzzAPKIndex ./internal/format/apk:FuzzAPKVerify
 fuzz:
 	@for t in $(FUZZ_TARGETS); do \
 		pkg=$${t%%:*}; name=$${t##*:}; \
