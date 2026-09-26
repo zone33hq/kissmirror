@@ -1,0 +1,411 @@
+// Package authz is the one decision point of the auth spec (§2): every
+// permission check and every identity change goes through a Service. The
+// server asks it who a request is from and whether it may read a repo; the
+// admin UI signs people in through it and changes identities through it; the
+// admin API, the CLI and MCP do the same. None of them has rules of its own.
+//
+// Changes follow one path (ruling 8): the caller's right is checked, the
+// change is validated and applied, and its audit record is written; if the
+// record cannot be written the change is undone and refused with
+// ErrAuditUnavailable, because a change nobody can see is what the audit log
+// exists to prevent (§8.4). A change that only takes access away is the
+// exception: it stays, the record goes to the log stream, and the answer is
+// ErrAuditUnrecorded. Requests are the hot path: Authenticate is one
+// sha256 and a few map lookups against the store's immutable snapshot, and a
+// successful read is never audited (§8.2).
+package authz
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/jonhicks/kissmirror/internal/config"
+)
+
+// Caller is who is asking and how: the principal, the front it came through
+// (audit.ViaUI, ViaCLI, ViaAPI, ViaMCP, ViaSystem) and its address.
+type Caller struct {
+	Principal auth.Principal
+	Via       string
+	IP        string
+}
+
+type callerKey struct{}
+
+// WithCaller stores the caller of a request. The server authenticates once
+// per request and stores it; the admin UI and MCP read it with CallerFrom.
+func WithCaller(ctx context.Context, c Caller) context.Context {
+	return context.WithValue(ctx, callerKey{}, c)
+}
+
+// CallerFrom returns the caller the server stored, if any.
+func CallerFrom(ctx context.Context) (Caller, bool) {
+	c, ok := ctx.Value(callerKey{}).(Caller)
+	return c, ok
+}
+
+type sessionKey struct{}
+
+// WithSessionNote gives a request a place where the admin UI says whose
+// session it carries: the server passes one per request, so that the request
+// line names the person signed in rather than anonymous (fix wave M1). note
+// is called on the request's own goroutine.
+func WithSessionNote(ctx context.Context, note func(Caller)) context.Context {
+	return context.WithValue(ctx, sessionKey{}, note)
+}
+
+// NoteSession says whose session a request carries, for its request line
+// only: rights are the session's business, decided where it is looked up. A
+// context without a place for the note (WithSessionNote) ignores it.
+func NoteSession(ctx context.Context, c Caller) {
+	if note, ok := ctx.Value(sessionKey{}).(func(Caller)); ok {
+		note(c)
+	}
+}
+
+// The kinds of error a Service returns. Each is wrapped by an *Error whose
+// text is a sentence for a person, so that a page or the CLI can show
+// err.Error() as it is and choose its status with errors.Is: ErrForbidden 403,
+// ErrInvalid 400 (the form again), ErrNotFound 404, ErrAuditUnavailable and
+// ErrAuditUnrecorded 503.
+var (
+	ErrForbidden        = errors.New("forbidden")
+	ErrInvalid          = errors.New("invalid")
+	ErrNotFound         = errors.New("not found")
+	ErrAuditUnavailable = errors.New("the audit log cannot be written, so the change was not made")
+	// ErrAuditUnrecorded is the other answer of a log that cannot be
+	// written: a change that only takes access away is kept, since undoing
+	// it would leave a revoked token or a disabled account working, and the
+	// caller is told it is applied but not audited (§8.4 as amended, I7).
+	ErrAuditUnrecorded = errors.New("the change is applied, but the audit log could not record it")
+	// ErrInvalidCredentials is a sign-in that failed, or an Authorization
+	// header that is not a valid token: a 401, never an anonymous request.
+	ErrInvalidCredentials = errors.New("invalid credentials")
+	// ErrMalformed is the cause of an ErrInvalidCredentials whose header is
+	// not a token at all: another scheme, bad base64, a password.
+	ErrMalformed = errors.New("the credentials are not a token")
+)
+
+// Error is a refusal with the sentence to show.
+type Error struct {
+	Kind error
+	Msg  string
+}
+
+func (e *Error) Error() string { return e.Msg }
+func (e *Error) Unwrap() error { return e.Kind }
+
+func forbidden(format string, args ...any) error {
+	return &Error{Kind: ErrForbidden, Msg: fmt.Sprintf(format, args...)}
+}
+
+func invalid(format string, args ...any) error {
+	return &Error{Kind: ErrInvalid, Msg: fmt.Sprintf(format, args...)}
+}
+
+func notFound(format string, args ...any) error {
+	return &Error{Kind: ErrNotFound, Msg: fmt.Sprintf(format, args...)}
+}
+
+// CredentialError is Authenticate's refusal: it wraps ErrInvalidCredentials
+// and its cause (ErrMalformed, or one of auth's token errors), and carries
+// the public id of the token that was presented, when it had the token
+// format, for the auth.failed record and the request log.
+type CredentialError struct {
+	TokenID string
+	Cause   error
+}
+
+func (e *CredentialError) Error() string {
+	return ErrInvalidCredentials.Error() + ": " + reason(e.Cause)
+}
+
+func (e *CredentialError) Unwrap() []error { return []error{ErrInvalidCredentials, e.Cause} }
+
+// reason is the audit detail's word for a failed credential.
+func reason(err error) string {
+	switch {
+	case errors.Is(err, auth.ErrTokenExpired):
+		return "token expired"
+	case errors.Is(err, auth.ErrTokenRevoked):
+		return "token revoked"
+	case errors.Is(err, auth.ErrOwnerDisabled):
+		return "owner disabled"
+	case errors.Is(err, auth.ErrInvalidToken):
+		return "invalid token"
+	}
+	return "malformed"
+}
+
+// Options are what a Service is built from.
+type Options struct {
+	Store  auth.Store
+	Audit  *audit.Log
+	Config *config.Config
+	Now    func() time.Time // nil: time.Now
+	// PasswordIterations is the cost of the password hashes this service
+	// makes; 0 is auth.DefaultIterations. Only tests lower it.
+	PasswordIterations int
+}
+
+// Service is the decision point. It holds no cache beyond the store's
+// snapshot (ruling 6).
+type Service struct {
+	store      auth.Store
+	log        *audit.Log
+	cfg        *config.Config
+	now        func() time.Time
+	iterations int
+
+	// root is the digest of the configured password, compared in constant
+	// time whatever the password's length (step-3 spec §6, ruling 12).
+	rootSum [sha256.Size]byte
+	rootSet bool
+	// dummyHash is checked against when the name is unknown, so that a
+	// sign-in takes as long whether or not the user exists.
+	dummyHash string
+
+	// mu makes an identity change's check, apply and audit one step, so
+	// that a guard (the last admin) holds against a concurrent change, and a
+	// rollback undoes only its own change.
+	mu           sync.Mutex
+	bootstrapped bool
+}
+
+// New builds the service.
+func New(o Options) *Service {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.PasswordIterations == 0 {
+		o.PasswordIterations = auth.DefaultIterations
+	}
+	if o.Config == nil {
+		// No root, no configured repo, the default figures of the auth
+		// block: what a test that needs none of them gets.
+		o.Config = &config.Config{}
+	}
+	s := &Service{store: o.Store, log: o.Audit, cfg: o.Config, now: o.Now, iterations: o.PasswordIterations}
+	if pw := o.Config.AdminUI.Password(); pw != "" {
+		s.rootSum, s.rootSet = sha256.Sum256([]byte(pw)), true
+	}
+	s.dummyHash, _ = auth.HashPasswordCost("no user has this password", o.PasswordIterations)
+	return s
+}
+
+// String and GoString keep the root digest out of fmt and slog.
+func (s *Service) String() string   { return "authz.Service" }
+func (s *Service) GoString() string { return s.String() }
+
+// Snapshot is the store's current state, for the pages that list identities.
+func (s *Service) Snapshot() *auth.Snapshot { return s.store.Snapshot() }
+
+// RootEnabled reports whether root can sign in: a password is configured
+// (spec §4.1). Root's rights do not depend on it: the admin socket acts as
+// root whatever the configuration (§6.6).
+func (s *Service) RootEnabled() bool { return s.rootSet }
+
+// Bootstrap audits the built-in groups the store created at this start,
+// once (ruling 13).
+func (s *Service) Bootstrap(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bootstrapped {
+		return nil
+	}
+	sys := Caller{Principal: auth.System, Via: audit.ViaSystem}
+	for _, g := range s.store.Bootstrapped() {
+		r := s.record(sys, audit.ActionGroupCreate, groupTarget(g.Name), audit.ResultOK, groupDetail(g))
+		if err := s.log.Write(ctx, r); err != nil {
+			return fmt.Errorf("%w: %v", ErrAuditUnavailable, err)
+		}
+	}
+	s.bootstrapped = true
+	return nil
+}
+
+// Rights returns what a principal may do now.
+func (s *Service) Rights(p auth.Principal) auth.Rights { return s.store.Snapshot().Rights(p) }
+
+// Allowed reports whether a principal has a level on a repo. Every repo is
+// a proxy repo in this step, so none is hosted (ruling 5).
+func (s *Service) Allowed(p auth.Principal, repo string, lvl auth.Level) bool {
+	return s.Rights(p).Level(repo, false) >= lvl
+}
+
+// maxAuthorization bounds the header Authenticate reads: a token is under a
+// hundred bytes, and a header of kilobytes is a mistake or an attack.
+const maxAuthorization = 4096
+
+// Authenticate says who a request is from (spec §6.1). No header is
+// anonymous. Basic carries the token as its password, whatever the user name
+// (the guides write "token"); Bearer carries it alone. A header that is there
+// but is not a valid token, a user's password included, is a
+// *CredentialError: the endpoint answers 401 and audits it with AuthFailed.
+// An accepted token's use is noted for its record (ruling 7).
+func (s *Service) Authenticate(ctx context.Context, authorization, ip string) (auth.Principal, error) {
+	if authorization == "" {
+		return auth.Anonymous, nil
+	}
+	secret, err := parseAuthorization(authorization)
+	if err != nil {
+		return auth.Anonymous, &CredentialError{Cause: err}
+	}
+	now := s.now()
+	p, tok, err := s.store.Snapshot().CheckToken(secret, now)
+	if err != nil {
+		return auth.Anonymous, &CredentialError{TokenID: auth.TokenID(secret), Cause: err}
+	}
+	s.store.NoteTokenUse(tok.ID, ip, now)
+	return p, nil
+}
+
+// parseAuthorization returns the token a header carries.
+func parseAuthorization(h string) (string, error) {
+	if len(h) > maxAuthorization {
+		return "", ErrMalformed
+	}
+	scheme, rest, _ := strings.Cut(h, " ")
+	rest = strings.TrimLeft(rest, " ")
+	var secret string
+	switch strings.ToLower(scheme) {
+	case "basic":
+		b, err := base64.StdEncoding.DecodeString(rest)
+		if err != nil {
+			return "", ErrMalformed
+		}
+		_, pw, ok := strings.Cut(string(b), ":")
+		if !ok {
+			return "", ErrMalformed
+		}
+		secret = pw
+	case "bearer":
+		secret = rest
+	default:
+		return "", ErrMalformed
+	}
+	if _, ok := auth.ParseToken(secret); !ok {
+		return "", ErrMalformed
+	}
+	return secret, nil
+}
+
+// AuthFailed records a request whose credentials Authenticate refused
+// (auth.failed, aggregated per minute, §8.3). repo is the repo asked for, ""
+// for an instance endpoint; err is Authenticate's error.
+//
+// The aggregation groups by the reason, and by the token id only for a token
+// that exists (expired, revoked, its owner disabled): the id of one that does
+// not is whatever the client made up, and a key it chooses would give it a
+// line of the audit file per request (fix wave I3). The first id of the
+// minute stays in the detail.
+func (s *Service) AuthFailed(c Caller, repo string, err error) {
+	why := reason(err)
+	d := map[string]any{"reason": why}
+	group := why
+	var ce *CredentialError
+	if errors.As(err, &ce) && ce.TokenID != "" {
+		d["token"] = ce.TokenID
+		if !errors.Is(err, auth.ErrInvalidToken) {
+			group += "/" + ce.TokenID
+		}
+	}
+	s.log.Failure(audit.Record{Actor: c.Principal.Name, ActorKind: string(c.Principal.Kind), Via: c.Via, IP: c.IP,
+		Action: audit.ActionAuthFailed, Target: repoTarget(repo), Result: audit.ResultFailed, Detail: d}, group)
+}
+
+// Refused records a valid principal that lacked the level a request needed
+// (auth.refused, aggregated per minute, §8.3), grouped by its token.
+func (s *Service) Refused(c Caller, repo string, need auth.Level) {
+	s.log.Failure(s.record(c, audit.ActionAuthRefused, repoTarget(repo), audit.ResultRefused,
+		map[string]any{"level": need.String()}), c.Principal.TokenID)
+}
+
+// record builds an audit record for a caller; the token a principal came
+// with is named in the detail.
+func (s *Service) record(c Caller, action, target, result string, detail map[string]any) audit.Record {
+	if c.Principal.TokenID != "" {
+		if detail == nil {
+			detail = map[string]any{}
+		}
+		detail["token"] = c.Principal.TokenID
+	}
+	return audit.Record{Actor: c.Principal.Name, ActorKind: string(c.Principal.Kind), Via: c.Via, IP: c.IP,
+		Action: action, Target: target, Result: result, Detail: detail}
+}
+
+// Login signs a person in to the admin UI (spec §7.1): root with the
+// configured password, a user with theirs. mustChange says the user must
+// change their password before anything else. Every attempt is audited, the
+// name tried included and the password never; a failed one best effort, an
+// ok one fail closed: a sign-in that cannot be audited is refused with
+// ErrAuditUnavailable. The failure a client sees is ErrInvalidCredentials,
+// whatever the reason, which only the audit record says.
+func (s *Service) Login(ctx context.Context, name, password, ip string) (p auth.Principal, mustChange bool, err error) {
+	c := Caller{Principal: auth.Anonymous, Via: audit.ViaUI, IP: ip}
+	fail := func(why string) (auth.Principal, bool, error) {
+		s.log.Write(ctx, s.record(c, audit.ActionLogin, "", audit.ResultFailed,
+			map[string]any{"name": printable(name, 64), "reason": why}))
+		return auth.Principal{}, false, ErrInvalidCredentials
+	}
+	if name == auth.RootName {
+		got := sha256.Sum256([]byte(password))
+		if subtle.ConstantTimeCompare(got[:], s.rootSum[:]) != 1 || !s.rootSet {
+			return fail("wrong password")
+		}
+		p = auth.Root
+	} else {
+		u, ok := s.store.Snapshot().User(name)
+		switch {
+		case !ok:
+			auth.CheckPassword(s.dummyHash, password)
+			return fail("unknown user")
+		case !auth.CheckPassword(u.PasswordHash, password):
+			return fail("wrong password")
+		case u.Disabled:
+			return fail("disabled")
+		}
+		p, mustChange = auth.Principal{Name: name, Kind: auth.KindUser}, u.MustChange
+	}
+	var detail map[string]any
+	if mustChange {
+		detail = map[string]any{"must_change": true}
+	}
+	c.Principal = p
+	if err := s.log.Write(ctx, s.record(c, audit.ActionLogin, "", audit.ResultOK, detail)); err != nil {
+		return auth.Principal{}, false, fmt.Errorf("%w: %v", ErrAuditUnavailable, err)
+	}
+	return p, mustChange, nil
+}
+
+// Logout records a sign-out, best effort: the session ends whether or not
+// the record is written.
+func (s *Service) Logout(ctx context.Context, c Caller) {
+	s.log.Write(ctx, s.record(c, audit.ActionLogout, "", audit.ResultOK, nil))
+}
+
+// printable cuts s to n runes and replaces control characters, so that what a
+// stranger typed cannot forge a line of a text log.
+func printable(s string, n int) string {
+	var b strings.Builder
+	for i, r := range []rune(s) {
+		if i == n {
+			break
+		}
+		if unicode.IsControl(r) {
+			r = '?'
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
