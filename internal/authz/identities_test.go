@@ -2,6 +2,7 @@ package authz
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"os"
@@ -520,5 +521,55 @@ func TestAccessRemovalsStayAppliedWhenTheAuditLogFails(t *testing.T) {
 	}
 	if m := h.s.Snapshot().Members("dev"); len(m) != 0 {
 		t.Errorf("dev's members after the refused additions: %v", m)
+	}
+}
+
+// revertFails is a store whose Apply fails from the nth call on: the undo of
+// a change whose record could not be written.
+type revertFails struct {
+	auth.Store
+	calls, failFrom int
+}
+
+func (s *revertFails) Apply(ctx context.Context, ch auth.Change) error {
+	s.calls++
+	if s.calls >= s.failFrom {
+		return errors.New("no space left on device")
+	}
+	return s.Store.Apply(ctx, ch)
+}
+
+// A granting change whose record cannot be written, and whose undo fails
+// too, is applied with no record (auth spec §8.4, final review): the log
+// stream gets it at error level through Unrecorded, which raises the event,
+// and the error says it is applied, unrecorded and not undone, never that
+// the change was not made.
+func TestAGrantThatCannotBeUndoneIsUnrecorded(t *testing.T) {
+	h := newHarness(t)
+	var stream bytes.Buffer
+	var lost []audit.Record
+	l, err := audit.Open(filepath.Join(t.TempDir(), "audit"), audit.Options{Now: h.clock.Now, Logger: slog.New(slog.NewJSONHandler(&stream, nil)),
+		OnUnrecorded: func(r audit.Record) { lost = append(lost, r) }})
+	must(t, err)
+	must(t, h.s.CreateGroup(ctx, root, "dev", ""))
+	h.s.log = l
+	l.Close()
+	h.s.store = &revertFails{Store: h.store, failFrom: 2}
+
+	err = h.s.Grant(ctx, root, "dev", "pypi", auth.Read)
+	if !errors.Is(err, ErrAuditUnrecorded) || errors.Is(err, ErrAuditUnavailable) {
+		t.Fatalf("error %v, want ErrAuditUnrecorded alone", err)
+	}
+	if want := "the change is applied, but the audit log could not record it and it could not be undone: "; !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("message %q, want it to begin %q", err, want)
+	}
+	if g, _ := h.s.Snapshot().Group("dev"); g.Grants["pypi"] != auth.Read {
+		t.Fatalf("dev's grants: %v", g.Grants)
+	}
+	if len(lost) != 1 || lost[0].Action != audit.ActionGroupGrant || lost[0].Target != "group:dev" {
+		t.Fatalf("handed to OnUnrecorded: %+v", lost)
+	}
+	if !strings.Contains(stream.String(), `"level":"ERROR"`) || !strings.Contains(stream.String(), `"action":"group.grant"`) {
+		t.Errorf("the log stream lacks the record:\n%s", stream.String())
 	}
 }

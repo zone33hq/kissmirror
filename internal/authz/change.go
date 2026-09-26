@@ -31,7 +31,8 @@ type op struct {
 // change whose record cannot be written is reverted and refused with
 // ErrAuditUnavailable, unless it only removes access: that one is kept, the
 // log stream gets the record at error level (audit.Log.Unrecorded, which
-// raises the event), and the answer is ErrAuditUnrecorded. A change the
+// raises the event), and the answer is ErrAuditUnrecorded; so is a change
+// whose undo fails too, which stays applied like one. A change the
 // store refuses writes a failed record, best effort. The caller holds s.mu.
 func (s *Service) apply(ctx context.Context, c Caller, o op) error {
 	before := s.store.Snapshot()
@@ -57,7 +58,13 @@ func (s *Service) apply(ctx context.Context, c Caller, o op) error {
 		back := auth.Revert(before, s.store.Snapshot())
 		// The request may be gone by now; the undo must still happen.
 		if rerr := s.store.Apply(context.WithoutCancel(ctx), back); rerr != nil {
-			return fmt.Errorf("%w (%v), and the change could not be undone: %v", ErrAuditUnavailable, werr, rerr)
+			// The change stays applied with no record: the same state as a
+			// removal's, so the same answer (auth spec §8.4, final review).
+			// The log stream gets the record at error level and the event
+			// is raised, and the caller is told it is applied, never that
+			// it was not made.
+			s.log.Unrecorded(rec, werr)
+			return fmt.Errorf("%w and it could not be undone: %v; the undo failed: %v", ErrAuditUnrecorded, werr, rerr)
 		}
 		return fmt.Errorf("%w: %v", ErrAuditUnavailable, werr)
 	}
