@@ -5,12 +5,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
@@ -25,7 +28,8 @@ const indexUsage = `Usage: kissmirror index rebuild  --data dir [--allow-case-in
 
 rebuild  empties the index and fills it again from the store.
 verify   reports the objects whose modification time is not the one their
-         sidecar records, and the sidecars whose object is missing.
+         sidecar records, and the sidecars whose object is missing; and the
+         identities and the audit log, which are not a cache, with their counts.
 restamp  sets the modification time of those objects from their sidecar.
 
 An object is only served while it carries its sidecar's fetched_at as its
@@ -50,7 +54,13 @@ func runIndex(args []string, stdout, stderr io.Writer) int {
 	case "rebuild":
 		run = rebuildIndex
 	case "verify":
-		run = func(st *store.FS, stdout, stderr io.Writer) (int, error) { return stampCheck(st, false, stdout) }
+		run = func(st *store.FS, stdout, stderr io.Writer) (int, error) {
+			code, err := stampCheck(st, false, stdout)
+			if err == nil {
+				reportKept(st.Root(), stdout)
+			}
+			return code, err
+		}
 	case "restamp":
 		run = func(st *store.FS, stdout, stderr io.Writer) (int, error) { return stampCheck(st, true, stdout) }
 	default:
@@ -107,11 +117,41 @@ func rebuildIndex(st *store.FS, stdout, stderr io.Writer) (int, error) {
 		return 1, err
 	}
 	n, err := ix.Rebuild(context.Background(), st, time.Now())
+	recordRebuild(st.Root(), n, err, stderr)
 	if err != nil {
 		return 1, err
 	}
 	fmt.Fprintf(stdout, "indexed %d objects\n", n)
 	return 0, nil
+}
+
+// recordRebuild writes index.rebuild in the data directory's audit log, as
+// root with via cli (auth spec §8.2, fix wave M3): the command runs on the
+// host, with the data directory's lock, which no serve then holds, so the
+// log is this process's alone. The record comes after the rebuild, with what
+// it did, and is best effort: the index is a cache the store can always
+// refill, the rebuild is how a broken one is repaired, and a data directory
+// whose audit log cannot be written is told so rather than left unrepaired.
+//
+// The log is given a JSON logger on stderr, serve's default: every record
+// also goes to the log stream (§8.4), and a copy of that stream kept
+// elsewhere would otherwise find a gap in seq where this command wrote.
+func recordRebuild(data string, objects int, rebuildErr error, stderr io.Writer) {
+	r := audit.Record{Actor: auth.RootName, ActorKind: string(auth.KindRoot), Via: audit.ViaCLI,
+		Action: audit.ActionIndexRebuild, Result: audit.ResultOK, Detail: map[string]any{"objects": objects}}
+	if rebuildErr != nil {
+		r.Result, r.Detail["error"] = audit.ResultFailed, rebuildErr.Error()
+	}
+	l, err := audit.Open(filepath.Join(data, "audit"), audit.Options{Logger: slog.New(slog.NewJSONHandler(stderr, nil))})
+	if err == nil {
+		err = l.Write(context.Background(), r)
+		if cerr := l.Close(); err == nil {
+			err = cerr
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "kissmirror: the rebuild could not be recorded in the audit log: %v\n", err)
+	}
 }
 
 // fault is one thing wrong with a pair of files.
@@ -244,4 +284,44 @@ func reportFaults(stdout io.Writer, faults []fault, checked int, repair bool) in
 		return 1
 	}
 	return 0
+}
+
+// reportKept is the end of `index verify` (auth spec §5.4): auth/ and audit/
+// are the parts of the data directory that cannot be fetched again, so the
+// command that looks at the directory says whether they are there and how
+// much they hold, and that a backup must hold them. It counts files and
+// lines and parses nothing: `kissmirror auth check` and `kissmirror audit
+// verify` are the commands that read them.
+func reportKept(dir string, w io.Writer) {
+	count := func(sub string) int {
+		entries, _ := os.ReadDir(filepath.Join(dir, "auth", sub))
+		n := 0
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+				n++
+			}
+		}
+		return n
+	}
+	if _, err := os.Stat(filepath.Join(dir, "auth")); err != nil {
+		fmt.Fprintln(w, "auth/: absent, no identity has been created here")
+	} else {
+		fmt.Fprintf(w, "auth/: %d users, %d service accounts, %d groups, %d tokens; back it up, it is not a cache\n",
+			count("users"), count("service-accounts"), count("groups"), count("tokens"))
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "audit", "*.jsonl"))
+	if len(files) == 0 {
+		fmt.Fprintln(w, "audit/: absent")
+		return
+	}
+	sort.Strings(files)
+	records := 0
+	for _, f := range files {
+		if b, err := os.ReadFile(f); err == nil {
+			records += strings.Count(string(b), "\n")
+		}
+	}
+	day := func(f string) string { return strings.TrimSuffix(filepath.Base(f), ".jsonl") }
+	fmt.Fprintf(w, "audit/: %d records in %d daily files, %s to %s; back it up, it is not a cache\n",
+		records, len(files), day(files[0]), day(files[len(files)-1]))
 }

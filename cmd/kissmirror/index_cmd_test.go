@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
@@ -73,6 +74,21 @@ func TestIndexRebuild(t *testing.T) {
 	}
 	if total, _ := ix.Totals("tools"); total.Hits != 9 {
 		t.Errorf("the statistics were lost: %+v", total)
+	}
+	// Audited in the data directory's log, as root on the host (auth spec
+	// §8.2, fix wave M3): the command is the operator's own.
+	recs, _, err := audit.ReadDir(context.Background(), filepath.Join(dir, "audit"), audit.Query{Action: audit.ActionIndexRebuild})
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("index.rebuild records: %+v, %v", recs, err)
+	}
+	if r := recs[0]; r.Actor != "root" || r.ActorKind != "root" || r.Via != audit.ViaCLI || r.Result != audit.ResultOK || r.Detail["objects"] != float64(2) {
+		t.Errorf("the record: %+v", r)
+	}
+	// And on the log stream, as serve's records are (fix wave N3): a copy
+	// of the stream kept elsewhere sees every seq, with no gap where an
+	// offline command wrote.
+	if !strings.Contains(errs, `"msg":"audit"`) || !strings.Contains(errs, `"action":"index.rebuild"`) {
+		t.Errorf("the record is not on the log stream: %q", errs)
 	}
 }
 
@@ -166,7 +182,8 @@ func TestIndexVerifyIsSilentOnAHealthyStore(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code %d, out %q, stderr %q", code, out, errs)
 	}
-	if out != "checked 2 sidecars: 0 with a wrong modification time, 0 of another size, 0 without an object\n" {
+	if out != "checked 2 sidecars: 0 with a wrong modification time, 0 of another size, 0 without an object\n"+
+		"auth/: absent, no identity has been created here\naudit/: absent\n" {
 		t.Errorf("out = %q", out)
 	}
 }
@@ -289,5 +306,33 @@ func TestIndexVerifyAndRestampUnderstandSharedBlobs(t *testing.T) {
 	code, out, _ := runCLI("index", "verify", "--data", dir, "--allow-case-insensitive-fs")
 	if code != 1 || !strings.Contains(out, "2 without an object") {
 		t.Fatalf("verify of references without their blob: code %d\n%s", code, out)
+	}
+}
+
+// verify reports the parts of the data directory that are not a cache (auth
+// spec §5.4): the identities and the audit log, with their record counts,
+// so that an operator sees what a backup must hold.
+func TestIndexVerifyReportsIdentitiesAndTheAuditLog(t *testing.T) {
+	dir := seedDataDir(t, "a")
+	for _, f := range []string{"users/alice.json", "users/bob.json", "groups/anonymous.json", "groups/admins.json", "tokens/3f9a0c21b7e4.json"} {
+		p := filepath.Join(dir, "auth", f)
+		os.MkdirAll(filepath.Dir(p), 0o700)
+		os.WriteFile(p, []byte("{}"), 0o600)
+	}
+	os.MkdirAll(filepath.Join(dir, "auth", "service-accounts"), 0o700)
+	os.MkdirAll(filepath.Join(dir, "audit"), 0o700)
+	os.WriteFile(filepath.Join(dir, "audit", "2026-09-24.jsonl"), []byte("{}\n{}\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "audit", "2026-09-25.jsonl"), []byte("{}\n"), 0o600)
+	code, out, errs := runCLI("index", "verify", "--data", dir, "--allow-case-insensitive-fs")
+	if code != 0 {
+		t.Fatalf("code %d, out %q, stderr %q", code, out, errs)
+	}
+	for _, want := range []string{
+		"auth/: 2 users, 0 service accounts, 2 groups, 1 tokens; back it up, it is not a cache\n",
+		"audit/: 3 records in 2 daily files, 2026-09-24 to 2026-09-25; back it up, it is not a cache\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in\n%s", want, out)
+		}
 	}
 }

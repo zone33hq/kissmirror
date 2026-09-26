@@ -68,3 +68,32 @@ func TestServeFailuresShareOneLimiter(t *testing.T) {
 		t.Errorf("the seventh failure, a token: %d after %v, want 401 after the limiter's wait of %v", code, took, adminLimiterWait)
 	}
 }
+
+// /_guides/ follows the viewer's rights (auth spec §6.5): with anonymous
+// closed, a stranger's index lists no repo and a repo's guide asks for
+// credentials, while the admin UI's session sees them, through the session
+// alone, with no header.
+func TestServeGuidesFollowTheViewer(t *testing.T) {
+	up := upstreamServing(t, nil)
+	in := startServeWithUI(t, up.URL)
+	if code, out, errs := authRun(in, "group", "revoke", "anonymous", "*"); code != 0 {
+		t.Fatalf("group revoke: %d\n%s%s", code, out, errs)
+	}
+	if _, body := in.get("/_guides/"); strings.Contains(body, "/_guides/tools/") {
+		t.Error("a stranger's index lists the closed repo")
+	}
+	if resp, _ := in.get("/_guides/tools/curl"); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("a stranger's guide of the closed repo: %d", resp.StatusCode)
+	}
+	if resp, _ := in.get("/_guides/tokens"); resp.StatusCode != http.StatusOK {
+		t.Errorf("the Tokens guide: %d", resp.StatusCode)
+	}
+	b := newBrowser(t, in)
+	wantRedirect(t, "sign-in", b.signIn(uiPassword), "/")
+	if _, body := b.get("/_guides/"); !strings.Contains(body, "/_guides/tools/curl") {
+		t.Error("root's index does not list the closed repo")
+	}
+	if resp, _ := b.get("/_guides/tools/curl"); resp.StatusCode != http.StatusOK {
+		t.Errorf("root's guide of the closed repo: %d", resp.StatusCode)
+	}
+}

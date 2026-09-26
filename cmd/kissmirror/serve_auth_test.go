@@ -2,15 +2,22 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/jonhicks/kissmirror/internal/dashboard"
+	"github.com/jonhicks/kissmirror/internal/mcp"
+	"github.com/jonhicks/kissmirror/internal/metrics"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func init() {
@@ -107,6 +114,160 @@ func TestServeRecordsAConfigurationChange(t *testing.T) {
 	if changed.Detail["from"] != recs[3].Detail["config_hash"] || changed.Detail["to"] != recs[5].Detail["config_hash"] {
 		t.Errorf("config.changed %+v", changed)
 	}
+}
+
+// A closed repo asks for a token; a service account's token made with the
+// CLI reads it, and its last use is on its record after the shutdown
+// (spec §4.3: the last uses are flushed at shutdown).
+func TestServeWithATokenFromTheCLI(t *testing.T) {
+	up := upstreamServing(t, map[string]string{"/a.txt": "hello"})
+	data := t.TempDir()
+	in := startServe(t, data, up.URL)
+	for _, args := range [][]string{
+		{"group", "revoke", "anonymous", "*"},
+		{"group", "create", "builders"},
+		{"group", "grant", "builders", "tools", "read"},
+		{"sa", "create", "ci-build", "--description", "gitlab runners"},
+		{"sa", "groups", "ci-build", "builders"},
+	} {
+		if code, out, errs := authRun(in, args...); code != 0 {
+			t.Fatalf("%v: %d\n%s%s", args, code, out, errs)
+		}
+	}
+	if resp, _ := in.get("/tools/a.txt"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("closed: %d", resp.StatusCode)
+	}
+	code, secret, errs := authRun(in, "token", "create", "ci-build", "--name", "runners", "--expires", "30d")
+	secret = strings.TrimSpace(secret)
+	if code != 0 || !strings.HasPrefix(secret, "km_ci-build_") || strings.Contains(secret, "\n") {
+		t.Fatalf("token create: %d %q %s", code, secret, errs)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://"+in.addr+"/tools/a.txt", nil)
+	req.SetBasicAuth("token", secret)
+	resp, err := harnessClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("token: %d", resp.StatusCode)
+	}
+	in.stop()
+
+	b, err := os.ReadFile(filepath.Join(data, "auth", "tokens", auth.TokenID(secret)+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tok auth.Token
+	if err := json.Unmarshal(b, &tok); err != nil {
+		t.Fatal(err)
+	}
+	if tok.LastUsedAt.IsZero() || tok.LastUsedIP != "127.0.0.1" || time.Since(tok.LastUsedAt) > time.Minute {
+		t.Errorf("last use %v from %q", tok.LastUsedAt, tok.LastUsedIP)
+	}
+	if strings.Contains(in.log.String(), secret) {
+		t.Error("the secret is in the log")
+	}
+	for _, r := range auditOf(t, data) {
+		if b, _ := json.Marshal(r); strings.Contains(string(b), secret) {
+			t.Errorf("the secret is in an audit record: %s", b)
+		}
+	}
+}
+
+// A change kept without its record raises an event that names who changed
+// what: an admin's alone, like the audit page (auth spec §6.5, §8.4). Not
+// on the anonymous page or /_status, not in the MCP events of a reader's
+// token; an admin's token sees it in both.
+func TestServeShowsAnUnrecordedChangeToAdminsAlone(t *testing.T) {
+	up := upstreamServing(t, nil)
+	data := t.TempDir()
+	var events *metrics.Events
+	in := startServeHooks(t, data, serveYAML(data, up.URL, ""), serveHooks{events: func(e *metrics.Events) { events = e }})
+	for _, args := range [][]string{
+		{"group", "create", "readers"},
+		{"group", "grant", "readers", "tools", "read"},
+		{"sa", "create", "reader"},
+		{"sa", "groups", "reader", "readers"},
+		{"sa", "create", "ops"},
+		{"sa", "groups", "ops", auth.AdminsGroup},
+	} {
+		if code, out, errs := authRun(in, args...); code != 0 {
+			t.Fatalf("%v: %d\n%s%s", args, code, out, errs)
+		}
+	}
+	secrets := map[string]string{}
+	for _, owner := range []string{"reader", "ops"} {
+		code, out, errs := authRun(in, "token", "create", owner, "--name", "t")
+		if code != 0 {
+			t.Fatalf("token create %s: %d %s", owner, code, errs)
+		}
+		secrets[owner] = strings.TrimSpace(out)
+	}
+	// What audit.Log hands OnUnrecorded when a revocation's record cannot
+	// be written; no request can make the log fail, so the test raises it.
+	events.Add(unrecordedEvent(audit.Record{Action: audit.ActionTokenRevoke, Target: "sa:ci/token:0a1b2c3d4e5f", Actor: "alice"}))
+	const mark = "token.revoke of sa:ci/token:0a1b2c3d4e5f by alice"
+
+	if _, body := in.get("/"); strings.Contains(body, mark) {
+		t.Error("the anonymous page shows the unrecorded change")
+	}
+	if _, body := in.get("/_status"); strings.Contains(body, mark) {
+		t.Error("the anonymous /_status shows the unrecorded change")
+	}
+	status := func(secret string) string {
+		req, _ := http.NewRequest(http.MethodGet, "http://"+in.addr+"/_status", nil)
+		req.Header.Set("Authorization", "Bearer "+secret)
+		resp, err := harnessClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var b strings.Builder
+		if _, err := io.Copy(&b, resp.Body); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	if strings.Contains(status(secrets["reader"]), mark) {
+		t.Error("a reader's /_status shows the unrecorded change")
+	}
+	if !strings.Contains(status(secrets["ops"]), mark) {
+		t.Error("an admin's /_status lacks the unrecorded change")
+	}
+	for who, want := range map[string]bool{"reader": false, "ops": true} {
+		client := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, nil)
+		s, err := client.Connect(context.Background(), &sdk.StreamableClientTransport{
+			Endpoint: "http://" + in.addr + mcp.Path, HTTPClient: &http.Client{Transport: bearer{secrets[who]}},
+			DisableStandaloneSSE: true, MaxRetries: -1,
+		}, nil)
+		if err != nil {
+			t.Fatalf("MCP as %s: %v", who, err)
+		}
+		res, err := s.CallTool(context.Background(), &sdk.CallToolParams{Name: "events"})
+		s.Close()
+		if err != nil || res.IsError {
+			t.Fatalf("events as %s: %v %+v", who, err, res)
+		}
+		raw, _ := json.Marshal(res.StructuredContent)
+		var ev mcp.EventsOut
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			t.Fatal(err)
+		}
+		got := slices.ContainsFunc(ev.Events, func(e dashboard.EventDoc) bool { return strings.Contains(e.Message, mark) })
+		if got != want {
+			t.Errorf("%s's MCP events show the unrecorded change: %v, want %v", who, got, want)
+		}
+	}
+}
+
+// bearer adds a token to every request, as an MCP client's --header does.
+type bearer struct{ secret string }
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+b.secret)
+	return http.DefaultTransport.RoundTrip(r)
 }
 
 // authRun runs an identity command against a running instance's socket.

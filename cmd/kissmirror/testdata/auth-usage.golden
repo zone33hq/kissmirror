@@ -1,0 +1,119 @@
+Usage: kissmirror user <command> [flags]
+
+Commands:
+  list                           list the users
+  create <name>                  create a user with a one-time password (changed at the first sign-in)
+  passwd <name>                  reset a user's password to a one-time one
+  disable <name>                 disable a user: its tokens fail and its sessions end at once
+  enable <name>                  enable a user again
+  delete <name>                  delete a user and revoke its tokens
+  groups <name> [group...]       set a user's groups (none: no group)
+
+Flags:
+  --password-stdin  read the password from the first line of standard input;
+                    without it, create and passwd read it from the terminal, without echo
+
+Flags of every command:
+  --admin URL     the instance's admin listener (default: admin_listen from the configuration)
+  --config file   the configuration file to read admin_listen from
+
+Usage: kissmirror sa <command> [flags]
+
+Commands:
+  list                           list the service accounts
+  create <name>                  create a service account
+  update <name>                  set its description and owner
+  disable <name>                 disable it: its tokens fail at once
+  enable <name>                  enable it again
+  delete <name>                  delete it and revoke its tokens
+  groups <name> [group...]       set its groups (none: no group)
+
+Flags:
+  --description text  what it is for (create, update)
+  --owner user        the user responsible for it, shown in lists (create, update)
+
+Flags of every command:
+  --admin URL     the instance's admin listener (default: admin_listen from the configuration)
+  --config file   the configuration file to read admin_listen from
+
+Usage: kissmirror group <command> [flags]
+
+Commands:
+  list                                    list the groups, their grants and their members
+  create <name>                           create a group with no grant and no member
+  grant <group> <repo|*> <read|write|delete>
+                                          set the group's level on a repo, or on every repo
+  revoke <group> <repo|*>                 remove that grant
+  admin <group> on|off                    give or take the admin right
+  members <group> [principal...]          set the members (users and service accounts)
+  delete <name>                           delete a group
+
+Flags:
+  --description text  what the group is for (create)
+
+Flags of every command:
+  --admin URL     the instance's admin listener (default: admin_listen from the configuration)
+  --config file   the configuration file to read admin_listen from
+
+Usage: kissmirror token <command> [flags]
+
+Commands:
+  list                       list the tokens
+  create <owner>             create a token for a user or a service account; the secret alone
+                             is printed on standard output, once
+  revoke <id>                revoke a token by its public id
+
+Flags:
+  --owner name     only this owner's tokens (list)
+  --state state    only the tokens in this state: active, expiring, expired, revoked, unused (list)
+  --name text      what the token is for, "gitlab runners" (create)
+  --read-only      cap the token at read, whatever its owner may do (create)
+  --expires 90d    how long it lives, in days (create; default auth.token_default_days)
+
+Flags of every command:
+  --admin URL     the instance's admin listener (default: admin_listen from the configuration)
+  --config file   the configuration file to read admin_listen from
+
+Usage: kissmirror access <user|service-account|token-id> [flags]
+
+Prints the effective rights per repo and the group each comes from.
+
+Flags of every command:
+  --admin URL     the instance's admin listener (default: admin_listen from the configuration)
+  --config file   the configuration file to read admin_listen from
+
+Usage: kissmirror audit [flags]
+       kissmirror audit verify [--since time] [--data dir]
+
+Prints the audit log, newest first, one page at a time; verify recomputes the
+chain and names the first line that does not follow.
+
+Flags:
+  --actor name     only this actor's records
+  --action name    only this action; a name ending in "." is a prefix ("token.")
+  --result value   only ok, refused or failed
+  --since time     from this time: 2026-09-25, 2026-09-25T14:00:00Z, or ago: 90m, 12h, 7d
+  --until time     before this time, in the same forms
+  --limit n        at most n records (1 to 100, default 100)
+  --cursor c       the page after the one that printed this cursor
+  --json           one JSON record per line, as the files hold them
+  --data dir       verify the files of this data directory, with no instance running (verify)
+
+Flags of every command:
+  --admin URL     the instance's admin listener (default: admin_listen from the configuration)
+  --config file   the configuration file to read admin_listen from
+
+Usage: kissmirror auth <command> [flags]
+
+Commands:
+  export           write every identity, password and token hashes included, to standard output
+  import <file>    load an export into an instance that holds no identity yet
+  check            report every identity record that cannot be read
+
+Flags:
+  --data dir       check the records of this data directory, with no instance running (check)
+
+Flags of every command:
+  --admin URL     the instance's admin listener (default: admin_listen from the configuration)
+  --config file   the configuration file to read admin_listen from
+
