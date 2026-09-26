@@ -2,10 +2,17 @@
 Install Docker Engine from Docker's apt repository through {{.Repo}}, the signing key included, on Debian or Ubuntu. Then `apt-get update` and `apt-get install docker-ce`, as usual.
 {{end}}
 
-{{define "snippet:docker-ce.sources"}}
+{{define "snippet:docker-ce.sources"}}{{template "sources" .}}{{end}}
+
+{{define "snippet:docker-ce.sources.token"}}{{template "sources" .WithToken}}{{end}}
+
+{{define "sources"}}
 # As root, on Debian or Ubuntu. The key comes through the mirror too.
+{{- if .Tok}}
+{{template "auth" .}}
+{{- end}}
 install -m 0755 -d /etc/apt/keyrings
-curl -fsSL "{{.Mirror}}/$(. /etc/os-release; echo "$ID")/gpg" -o /etc/apt/keyrings/docker.asc
+curl -fsSL{{template "curl-auth" .}} "{{.Mirror}}/$(. /etc/os-release; echo "$ID")/gpg" -o /etc/apt/keyrings/docker.asc
 chmod a+r /etc/apt/keyrings/docker.asc
 cat > /etc/apt/sources.list.d/docker.sources <<EOF
 Types: deb

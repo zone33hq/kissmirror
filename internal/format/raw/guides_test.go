@@ -11,10 +11,15 @@ import (
 // wantSnippets is the fixed vocabulary of the raw guides: the client matrix
 // runs every identifier, so one that disappears breaks the matrix.
 var wantSnippets = map[string][]string{
-	"curl":       {"curl"},
-	"wget":       {"wget"},
-	"dockerfile": {"dockerfile.download"},
+	"curl":       {"curl", "curl.token"},
+	"wget":       {"wget", "wget.token"},
+	"dockerfile": {"dockerfile.download", "dockerfile.download.token"},
 }
+
+// tokenSecrets is how many times each "with a token" snippet holds the
+// secret (auth spec §11): once in a command a person runs, never in a
+// Dockerfile, which takes it as a BuildKit secret.
+var tokenSecrets = map[string]int{"curl.token": 1, "wget.token": 1}
 
 func testData(insecure, pinned bool) guides.Data {
 	host := "https://mirror.example"
@@ -176,5 +181,64 @@ func TestDockerfileSnippetNeedsNoExternalFrontend(t *testing.T) {
 				t.Errorf("%s/%s asks for an external frontend:\n%s", tmpl.Env(), s.ID, s.Body)
 			}
 		}
+	}
+}
+
+const secret = "km_ci-build_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+// Every snippet renders with and without a token, the secret or the
+// placeholder exactly where tokenSecrets says; the token travels in a
+// header, never in the URL, which logs print; the Dockerfile mounts it as a
+// secret and never makes it a build argument.
+func TestTokenVariants(t *testing.T) {
+	for _, insecure := range []bool{false, true} {
+		anon := testData(insecure, false)
+		with := anon
+		with.Token = secret
+		for _, tmpl := range Templates() {
+			a, err := tmpl.Render(anon)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, err := tmpl.Render(with)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, s := range w.Snippets {
+				want := tokenSecrets[s.ID]
+				if got := strings.Count(s.Body, secret); got != want {
+					t.Errorf("%s holds the secret %d times, want %d:\n%s", s.ID, got, want, s.Body)
+				}
+				if strings.ReplaceAll(s.Body, secret, guides.Placeholder) != a.Snippets[i].Body {
+					t.Errorf("%s differs by more than the secret", s.ID)
+				}
+				token := strings.HasSuffix(s.ID, ".token")
+				if named := strings.Contains(s.Body, "KISSMIRROR_TOKEN") || strings.Contains(s.Body, "type=secret"); named != token {
+					t.Errorf("%s carries a token: %v, is a token variant: %v", s.ID, named, token)
+				}
+				if strings.Contains(s.Body, "token:"+secret+"@") || strings.Contains(s.Body, "?token=") {
+					t.Errorf("%s puts the token in a URL", s.ID)
+				}
+			}
+		}
+	}
+	all := map[string]string{}
+	for _, tmpl := range Templates() {
+		g, _ := tmpl.Render(testData(false, false))
+		for _, s := range g.Snippets {
+			all[s.ID] = s.Body
+		}
+	}
+	for id, want := range map[string]string{
+		"curl.token":                `-u "token:$KISSMIRROR_TOKEN"`,
+		"wget.token":                `--header "Authorization: Bearer $KISSMIRROR_TOKEN"`,
+		"dockerfile.download.token": "RUN --mount=type=secret,id=kissmirror_token",
+	} {
+		if !strings.Contains(all[id], want) {
+			t.Errorf("%s lacks %q:\n%s", id, want, all[id])
+		}
+	}
+	if strings.Contains(all["dockerfile.download.token"], "ARG KISSMIRROR_TOKEN") {
+		t.Error("the Dockerfile takes the token as a build argument")
 	}
 }

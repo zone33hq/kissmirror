@@ -11,6 +11,16 @@ curl -fLO {{.Host}}/{{.Repo.Name}}/{{.Path}}
 curl -fL --retry 3 -C - -o example-resumed.tar.gz {{.Host}}/{{.Repo.Name}}/{{.Path}}
 {{- end}}
 
+{{define "curl.token" -}}
+# The token from KISSMIRROR_TOKEN, or pasted here. -u sends it as the
+# password of Basic authentication, never in the URL, which logs print.
+KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Secret}}}"
+curl -fLO -u "token:$KISSMIRROR_TOKEN" {{.Host}}/{{.Repo.Name}}/{{.Path}}
+
+# The same token as a Bearer token:
+curl -fL -o example-bearer.tar.gz --header "Authorization: Bearer $KISSMIRROR_TOKEN" {{.Host}}/{{.Repo.Name}}/{{.Path}}
+{{- end}}
+
 {{define "check" -}}
 # Every answer carries X-KissMirror-Cache: hit (served from this instance's
 # disk), miss (downloaded for you now), stale (the upstream is down and a held
@@ -21,6 +31,7 @@ curl -fsSI {{.Host}}/{{.Repo.Name}}/{{.Path}} | grep -i '^x-kissmirror-cache:'
 {{define "pitfalls" -}}
 Always pass -f (--fail): without it curl saves the upstream's error page under the name of the file you asked for, and the build fails much later.
 -O keeps only the last segment of the URL, so two files with the same name in different directories overwrite each other; use -o with a path you choose.
+{{template "token" .}}
 {{template "insecure" .}}
 {{template "pinned" .}}
 {{template "limits" .}}

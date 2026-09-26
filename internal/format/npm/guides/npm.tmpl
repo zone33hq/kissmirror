@@ -15,6 +15,13 @@ export NPM_CONFIG_REGISTRY={{.Registry}}
 npm ping --registry {{.Registry}}
 {{end}}
 
+{{define "snippet:npmrc.token"}}
+# ~/.npmrc, in your home and never in a project that is committed: it holds
+# the token, so chmod 600 it. npm sends the token to this registry alone.
+registry={{.Registry}}
+{{.AuthKey}}:_authToken={{.Token}}
+{{end}}
+
 {{define "check"}}
 `npm config get registry` prints the registry in force, and `npm ping` answers
 `PONG` from KissMirror. `curl -sI {{.Registry}}lodash | grep -i x-kissmirror-cache`

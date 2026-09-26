@@ -8,6 +8,15 @@ yarn config set registry {{.Registry}}
 #   registry "{{.Registry}}"
 {{end}}
 
+{{define "snippet:yarn.token"}}
+# ~/.npmrc, in your home and never in a project that is committed: Yarn 1
+# reads the registry and the token there. Without always-auth it sends the
+# token for scoped packages only. The file holds the token: chmod 600 it.
+registry={{.Registry}}
+{{.AuthKey}}:_authToken={{.Token}}
+{{.AuthKey}}:always-auth=true
+{{end}}
+
 {{define "check"}}
 `yarn config get registry` prints the registry in force, and `yarn install --verbose`
 names every URL it downloads from. `curl -sI {{.Registry}}lodash | grep -i x-kissmirror-cache`

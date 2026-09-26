@@ -28,7 +28,10 @@ var pages = template.Must(template.New("pages").Parse(pagesTmpl))
 const contentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
 
 // indexPage and its parts are what the index template is rendered with.
-type indexPage struct{ Repos []indexRepo }
+type indexPage struct {
+	Repos     []indexRepo
+	TokensURL string
+}
 
 type indexRepo struct {
 	Name, Format string
@@ -37,18 +40,32 @@ type indexRepo struct {
 
 type indexEnv struct{ Env, Title, URL string }
 
-// guidePage is what the guide template is rendered with.
+// guidePage is what the guide template is rendered with. Repo is "" for
+// the Tokens guide, which belongs to no repo.
 type guidePage struct {
 	Repo     string
 	IndexURL string
 	Guide    Guide
 }
 
+// Access is what a viewer of the guides may see (auth spec §6.5): the index
+// lists the repos it can read, and the guide of any other repo is refused as
+// the repo itself would refuse it. The server implements it, from the admin
+// UI's session or the request's credentials; this package knows neither.
+type Access interface {
+	// Readable reports whether the viewer of r may read repo.
+	Readable(r *http.Request, repo string) bool
+	// Refuse answers r, whose viewer may not read repo.
+	Refuse(w http.ResponseWriter, r *http.Request, repo string)
+}
+
 // Handler serves GET /_guides/ (the index) and GET /_guides/<repo>/<env>
 // (one guide), rendered for the host the client used. The configuration is
 // also where the trusted proxies come from, so that a forwarded host reaches
-// a guide only from a peer the operator named.
-func Handler(reg *Registry, cfg *config.Config) http.Handler {
+// a guide only from a peer the operator named. A nil access shows every
+// repo to everyone, which is an instance without authentication; the Tokens
+// guide belongs to no repo and is public either way.
+func Handler(reg *Registry, cfg *config.Config, access Access) http.Handler {
 	trusted := Trusted(cfg.TrustsProxy)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -68,12 +85,29 @@ func Handler(reg *Registry, cfg *config.Config) http.Handler {
 		}
 		switch rest = strings.Trim(rest, "/"); {
 		case rest == "":
-			render(w, "index", buildIndex(reg, cfg))
+			render(w, "index", buildIndex(reg, cfg, func(repo string) bool {
+				return access == nil || access.Readable(r, repo)
+			}))
+		case Path+rest == TokensPath:
+			// A repo's guide is always two segments deep, so no repo can
+			// shadow this page, nor it a repo.
+			g, err := TokensGuide(Data{Host: HostFrom(r, trusted)})
+			if err != nil {
+				notFound(w)
+				return
+			}
+			render(w, "guide", guidePage{IndexURL: Path, Guide: g})
 		default:
 			repoName, env, found := strings.Cut(rest, "/")
 			repo := cfg.Repo(repoName)
 			if !found || env == "" || strings.Contains(env, "/") || repo == nil {
 				notFound(w)
+				return
+			}
+			// Before the environment is looked at: which guides a closed
+			// repo has is none of the business of whoever cannot read it.
+			if access != nil && !access.Readable(r, repo.Name) {
+				access.Refuse(w, r, repo.Name)
 				return
 			}
 			g, err := reg.Render(repo.Format, env, DataFor(r, repo, cfg, trusted))
@@ -88,11 +122,14 @@ func Handler(reg *Registry, cfg *config.Config) http.Handler {
 	})
 }
 
-// buildIndex lists every environment of every enabled repo, in the order of
-// Registry.List.
-func buildIndex(reg *Registry, cfg *config.Config) indexPage {
-	var page indexPage
+// buildIndex lists every environment of every enabled repo the viewer can
+// read, in the order of Registry.List.
+func buildIndex(reg *Registry, cfg *config.Config, readable func(repo string) bool) indexPage {
+	page := indexPage{TokensURL: TokensPath}
 	for _, e := range reg.List(cfg) {
+		if !readable(e.Repo) {
+			continue
+		}
 		if n := len(page.Repos); n > 0 && page.Repos[n-1].Name == e.Repo {
 			page.Repos[n-1].Envs = append(page.Repos[n-1].Envs, envEntry(e))
 			continue

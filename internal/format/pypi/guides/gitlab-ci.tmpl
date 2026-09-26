@@ -2,9 +2,17 @@
 {{if .Pinned}}This repo pins some names to an internal upstream, so the pipeline must use KissMirror as its single index. {{end}}Run GitLab CI jobs through {{.Index}}, so that every pipeline installs from the cache instead of the public index.
 {{end}}
 
-{{define "snippet:gitlab-ci"}}
+{{define "snippet:gitlab-ci"}}{{template "gitlab-ci" .}}{{end}}
+
+{{define "snippet:gitlab-ci.token"}}{{template "gitlab-ci" .WithToken}}{{end}}
+
+{{define "gitlab-ci"}}
+{{- if .Tok}}
+# KISSMIRROR_TOKEN is a masked CI/CD variable (Settings > CI/CD > Variables)
+# holding a service account's token, never the token itself in this file.
+{{- end}}
 variables:
-  PIP_INDEX_URL: "{{.Index}}"
+  PIP_INDEX_URL: "{{if .Tok}}{{.IndexCI}}{{else}}{{.Index}}{{end}}"
 {{- if .Insecure}}
   PIP_TRUSTED_HOST: "{{.Hostname}}"
 {{- end}}

@@ -2,10 +2,17 @@
 Install PostgreSQL's own packages (PGDG) through {{.Repo}}, the signing key included. Then `apt-get update` and `apt-get install postgresql-<major>`, as usual.
 {{end}}
 
-{{define "snippet:postgresql.sources"}}
+{{define "snippet:postgresql.sources"}}{{template "sources" .}}{{end}}
+
+{{define "snippet:postgresql.sources.token"}}{{template "sources" .WithToken}}{{end}}
+
+{{define "sources"}}
 # As root, on Debian or Ubuntu. The key comes through the mirror too.
+{{- if .Tok}}
+{{template "auth" .}}
+{{- end}}
 install -m 0755 -d /etc/apt/keyrings
-curl -fsSL "{{.Mirror}}/ACCC4CF8.asc" -o /etc/apt/keyrings/postgresql.asc
+curl -fsSL{{template "curl-auth" .}} "{{.Mirror}}/ACCC4CF8.asc" -o /etc/apt/keyrings/postgresql.asc
 chmod a+r /etc/apt/keyrings/postgresql.asc
 cat > /etc/apt/sources.list.d/pgdg.sources <<EOF
 Types: deb

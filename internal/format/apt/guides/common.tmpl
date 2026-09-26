@@ -3,6 +3,26 @@ Blocks shared by every environment: the pitfalls of apt spec §9.1, one line
 each, since a pitfall is one line of the guide.
 */}}
 
+{{define "auth" -}}
+KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Token}}}"
+install -m 0755 -d /etc/apt/auth.conf.d
+(umask 077 && printf 'machine %s\nlogin token\npassword %s\n' '{{.Host}}' "$KISSMIRROR_TOKEN" > /etc/apt/auth.conf.d/kissmirror.conf)
+{{- end}}
+
+{{define "snippet:apt.auth"}}
+# For a closed repo, as root, before apt-get update: one file for every
+# repo of this instance, readable by root alone. The machine carries the
+# scheme: apt sends a machine written without one its credentials over
+# https alone.
+{{template "auth" .}}
+{{end}}
+
+{{define "curl-auth"}}{{if .Tok}} -u "token:$KISSMIRROR_TOKEN"{{end}}{{end}}
+
+{{define "pitfall:token"}}
+With a token, every source of this instance takes it from `/etc/apt/auth.conf.d/kissmirror.conf`, which the `.token` snippets write: apt sends it to {{.Host}} alone, and never prints it. Over plain http it travels in clear on the network: close the anonymous group only behind TLS, where a fresh image can reach it.
+{{- end}}
+
 {{define "pitfall:http"}}
 {{- if .Insecure}}This instance is addressed over plain http, which is what a fresh image needs: it has no `ca-certificates` yet. apt checks integrity itself, through the signed `InRelease` and the hashes it names, so http loses nothing apt relies on.
 {{- else}}A fresh image has no `ca-certificates`, so apt cannot reach {{.Host}} over https until that package is installed (with your CA, for a private certificate authority). Serve the mirror over plain http as well and use that URL in images: apt checks integrity itself, through the signed `InRelease` and the hashes it names. The main listener speaks either http or https, so plain http takes a second instance, or a reverse proxy in front of this one.
@@ -11,6 +31,7 @@ each, since a pitfall is one line of the guide.
 
 {{define "pitfalls:common"}}
 {{template "pitfall:http" .}}
+{{template "pitfall:token" .}}
 `apt-get update` must go through the mirror too, not only `apt-get install`: a package file is cached when the mirror served the index that lists it, and is proxied on every request otherwise.
 A sources file rewritten in a `RUN` step carries the mirror's URL into that image layer, and `/var/lib/apt/lists` carries it in its file names: put the original sources back and remove the lists in the same `RUN`, as the Dockerfile guide's last line does.
 A mirror cut off from its upstream keeps serving what it holds, but apt refuses an `InRelease` past its `Valid-Until`: Debian security sets 7 days, so that is how long it stays usable. The mirror's events say when a suite comes within a day of it.

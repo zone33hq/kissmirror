@@ -19,12 +19,16 @@ const ExamplePath = "example/1.0/example-1.0.tar.gz"
 var files embed.FS
 
 // Templates are the raw guides of spec §11.7: curl, wget and a download step
-// in a Dockerfile.
+// in a Dockerfile, each with its snippet "with a token" for a closed repo
+// (auth spec §11).
 func Templates() []guides.Template {
 	return []guides.Template{
-		newGuide("curl", "curl", snippet{"curl", "Download a file", "bash"}),
-		newGuide("wget", "wget", snippet{"wget", "Download a file", "bash"}),
-		newGuide("dockerfile", "Dockerfile download step", snippet{"dockerfile.download", "Download in a build stage", "dockerfile"}),
+		newGuide("curl", "curl", snippet{"curl", "Download a file", "bash"},
+			snippet{"curl.token", "With a token: download a file", "bash"}),
+		newGuide("wget", "wget", snippet{"wget", "Download a file", "bash"},
+			snippet{"wget.token", "With a token: download a file", "bash"}),
+		newGuide("dockerfile", "Dockerfile download step", snippet{"dockerfile.download", "Download in a build stage", "dockerfile"},
+			snippet{"dockerfile.download.token", "With a token: download in a build stage, with a BuildKit secret", "dockerfile"}),
 	}
 }
 
@@ -53,11 +57,21 @@ func newGuide(env, title string, snippets ...snippet) *guide {
 func (g *guide) Env() string   { return g.env }
 func (g *guide) Title() string { return g.title }
 
-// data is what the templates see: the instance, whose fields are promoted
-// ({{.Host}}, {{.Repo.Name}}, {{.Insecure}}), and the example path.
+// data is what the templates see: the instance, whose fields and methods
+// are promoted ({{.Host}}, {{.Repo.Name}}, {{.Insecure}}, {{.Secret}}: the
+// token or its placeholder), and the example path. Tok says that a template
+// shared by a guide's two variants is rendering the one with a token.
 type data struct {
 	guides.Data
 	Path string
+	Tok  bool
+}
+
+// WithToken is the data of the "with a token" variant of a template that
+// renders both, so that the two cannot drift apart.
+func (d data) WithToken() data {
+	d.Tok = true
+	return d
 }
 
 // Render fills the guide for one instance.

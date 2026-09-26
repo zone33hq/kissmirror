@@ -31,36 +31,49 @@ type guideSpec struct {
 
 // specs are the environments of apt spec §9.1, in the order the index lists
 // them: the two distributions, the Dockerfile, then the third-party
-// repositories.
+// repositories. The snippets "with a token" for a closed repo (auth spec
+// §11) come after the others: apt.auth, the credentials file every source
+// of this instance uses, for the distributions, whose sed needs nothing
+// more; a .token variant of every other snippet, which writes that file as
+// well, or takes the token as a BuildKit secret.
 var specs = []guideSpec{
 	{env: "debian", title: "Debian", snippets: []snippetSpec{
 		{id: "debian.sources", title: "Debian 12 and later: debian.sources", lang: "bash"},
 		{id: "sources.list.debian", title: "The one-line form: sources.list", lang: "bash"},
 		{id: "apt.check", title: "Check that every source goes through the mirror", lang: "bash"},
+		{id: "apt.auth", title: "With a token: the credentials file, before apt-get update", lang: "bash"},
 	}},
 	{env: "ubuntu", title: "Ubuntu", snippets: []snippetSpec{
 		{id: "ubuntu.sources", title: "Ubuntu 24.04 and later: ubuntu.sources", lang: "bash"},
 		{id: "sources.list.ubuntu", title: "Ubuntu 22.04: sources.list", lang: "bash"},
 		{id: "apt.check", title: "Check that every source goes through the mirror", lang: "bash"},
+		{id: "apt.auth", title: "With a token: the credentials file, before apt-get update", lang: "bash"},
 	}},
 	{env: "dockerfile", title: "Dockerfile", snippets: []snippetSpec{
 		{id: "dockerfile.debian", title: "A Debian image", lang: "dockerfile"},
 		{id: "dockerfile.ubuntu", title: "An Ubuntu image", lang: "dockerfile"},
+		{id: "dockerfile.debian.token", title: "With a token: a Debian image, with a BuildKit secret", lang: "dockerfile"},
+		{id: "dockerfile.ubuntu.token", title: "With a token: an Ubuntu image, with a BuildKit secret", lang: "dockerfile"},
 	}},
 	{env: "docker-ce", title: "Docker's apt repository", snippets: []snippetSpec{
 		{id: "docker-ce.sources", title: "The key and docker.sources", lang: "bash"},
+		{id: "docker-ce.sources.token", title: "With a token: the credentials, the key and docker.sources", lang: "bash"},
 	}},
 	{env: "microsoft", title: "Microsoft's apt repository", snippets: []snippetSpec{
 		{id: "microsoft.sources", title: "The key and microsoft-prod.sources", lang: "bash"},
+		{id: "microsoft.sources.token", title: "With a token: the credentials, the key and microsoft-prod.sources", lang: "bash"},
 	}},
 	{env: "postgresql", title: "PostgreSQL's apt repository (PGDG)", snippets: []snippetSpec{
 		{id: "postgresql.sources", title: "The key and pgdg.sources", lang: "bash"},
+		{id: "postgresql.sources.token", title: "With a token: the credentials, the key and pgdg.sources", lang: "bash"},
 	}},
 	{env: "nodesource", title: "NodeSource", snippets: []snippetSpec{
 		{id: "nodesource.sources", title: "The key and nodesource.sources", lang: "bash"},
+		{id: "nodesource.sources.token", title: "With a token: the credentials, the key and nodesource.sources", lang: "bash"},
 	}},
 	{env: "ppa", title: "A Launchpad PPA", snippets: []snippetSpec{
 		{id: "ppa.sources", title: "The key and the PPA's .sources file", lang: "bash"},
+		{id: "ppa.sources.token", title: "With a token: the credentials, the key and the PPA's .sources file", lang: "bash"},
 	}},
 }
 
@@ -190,6 +203,19 @@ type view struct {
 	// file's name as its script.
 	DebianSed, UbuntuSed           string
 	DebianSedBuild, UbuntuSedBuild string
+
+	// Token is the secret, or the <TOKEN> placeholder (auth spec §11). Tok
+	// says that a template shared by a snippet and its .token variant is
+	// rendering the variant (WithToken).
+	Token string
+	Tok   bool
+}
+
+// WithToken is the view for the .token variant of a snippet, rendered by
+// the same template, so that the two cannot drift apart.
+func (v view) WithToken() view {
+	v.Tok = true
+	return v
 }
 
 // distro names the repos of one distribution: its archive, its security
@@ -257,7 +283,7 @@ func newView(d guides.Data) (view, error) {
 	}
 	host := strings.TrimSuffix(d.Host, "/")
 	v := view{
-		Host: host, Repo: d.Repo.Name, Mirror: host + "/" + d.Repo.Name, Insecure: d.Insecure,
+		Host: host, Repo: d.Repo.Name, Mirror: host + "/" + d.Repo.Name, Insecure: d.Insecure, Token: d.Secret(),
 		Debian: distroRepos(d.Repo, "debian", debianPresets...),
 		Ubuntu: distroRepos(d.Repo, "ubuntu", ubuntuPresets...),
 	}

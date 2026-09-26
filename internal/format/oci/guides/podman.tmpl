@@ -15,12 +15,22 @@ insecure = true
 {{- end}}
 {{end}}
 
+{{define "snippet:podman.login"}}
+# For a closed repo, as the user who pulls: the token on standard input,
+# never as an argument. podman, buildah and skopeo read it from the same
+# auth.json, for the mirror as for any registry.
+KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Token}}}"
+printf '%s\n' "$KISSMIRROR_TOKEN" | podman login {{.HostPort}} --username token --password-stdin{{if .Insecure}} --tls-verify=false{{end}}
+{{end}}
+
 {{define "check"}}
 Run `podman pull {{.Registry}}/<image>` twice, with `podman rmi` of the same image in between. The dashboard at {{.Host}}/ counts both in the {{.Repo}} row, misses for the first pull and hits for the second. Image pulls carry no `X-KissMirror-Cache` header a user sees, so these counters are the way to tell.
 {{end}}
 
 {{define "pitfalls"}}
 Rootless podman reads `$HOME/.config/containers/registries.conf` instead of the system file when it exists; put the snippet in `$HOME/.config/containers/registries.conf.d/` then.
+With a token, podman sends its login only when `/v2/` asks for it, and this instance's `/v2/` asks only while anonymous can read no oci repo on the listener: when another repo there is open to anonymous, a pull from {{.Repo}} fails with `unauthorized` although `podman login` succeeded. Give {{.Repo}} a port of its own (`listen`), or close every oci repo of the listener to anonymous.
+With a token, the login is per user: rootless podman keeps it in `$XDG_RUNTIME_DIR/containers/auth.json`, root in `/run/containers/0/auth.json`, which a reboot empties; `--authfile` puts it in a file that stays.
 A mirror serves pulls only: `podman push` still goes to {{.Registry}}.
 skopeo reads through the mirror too, for `skopeo inspect` and for the source of `skopeo copy`; `skopeo copy --all` copies every platform of an index through it.
 {{if .Insecure}}`insecure = true` is what lets podman speak plain HTTP to this instance. HTTPS with your organisation's CA is the setting for production.{{else}}If this instance uses a private certificate authority, put the CA in `/etc/containers/certs.d/{{.HostPort}}/ca.crt`, or podman refuses the mirror.{{end}}

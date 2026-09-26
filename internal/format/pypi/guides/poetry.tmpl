@@ -12,6 +12,15 @@ poetry source add --priority=primary kissmirror {{.Index}}
 poetry lock
 {{end}}
 
+{{define "snippet:poetry.token"}}
+# The same source, for a closed repo: the credentials are set before the
+# lock, which is the first request. Poetry keeps them in the system
+# keyring, or in its auth.toml when there is none.
+poetry source add --priority=primary kissmirror {{.Index}}
+poetry config http-basic.kissmirror token "${KISSMIRROR_TOKEN:-{{.Token}}}"
+poetry lock
+{{end}}
+
 {{define "check"}}
 `poetry source show` lists the sources of the project and their priority;
 `kissmirror` must be `primary`. `poetry install -vv` prints the URLs it
@@ -22,6 +31,7 @@ shows `hit`, `miss` or `stale` for the page KissMirror just answered with.
 {{define "pitfalls"}}
 `--priority=primary` is what matters: a `supplemental` or `explicit` source leaves PyPI in place, and a name this repo pins to an internal upstream can still be resolved from the public one.
 On Poetry 1.4 and older the flag does not exist; `poetry source add --default kissmirror {{.Index}}` is its ancestor. Check `poetry --version` before copying a snippet from the internet.
+In CI, give Poetry the token with `POETRY_HTTP_BASIC_KISSMIRROR_USERNAME=token` and `POETRY_HTTP_BASIC_KISSMIRROR_PASSWORD` from the CI's secret store instead of `poetry config`, which writes it to disk.
 After changing the source, `poetry lock` must be run again: `poetry.lock` records the URL each file came from, and an old lock file sends Poetry straight back to the public index.
 {{if .Insecure}}This instance is served over plain HTTP. Poetry accepts it with a warning; put the instance behind TLS before it carries anything that matters.{{else}}If this instance uses a private certificate authority, give Poetry the CA with `poetry config certificates.kissmirror.cert /path/ca.pem`, or add it to the image's trust store.{{end}}
 {{end}}

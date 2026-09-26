@@ -208,7 +208,9 @@ func New(o Options) (*Server, error) {
 		rt.defaultName = o.Config.OCI.DefaultRepo
 	}
 	if o.Guides != nil {
-		rt.guides = guides.Handler(o.Guides, o.Config)
+		// No access yet: every guide is shown to everyone, as before the
+		// auth step; the server's authentication decides it later.
+		rt.guides = guides.Handler(o.Guides, o.Config, nil)
 	}
 	s.handler = s.instrument(s.recoverer(s.router(rt)))
 

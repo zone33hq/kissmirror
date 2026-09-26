@@ -53,7 +53,7 @@ func testRig(t *testing.T) (http.Handler, *config.Config) {
 	reg := New()
 	reg.Add(config.FormatRaw, fakeTemplate{env: "curl", title: "curl", body: "# <b>not markup</b>"})
 	reg.Add(config.FormatRaw, fakeTemplate{env: "wget", title: "wget", body: "# wget"})
-	return Handler(reg, cfg), cfg
+	return Handler(reg, cfg, nil), cfg
 }
 
 func get(t *testing.T, h http.Handler, path string, header ...string) *httptest.ResponseRecorder {
@@ -174,7 +174,7 @@ func TestGuideIgnoresAForwardedHostFromAnUntrustedPeer(t *testing.T) {
 	cfg := &config.Config{Repos: []*config.Repo{{Name: "pkgs", Format: config.FormatRaw}}}
 	reg := New()
 	reg.Add(config.FormatRaw, fakeTemplate{env: "curl", title: "curl", body: "# curl"})
-	h := Handler(reg, cfg)
+	h := Handler(reg, cfg, nil)
 	w := get(t, h, Path+"pkgs/curl", "X-Forwarded-Host", "evil.example", "X-Forwarded-Proto", "https")
 	if body := w.Body.String(); !strings.Contains(body, "index = http://example.com/pkgs") {
 		t.Errorf("an untrusted peer's forwarding headers were believed:\n%s", body)
@@ -217,14 +217,14 @@ func TestBrokenTemplateIsNotLeaked(t *testing.T) {
 	cfg := &config.Config{Repos: []*config.Repo{{Name: "pkgs", Format: config.FormatRaw}}}
 	reg := New()
 	reg.Add(config.FormatRaw, fakeTemplate{env: "curl", title: "curl", fail: true})
-	w := get(t, Handler(reg, cfg), Path+"pkgs/curl")
+	w := get(t, Handler(reg, cfg, nil), Path+"pkgs/curl")
 	if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "broken") {
 		t.Fatalf("status %d, body %q", w.Code, w.Body.String())
 	}
 }
 
 func TestIndexOfAnInstanceWithNoRepo(t *testing.T) {
-	w := get(t, Handler(New(), &config.Config{}), Path)
+	w := get(t, Handler(New(), &config.Config{}, nil), Path)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "No repository is enabled") {
 		t.Fatalf("status %d, body %q", w.Code, w.Body.String())
 	}
@@ -263,8 +263,56 @@ func TestGuideKnowsTheDefaultRepo(t *testing.T) {
 	}}
 	reg := New()
 	reg.Add(config.FormatOCI, defaultTemplate{})
-	w := get(t, Handler(reg, cfg), Path+"docker/registry")
+	w := get(t, Handler(reg, cfg, nil), Path+"docker/registry")
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "default=docker") {
 		t.Fatalf("%d:\n%s", w.Code, w.Body.String())
+	}
+}
+
+// fakeAccess reads a repo when the request's X-Test-Reads header names it,
+// and refuses the others with a status of its own, so that a test can tell
+// its refusal from any answer of the handler's.
+type fakeAccess struct{}
+
+func (fakeAccess) Readable(r *http.Request, repo string) bool {
+	return strings.Contains(","+r.Header.Get("X-Test-Reads")+",", ","+repo+",")
+}
+
+func (fakeAccess) Refuse(w http.ResponseWriter, _ *http.Request, repo string) {
+	http.Error(w, "refused "+repo, http.StatusTeapot)
+}
+
+// With an Access (auth spec §6.5), the index lists the repos its viewer can
+// read and nothing of the others; a guide of a repo the viewer cannot read
+// is refused by the Access, whatever the environment asked for; the Tokens
+// guide belongs to no repo and stays public.
+func TestAccessNarrowsTheGuides(t *testing.T) {
+	_, cfg := testRig(t)
+	reg := New()
+	reg.Add(config.FormatRaw, fakeTemplate{env: "curl", title: "curl", body: "# curl"})
+	h := Handler(reg, cfg, fakeAccess{})
+
+	body := get(t, h, Path, "X-Test-Reads", "tools").Body.String()
+	if !strings.Contains(body, `href="/_guides/tools/curl"`) || strings.Contains(body, "pkgs") {
+		t.Errorf("the index of a viewer who reads tools alone:\n%s", body)
+	}
+	if body := get(t, h, Path).Body.String(); strings.Contains(body, "pkgs") || strings.Contains(body, "/_guides/tools/") {
+		t.Errorf("the index of a viewer who reads nothing:\n%s", body)
+	}
+	if w := get(t, h, Path+"tools/curl", "X-Test-Reads", "tools"); w.Code != http.StatusOK {
+		t.Errorf("a readable repo's guide: %d", w.Code)
+	}
+	for _, p := range []string{Path + "pkgs/curl", Path + "pkgs/nope"} {
+		if w := get(t, h, p, "X-Test-Reads", "tools"); w.Code != http.StatusTeapot || !strings.Contains(w.Body.String(), "refused pkgs") {
+			t.Errorf("%s: %d %q, want the Access's refusal", p, w.Code, w.Body.String())
+		}
+	}
+	// A repo the configuration does not have is still a 404: there is
+	// nothing to refuse.
+	if w := get(t, h, Path+"nope/curl"); w.Code != http.StatusNotFound {
+		t.Errorf("an unknown repo: %d", w.Code)
+	}
+	if w := get(t, h, TokensPath); w.Code != http.StatusOK {
+		t.Errorf("the Tokens guide: %d", w.Code)
 	}
 }

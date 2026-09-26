@@ -22,6 +22,20 @@ docker pull {{.Ref}}/$IMAGE
 }
 {{end}}
 
+{{define "snippet:docker.login"}}
+# For a closed repo: the token on standard input, never as an argument,
+# which ps and the shell's history show. docker keeps it in
+# ~/.docker/config.json and sends it to this instance alone.
+KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Token}}}"
+printf '%s\n' "$KISSMIRROR_TOKEN" | docker login {{.HostPort}} --username token --password-stdin
+{{end}}
+
+{{define "snippet:docker.login.port"}}
+# The same, for this repo's own port, beside the daemon.json that names it.
+KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Token}}}"
+printf '%s\n' "$KISSMIRROR_TOKEN" | docker login {{.PortHost}} --username token --password-stdin
+{{end}}
+
 {{define "check"}}
 Run `docker pull {{.Ref}}/<image>`, then `docker rmi` of the same reference, then `docker pull` of it again: pull the image twice. The dashboard at {{.Host}}/ counts both in the {{.Repo}} row, misses for the first pull and hits for the second. Image pulls carry no `X-KissMirror-Cache` header a user sees, so these counters are the way to tell.
 {{end}}
@@ -32,6 +46,8 @@ Run `docker pull {{.Ref}}/<image>`, then `docker rmi` of the same reference, the
 Docker Hub limits pulls per address: 100 pulls per 6 hours anonymously, 200 with a free account. Behind this instance the whole network shares one budget, so give the docker.io upstream an account (`auth`).{{end}}
 {{if .Insecure}}This instance is served over plain HTTP, so dockerd needs it in `insecure-registries`, as above. HTTPS with your organisation's CA is the setting for production.{{else}}If this instance uses a private certificate authority, put the CA in `/etc/docker/certs.d/{{.HostPort}}/ca.crt` on each host, or dockerd refuses the mirror.{{end}}
 {{template "pitfall:namespaces" .}}
+With a token, pull through a reference that names this instance, as above: `docker login` stores the token for {{.HostPort}}, and dockerd does not send it to a registry mirror, so `registry-mirrors` reaches a closed repo without it and fails.{{if .Insecure}} The login itself needs the host it names in `insecure-registries`: log in to {{.HostPort}} beside `daemon.json`{{if .PortHost}}, and to {{.PortHost}} beside `daemon.json.port`{{end}}.{{end}}
+With a token, dockerd sends its login only when `/v2/` asks for it, and this instance's `/v2/` asks only while anonymous can read no oci repo on the listener: when another repo there is open to anonymous, a pull from {{.Repo}} fails with `unauthorized` although `docker login` succeeded. Give {{.Repo}} a port of its own (`listen`), or close every oci repo of the listener to anonymous.
 dockerd reads `daemon.json` when it starts: run `sudo systemctl restart docker` after a change.
 An image index is served as the registry sent it. Docker Engine 20.10 and later read one; an older client fails here exactly as it would against {{.Registry}}.
 The mirror never holds an image as a whole, only what was pulled: a platform or a layer nobody asked for yet is fetched from {{.Registry}} on first use, so this instance must keep reaching it.

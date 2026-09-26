@@ -11,6 +11,10 @@ A HEAD, or a Range request for a file that is not cached yet, is proxied and cac
 The path you ask for is the path that is asked of the upstream, after decoding: an upstream object whose own name contains an encoded slash ("%2F" inside one name) cannot be reached through KissMirror, because that name could not be a cache key either. Everything else — spaces, "#", "?" in a name — is escaped again on the way out and works.
 {{- end}}
 
+{{define "token" -}}
+With a token, send it in a header (-u, or Authorization: Bearer), never in the URL as https://token:...@host/: a URL is what shell histories, proxies and build logs print, and a query string (?token=) is not even sent on. Over plain HTTP the header travels in clear too: close the anonymous group only behind TLS.
+{{- end}}
+
 {{define "insecure" -}}
 {{if .Insecure}}This instance is reached over plain HTTP, so nothing authenticates what you download: check the publisher's sha256, or put TLS in front of KissMirror (tls: in the configuration).{{end}}
 {{- end}}

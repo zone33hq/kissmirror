@@ -2,11 +2,18 @@
 Install Node.js from NodeSource through {{.Repo}}, the signing key included. Then `apt-get update` and `apt-get install nodejs`, as usual.
 {{end}}
 
-{{define "snippet:nodesource.sources"}}
+{{define "snippet:nodesource.sources"}}{{template "sources" .}}{{end}}
+
+{{define "snippet:nodesource.sources.token"}}{{template "sources" .WithToken}}{{end}}
+
+{{define "sources"}}
 # As root, on Debian or Ubuntu. NODE_MAJOR is the Node.js line to install.
+{{- if .Tok}}
+{{template "auth" .}}
+{{- end}}
 NODE_MAJOR="${NODE_MAJOR:-22}"
 install -m 0755 -d /etc/apt/keyrings
-curl -fsSL "{{.Mirror}}/gpgkey/nodesource-repo.gpg.key" -o /etc/apt/keyrings/nodesource.asc
+curl -fsSL{{template "curl-auth" .}} "{{.Mirror}}/gpgkey/nodesource-repo.gpg.key" -o /etc/apt/keyrings/nodesource.asc
 chmod a+r /etc/apt/keyrings/nodesource.asc
 cat > /etc/apt/sources.list.d/nodesource.sources <<EOF
 Types: deb

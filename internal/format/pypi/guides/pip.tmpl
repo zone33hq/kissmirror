@@ -21,6 +21,28 @@ export PIP_TRUSTED_HOST={{.Hostname}}
 {{- end}}
 {{end}}
 
+{{define "snippet:pip.conf.token"}}
+# The same file, for a closed repo: the token is the password of the
+# index-url. The file holds a secret: chmod 600 it.
+{{- if .Pinned}}
+# This index is the only one: do not add extra-index-url next to it.
+{{- end}}
+[global]
+index-url = {{.IndexToken}}
+{{- if .Insecure}}
+trusted-host = {{.Hostname}}
+{{- end}}
+{{end}}
+
+{{define "snippet:pip.netrc"}}
+# Or keep the token out of pip.conf: pip reads ~/.netrc for the index's
+# host name, and the index-url above stays without a password.
+KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Token}}}"
+touch ~/.netrc
+chmod 600 ~/.netrc
+printf 'machine %s login token password %s\n' '{{.Hostname}}' "$KISSMIRROR_TOKEN" >> ~/.netrc
+{{end}}
+
 {{define "check"}}
 `pip config debug` (pip 20.1+) lists the configuration files pip reads and the
 `index-url` in force; on pip 10 to 20.0, `pip config list` names the settings; on
@@ -33,5 +55,6 @@ pip 9, `pip install -v` shows the index it uses. `pip install -v <project>` prin
 Use `index-url`, never `extra-index-url`: with a second index, a name this repo pins to an internal upstream can still be resolved from the public one, which is what dependency confusion attacks rely on.
 {{if .Insecure}}This instance is served over plain HTTP, so pip needs `trusted-host = {{.Hostname}}` — the host name alone, never `host:port`: pip 9 (RHEL 8) compares the trusted host with the URL's host name and ignores an index whose trusted host carries a port. Without the line pip refuses the index. Put the instance behind TLS before it carries anything that matters.{{else}}If this instance uses a private certificate authority, that CA must be in the trust store of the machine or image (`pip config set global.cert /path/ca.pem`, or `REQUESTS_CA_BUNDLE`), or pip refuses the index.{{end}}
 Do not bake `PIP_INDEX_URL` into an image with `ENV`: it ships with the image and points at a host nobody outside your network can reach. Pass it with `ARG` or a BuildKit secret in a multi-stage build; the Docker guide of this repo shows how.
+With a token, pip's index-url is the one URL a guide puts a token in: pip has no setting for a password but the URL, `.netrc` and a keyring. pip prints the URL with `****` for the password, but a tool that prints its environment does not. `.netrc` keeps it out of both, and every pip the guide supports reads it, pip 9 of RHEL 8 included.
 A `pip.conf` inside a virtualenv wins over the user file, which wins over the system file. `pip config debug` (pip 20.1+) says which one is in force when an install goes somewhere unexpected.
 {{end}}

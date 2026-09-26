@@ -36,27 +36,35 @@ type guideSpec struct {
 }
 
 // specs are the six environments of npm spec §9.1, in the order the index
-// lists them: the four installers, then the image build.
+// lists them: the four installers, then the image build. Each ends with
+// its snippet "with a token" for a closed repo (auth spec §11), whose
+// identifier ends in .token.
 var specs = []guideSpec{
 	{env: "npm", title: "npm", snippets: []snippetSpec{
 		{id: "npmrc", title: ".npmrc", lang: "ini"},
 		{id: "npm.env", title: "Environment variables", lang: "bash"},
 		{id: "npm.check", title: "Check", lang: "bash"},
+		{id: "npmrc.token", title: "With a token: ~/.npmrc", lang: "ini"},
 	}},
 	{env: "yarn", title: "Yarn 1 (classic)", snippets: []snippetSpec{
 		{id: "yarn.config", title: "Registry setting", lang: "bash"},
+		{id: "yarn.token", title: "With a token: ~/.npmrc", lang: "ini"},
 	}},
 	{env: "yarn-berry", title: "Yarn 2 and later (berry)", snippets: []snippetSpec{
 		{id: "yarnrc.yml", title: ".yarnrc.yml", lang: "yaml"},
+		{id: "yarnrc.yml.token", title: "With a token: ~/.yarnrc.yml, beside the project's", lang: "yaml"},
 	}},
 	{env: "pnpm", title: "pnpm", snippets: []snippetSpec{
 		{id: "pnpm.npmrc", title: ".npmrc", lang: "ini"},
+		{id: "pnpm.npmrc.token", title: "With a token: ~/.npmrc", lang: "ini"},
 	}},
 	{env: "bun", title: "Bun", snippets: []snippetSpec{
 		{id: "bunfig.toml", title: "bunfig.toml", lang: "toml"},
+		{id: "bunfig.toml.token", title: "With a token: ~/.bunfig.toml", lang: "toml"},
 	}},
 	{env: "docker", title: "Docker (official node image)", snippets: []snippetSpec{
 		{id: "dockerfile.node", title: "Dockerfile", lang: "dockerfile"},
+		{id: "dockerfile.node.token", title: "With a token: Dockerfile with a BuildKit secret", lang: "dockerfile"},
 	}},
 }
 
@@ -150,6 +158,22 @@ type view struct {
 	Registry string // <host>/<repo>/: the registry setting, with its slash
 	Insecure bool   // plain http
 	Pinned   bool   // some names are pinned to an upstream
+
+	// Token is the secret, or the <TOKEN> placeholder (auth spec §11).
+	// AuthKey is the registry as npm, pnpm and Yarn 1 bind a credential
+	// to it, //<host>/<repo>/, without a scheme; BerryKey is the same
+	// without the last slash, as Yarn berry's npmRegistries names it.
+	Token, AuthKey, BerryKey string
+	// Tok says that a template shared by an environment's two variants is
+	// rendering the one with a token (WithToken).
+	Tok bool
+}
+
+// WithToken is the view for the "with a token" variant of a template that
+// renders both, so that the two cannot drift apart.
+func (v view) WithToken() view {
+	v.Tok = true
+	return v
 }
 
 func newView(d guides.Data) (view, error) {
@@ -169,5 +193,6 @@ func newView(d guides.Data) (view, error) {
 		Host: host, HostPort: hostPort, Hostname: hostname, Repo: d.Repo.Name,
 		Registry: host + "/" + d.Repo.Name + "/",
 		Insecure: d.Insecure, Pinned: d.Pinned,
+		Token: d.Secret(), AuthKey: "//" + hostPort + "/" + d.Repo.Name + "/", BerryKey: "//" + hostPort + "/" + d.Repo.Name,
 	}, nil
 }

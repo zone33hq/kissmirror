@@ -36,6 +36,10 @@ type Data struct {
 	// repos that exist only when listed (defaults spec §8), and must leave a
 	// line on its upstream rather than name a repo that answers 404.
 	Lookup func(name string) *config.Repo
+	// Token is the credential the "with a token" snippets carry (auth spec
+	// §11): the secret itself on the token creation page, "" everywhere
+	// else, where the snippets print the <TOKEN> placeholder.
+	Token string
 }
 
 // Snippet is one unit of a guide: something to copy, run by the client

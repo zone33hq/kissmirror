@@ -13,18 +13,28 @@ import (
 // brief: the client matrix runs each identifier, so a guide that loses one
 // breaks the matrix. daemon.json.port is added for a repo with a listener.
 var wantSnippets = map[string][]string{
-	"dockerd":    {"daemon.json", "docker.pull"},
-	"containerd": {"hosts.toml.hub", "hosts.toml.registry"},
-	"podman":     {"registries.conf"},
-	"buildkit":   {"buildkitd.toml", "buildx.create"},
-	"kaniko":     {"kaniko.args"},
+	"dockerd":    {"daemon.json", "docker.pull", "docker.login"},
+	"containerd": {"hosts.toml.hub", "hosts.toml.registry", "hosts.toml.token"},
+	"podman":     {"registries.conf", "podman.login"},
+	"buildkit":   {"buildkitd.toml", "buildx.create", "buildkit.login"},
+	"kaniko":     {"kaniko.args", "kaniko.config"},
 	"dockerfile": {"dockerfile.from"},
 }
+
+// tokenSecrets is how many times each "with a token" snippet holds the
+// secret (auth spec §11): once in a command a person runs or a node's own
+// file, never in kaniko's, which runs in a CI job and reads the CI's
+// secret variable.
+var tokenSecrets = map[string]int{"docker.login": 1, "docker.login.port": 1, "hosts.toml.token": 1, "podman.login": 1, "buildkit.login": 1}
+
+// tokenIDs are the "with a token" snippets.
+var tokenIDs = map[string]bool{"docker.login": true, "docker.login.port": true, "hosts.toml.token": true, "podman.login": true, "buildkit.login": true, "kaniko.config": true}
 
 var wantLangs = map[string]string{
 	"daemon.json": "json", "docker.pull": "bash", "daemon.json.port": "json",
 	"hosts.toml.hub": "toml", "hosts.toml.registry": "toml", "registries.conf": "toml",
 	"buildkitd.toml": "toml", "buildx.create": "bash", "kaniko.args": "bash", "dockerfile.from": "dockerfile",
+	"docker.login": "bash", "docker.login.port": "bash", "hosts.toml.token": "toml", "podman.login": "bash", "buildkit.login": "bash", "kaniko.config": "bash",
 }
 
 func dockerRepo() *config.Repo {
@@ -146,7 +156,7 @@ func TestConnectorPortSnippet(t *testing.T) {
 		for _, s := range g.Snippets {
 			ids = append(ids, s.ID)
 		}
-		if strings.Join(ids, ",") != "daemon.json,docker.pull,daemon.json.port" {
+		if strings.Join(ids, ",") != "daemon.json,docker.pull,daemon.json.port,docker.login,docker.login.port" {
 			t.Fatalf("%s: snippets %v", host, ids)
 		}
 		port := g.Snippets[2].Body
@@ -457,5 +467,109 @@ func TestContainerdConfigPathOnEveryVersion(t *testing.T) {
 	}
 	if strings.Contains(p, "by default") {
 		t.Errorf("the containerd pitfalls say a version reads certs.d by default:\n%s", p)
+	}
+}
+
+const secret = "km_ci-build_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+// Every snippet renders with and without a token, the secret or the
+// placeholder exactly where tokenSecrets says; the anonymous snippets carry
+// no credential.
+func TestTokenVariants(t *testing.T) {
+	for _, repo := range []*config.Repo{dockerRepo(), ghcrRepo(), privateRepo()} {
+		for _, host := range []string{"https://mirror.example", "http://mirror.example:8080"} {
+			anon := render(t, data(host, repo))
+			d := data(host, repo)
+			d.Token = secret
+			for env, snippets := range render(t, d) {
+				for id, body := range snippets {
+					if got, want := strings.Count(body, secret), tokenSecrets[id]; got != want {
+						t.Errorf("%s/%s holds the secret %d times, want %d:\n%s", repo.Name, id, got, want, body)
+					}
+					if strings.ReplaceAll(body, secret, guides.Placeholder) != anon[env][id] {
+						t.Errorf("%s/%s differs by more than the secret", repo.Name, id)
+					}
+					if named := strings.Contains(body, "KISSMIRROR_TOKEN") || strings.Contains(body, secret); named != tokenIDs[id] {
+						t.Errorf("%s/%s carries a token: %v, is a token variant: %v", repo.Name, id, named, tokenIDs[id])
+					}
+				}
+			}
+		}
+	}
+}
+
+// The logins read the token on standard input, as token, at the host the
+// references name; kaniko's file is its config.json with the base64 auth;
+// containerd's host table sends it as a header to this instance alone.
+func TestTokenSnippetsSayWhatTheClientsRead(t *testing.T) {
+	repo := dockerRepo()
+	repo.Listen = ":8082"
+	d := data("http://mirror.example:8080", repo)
+	d.Token = secret
+	all := render(t, d)
+	login := `| docker login mirror.example:8080 --username token --password-stdin`
+	for _, c := range []struct{ env, id, want string }{
+		{"dockerd", "docker.login", login},
+		// Each login goes with the daemon.json that lists its host in
+		// insecure-registries: a login to the repo's own port beside the
+		// main listener's daemon.json fails over plain HTTP (the client
+		// matrix's dockerd-token row).
+		{"dockerd", "docker.login.port", `| docker login mirror.example:8082 --username token --password-stdin`},
+		{"buildkit", "buildkit.login", login},
+		{"podman", "podman.login", `| podman login mirror.example:8080 --username token --password-stdin --tls-verify=false`},
+		{"kaniko", "kaniko.config", `/kaniko/.docker/config.json`},
+		{"kaniko", "kaniko.config", `'{"auths":{"%s":{"auth":"%s"}}}\n' 'mirror.example:8080'`},
+		{"kaniko", "kaniko.config", `printf 'token:%s' "${KISSMIRROR_TOKEN:?`},
+		{"containerd", "hosts.toml.token", `[host."http://mirror.example:8080".header]`},
+		{"containerd", "hosts.toml.token", `Authorization = ["Bearer ` + secret + `"]`},
+	} {
+		if body := all[c.env][c.id]; !strings.Contains(body, c.want) {
+			t.Errorf("%s/%s lacks %q:\n%s", c.env, c.id, c.want, body)
+		}
+	}
+	for env, snippets := range all {
+		for id, body := range snippets {
+			if strings.Contains(body, "--password "+secret) || strings.Contains(body, "-p "+secret) {
+				t.Errorf("%s/%s passes the token as an argument", env, id)
+			}
+		}
+	}
+	// The pitfalls say what a closed repo changes for each client.
+	var pitfalls []string
+	for _, line := range strings.Split(allText(t, d), "\n") {
+		if strings.HasPrefix(line, "With a token") {
+			pitfalls = append(pitfalls, line)
+		}
+	}
+	if strings.Contains(all["dockerd"]["docker.login"], "8082") {
+		t.Errorf("docker.login logs in to the repo's own port, which daemon.json does not list:\n%s", all["dockerd"]["docker.login"])
+	}
+	for _, want := range []string{"registry-mirrors", "ctr image pull", "ARG", "auth.json", "--destination", "insecure-registries"} {
+		if !strings.Contains(strings.Join(pitfalls, "\n"), want) {
+			t.Errorf("no token pitfall mentions %q", want)
+		}
+	}
+}
+
+// The client matrix's probe rows (auth spec §6.3): with the probe open to
+// anonymous, because another oci repo of the listener is readable, dockerd
+// and podman never send their login and a closed repo refuses them;
+// containerd, BuildKit and kaniko get through. The two guides whose client
+// fails say so, and how to avoid it.
+func TestOpenProbePitfalls(t *testing.T) {
+	d := data("http://mirror.example:8080", dockerRepo())
+	for i, tpl := range Guides() {
+		g, err := tpl.Render(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Join(g.Pitfalls, "\n")
+		fails := specs[i].env == "dockerd" || specs[i].env == "podman"
+		if got := strings.Contains(text, "/v2/"); got != fails {
+			t.Errorf("%s: a pitfall about the open /v2/ probe: %v, want %v", specs[i].env, got, fails)
+		}
+		if fails && !strings.Contains(text, "`listen`") {
+			t.Errorf("%s: the probe pitfall does not give the repo a port of its own", specs[i].env)
+		}
 	}
 }

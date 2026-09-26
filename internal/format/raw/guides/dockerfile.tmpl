@@ -2,15 +2,30 @@
 Download a file from {{.Repo.Name}} inside an image build, without baking this instance's URL into the image that ships: the mirror is a build argument, and only the artifact leaves the build stage.
 {{- end}}
 
-{{define "dockerfile.download" -}}
+{{define "dockerfile.download"}}{{template "download" .}}{{end}}
+
+{{define "dockerfile.download.token"}}{{template "download" .WithToken}}{{end}}
+
+{{define "download" -}}
 # The mirror is passed at build time and is never an ENV: an ENV stays in the
 # image, and an image shipped outside would carry an internal URL.
-#   docker build --build-arg MIRROR={{.Host}}/{{.Repo.Name}} -t example .
+#   docker build --build-arg MIRROR={{.Host}}/{{.Repo.Name}} {{if .Tok}}--secret id=kissmirror_token,env=KISSMIRROR_TOKEN {{end}}-t example .
+{{- if .Tok}}
+# KISSMIRROR_TOKEN holds the token where you build; the build receives it as
+# a BuildKit secret, never as a build argument.
+{{- end}}
 ARG MIRROR={{.Host}}/{{.Repo.Name}}
 
 FROM alpine:3 AS download
 ARG MIRROR
+{{- if .Tok}}
+# The secret is a file for this one RUN: the token is in no layer, no build
+# argument and no history of the image.
+RUN --mount=type=secret,id=kissmirror_token,required=true \
+    wget -q --header "Authorization: Bearer $(cat /run/secrets/kissmirror_token)" -O /tmp/example.tar.gz "$MIRROR/{{.Path}}"
+{{- else}}
 RUN wget -q -O /tmp/example.tar.gz "$MIRROR/{{.Path}}"
+{{- end}}
 
 # The final stage copies the artifact and nothing else: no build argument, no
 # mirror URL, no credential.
@@ -31,6 +46,7 @@ The final stage must not inherit the build stage's arguments: copy the artifact 
 Docker's build cache does not notice that the file changed upstream: pin the version in the path, or check a sha256 in the same RUN, or a rebuilt image keeps the old file.
 {{if .Insecure}}The mirror is reached over plain HTTP here: busybox wget accepts it, but nothing authenticates the bytes. Check a sha256 in the build stage, or put TLS in front of KissMirror.{{end}}
 {{if not .Insecure}}If this instance serves HTTPS with a private certificate authority, the build stage needs that CA (COPY ca.crt /usr/local/share/ca-certificates/ and update-ca-certificates); do not disable the check instead.{{end}}
+With a token, the build takes it as a BuildKit secret (--secret id=kissmirror_token,env=KISSMIRROR_TOKEN, or src= a file that holds it) and reads it from /run/secrets in the one RUN that downloads: a build argument would keep it in the image's history, where anyone who pulls the image reads it.
 {{template "pinned" .}}
 {{template "limits" .}}
 {{- end}}

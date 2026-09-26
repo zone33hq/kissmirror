@@ -2,9 +2,17 @@
 Install a Debian or Ubuntu image's packages through this instance while it builds, and ship an image that does not name the mirror.
 {{end}}
 
-{{define "snippet:dockerfile.debian"}}
+{{define "snippet:dockerfile.debian"}}{{template "debian" .}}{{end}}
+
+{{define "snippet:dockerfile.debian.token"}}{{template "debian" .WithToken}}{{end}}
+
+{{define "debian"}}
 # Builds through KissMirror by default; from Debian's own archives with:
 #   docker build --build-arg APT_MIRROR= .
+{{- if .Tok}}
+# For a closed repo, the token is a BuildKit secret, never a build argument:
+#   docker build --secret id=kissmirror_token,env=KISSMIRROR_TOKEN .
+{{- end}}
 FROM debian:13
 ARG APT_MIRROR={{.Host}}
 ARG PACKAGES="ca-certificates curl"
@@ -14,22 +22,37 @@ ARG PACKAGES="ca-certificates curl"
 {{- range .DebianNotes}}
 # {{.}}
 {{- end}}
-RUN set -e; \
+RUN {{if .Tok}}--mount=type=secret,id=kissmirror_token,required=true {{end}}set -e; \
     files=$(ls /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list 2>/dev/null || true); \
 {{- if .DebianSedBuild}}
     [ -z "$APT_MIRROR" ] || sed -i.kissmirror.bak -E \
         {{.DebianSedBuild}} \
         $files; \
 {{- end}}
+{{- if .Tok}}
+    [ -z "$APT_MIRROR" ] || (umask 077 && printf 'machine %s\nlogin token\npassword %s\n' \
+        "$APT_MIRROR" "$(cat /run/secrets/kissmirror_token)" > /etc/apt/auth.conf.d/kissmirror.conf); \
+{{- end}}
     apt-get update; \
     apt-get install -y --no-install-recommends $PACKAGES; \
     rm -rf /var/lib/apt/lists/*; \
+{{- if .Tok}}
+    rm -f /etc/apt/auth.conf.d/kissmirror.conf; \
+{{- end}}
     for f in $files; do [ ! -f "$f.kissmirror.bak" ] || mv "$f.kissmirror.bak" "$f"; done
 {{end}}
 
-{{define "snippet:dockerfile.ubuntu"}}
+{{define "snippet:dockerfile.ubuntu"}}{{template "ubuntu" .}}{{end}}
+
+{{define "snippet:dockerfile.ubuntu.token"}}{{template "ubuntu" .WithToken}}{{end}}
+
+{{define "ubuntu"}}
 # Builds through KissMirror by default; from Ubuntu's own archives with:
 #   docker build --build-arg APT_MIRROR= .
+{{- if .Tok}}
+# For a closed repo, the token is a BuildKit secret, never a build argument:
+#   docker build --secret id=kissmirror_token,env=KISSMIRROR_TOKEN .
+{{- end}}
 FROM ubuntu:24.04
 ARG APT_MIRROR={{.Host}}
 ARG PACKAGES="ca-certificates curl"
@@ -40,16 +63,23 @@ ARG PACKAGES="ca-certificates curl"
 {{- range .UbuntuNotes}}
 # {{.}}
 {{- end}}
-RUN set -e; \
+RUN {{if .Tok}}--mount=type=secret,id=kissmirror_token,required=true {{end}}set -e; \
     files=$(ls /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list 2>/dev/null || true); \
 {{- if .UbuntuSedBuild}}
     [ -z "$APT_MIRROR" ] || sed -i.kissmirror.bak -E \
         {{.UbuntuSedBuild}} \
         $files; \
 {{- end}}
+{{- if .Tok}}
+    [ -z "$APT_MIRROR" ] || (umask 077 && printf 'machine %s\nlogin token\npassword %s\n' \
+        "$APT_MIRROR" "$(cat /run/secrets/kissmirror_token)" > /etc/apt/auth.conf.d/kissmirror.conf); \
+{{- end}}
     apt-get update; \
     apt-get install -y --no-install-recommends $PACKAGES; \
     rm -rf /var/lib/apt/lists/*; \
+{{- if .Tok}}
+    rm -f /etc/apt/auth.conf.d/kissmirror.conf; \
+{{- end}}
     for f in $files; do [ ! -f "$f.kissmirror.bak" ] || mv "$f.kissmirror.bak" "$f"; done
 {{end}}
 
@@ -60,6 +90,7 @@ Build twice with `docker build --no-cache .`: the dashboard at {{.Host}}/ counts
 {{define "pitfalls"}}
 The mirror is a build argument whose default is the mirror: a CI job builds through it with no flag, and `--build-arg APT_MIRROR=` builds from the distribution's archives where the mirror cannot be reached.
 The sed, `apt-get update`, the install, the removal of the lists and the restore are one `RUN`: split across several, the rewritten sources and the lists stay in a layer of the image even when a later step puts them back.
+With a token, the credentials file is written, used and removed in that one `RUN`, from the secret BuildKit mounts for it alone: no layer, no build argument and no history of the image holds the token.
 The backups end in `.bak`, which apt ignores in `sources.list.d`, and the last line moves them back.
 {{if or .DebianRepos .UbuntuRepos}}The rewrite sends {{if .DebianRepos}}Debian to {{.DebianRepos}}{{end}}{{if and .DebianRepos .UbuntuRepos}}, {{end}}{{if .UbuntuRepos}}Ubuntu to {{.UbuntuRepos}}{{end}}: with repos named otherwise on this instance, change the names in the sed.{{end}}
 {{template "pitfalls:common" .}}

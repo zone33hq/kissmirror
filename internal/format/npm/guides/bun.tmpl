@@ -8,6 +8,14 @@
 registry = "{{.Registry}}"
 {{end}}
 
+{{define "snippet:bunfig.toml.token"}}
+# ~/.bunfig.toml, in your home and never in a project that is committed:
+# it holds the token. A project's bunfig.toml can say token = "$KISSMIRROR_TOKEN"
+# instead, which bun reads from the environment.
+[install]
+registry = { url = "{{.Registry}}", token = "{{.Token}}" }
+{{end}}
+
 {{define "check"}}
 `bun install --verbose` names every URL it downloads from.
 `curl -sI {{.Registry}}lodash | grep -i x-kissmirror-cache` shows `hit`, `miss` or

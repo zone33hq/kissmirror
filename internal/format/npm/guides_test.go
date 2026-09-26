@@ -12,12 +12,19 @@ import (
 // wantSnippets is the fixed vocabulary of npm spec §9.1: the client matrix
 // runs each of these identifiers, so a guide that loses one breaks it.
 var wantSnippets = map[string][]string{
-	"npm":        {"npmrc", "npm.env", "npm.check"},
-	"yarn":       {"yarn.config"},
-	"yarn-berry": {"yarnrc.yml"},
-	"pnpm":       {"pnpm.npmrc"},
-	"bun":        {"bunfig.toml"},
-	"docker":     {"dockerfile.node"},
+	"npm":        {"npmrc", "npm.env", "npm.check", "npmrc.token"},
+	"yarn":       {"yarn.config", "yarn.token"},
+	"yarn-berry": {"yarnrc.yml", "yarnrc.yml.token"},
+	"pnpm":       {"pnpm.npmrc", "pnpm.npmrc.token"},
+	"bun":        {"bunfig.toml", "bunfig.toml.token"},
+	"docker":     {"dockerfile.node", "dockerfile.node.token"},
+}
+
+// tokenSecrets is how many times each "with a token" snippet holds the
+// secret (auth spec §11): once in the file of the user's home that keeps
+// it, never in the Dockerfile, which mounts that file as a BuildKit secret.
+var tokenSecrets = map[string]int{
+	"npmrc.token": 1, "yarn.token": 1, "yarnrc.yml.token": 1, "pnpm.npmrc.token": 1, "bunfig.toml.token": 1,
 }
 
 func guideData(host string, pinned bool) guides.Data {
@@ -230,5 +237,65 @@ func TestTheDockerGuideNamedRepoShowsItsRegistry(t *testing.T) {
 	}
 	if strings.Contains(check, "/npm/") {
 		t.Errorf("check should not mention /npm/ for a js repo:\n%s", check)
+	}
+}
+
+const secret = "km_ci-build_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+// Every snippet renders with and without a token; the secret, or the
+// placeholder, stands exactly where tokenSecrets says; the anonymous
+// snippets name no token.
+func TestTokenVariants(t *testing.T) {
+	for _, host := range []string{"https://mirror.example:8443", "http://mirror.example:8080"} {
+		anon := renderAll(t, guideData(host, false))
+		d := guideData(host, false)
+		d.Token = secret
+		for env, g := range renderAll(t, d) {
+			for _, s := range g.Snippets {
+				want := tokenSecrets[s.ID]
+				if got := strings.Count(s.Body, secret); got != want {
+					t.Errorf("%s/%s holds the secret %d times, want %d:\n%s", env, s.ID, got, want, s.Body)
+				}
+				if strings.ReplaceAll(s.Body, secret, guides.Placeholder) != snippet(anon[env], s.ID) {
+					t.Errorf("%s/%s differs by more than the secret", env, s.ID)
+				}
+				token := strings.HasSuffix(s.ID, ".token")
+				named := strings.Contains(s.Body, secret) || strings.Contains(s.Body, "type=secret")
+				if named != token {
+					t.Errorf("%s/%s carries a token: %v, is a token variant: %v:\n%s", env, s.ID, named, token, s.Body)
+				}
+			}
+		}
+	}
+}
+
+// The token is bound to this registry's URL, without its scheme, as npm,
+// pnpm and Yarn 1 look it up; Yarn 1 sends it for unscoped packages only
+// with always-auth; Yarn berry and bun keep it in the home file beside the
+// project's.
+func TestTokenSnippetsSayWhatTheClientsRead(t *testing.T) {
+	d := guideData("http://mirror.example:8080", false)
+	d.Token = secret
+	gs := renderAll(t, d)
+	authLine := "//mirror.example:8080/npm/:_authToken=" + secret
+	for _, c := range []struct{ env, id, want string }{
+		{"npm", "npmrc.token", authLine},
+		{"npm", "npmrc.token", "registry=http://mirror.example:8080/npm/"},
+		{"pnpm", "pnpm.npmrc.token", authLine},
+		{"yarn", "yarn.token", authLine},
+		{"yarn", "yarn.token", "//mirror.example:8080/npm/:always-auth=true"},
+		{"yarn-berry", "yarnrc.yml.token", `"//mirror.example:8080/npm":`},
+		{"yarn-berry", "yarnrc.yml.token", `npmAuthToken: "` + secret + `"`},
+		{"yarn-berry", "yarnrc.yml.token", "npmAlwaysAuth: true"},
+		{"bun", "bunfig.toml.token", `registry = { url = "http://mirror.example:8080/npm/", token = "` + secret + `" }`},
+		{"docker", "dockerfile.node.token", "RUN --mount=type=secret,id=npmrc,target=/root/.npmrc,required=true npm ci --omit=dev"},
+		{"docker", "dockerfile.node.token", "--secret id=npmrc,src=$HOME/.npmrc"},
+	} {
+		if body := snippet(gs[c.env], c.id); !strings.Contains(body, c.want) {
+			t.Errorf("%s/%s lacks %q:\n%s", c.env, c.id, c.want, body)
+		}
+	}
+	if text := strings.Join(gs["npm"].Pitfalls, "\n"); !strings.Contains(text, "_authToken=${KISSMIRROR_TOKEN}") {
+		t.Error("no pitfall gives the form of a file that is committed")
 	}
 }

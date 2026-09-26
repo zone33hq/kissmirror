@@ -1,6 +1,7 @@
 package pypi
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,13 +12,29 @@ import (
 // wantSnippets is the fixed vocabulary of spec §11.7: the client matrix runs
 // each of these identifiers, so a guide that loses one breaks the matrix.
 var wantSnippets = map[string][]string{
-	"pip":            {"pip.conf", "pip.env"},
-	"uv":             {"uv.toml", "uv.env"},
-	"poetry":         {"poetry.config"},
-	"docker":         {"dockerfile.python"},
-	"gitlab-ci":      {"gitlab-ci"},
-	"github-actions": {"github-actions"},
-	"jenkins":        {"jenkins"},
+	"pip":            {"pip.conf", "pip.env", "pip.conf.token", "pip.netrc"},
+	"uv":             {"uv.toml", "uv.env", "uv.token"},
+	"poetry":         {"poetry.config", "poetry.token"},
+	"docker":         {"dockerfile.python", "dockerfile.python.token"},
+	"gitlab-ci":      {"gitlab-ci", "gitlab-ci.token"},
+	"github-actions": {"github-actions", "github-actions.token"},
+	"jenkins":        {"jenkins", "jenkins.token"},
+}
+
+// tokenSecrets is how many times each "with a token" snippet holds the
+// secret (auth spec §11): once where a person pastes it, and never in a
+// file that is committed (a CI configuration, a Dockerfile), which reads
+// it from the CI's secret store or a BuildKit secret instead. A snippet
+// not named here holds it nowhere.
+var tokenSecrets = map[string]int{
+	"pip.conf.token": 1, "pip.netrc": 1, "uv.token": 1, "poetry.token": 1,
+}
+
+// tokenVariants are the snippets of the "with a token" variants: each
+// names the token, as the secret, the placeholder or a variable.
+var tokenVariants = []string{
+	"pip.conf.token", "pip.netrc", "uv.token", "poetry.token", "dockerfile.python.token",
+	"gitlab-ci.token", "github-actions.token", "jenkins.token",
 }
 
 func guideData(host string, pinned bool) guides.Data {
@@ -307,5 +324,106 @@ func TestDockerfileSnippetNeedsNoExternalFrontend(t *testing.T) {
 	body := renderAll(t, guideData("https://mirror.example", false))["docker"]["dockerfile.python"]
 	if strings.Contains(body, "# syntax=") {
 		t.Errorf("the Dockerfile asks for an external frontend:\n%s", body)
+	}
+}
+
+const secret = "km_ci-build_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+// Every snippet renders with and without a token; the secret, or the
+// placeholder, stands exactly where tokenSecrets says, and the anonymous
+// snippets are the same either way.
+func TestTokenVariants(t *testing.T) {
+	for _, host := range []string{"https://mirror.example:8443", "http://mirror.example:8080"} {
+		anon := renderAll(t, guideData(host, false))
+		d := guideData(host, false)
+		d.Token = secret
+		with := renderAll(t, d)
+		for env, snippets := range with {
+			for id, body := range snippets {
+				want := tokenSecrets[id]
+				if got := strings.Count(body, secret); got != want {
+					t.Errorf("%s/%s holds the secret %d times, want %d:\n%s", env, id, got, want, body)
+				}
+				if got := strings.Count(anon[env][id], guides.Placeholder); got != want {
+					t.Errorf("%s/%s holds the placeholder %d times, want %d", env, id, got, want)
+				}
+				if strings.ReplaceAll(body, secret, guides.Placeholder) != anon[env][id] {
+					t.Errorf("%s/%s differs by more than the secret", env, id)
+				}
+				token := slices.Contains(tokenVariants, id)
+				if names := namesToken(body); names != token {
+					t.Errorf("%s/%s names a token: %v, is a token variant: %v:\n%s", env, id, names, token, body)
+				}
+			}
+		}
+	}
+}
+
+// namesToken says whether a snippet carries a credential: the secret, the
+// variable that holds it, or a BuildKit secret mount.
+func namesToken(body string) bool {
+	return strings.Contains(body, secret) || strings.Contains(body, "KISSMIRROR_TOKEN") || strings.Contains(body, "type=secret")
+}
+
+// A committed file reads the token from the CI's secret store: GitLab's
+// masked variable, a GitHub secret, a Jenkins credential, a BuildKit
+// secret. None is ever a build argument.
+func TestCommittedFilesReadTheTokenFromASecretStore(t *testing.T) {
+	all := renderAll(t, guideData("https://mirror.example", false))
+	for _, c := range []struct{ env, id, want string }{
+		{"gitlab-ci", "gitlab-ci.token", "https://token:${KISSMIRROR_TOKEN}@mirror.example/pypi/simple/"},
+		{"github-actions", "github-actions.token", "https://token:${{ secrets.KISSMIRROR_TOKEN }}@mirror.example/pypi/simple/"},
+		{"jenkins", "jenkins.token", "KISSMIRROR_TOKEN = credentials('kissmirror-token')"},
+		{"jenkins", "jenkins.token", "https://token:${KISSMIRROR_TOKEN}@mirror.example/pypi/simple/"},
+		{"docker", "dockerfile.python.token", "RUN --mount=type=secret,id=netrc,target=/root/.netrc"},
+		{"docker", "dockerfile.python.token", "--secret id=netrc,src=$HOME/.netrc"},
+	} {
+		if body := all[c.env][c.id]; !strings.Contains(body, c.want) {
+			t.Errorf("%s/%s lacks %q:\n%s", c.env, c.id, c.want, body)
+		}
+	}
+	docker := all["docker"]["dockerfile.python.token"]
+	if strings.Contains(docker, "ARG KISSMIRROR_TOKEN") || strings.Contains(docker, "\nENV ") {
+		t.Errorf("the token reaches a build argument or the environment:\n%s", docker)
+	}
+	// Groovy interpolates double-quoted strings, which would put the token
+	// in the pipeline's own log: the sh line is single-quoted.
+	for _, line := range strings.Split(all["jenkins"]["jenkins.token"], "\n") {
+		if strings.Contains(line, "KISSMIRROR_TOKEN}") && strings.Contains(line, `sh "`) {
+			t.Errorf("a double-quoted sh line: %s", line)
+		}
+	}
+}
+
+// The files a person keeps the token in say so, and how to protect them;
+// pip's index-url is the one URL that carries a token, and the guide says
+// why (auth spec §11).
+func TestTokenFilesAndTheURLException(t *testing.T) {
+	d := guideData("http://mirror.example:8080", false)
+	d.Token = secret
+	all := renderAll(t, d)
+	if !strings.Contains(all["pip"]["pip.conf.token"], "index-url = http://token:"+secret+"@mirror.example:8080/pypi/simple/") {
+		t.Errorf("pip.conf.token:\n%s", all["pip"]["pip.conf.token"])
+	}
+	netrc := all["pip"]["pip.netrc"]
+	if !strings.Contains(netrc, "chmod 600 ~/.netrc") || !strings.Contains(netrc, "'mirror.example'") {
+		t.Errorf("pip.netrc:\n%s", netrc)
+	}
+	if uv := all["uv"]["uv.token"]; !strings.Contains(uv, "UV_INDEX_KISSMIRROR_USERNAME=token") || !strings.Contains(uv, "UV_INDEX_KISSMIRROR_PASSWORD=") {
+		t.Errorf("uv.token:\n%s", uv)
+	}
+	if p := all["poetry"]["poetry.token"]; !strings.Contains(p, "poetry config http-basic.kissmirror token") || strings.Index(p, "http-basic") > strings.Index(p, "poetry lock") {
+		t.Errorf("poetry.token must set the credentials before it locks:\n%s", p)
+	}
+	// The only URLs with a password in them are pip's.
+	for env, snippets := range all {
+		for id, body := range snippets {
+			if strings.Contains(body, "token:"+secret+"@") && id != "pip.conf.token" {
+				t.Errorf("%s/%s puts the token in a URL", env, id)
+			}
+		}
+	}
+	if text := allText(t, guideData("https://m.example", false)); !strings.Contains(text, "index-url is the one") {
+		t.Error("no pitfall says why pip's index-url carries the token")
 	}
 }

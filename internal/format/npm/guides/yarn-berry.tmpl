@@ -11,6 +11,15 @@ unsafeHttpWhitelist:
 {{- end}}
 {{end}}
 
+{{define "snippet:yarnrc.yml.token"}}
+# ~/.yarnrc.yml, in your home: Yarn reads it beside the project's
+# .yarnrc.yml above, which stays without the token and can be committed.
+npmRegistries:
+  "{{.BerryKey}}":
+    npmAlwaysAuth: true
+    npmAuthToken: "{{.Token}}"
+{{end}}
+
 {{define "check"}}
 `yarn config get npmRegistryServer` prints the registry in force.
 `curl -sI {{.Registry}}lodash | grep -i x-kissmirror-cache` shows `hit`, `miss` or

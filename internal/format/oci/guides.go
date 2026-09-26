@@ -36,26 +36,36 @@ type guideSpec struct {
 
 // specs are the six environments of OCI spec §10, in the order the index
 // lists them: the engines first, then the builders, then the Dockerfile.
+// Each client's snippet "with a token" for a closed repo (auth spec §11)
+// comes last: a login, or the file the client reads its credentials from.
+// The Dockerfile has none: its base image is pulled with the builder's.
 var specs = []guideSpec{
 	{env: "dockerd", title: "Docker Engine", snippets: []snippetSpec{
 		{id: "daemon.json", title: "/etc/docker/daemon.json", lang: "json"},
 		{id: "docker.pull", title: "Pull through this repo", lang: "bash"},
 		{id: "daemon.json.port", title: "daemon.json for this repo's own port", lang: "json",
 			when: func(v view) bool { return v.PortHost != "" }},
+		{id: "docker.login", title: "With a token: docker login", lang: "bash"},
+		{id: "docker.login.port", title: "With a token: docker login on this repo's own port", lang: "bash",
+			when: func(v view) bool { return v.PortHost != "" }},
 	}},
 	{env: "containerd", title: "containerd and Kubernetes nodes", snippets: []snippetSpec{
 		{id: "hosts.toml.hub", title: "Docker Hub through the default repo", lang: "toml"},
 		{id: "hosts.toml.registry", title: "This repo's registry", lang: "toml"},
+		{id: "hosts.toml.token", title: "With a token: this repo's registry", lang: "toml"},
 	}},
 	{env: "podman", title: "podman, buildah, skopeo", snippets: []snippetSpec{
 		{id: "registries.conf", title: "registries.conf", lang: "toml"},
+		{id: "podman.login", title: "With a token: podman login", lang: "bash"},
 	}},
 	{env: "buildkit", title: "BuildKit and buildx", snippets: []snippetSpec{
 		{id: "buildkitd.toml", title: "buildkitd.toml", lang: "toml"},
 		{id: "buildx.create", title: "A buildx builder that reads it", lang: "bash"},
+		{id: "buildkit.login", title: "With a token: the login the builder uses", lang: "bash"},
 	}},
 	{env: "kaniko", title: "kaniko", snippets: []snippetSpec{
 		{id: "kaniko.args", title: "Executor arguments", lang: "bash"},
+		{id: "kaniko.config", title: "With a token: kaniko's config.json", lang: "bash"},
 	}},
 	{env: "dockerfile", title: "Dockerfile", snippets: []snippetSpec{
 		{id: "dockerfile.from", title: "Dockerfile", lang: "dockerfile"},
@@ -192,6 +202,9 @@ type view struct {
 	// PortHost is host:port of the repo's own listener (OCI spec §4.4) and
 	// PortURL its URL; both empty when the repo has none.
 	PortHost, PortURL string
+
+	// Token is the secret, or the <TOKEN> placeholder (auth spec §11).
+	Token string
 }
 
 // examples are images the presets' registries serve, for the snippets that
@@ -228,7 +241,7 @@ func newView(d guides.Data) (view, error) {
 		DefaultRepo: d.DefaultRepo, Default: d.DefaultRepo != "" && d.DefaultRepo == d.Repo.Name,
 		Ref: hostPort + "/" + d.Repo.Name, RepoURL: host + "/v2/" + d.Repo.Name,
 		Registry: registry, Server: server, DockerHub: registry == "docker.io",
-		KanikoRegistry: registry, Image: examples[registry],
+		KanikoRegistry: registry, Image: examples[registry], Token: d.Secret(),
 	}
 	if v.Default {
 		v.Ref, v.RepoURL = hostPort, host

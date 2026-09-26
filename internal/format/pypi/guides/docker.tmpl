@@ -2,9 +2,17 @@
 {{if .Pinned}}This repo pins some names to an internal upstream, so the build must use KissMirror as its single index. {{end}}Build on the official `python` image through {{.Index}}, without the index setting ever reaching the image you ship.
 {{end}}
 
-{{define "snippet:dockerfile.python"}}
+{{define "snippet:dockerfile.python"}}{{template "dockerfile" .}}{{end}}
+
+{{define "snippet:dockerfile.python.token"}}{{template "dockerfile" .WithToken}}{{end}}
+
+{{define "dockerfile"}}
 # Build with:
-#   docker build --build-arg PIP_INDEX_URL={{.Index}} {{if .Insecure}}--build-arg PIP_TRUSTED_HOST={{.Hostname}} {{end}}.
+#   docker build --build-arg PIP_INDEX_URL={{.Index}} {{if .Insecure}}--build-arg PIP_TRUSTED_HOST={{.Hostname}} {{end}}{{if .Tok}}--secret id=netrc,src=$HOME/.netrc {{end}}.
+{{- if .Tok}}
+# $HOME/.netrc holds the token for {{.Hostname}}, as the pip guide's .netrc
+# snippet writes it. It is a BuildKit secret, never a build argument.
+{{- end}}
 FROM python:3.13-slim AS build
 # ARG, never ENV: an ARG is not kept in the image that is shipped.
 ARG PIP_INDEX_URL
@@ -13,7 +21,14 @@ ARG PIP_TRUSTED_HOST
 {{- end}}
 WORKDIR /app
 COPY requirements.txt .
+{{- if .Tok}}
+# The .netrc is mounted for this one RUN: the token is in no layer, no
+# build argument and no history of the image.
+RUN --mount=type=secret,id=netrc,target=/root/.netrc,required=true \
+    pip install --no-cache-dir --prefix=/install -r requirements.txt
+{{- else}}
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+{{- end}}
 
 # The final stage never sees the index setting, so nothing of it ships.
 FROM python:3.13-slim

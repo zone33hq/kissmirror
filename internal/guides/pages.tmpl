@@ -39,6 +39,8 @@ footer { margin-top: 3rem; border-top: 1px solid var(--line); padding-top: 1rem;
 <h1>Integration guides</h1>
 <p class="lead">How to point your tools at this KissMirror instance. Every snippet below is written with this
 instance's own address, so it can be copied as it is.</p>
+<p>A closed repo needs a token: the <a href="{{.TokensURL}}">Tokens</a> guide says which one to use where, and every guide below
+has its snippets "with a token".</p>
 {{if not .Repos}}<p>No repository is enabled on this instance.</p>{{end}}
 {{range .Repos}}
 <section class="repo">
@@ -55,7 +57,7 @@ instance's own address, so it can be copied as it is.</p>
 {{template "head" .Guide.Title}}
 <nav><a href="{{.IndexURL}}">← all guides</a></nav>
 <h1>{{.Guide.Title}}</h1>
-<p class="lead">{{.Repo}} <span class="tag">({{.Guide.Format}})</span> — {{.Guide.Purpose}}</p>
+<p class="lead">{{if .Repo}}{{.Repo}} <span class="tag">({{.Guide.Format}})</span> — {{end}}{{.Guide.Purpose}}</p>
 {{range $i, $s := .Guide.Snippets}}
 <div class="snippet">
   <header>
@@ -71,7 +73,7 @@ instance's own address, so it can be copied as it is.</p>
 <h2>Pitfalls</h2>
 <ul>{{range .Guide.Pitfalls}}<li>{{.}}</li>{{end}}</ul>
 {{end}}
-<footer>Printed by <code>kissmirror client-config {{.Repo}} --env {{.Guide.Env}}</code>.</footer>
+{{if .Repo}}<footer>Printed by <code>kissmirror client-config {{.Repo}} --env {{.Guide.Env}}</code>.</footer>{{end}}
 <script>
 // Without script the plain <pre> stays selectable, so the buttons only
 // appear once this ran.

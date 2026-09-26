@@ -19,6 +19,15 @@ docker buildx create --name kissmirror --driver docker-container \
 docker buildx inspect --bootstrap kissmirror
 {{end}}
 
+{{define "snippet:buildkit.login"}}
+# For a closed repo, on the host that runs docker buildx: buildx hands the
+# builder the credentials of ~/.docker/config.json for each registry it
+# pulls from, this mirror included. The token on standard input, never as
+# an argument.
+KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Token}}}"
+printf '%s\n' "$KISSMIRROR_TOKEN" | docker login {{.HostPort}} --username token --password-stdin
+{{end}}
+
 {{define "check"}}
 Run `docker buildx build --pull --no-cache .` twice on a Dockerfile whose `FROM` is a {{.Registry}} image. The dashboard at {{.Host}}/ counts both in the {{.Repo}} row, misses for the first build and hits for the second, which only asks for the manifest: BuildKit keeps the layers it pulled. Builds carry no `X-KissMirror-Cache` header a user sees, so these counters are the way to tell.
 {{end}}
@@ -27,6 +36,7 @@ Run `docker buildx build --pull --no-cache .` twice on a Dockerfile whose `FROM`
 `localhost` in `buildkitd.toml` is the BuildKit container, not your host: name this instance by an address the builder can reach.
 buildx reads the file when it creates the builder: after a change, run `docker buildx rm kissmirror` and create it again. buildx before 0.13 names the flag `--config`.
 {{if .Default}}BuildKit puts `/v2` in front of a mirror itself: write the host alone, `{{.Ref}}`, never `{{.Ref}}/v2`.{{else}}BuildKit puts `/v2` in front of a mirror's path itself: write `{{.Ref}}`, never `{{.HostPort}}/v2/{{.Repo}}`.{{end}}
+With a token, the builder never stores it: buildx passes the login's credentials for each build. A buildkitd started on its own, without buildx, reads `~/.docker/config.json` of the user it runs as.{{if .Insecure}} `docker login` asks the host's dockerd, which speaks plain HTTP to {{.HostPort}} only when its `insecure-registries` lists it: the Docker Engine guide's `daemon.json`.{{end}}
 Docker Engine's default builder does not read this file: it follows dockerd's own settings, which the Docker Engine guide covers.
 A multi-platform build (`--platform linux/amd64,linux/arm64`) pulls every platform of every base image through the mirror, one set of layers per platform.
 {{if .Insecure}}`http = true` on this instance's own entry is what makes BuildKit speak plain HTTP to it. HTTPS with your organisation's CA is the setting for production.{{else}}If this instance uses a private certificate authority, give its own `[registry."{{.HostPort}}"]` entry `ca = ["/etc/buildkit/ca.pem"]`, or the builder refuses the mirror.{{end}}

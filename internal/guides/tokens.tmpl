@@ -1,0 +1,61 @@
+{{define "purpose"}}
+A token is how a client that is not a person reaches a closed repo: every "with a token" snippet of the other guides carries one, as the password of Basic authentication or as a Bearer token. Give each CI pipeline, or each group of runners, a service account of its own and one token per pipeline, in a group that reads what it needs; never a person's token in CI, which stops working when that person leaves and whose rights are theirs, not the job's. A read-only token caps whatever its owner may do at reading.
+{{end}}
+
+{{define "snippet:tokens.pattern"}}
+{{.Pattern}}
+{{end}}
+
+{{define "snippet:gitleaks.toml"}}
+# .gitleaks.toml: the default rules, and one for KissMirror's tokens.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "kissmirror-token"
+description = "KissMirror token"
+regex = '''{{.Pattern}}'''
+keywords = ["km_"]
+{{end}}
+
+{{define "snippet:prometheus.token"}}
+# As root, on the Prometheus host: the token in a file only Prometheus reads.
+KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Token}}}"
+install -d -m 0750 /etc/prometheus
+printf '%s\n' "$KISSMIRROR_TOKEN" > /etc/prometheus/kissmirror-token
+chmod 0600 /etc/prometheus/kissmirror-token
+chown prometheus /etc/prometheus/kissmirror-token 2>/dev/null || true
+{{end}}
+
+{{define "snippet:prometheus.yml"}}
+# prometheus.yml: the token is read from its file, never written here.
+scrape_configs:
+  - job_name: kissmirror
+    scheme: {{.Scheme}}
+    metrics_path: /_metrics
+    authorization:
+      credentials_file: /etc/prometheus/kissmirror-token
+    static_configs:
+      - targets: ["{{.HostPort}}"]
+{{end}}
+
+{{define "snippet:mcp.claude"}}
+# A service account for agents, in a group with read on what they may see:
+# the MCP endpoint answers only with the repos its token can read.
+claude mcp add --transport http kissmirror {{.Host}}/_mcp \
+  --header "Authorization: Bearer ${KISSMIRROR_TOKEN:-{{.Token}}}"
+{{end}}
+
+{{define "check"}}
+`curl -fsS -H "Authorization: Bearer $KISSMIRROR_TOKEN" {{.Host}}/_status` answers with the repos the token can read; a 401 says that the token is unknown, expired or revoked, or that its owner is disabled. The admin UI's Tokens page shows each token's last use, time and address, a minute late at most.
+{{end}}
+
+{{define "pitfalls"}}
+Expiry is mandatory: a token stops working on its date, and the dashboard raises an event a week before. Create the next one, update the CI variable, then revoke the old one.
+A leaked token is revoked in the admin UI or with `kissmirror token revoke <id>`; it fails on its next request. Its id, the first 12 hex digits of its sha256, is what the audit log and the request log name, and can be computed from the leaked token itself.
+Keep a token in the CI's secret store (a masked variable, a credential), never in a file that is committed: the snippets that go into a repository read it from the environment as `KISSMIRROR_TOKEN`.
+pip's `index-url` (in `pip.conf` or `PIP_INDEX_URL`) is the one place a guide puts a token in a URL, because pip has no other setting for a password but `.netrc` and a keyring. pip hides the password when it prints the URL, but a URL can end up in a log that does not; prefer the `.netrc` snippet where it works.
+A token travels in clear over plain HTTP. Put TLS on the listener, or in front of it, before closing the anonymous group.
+{{if eq .Scheme "http"}}This instance is reached over plain HTTP: Prometheus sends the token in clear to {{.HostPort}}.{{end}}
+MCP answers only with a token, as a Bearer header: it has no anonymous access and no OAuth sign-in.
+{{end}}

@@ -22,6 +22,7 @@ Run `docker build --pull --no-cache --build-arg REGISTRY={{.Ref}} .` twice. The 
 
 {{define "pitfalls"}}
 `ARG` before `FROM` beats a mirror written into the `FROM` line: the Dockerfile keeps building anywhere, a CI job picks the mirror with one flag, and the mirror's host never lands in the repository.
+With a token, the base image is pulled with the builder's own credentials: `docker login` of the Docker Engine or BuildKit guide. Never pass a token as an `ARG`: the image's history keeps its value.
 An `ARG` declared before `FROM` is visible in `FROM` lines only: declare it again after `FROM` to use it in a `RUN`.
 {{if .Insecure}}This instance is served over plain HTTP, so the builder needs it as an insecure registry: `insecure-registries` in dockerd's `daemon.json`, or `http = true` for a buildx builder (the Docker Engine and BuildKit guides). HTTPS with your organisation's CA is the setting for production.{{else}}If this instance uses a private certificate authority, the host that builds must trust it: the Docker Engine and BuildKit guides say where the CA goes.{{end}}
 A multi-platform build pulls every platform of the base image through the mirror, one set of layers per platform.

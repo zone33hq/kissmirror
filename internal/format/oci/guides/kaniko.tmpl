@@ -13,6 +13,16 @@ Make a kaniko build pull its {{.Registry}} base images through {{.Repo}}.
   --insecure-pull{{end}}
 {{end}}
 
+{{define "snippet:kaniko.config"}}
+# For a closed repo, in the job before the executor: kaniko reads its
+# credentials from /kaniko/.docker/config.json. KISSMIRROR_TOKEN is the
+# CI's masked variable: the job file never holds the token itself.
+mkdir -p /kaniko/.docker
+printf '{"auths":{"%s":{"auth":"%s"}}}\n' '{{.HostPort}}' \
+  "$(printf 'token:%s' "${KISSMIRROR_TOKEN:?set KISSMIRROR_TOKEN to the token}" | base64 | tr -d '\n')" \
+  > /kaniko/.docker/config.json
+{{end}}
+
 {{define "check"}}
 Run the same build twice: kaniko keeps nothing between runs, so both pull the base image. The dashboard at {{.Host}}/ counts both in the {{.Repo}} row, misses for the first run and hits for the second. Builds carry no `X-KissMirror-Cache` header a user sees, so these counters are the way to tell.
 {{end}}
@@ -21,6 +31,7 @@ Run the same build twice: kaniko keeps nothing between runs, so both pull the ba
 Google archived kaniko in June 2025. Use the maintained fork, osscontainertools/kaniko, whose executor takes the same flags.
 The map's key is the registry as kaniko names it: `index.docker.io` for Docker Hub, the registry's host otherwise. Several maps go in one flag, separated by `;`.
 {{if .Insecure}}`--insecure-pull` is what lets kaniko pull over plain HTTP. HTTPS with your organisation's CA is the setting for production.{{else}}If this instance uses a private certificate authority, give kaniko the CA with `--registry-certificate {{.HostPort}}=/kaniko/ssl/certs/ca.pem`, or it refuses the mirror.{{end}}
+With a token, `--destination` needs the credentials of the registry it pushes to as well: add its entry to the same `auths`.
 A multi-platform build runs kaniko once per platform, and each run pulls its platform of the base image through the mirror.
 {{if .DockerHub}}Docker Hub's official images are `library/<name>`. kaniko sends that already, and the mirror adds `library/` to a one-segment name from any other client.{{end}}
 {{template "pitfall:namespaces" .}}

@@ -7,6 +7,13 @@
 registry={{.Registry}}
 {{end}}
 
+{{define "snippet:pnpm.npmrc.token"}}
+# ~/.npmrc, in your home and never in a project that is committed: it holds
+# the token, so chmod 600 it. pnpm sends the token to this registry alone.
+registry={{.Registry}}
+{{.AuthKey}}:_authToken={{.Token}}
+{{end}}
+
 {{define "check"}}
 `pnpm config get registry` prints the registry in force.
 `curl -sI {{.Registry}}lodash | grep -i x-kissmirror-cache` shows `hit`, `miss` or

@@ -8,6 +8,13 @@ Download files from {{.Repo.Name}} with wget through KissMirror: the same URLs a
 wget --tries=3 --timeout=30 -c -O example-1.0.tar.gz {{.Host}}/{{.Repo.Name}}/{{.Path}}
 {{- end}}
 
+{{define "wget.token" -}}
+# The token from KISSMIRROR_TOKEN, or pasted here, as a Bearer token in a
+# header: never in the URL, which logs print.
+KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Secret}}}"
+wget --header "Authorization: Bearer $KISSMIRROR_TOKEN" --tries=3 --timeout=30 -c -O example-1.0.tar.gz {{.Host}}/{{.Repo.Name}}/{{.Path}}
+{{- end}}
+
 {{define "check" -}}
 # -S prints the answer's headers, --spider asks for them without downloading.
 # X-KissMirror-Cache says hit, miss, stale or passthrough.
@@ -19,6 +26,7 @@ wget prints its headers on standard error, so a check that greps them needs 2>&1
 Do not mirror a tree with -r/--recursive: it walks the directory listings, which are proxied on every request and never cached, and it hammers the upstream through KissMirror instead of using it.
 -c (--continue) against a file that is already complete asks for a range past the end and fails; delete the local file, or drop -c, when you want a fresh copy.
 Never pass --no-check-certificate to work around a private certificate authority: give wget the CA instead (--ca-certificate=/path/ca.crt), or the download is no longer authenticated.
+{{template "token" .}}
 {{template "insecure" .}}
 {{template "pinned" .}}
 {{template "limits" .}}

@@ -2,11 +2,21 @@
 {{if .Pinned}}This repo pins some names to an internal upstream, so the pipeline must use KissMirror as its single index. {{end}}Run a Jenkins pipeline through {{.Index}}, so that every build installs from the cache instead of the public index.
 {{end}}
 
-{{define "snippet:jenkins"}}
+{{define "snippet:jenkins"}}{{template "jenkins" .}}{{end}}
+
+{{define "snippet:jenkins.token"}}{{template "jenkins" .WithToken}}{{end}}
+
+{{define "jenkins"}}
 pipeline {
   agent { docker { image 'python:3.13-slim' } }
   environment {
+{{- if .Tok}}
+    // kissmirror-token is a Secret text credential: the token of a service
+    // account, masked in the console output, never written in this file.
+    KISSMIRROR_TOKEN = credentials('kissmirror-token')
+{{- else}}
     PIP_INDEX_URL = '{{.Index}}'
+{{- end}}
 {{- if .Insecure}}
     PIP_TRUSTED_HOST = '{{.Hostname}}'
 {{- end}}
@@ -14,7 +24,13 @@ pipeline {
   stages {
     stage('install') {
       steps {
+{{- if .Tok}}
+        // Single quotes: the shell expands the token, never Groovy, whose
+        // interpolation would print it in the build log.
+        sh 'PIP_INDEX_URL="{{.IndexCI}}" pip install --no-cache-dir -r requirements.txt'
+{{- else}}
         sh 'pip install --no-cache-dir -r requirements.txt'
+{{- end}}
       }
     }
   }

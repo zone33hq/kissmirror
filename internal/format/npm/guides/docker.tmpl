@@ -2,16 +2,30 @@
 {{template "pinned" .}}Build on the official `node` image through {{.Registry}}, without the registry setting ever reaching the image you ship.
 {{end}}
 
-{{define "snippet:dockerfile.node"}}
+{{define "snippet:dockerfile.node"}}{{template "dockerfile" .}}{{end}}
+
+{{define "snippet:dockerfile.node.token"}}{{template "dockerfile" .WithToken}}{{end}}
+
+{{define "dockerfile"}}
 # Build with:
-#   docker build --build-arg NPM_CONFIG_REGISTRY={{.Registry}} .
+#   docker build --build-arg NPM_CONFIG_REGISTRY={{.Registry}} {{if .Tok}}--secret id=npmrc,src=$HOME/.npmrc {{end}}.
+{{- if .Tok}}
+# $HOME/.npmrc holds the token, as the npm guide's ~/.npmrc snippet writes
+# it. It is a BuildKit secret, never a build argument.
+{{- end}}
 FROM node:24-slim AS build
 # ARG, never ENV: an ARG is not kept in the image that is shipped. npm
 # reads it from the environment of the RUN below.
 ARG NPM_CONFIG_REGISTRY={{.Registry}}
 WORKDIR /app
 COPY package.json package-lock.json ./
+{{- if .Tok}}
+# The .npmrc is mounted for this one RUN: the token is in no layer, no
+# build argument and no history of the image.
+RUN --mount=type=secret,id=npmrc,target=/root/.npmrc,required=true npm ci --omit=dev
+{{- else}}
 RUN npm ci --omit=dev
+{{- end}}
 COPY . .
 
 # The final stage never sees the registry setting, so nothing of it ships.

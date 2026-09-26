@@ -38,29 +38,41 @@ type guideSpec struct {
 
 // specs are the seven pypi environments of spec §11.7, in the order the
 // index lists them: the two installers first, then the build environments.
+//
+// Each environment's snippets for an open repo come first, then those "with
+// a token" for a closed one (auth spec §11), whose identifiers end in
+// .token or name the file that holds the token.
 var specs = []guideSpec{
 	{env: "pip", title: "pip", snippets: []snippetSpec{
 		{id: "pip.conf", title: "pip.conf", lang: "ini"},
 		{id: "pip.env", title: "Environment variables", lang: "bash"},
+		{id: "pip.conf.token", title: "With a token: pip.conf", lang: "ini"},
+		{id: "pip.netrc", title: "With a token: .netrc, beside pip.conf or the variables above", lang: "bash"},
 	}},
 	{env: "uv", title: "uv", snippets: []snippetSpec{
 		{id: "uv.toml", title: "uv.toml", lang: "toml"},
 		{id: "uv.env", title: "Environment variables", lang: "bash"},
+		{id: "uv.token", title: "With a token: the credentials of the uv.toml index", lang: "bash"},
 	}},
 	{env: "poetry", title: "Poetry", snippets: []snippetSpec{
 		{id: "poetry.config", title: "Source configuration", lang: "bash"},
+		{id: "poetry.token", title: "With a token: source and credentials", lang: "bash"},
 	}},
 	{env: "docker", title: "Docker (official python image)", snippets: []snippetSpec{
 		{id: "dockerfile.python", title: "Dockerfile", lang: "dockerfile"},
+		{id: "dockerfile.python.token", title: "With a token: Dockerfile with a BuildKit secret", lang: "dockerfile"},
 	}},
 	{env: "gitlab-ci", title: "GitLab CI", snippets: []snippetSpec{
 		{id: "gitlab-ci", title: ".gitlab-ci.yml", lang: "yaml"},
+		{id: "gitlab-ci.token", title: "With a token: .gitlab-ci.yml", lang: "yaml"},
 	}},
 	{env: "github-actions", title: "GitHub Actions", snippets: []snippetSpec{
 		{id: "github-actions", title: "Workflow", lang: "yaml"},
+		{id: "github-actions.token", title: "With a token: workflow", lang: "yaml"},
 	}},
 	{env: "jenkins", title: "Jenkins", snippets: []snippetSpec{
 		{id: "jenkins", title: "Pipeline", lang: "groovy"},
+		{id: "jenkins.token", title: "With a token: pipeline", lang: "groovy"},
 	}},
 }
 
@@ -155,6 +167,25 @@ type view struct {
 	Index    string // the index-url: <host>/<repo>/simple/
 	Insecure bool   // plain http
 	Pinned   bool   // some names are pinned to an upstream: this is the only index
+
+	// Token is the secret the "with a token" snippets a person pastes carry,
+	// or the <TOKEN> placeholder (auth spec §11). IndexToken is the
+	// index-url with it as the password, the one URL a guide puts a token
+	// in: pip has no other setting for one but .netrc. IndexCI and
+	// IndexActions are the same URL with the token taken from the CI's
+	// secret store, as a shell variable and as a GitHub secret: a file
+	// that is committed never holds the token itself.
+	Token, IndexToken, IndexCI, IndexActions string
+	// Tok says that a template shared by an environment's two variants is
+	// rendering the one with a token (WithToken).
+	Tok bool
+}
+
+// WithToken is the view for the "with a token" variant of a template that
+// renders both, so that the two cannot drift apart.
+func (v view) WithToken() view {
+	v.Tok = true
+	return v
 }
 
 func newView(d guides.Data) (view, error) {
@@ -166,10 +197,22 @@ func newView(d guides.Data) (view, error) {
 	if _, rest, ok := strings.Cut(host, "://"); ok {
 		hostPort = rest
 	}
+	scheme, _, ok := strings.Cut(host, "://")
+	if !ok {
+		scheme = "https"
+		if d.Insecure {
+			scheme = "http"
+		}
+	}
+	withPassword := func(password string) string {
+		return scheme + "://token:" + password + "@" + hostPort + "/" + d.Repo.Name + "/simple/"
+	}
 	return view{
 		Host: host, HostPort: hostPort, Hostname: hostname(hostPort), Repo: d.Repo.Name,
 		Index:    host + "/" + d.Repo.Name + "/simple/",
 		Insecure: d.Insecure, Pinned: d.Pinned,
+		Token: d.Secret(), IndexToken: withPassword(d.Secret()),
+		IndexCI: withPassword("${KISSMIRROR_TOKEN}"), IndexActions: withPassword("${{ secrets.KISSMIRROR_TOKEN }}"),
 	}, nil
 }
 

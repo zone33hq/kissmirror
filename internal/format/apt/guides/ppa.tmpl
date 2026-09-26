@@ -2,9 +2,16 @@
 Use a Launchpad PPA through {{.Repo}}: one repo serves every PPA, and which ones may be used is this instance's deny list. Then `apt-get update` and `apt-get install`, as usual.
 {{end}}
 
-{{define "snippet:ppa.sources"}}
+{{define "snippet:ppa.sources"}}{{template "sources" .}}{{end}}
+
+{{define "snippet:ppa.sources.token"}}{{template "sources" .WithToken}}{{end}}
+
+{{define "sources"}}
 # As root, on Ubuntu. PPA is owner/name, as in ppa:owner/name; FINGERPRINT
 # is its signing key's, from the PPA's Launchpad page.
+{{- if .Tok}}
+{{template "auth" .}}
+{{- end}}
 PPA="${PPA:?set PPA to owner/name, as in ppa:deadsnakes/ppa}"
 FINGERPRINT="${FINGERPRINT:?set FINGERPRINT to the fingerprint of the PPA signing key}"
 KEY="/etc/apt/keyrings/ppa-$(echo "$PPA" | tr / -).asc"

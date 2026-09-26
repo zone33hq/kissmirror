@@ -13,14 +13,23 @@ import (
 // wantGuideSnippets is the fixed vocabulary of apt spec §9.1: the client
 // matrix runs each identifier, so a guide that loses one breaks the matrix.
 var wantGuideSnippets = map[string][]string{
-	"debian":     {"debian.sources", "sources.list.debian", "apt.check"},
-	"ubuntu":     {"ubuntu.sources", "sources.list.ubuntu", "apt.check"},
-	"dockerfile": {"dockerfile.debian", "dockerfile.ubuntu"},
-	"docker-ce":  {"docker-ce.sources"},
-	"microsoft":  {"microsoft.sources"},
-	"postgresql": {"postgresql.sources"},
-	"nodesource": {"nodesource.sources"},
-	"ppa":        {"ppa.sources"},
+	"debian":     {"debian.sources", "sources.list.debian", "apt.check", "apt.auth"},
+	"ubuntu":     {"ubuntu.sources", "sources.list.ubuntu", "apt.check", "apt.auth"},
+	"dockerfile": {"dockerfile.debian", "dockerfile.ubuntu", "dockerfile.debian.token", "dockerfile.ubuntu.token"},
+	"docker-ce":  {"docker-ce.sources", "docker-ce.sources.token"},
+	"microsoft":  {"microsoft.sources", "microsoft.sources.token"},
+	"postgresql": {"postgresql.sources", "postgresql.sources.token"},
+	"nodesource": {"nodesource.sources", "nodesource.sources.token"},
+	"ppa":        {"ppa.sources", "ppa.sources.token"},
+}
+
+// tokenSecrets is how many times each "with a token" snippet holds the
+// secret (auth spec §11): once in a command root runs, which writes it to
+// apt's auth.conf.d, never in a Dockerfile, which takes it as a BuildKit
+// secret. A snippet not named here holds it nowhere.
+var tokenSecrets = map[string]int{
+	"apt.auth": 1, "docker-ce.sources.token": 1, "microsoft.sources.token": 1, "postgresql.sources.token": 1,
+	"nodesource.sources.token": 1, "ppa.sources.token": 1,
 }
 
 func aptRepo(name, preset, url string) *config.Repo {
@@ -593,5 +602,102 @@ func TestUnlistedCompanions(t *testing.T) {
 				t.Errorf("got %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+const secret = "km_ci-build_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+// Every snippet renders with and without a token, the secret or the
+// placeholder exactly where tokenSecrets says; a token variant is its
+// snippet with the credential added, and nothing else changed.
+func TestTokenVariants(t *testing.T) {
+	for _, repo := range guideRepos() {
+		for _, host := range []string{"https://mirror.example", "http://mirror.example:8080"} {
+			anon := renderAll(t, guides.DataForHost(host, repo, ""))
+			d := guides.DataForHost(host, repo, "")
+			d.Token = secret
+			for env, snippets := range renderAll(t, d) {
+				for id, body := range snippets {
+					if got, want := strings.Count(body, secret), tokenSecrets[id]; got != want {
+						t.Errorf("%s/%s holds the secret %d times, want %d:\n%s", repo.Name, id, got, want, body)
+					}
+					if strings.ReplaceAll(body, secret, guides.Placeholder) != anon[env][id] {
+						t.Errorf("%s/%s differs by more than the secret", repo.Name, id)
+					}
+					token := id == "apt.auth" || strings.HasSuffix(id, ".token")
+					if named := strings.Contains(body, "KISSMIRROR_TOKEN") || strings.Contains(body, "kissmirror_token"); named != token {
+						t.Errorf("%s/%s carries a token: %v, is a token variant: %v", repo.Name, id, named, token)
+					}
+					// A token variant keeps every line of the snippet it
+					// adds the token to.
+					if base, ok := strings.CutSuffix(id, ".token"); ok {
+						for _, line := range strings.Split(anon[env][base], "\n") {
+							if strings.HasPrefix(line, "#") || strings.HasPrefix(line, "curl ") || strings.HasPrefix(line, "RUN ") {
+								continue
+							}
+							if !strings.Contains(anon[env][id], line) {
+								t.Errorf("%s/%s lost the line %q of %s", repo.Name, id, line, base)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// apt reads the token from /etc/apt/auth.conf.d for the machine the
+// sources name, scheme included: apt sends auth.conf credentials over
+// plain http only to a machine written with http://. The file is root's
+// alone. The third parties' keys come through the mirror, and curl sends
+// the token for them too; the PPA's comes from the keyserver, and never
+// gets it.
+func TestTokenSnippetsSayWhatAptReads(t *testing.T) {
+	for _, host := range []string{"https://mirror.example", "http://mirror.example:8080"} {
+		d := guides.DataForHost(host, aptRepo("debian", "deb.debian.org", "https://deb.debian.org/debian/"), "")
+		d.Token = secret
+		all := renderAll(t, d)
+		auth := all["debian"]["apt.auth"]
+		for _, want := range []string{
+			`KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-` + secret + `}"`,
+			`(umask 077 && printf 'machine %s\nlogin token\npassword %s\n' '` + host + `' "$KISSMIRROR_TOKEN" > /etc/apt/auth.conf.d/kissmirror.conf)`,
+		} {
+			if !strings.Contains(auth, want) {
+				t.Errorf("apt.auth lacks %q:\n%s", want, auth)
+			}
+		}
+		if all["ubuntu"]["apt.auth"] != auth {
+			t.Error("the Debian and Ubuntu guides write different auth files")
+		}
+		for _, env := range []string{"docker-ce", "microsoft", "postgresql", "nodesource"} {
+			body := all[env][env+".sources.token"]
+			if !strings.Contains(body, "/etc/apt/auth.conf.d/kissmirror.conf") || !strings.Contains(body, `curl -fsSL -u "token:$KISSMIRROR_TOKEN" "`+host+"/debian/") {
+				t.Errorf("%s.sources.token:\n%s", env, body)
+			}
+		}
+		if ppa := all["ppa"]["ppa.sources.token"]; strings.Contains(ppa, "-u \"token") || !strings.Contains(ppa, "/etc/apt/auth.conf.d/kissmirror.conf") {
+			t.Errorf("ppa.sources.token:\n%s", ppa)
+		}
+		for _, id := range []string{"dockerfile.debian.token", "dockerfile.ubuntu.token"} {
+			body := all["dockerfile"][id]
+			for _, want := range []string{
+				"--secret id=kissmirror_token,env=KISSMIRROR_TOKEN",
+				"RUN --mount=type=secret,id=kissmirror_token,required=true set -e;",
+				`"$APT_MIRROR" "$(cat /run/secrets/kissmirror_token)" > /etc/apt/auth.conf.d/kissmirror.conf`,
+				"rm -f /etc/apt/auth.conf.d/kissmirror.conf;",
+			} {
+				if !strings.Contains(body, want) {
+					t.Errorf("%s lacks %q:\n%s", id, want, body)
+				}
+			}
+			if n := strings.Count(body, "\nRUN "); n != 1 || strings.Contains(body, "ARG KISSMIRROR_TOKEN") {
+				t.Errorf("%s: %d RUN, or the token is a build argument:\n%s", id, n, body)
+			}
+			// The auth file goes in the same RUN as the lists, before the
+			// restore that ends it.
+			if strings.Index(body, "rm -f /etc/apt/auth.conf.d") > strings.Index(body, "kissmirror.bak\" \"$f\"") {
+				t.Errorf("%s removes the auth file after the restore", id)
+			}
+		}
 	}
 }
