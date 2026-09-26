@@ -1,0 +1,105 @@
+{
+  "v": 1,
+  "projects": [
+    {
+      "name": "requests",
+      "source": "https://pypi.org/simple/requests/ with Accept application/vnd.pypi.simple.v1+json: 244 files and 160 versions on a page of 123104 bytes; the wheel requests-2.34.2-py3-none-any.whl (its size from the page) and its .metadata (Content-Length of a HEAD), recorded 2026-09-25",
+      "files": 244,
+      "versions": 160,
+      "page": 123104,
+      "wheel_tag": "py3-none-any",
+      "wheel": 73075,
+      "metadata": 4806
+    },
+    {
+      "name": "urllib3",
+      "source": "https://pypi.org/simple/urllib3/ with Accept application/vnd.pypi.simple.v1+json: 192 files and 105 versions on a page of 103762 bytes; the wheel urllib3-2.8.0-py3-none-any.whl (its size from the page) and its .metadata (Content-Length of a HEAD), recorded 2026-09-25",
+      "files": 192,
+      "versions": 105,
+      "page": 103762,
+      "wheel_tag": "py3-none-any",
+      "wheel": 135717,
+      "metadata": 7389
+    },
+    {
+      "name": "certifi",
+      "source": "https://pypi.org/simple/certifi/ with Accept application/vnd.pypi.simple.v1+json: 140 files and 75 versions on a page of 75538 bytes; the wheel certifi-2026.7.22-py3-none-any.whl (its size from the page) and its .metadata (Content-Length of a HEAD), recorded 2026-09-25",
+      "files": 140,
+      "versions": 75,
+      "page": 75538,
+      "wheel_tag": "py3-none-any",
+      "wheel": 136983,
+      "metadata": 2474
+    },
+    {
+      "name": "numpy",
+      "source": "https://pypi.org/simple/numpy/ with Accept application/vnd.pypi.simple.v1+json: 4232 files and 137 versions on a page of 2780148 bytes; the wheel numpy-2.5.3-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (its size from the page) and its .metadata (Content-Length of a HEAD), recorded 2026-09-25",
+      "files": 4232,
+      "versions": 137,
+      "page": 2780148,
+      "wheel_tag": "cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64",
+      "wheel": 16717410,
+      "metadata": 6635
+    },
+    {
+      "name": "pandas",
+      "source": "https://pypi.org/simple/pandas/ with Accept application/vnd.pypi.simple.v1+json: 2451 files and 118 versions on a page of 1555037 bytes; the wheel pandas-3.0.6-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl (its size from the page) and its .metadata (Content-Length of a HEAD), recorded 2026-09-25",
+      "files": 2451,
+      "versions": 118,
+      "page": 1555037,
+      "wheel_tag": "cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64",
+      "wheel": 10788193,
+      "metadata": 79524
+    },
+    {
+      "name": "django",
+      "source": "https://pypi.org/simple/django/ with Accept application/vnd.pypi.simple.v1+json: 803 files and 435 versions on a page of 412409 bytes; the wheel django-6.1.1-py3-none-any.whl (its size from the page) and its .metadata (Content-Length of a HEAD), recorded 2026-09-25",
+      "files": 803,
+      "versions": 435,
+      "page": 412409,
+      "wheel_tag": "py3-none-any",
+      "wheel": 8419512,
+      "metadata": 3886
+    },
+    {
+      "name": "boto3",
+      "source": "https://pypi.org/simple/boto3/ with Accept application/vnd.pypi.simple.v1+json: 4252 files and 2126 versions on a page of 2211244 bytes; the wheel boto3-1.43.103-py3-none-any.whl (its size from the page) and its .metadata (Content-Length of a HEAD), recorded 2026-09-25",
+      "files": 4252,
+      "versions": 2126,
+      "page": 2211244,
+      "wheel_tag": "py3-none-any",
+      "wheel": 140044,
+      "metadata": 6571
+    },
+    {
+      "name": "botocore",
+      "source": "https://pypi.org/simple/botocore/ with Accept application/vnd.pypi.simple.v1+json: 4924 files and 2524 versions on a page of 2586310 bytes; the wheel botocore-1.43.103-py3-none-any.whl (its size from the page) and its .metadata (Content-Length of a HEAD), recorded 2026-09-25",
+      "files": 4924,
+      "versions": 2524,
+      "page": 2586310,
+      "wheel_tag": "py3-none-any",
+      "wheel": 15938608,
+      "metadata": 5570
+    },
+    {
+      "name": "cryptography",
+      "source": "https://pypi.org/simple/cryptography/ with Accept application/vnd.pypi.simple.v1+json: 3683 files and 159 versions on a page of 2495622 bytes; the wheel cryptography-50.0.1-cp39-abi3-manylinux_2_34_x86_64.whl (its size from the page) and its .metadata (Content-Length of a HEAD), recorded 2026-09-25",
+      "files": 3683,
+      "versions": 159,
+      "page": 2495622,
+      "wheel_tag": "cp39-abi3-manylinux_2_34_x86_64",
+      "wheel": 4772694,
+      "metadata": 4343
+    },
+    {
+      "name": "torch",
+      "source": "https://pypi.org/simple/torch/ with Accept application/vnd.pypi.simple.v1+json: 935 files and 50 versions on a page of 588142 bytes; the wheel torch-2.14.0-cp312-cp312-manylinux_2_28_x86_64.whl (its size from the page) and its .metadata (Content-Length of a HEAD), recorded 2026-09-25",
+      "files": 935,
+      "versions": 50,
+      "page": 588142,
+      "wheel_tag": "cp312-cp312-manylinux_2_28_x86_64",
+      "wheel": 554620488,
+      "metadata": 37834
+    }
+  ]
+}
