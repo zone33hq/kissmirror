@@ -1,0 +1,45 @@
+{
+  "v": 1,
+  "packages": [
+    {
+      "name": "lodash",
+      "source": "https://registry.npmjs.org/lodash: 117 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 4.18.1 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 117,
+      "full": 247678,
+      "abbreviated": 69555,
+      "tarball": 315640
+    },
+    {
+      "name": "express",
+      "source": "https://registry.npmjs.org/express: 289 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 5.2.1 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 289,
+      "full": 808982,
+      "abbreviated": 341170,
+      "tarball": 22560
+    },
+    {
+      "name": "chalk",
+      "source": "https://registry.npmjs.org/chalk: 44 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 6.0.0 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 44,
+      "full": 134775,
+      "abbreviated": 48851,
+      "tarball": 16388
+    },
+    {
+      "name": "@babel/core",
+      "source": "https://registry.npmjs.org/@babel%2fcore: 231 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 8.0.6 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 231,
+      "full": 797193,
+      "abbreviated": 426222,
+      "tarball": 40125
+    },
+    {
+      "name": "@angular/core",
+      "source": "https://registry.npmjs.org/@angular%2fcore: 1115 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 22.2.0 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 1115,
+      "full": 3194893,
+      "abbreviated": 1215998,
+      "tarball": 1566068
+    }
+  ]
+}

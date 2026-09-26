@@ -1,0 +1,101 @@
+{
+  "v": 1,
+  "packages": [
+    {
+      "name": "lodash",
+      "source": "https://registry.npmjs.org/lodash: 117 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 4.18.1 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 117,
+      "full": 247678,
+      "abbreviated": 69555,
+      "tarball": 315640
+    },
+    {
+      "name": "express",
+      "source": "https://registry.npmjs.org/express: 289 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 5.2.1 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 289,
+      "full": 808982,
+      "abbreviated": 341170,
+      "tarball": 22560
+    },
+    {
+      "name": "chalk",
+      "source": "https://registry.npmjs.org/chalk: 44 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 6.0.0 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 44,
+      "full": 134775,
+      "abbreviated": 48851,
+      "tarball": 16388
+    },
+    {
+      "name": "react",
+      "source": "https://registry.npmjs.org/react: 2957 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 19.3.0 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 2957,
+      "full": 7006748,
+      "abbreviated": 2923429,
+      "tarball": 26394
+    },
+    {
+      "name": "webpack",
+      "source": "https://registry.npmjs.org/webpack: 889 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 5.111.1 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 889,
+      "full": 5200717,
+      "abbreviated": 2074595,
+      "tarball": 2422918
+    },
+    {
+      "name": "eslint",
+      "source": "https://registry.npmjs.org/eslint: 430 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 10.11.0 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 430,
+      "full": 2085131,
+      "abbreviated": 1198307,
+      "tarball": 627973
+    },
+    {
+      "name": "@types/node",
+      "source": "https://registry.npmjs.org/@types%2fnode: 2373 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 26.6.2 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 2373,
+      "full": 11150508,
+      "abbreviated": 2327706,
+      "tarball": 470953
+    },
+    {
+      "name": "typescript",
+      "source": "https://registry.npmjs.org/typescript: 3835 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 7.0.2 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 3835,
+      "full": 15719078,
+      "abbreviated": 8703302,
+      "tarball": 365612
+    },
+    {
+      "name": "next",
+      "source": "https://registry.npmjs.org/next: 3957 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 16.3.6 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 3957,
+      "full": 31310325,
+      "abbreviated": 25581023,
+      "tarball": 41747455
+    },
+    {
+      "name": "aws-sdk",
+      "source": "https://registry.npmjs.org/aws-sdk: 1966 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 2.1693.0 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 1966,
+      "full": 10595791,
+      "abbreviated": 3771153,
+      "tarball": 11791955
+    },
+    {
+      "name": "@babel/core",
+      "source": "https://registry.npmjs.org/@babel%2fcore: 231 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 8.0.6 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 231,
+      "full": 797193,
+      "abbreviated": 426222,
+      "tarball": 40125
+    },
+    {
+      "name": "@angular/core",
+      "source": "https://registry.npmjs.org/@angular%2fcore: 1115 versions, the full and abbreviated documents as served (Accept application/json, application/vnd.npm.install-v1+json), the tarball of the latest version 22.2.0 (Content-Range of a one-byte GET), recorded 2026-09-25",
+      "versions": 1115,
+      "full": 3194893,
+      "abbreviated": 1215998,
+      "tarball": 1566068
+    }
+  ]
+}
