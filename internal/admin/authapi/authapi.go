@@ -692,7 +692,11 @@ func (a api) importDoc(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := a.o.Store.Import(r.Context(), bytes.NewReader(body)); err != nil {
 		rec.Result, rec.Detail = audit.ResultFailed, map[string]any{"error": err.Error()}
-		a.o.Audit.Write(context.WithoutCancel(r.Context()), rec)
+		if werr := a.o.Audit.Write(context.WithoutCancel(r.Context()), rec); werr != nil {
+			// The ok record above says the import ran; the failure must reach the log
+			// stream even when the file cannot take it (auth spec §8.4 as amended, I7).
+			a.o.Audit.Unrecorded(rec, werr)
+		}
 		failErr(w, err)
 		return
 	}

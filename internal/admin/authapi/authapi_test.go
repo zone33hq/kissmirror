@@ -339,6 +339,55 @@ func TestExportImport(t *testing.T) {
 	}
 }
 
+// A failed import writes both ok and failed records to the audit log, even
+// if the failed record cannot be written (auth spec §8.4 as amended, I7).
+func TestInvalidImport(t *testing.T) {
+	g := newRig(t)
+	g.must(g.post(PathUserCreate, UserRequest{Name: "alice", Password: "a-long-password"}, nil))
+	g.must(g.post(PathTokenCreate, TokenRequest{Owner: "alice"}, nil))
+	var doc json.RawMessage
+	g.must(g.get(PathExport, nil, &doc))
+
+	// Corrupt the export by removing alice but keeping her token.
+	var export struct {
+		Users           []json.RawMessage `json:"users"`
+		ServiceAccounts []json.RawMessage `json:"service_accounts"`
+		Groups          []json.RawMessage `json:"groups"`
+		Tokens          []json.RawMessage `json:"tokens"`
+	}
+	if err := json.Unmarshal(doc, &export); err != nil {
+		t.Fatal(err)
+	}
+	export.Users = []json.RawMessage{} // Remove alice but keep her token
+	corrupted, _ := json.Marshal(export)
+
+	h := newRig(t)
+	if err := h.post(PathImport, json.RawMessage(corrupted), nil); httpStatus(err) != http.StatusBadRequest {
+		t.Errorf("invalid import status: %v", err)
+	}
+
+	// The audit log should have both ok and failed records (newest first).
+	var page AuditResult
+	h.must(h.get(PathAudit, url.Values{"action": {audit.ActionAuthImport}}, &page))
+	if len(page.Records) != 2 {
+		t.Fatalf("expected 2 audit records for auth.import, got %d", len(page.Records))
+	}
+	if page.Records[0].Result != audit.ResultFailed {
+		t.Errorf("record 0 should be failed, got %s", page.Records[0].Result)
+	}
+	if page.Records[1].Result != audit.ResultOK {
+		t.Errorf("record 1 should be ok, got %s", page.Records[1].Result)
+	}
+	if _, ok := page.Records[0].Detail["error"]; !ok {
+		t.Error("failed record missing error detail")
+	}
+
+	// The store should be empty (the import was rejected before writing).
+	if !h.az.Snapshot().Empty() {
+		t.Error("the store was modified after a failed import")
+	}
+}
+
 // check and verify read the data directory, as the offline commands do.
 func TestCheckAndVerify(t *testing.T) {
 	g := newRig(t)
