@@ -1,0 +1,56 @@
+{{define "purpose"}}
+{{- with .R.amazonlinux}}
+{{- if .Has}}
+Point an Amazon Linux 2023 system at this instance: the core repositories of cdn.amazonlinux.com through {{.Name}}. Amazon names them with mirror lists, one per release: the guide resolves the image's release through the mirror and writes the path it names as the baseurl.
+{{- else}}
+Point an Amazon Linux 2023 system at this instance once {{.Name}} is listed under `repos:`: until then its repositories stay on cdn.amazonlinux.com.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "snippet:repos.amazonlinux"}}
+# As root, on Amazon Linux 2023: the image's release (the version of
+# system-release, which dnf takes as $releasever) has a mirror.list for each
+# repository, fetched through the mirror with the image's curl, that names
+# one guids/<hash>/ path; that path, on the mirror, replaces the mirrorlist.
+{{- with .R.amazonlinux}}
+{{- if .Note}}
+# {{.Note}}
+{{- else}}
+M={{.URL}}
+RV=$(rpm -q --qf '%{VERSION}' system-release)
+ARCH=$(uname -m)
+# point KIND PATH: the mirrorlist of .../mirrors/$releasever/KIND/mirror.list
+# becomes a baseurl on the path the release's mirror.list at PATH names.
+point() {
+  u=$(curl -fsS "$M/al2023/core/mirrors/$RV/$2/mirror.list" | head -n 1)
+  [ -n "$u" ] || return 1
+  sed -i -E "s|^mirrorlist=.*/mirrors/\\\$releasever/$1/mirror\\.list\$|baseurl=$M/${u#https://cdn.amazonlinux.com/}|" /etc/yum.repos.d/amazonlinux.repo
+}
+point '\$basearch' "$ARCH"
+point SRPMS SRPMS || true
+point 'debuginfo/\$basearch' "debuginfo/$ARCH" || true
+{{- end}}
+{{- end}}
+dnf makecache
+{{end}}
+
+{{define "snippet:dnf.check"}}
+{{- template "check:dnf" .}}
+{{end}}
+
+{{define "check"}}
+{{- with .R.amazonlinux}}
+{{- if .Has}}
+`dnf repolist -v` names {{.URL}}/al2023/core/guids/<hash>/ for amazonlinux, and the dashboard at {{$.Host}}/ counts the downloads in the {{.Name}} row: the packages are under {{.URL}}/al2023/blobstore/, which is where Amazon's index places them.
+{{- else}}
+Until {{.Name}} is listed under `repos:`, dnf fetches Amazon Linux's metadata from cdn.amazonlinux.com, and the check prints its mirror lists.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+The baseurl is the image's release, as the mirrorlist was: Amazon Linux 2023 updates only within it. To move to a newer release, run `dnf upgrade --releasever=<version>` after pointing the repositories anew with that version as RV, or run the snippet again in the newer image.
+The mirror.list is fetched with curl, which every Amazon Linux 2023 image has (curl-minimal).
+{{template "pitfalls:common" .}}
+{{end}}

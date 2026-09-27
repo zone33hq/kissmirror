@@ -1,0 +1,43 @@
+{{define "purpose"}}
+{{- with index .R "rocky"}}
+{{- if .Has}}
+Point a Rocky Linux system at this instance: every repository of dl.rockylinux.org through {{.Name}}. Only the URLs change, so the repositories, their keys and `$releasever` stay what the system had.
+{{- else}}
+Point a Rocky Linux system at this instance once {{.Name}} is listed under `repos:`: until then its repositories stay on dl.rockylinux.org.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "snippet:repos.rocky"}}
+# As root, on Rocky Linux 9 or 10: each repository's baseurl, which the
+# image ships commented out on dl.rockylinux.org, is written on the mirror,
+# and its mirrorlist commented out.
+{{- with index .R "rocky"}}
+{{- if .Note}}
+# {{.Note}}
+{{- else}}
+sed -i -E {{.Sed}} /etc/yum.repos.d/rocky*.repo
+{{- end}}
+{{- end}}
+dnf makecache
+{{end}}
+
+{{define "snippet:dnf.check"}}
+{{- template "check:dnf" .}}
+{{end}}
+
+{{define "check"}}
+{{- with index .R "rocky"}}
+{{- if .Has}}
+`dnf repolist -v` names {{.URL}}/ for every enabled repository, and `curl -sI {{.URL}}/$(rpm -E %rhel)/BaseOS/$(uname -m)/os/repodata/repomd.xml` shows an `X-KissMirror-Cache` header. Install a package on two machines: the dashboard at {{$.Host}}/ counts a miss for the first and a hit for the second in the {{.Name}} row.
+{{- else}}
+Until {{.Name}} is listed under `repos:`, dnf fetches Rocky Linux's metadata from dl.rockylinux.org, and the check prints its mirror lists.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+{{with index .R "rocky"}}{{if .Has}}The rewrite changes the URLs on dl.rockylinux.org only: a system set up with another mirror names that mirror's URL instead, which you replace with {{.URL}}/ by hand.{{end}}{{end}}
+The rewrite leaves the major version to `$releasever`, so dnf follows the latest minor release, as the mirrorlist did; for a pinned minor release (vault), point a repository of its own at dl.rockylinux.org/vault.
+{{template "pitfalls:common" .}}
+{{end}}

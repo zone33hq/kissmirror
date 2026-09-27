@@ -1,0 +1,59 @@
+{{define "purpose"}}
+{{- with index .R "postgresql-rpm"}}
+{{- if .Has}}
+Install PostgreSQL from the PostgreSQL Global Development Group's repository (PGDG) through {{.Name}}: one major version's repository and PGDG's common one, their signing key and their signed repomd.xml, all through the mirror.
+{{- else}}
+Add the PGDG repository through this instance once {{.Name}} is listed under `repos:`: until then it stays on download.postgresql.org.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "snippet:postgresql-rpm.repo"}}
+{{- with index .R "postgresql-rpm"}}
+{{- if .Note}}
+# {{.Note}}
+{{- else}}
+# As root. PG_MAJOR is the PostgreSQL major version. PGDG signs its
+# aarch64 repositories with a key of their own, picked by the machine's
+# architecture. repo_gpgcheck=1: dnf checks repomd.xml's signature too,
+# and asks before it imports the key for that, which -y answers.
+PG_MAJOR="${PG_MAJOR:-17}"
+KEY=PGDG-RPM-GPG-KEY-RHEL
+if [ "$(uname -m)" = aarch64 ]; then KEY=PGDG-RPM-GPG-KEY-AARCH64-RHEL; fi
+cat > /etc/yum.repos.d/pgdg.repo <<EOF
+[pgdg$PG_MAJOR]
+name=PostgreSQL $PG_MAJOR for RHEL \$releasever - \$basearch
+baseurl={{.URL}}/$PG_MAJOR/redhat/rhel-\$releasever-\$basearch
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey={{.URL}}/keys/$KEY
+
+[pgdg-common]
+name=PostgreSQL common RPMs for RHEL \$releasever - \$basearch
+baseurl={{.URL}}/common/redhat/rhel-\$releasever-\$basearch
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey={{.URL}}/keys/$KEY
+EOF
+dnf -y makecache
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "check"}}
+{{- with index .R "postgresql-rpm"}}
+{{- if .Has}}
+`dnf install -y postgresql17` fetches from {{.URL}}/, and the dashboard at {{$.Host}}/ counts the downloads in the {{.Name}} row.
+{{- else}}
+Until {{.Name}} is listed under `repos:`, the PGDG repository stays on download.postgresql.org.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+On EL8, disable the distribution's postgresql module first (`dnf -qy module disable postgresql`), as PGDG's own instructions say; EL9 and EL10 need nothing.
+{{template "pitfall:keys" .}}
+{{template "pitfalls:common" .}}
+{{end}}

@@ -1,0 +1,153 @@
+{{define "purpose"}}
+Install an image's packages through this instance while it builds, on Rocky Linux, AlmaLinux, Fedora, UBI or Amazon Linux 2023, and ship an image that does not name the mirror.
+{{end}}
+
+{{define "snippet:dockerfile.rocky"}}
+# Builds through KissMirror by default; from Rocky Linux's own repositories with:
+#   docker build --build-arg DNF_MIRROR= .
+FROM rockylinux/rockylinux:9
+ARG DNF_MIRROR={{.Host}}
+ARG PACKAGES="jq"
+# The rewrite points the image's repositories at the mirror, on copies of
+# the originals. The last line is optional: it puts the originals back, so
+# that the image does not carry the mirror's URL.
+{{- with index .R "rocky"}}
+{{- if .Note}}
+# {{.Note}}
+{{- end}}
+RUN set -e; \
+{{- if .SedBuild}}
+    if [ -n "$DNF_MIRROR" ]; then \
+      for f in /etc/yum.repos.d/*.repo; do cp "$f" "$f.kissmirror.bak"; done; \
+      sed -i -E {{.SedBuild}} /etc/yum.repos.d/rocky*.repo; \
+    fi; \
+{{- end}}
+{{- end}}
+    dnf install -y $PACKAGES; \
+    dnf clean all; \
+    for f in /etc/yum.repos.d/*.kissmirror.bak; do [ ! -e "$f" ] || mv "$f" "${f%.kissmirror.bak}"; done
+{{end}}
+
+{{define "snippet:dockerfile.almalinux"}}
+# Builds through KissMirror by default; from AlmaLinux's own repositories with:
+#   docker build --build-arg DNF_MIRROR= .
+FROM almalinux:9
+ARG DNF_MIRROR={{.Host}}
+ARG PACKAGES="jq"
+# The rewrite points the image's repositories at the mirror, on copies of
+# the originals. The last line is optional: it puts the originals back, so
+# that the image does not carry the mirror's URL.
+{{- with index .R "almalinux"}}
+{{- if .Note}}
+# {{.Note}}
+{{- end}}
+RUN set -e; \
+{{- if .SedBuild}}
+    if [ -n "$DNF_MIRROR" ]; then \
+      for f in /etc/yum.repos.d/*.repo; do cp "$f" "$f.kissmirror.bak"; done; \
+      sed -i -E {{.SedBuild}} /etc/yum.repos.d/almalinux*.repo; \
+    fi; \
+{{- end}}
+{{- end}}
+    dnf install -y $PACKAGES; \
+    dnf clean all; \
+    for f in /etc/yum.repos.d/*.kissmirror.bak; do [ ! -e "$f" ] || mv "$f" "${f%.kissmirror.bak}"; done
+{{end}}
+
+{{define "snippet:dockerfile.fedora"}}
+# Builds through KissMirror by default; from Fedora's own repositories with:
+#   docker build --build-arg DNF_MIRROR= .
+FROM fedora:44
+ARG DNF_MIRROR={{.Host}}
+ARG PACKAGES="jq"
+# The rewrite points the image's repositories at the mirror, on copies of
+# the originals. The last line is optional: it puts the originals back, so
+# that the image does not carry the mirror's URL.
+{{- with index .R "fedora"}}
+{{- if .Note}}
+# {{.Note}}
+{{- end}}
+RUN set -e; \
+{{- if .SedBuild}}
+    if [ -n "$DNF_MIRROR" ]; then \
+      for f in /etc/yum.repos.d/*.repo; do cp "$f" "$f.kissmirror.bak"; done; \
+      for f in /etc/yum.repos.d/fedora*.repo; do \
+        case "$f" in *cisco*) continue ;; esac; \
+        sed -i -E {{.SedBuild}} "$f"; \
+      done; \
+    fi; \
+{{- end}}
+{{- end}}
+    dnf install -y $PACKAGES; \
+    dnf clean all; \
+    for f in /etc/yum.repos.d/*.kissmirror.bak; do [ ! -e "$f" ] || mv "$f" "${f%.kissmirror.bak}"; done
+{{end}}
+
+{{define "snippet:dockerfile.ubi"}}
+# Builds through KissMirror by default; from Red Hat's own repositories with:
+#   docker build --build-arg DNF_MIRROR= .
+FROM registry.access.redhat.com/ubi9/ubi:latest
+ARG DNF_MIRROR={{.Host}}
+ARG PACKAGES="jq"
+# The rewrite points the image's repositories at the mirror, on copies of
+# the originals. The last line is optional: it puts the originals back, so
+# that the image does not carry the mirror's URL.
+{{- with index .R "ubi"}}
+{{- if .Note}}
+# {{.Note}}
+{{- end}}
+RUN set -e; \
+{{- if .SedBuild}}
+    if [ -n "$DNF_MIRROR" ]; then \
+      for f in /etc/yum.repos.d/*.repo; do cp "$f" "$f.kissmirror.bak"; done; \
+      sed -i -E {{.SedBuild}} /etc/yum.repos.d/ubi.repo; \
+    fi; \
+{{- end}}
+{{- end}}
+    dnf install -y $PACKAGES; \
+    dnf clean all; \
+    for f in /etc/yum.repos.d/*.kissmirror.bak; do [ ! -e "$f" ] || mv "$f" "${f%.kissmirror.bak}"; done
+{{end}}
+
+{{define "snippet:dockerfile.amazonlinux"}}
+# Builds through KissMirror by default; from cdn.amazonlinux.com with:
+#   docker build --build-arg DNF_MIRROR= .
+FROM amazonlinux:2023
+ARG DNF_MIRROR={{.Host}}
+ARG PACKAGES="jq"
+# The rewrite resolves the image's release through the mirror (mirror.list)
+# and points the repository at the path it names, on a copy of the
+# original. The last line is optional: it puts the original back, so that
+# the image does not carry the mirror's URL.
+{{- with .R.amazonlinux}}
+{{- if .Note}}
+# {{.Note}}
+{{- end}}
+RUN set -e; \
+{{- if .Has}}
+    if [ -n "$DNF_MIRROR" ]; then \
+      M="$DNF_MIRROR/{{.Name}}"; \
+      RV=$(rpm -q --qf '%{VERSION}' system-release); \
+      u=$(curl -fsS "$M/al2023/core/mirrors/$RV/$(uname -m)/mirror.list" | head -n 1); \
+      [ -n "$u" ]; \
+      cp /etc/yum.repos.d/amazonlinux.repo /etc/yum.repos.d/amazonlinux.repo.kissmirror.bak; \
+      sed -i -E "s|^mirrorlist=.*/mirrors/\\\$releasever/\\\$basearch/mirror\\.list\$|baseurl=$M/${u#https://cdn.amazonlinux.com/}|" /etc/yum.repos.d/amazonlinux.repo; \
+    fi; \
+{{- end}}
+{{- end}}
+    dnf install -y $PACKAGES; \
+    dnf clean all; \
+    for f in /etc/yum.repos.d/*.kissmirror.bak; do [ ! -e "$f" ] || mv "$f" "${f%.kissmirror.bak}"; done
+{{end}}
+
+{{define "check"}}
+Build twice with `docker build --no-cache .`: the dashboard at {{.Host}}/ counts misses for the first build and hits for the second. `docker run --rm <image> grep -rF {{.Host}} /etc/yum.repos.d` prints nothing when the last line ran.
+{{end}}
+
+{{define "pitfalls"}}
+The mirror is a build argument whose default is the mirror: a CI job builds through it with no flag, and `--build-arg DNF_MIRROR=` builds from the distribution's own repositories where the mirror cannot be reached.
+The copy, the rewrite, the install and the restore are one `RUN`: split across several, the rewritten repository files stay in a layer of the image even when a later step puts them back.
+`dnf clean all` drops the metadata dnf fetched through the mirror, so that the image does not carry that either.
+The Rocky Linux image is rockylinux/rockylinux:9: the Docker Official Image rockylinux stopped at 9.3.
+{{template "pitfalls:common" .}}
+{{end}}

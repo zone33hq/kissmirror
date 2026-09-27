@@ -1,0 +1,52 @@
+{{define "purpose"}}
+{{- with .R.fedora}}
+{{- if .Has}}
+Point a Fedora system at this instance: releases and updates of dl.fedoraproject.org through {{.Name}}. Only the URLs change, so the repositories, their keys and `$releasever` stay what the system had.
+{{- else}}
+Point a Fedora system at this instance once {{.Name}} is listed under `repos:`: until then its repositories stay on mirrors.fedoraproject.org's metalinks.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "snippet:repos.fedora"}}
+# As root, on Fedora: each repository's baseurl, which the image ships
+# commented out on download.example, is written on the mirror, and its
+# metalink commented out. Rawhide keeps its repository files in
+# /usr/share/dnf5/repos.d: they are copied to /etc/yum.repos.d first, where
+# a copy overrides them. Cisco's OpenH264 repository is on
+# codecs.fedoraproject.org, which no preset mirrors: it is left as it is.
+{{- with .R.fedora}}
+{{- if .Note}}
+# {{.Note}}
+{{- else}}
+for f in /usr/share/dnf5/repos.d/fedora*.repo; do
+  if [ -e "$f" ] && [ ! -e "/etc/yum.repos.d/${f##*/}" ]; then cp "$f" /etc/yum.repos.d/; fi
+done
+for f in /etc/yum.repos.d/fedora*.repo; do
+  case "$f" in *cisco*) continue ;; esac
+  sed -i -E {{.Sed}} "$f"
+done
+{{- end}}
+{{- end}}
+dnf makecache
+{{end}}
+
+{{define "snippet:dnf.check"}}
+{{- template "check:dnf" .}}
+{{end}}
+
+{{define "check"}}
+{{- with .R.fedora}}
+{{- if .Has}}
+`dnf repo info --enabled` names {{.URL}}/ for fedora and updates, and `curl -sI {{.URL}}/releases/$(rpm -E %fedora)/Everything/$(uname -m)/os/repodata/repomd.xml` shows an `X-KissMirror-Cache` header. The dashboard at {{$.Host}}/ counts the downloads in the {{.Name}} row.
+{{- else}}
+Until {{.Name}} is listed under `repos:`, dnf fetches Fedora's metadata through its metalinks, and the check prints them.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+fedora-cisco-openh264 stays on codecs.fedoraproject.org, which the check prints: it is skip_if_unavailable, so a CI job with no internet access goes on without it, or disable it with `dnf config-manager setopt fedora-cisco-openh264.enabled=0`.
+{{with .R.fedora}}{{if .Has}}dl.fedoraproject.org is Fedora's primary server: a cache fetches each file once, which is the load of one client; to fetch from a nearby mirror instead, override the upstream url of {{.Name}} under repos:.{{end}}{{end}}
+{{template "pitfalls:common" .}}
+{{end}}

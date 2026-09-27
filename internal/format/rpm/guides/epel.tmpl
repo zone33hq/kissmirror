@@ -1,0 +1,44 @@
+{{define "purpose"}}
+{{- with .R.epel}}
+{{- if .Has}}
+Add EPEL to a Rocky Linux, AlmaLinux or CentOS Stream system through this instance: epel-release from the distribution's own repository, and EPEL's repositories on dl.fedoraproject.org through {{.Name}}. Point the distribution's own repositories at the mirror first: epel-release comes from them, and EPEL's packages depend on them.
+{{- else}}
+Add EPEL through this instance once {{.Name}} is listed under `repos:`: until then EPEL stays on mirrors.fedoraproject.org's metalinks.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "snippet:repos.epel"}}
+# As root, on Rocky Linux, AlmaLinux or CentOS Stream 9 or 10, whose own
+# repositories go through the mirror: epel-release, from the distribution's
+# extras (extras-common on CentOS Stream) and checked with its key, writes
+# EPEL's repository files; their baseurl, shipped commented out on
+# download.example, is written on the mirror, and their metalink commented
+# out. EPEL 9's epel-cisco-openh264 is on codecs.fedoraproject.org and is
+# left as it is.
+{{- with .R.epel}}
+{{- if .Note}}
+# {{.Note}}
+{{- else}}
+dnf install -y epel-release
+sed -i -E {{.Sed}} /etc/yum.repos.d/epel.repo /etc/yum.repos.d/epel-testing.repo
+{{- end}}
+{{- end}}
+dnf makecache
+{{end}}
+
+{{define "check"}}
+{{- with .R.epel}}
+{{- if .Has}}
+`dnf repolist -v` names {{.URL}}/$(rpm -E %rhel)/Everything/ for epel (EPEL 10 appends the minor release, 10.2), and the dashboard at {{$.Host}}/ counts the downloads in the {{.Name}} row.
+{{- else}}
+Until {{.Name}} is listed under `repos:`, dnf fetches EPEL's metadata through its metalinks.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+epel-release comes from the distribution's own repository, signed with the distribution's key, never from a URL: dnf installs a package named by its URL without a signature check. Oracle Linux ships EPEL's packages in a repository of its own (oracle-epel-release-el<N>, on yum.oracle.com), and RHEL no epel-release: this guide covers neither.
+Many EPEL packages depend on CRB (CodeReady Builder, PowerTools before EL9): enable it with `dnf config-manager --set-enabled crb` on Rocky Linux, AlmaLinux and CentOS Stream, once their repositories go through the mirror.
+{{template "pitfalls:common" .}}
+{{end}}

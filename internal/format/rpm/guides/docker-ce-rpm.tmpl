@@ -1,0 +1,47 @@
+{{define "purpose"}}
+{{- with index .R "docker-ce-rpm"}}
+{{- if .Has}}
+Install Docker Engine from Docker's RPM repository through {{.Name}}: the repository file names the mirror for its packages and for its signing key, so a system with no internet access installs it too.
+{{- else}}
+Add Docker's repository through this instance once {{.Name}} is listed under `repos:`: until then it stays on download.docker.com.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "snippet:docker-ce-rpm.repo"}}
+{{- with index .R "docker-ce-rpm"}}
+{{- if .Note}}
+# {{.Note}}
+{{- else}}
+# As root. DISTRO is the directory of Docker's repository for the system:
+# centos for Rocky Linux, AlmaLinux, CentOS Stream and Oracle Linux, rhel for
+# RHEL and UBI, fedora for Fedora. dnf fills in $releasever and $basearch.
+DISTRO="${DISTRO:-centos}"
+cat > /etc/yum.repos.d/docker-ce.repo <<EOF
+[docker-ce-stable]
+name=Docker CE Stable - \$basearch
+baseurl={{.URL}}/$DISTRO/\$releasever/\$basearch/stable
+enabled=1
+gpgcheck=1
+gpgkey={{.URL}}/$DISTRO/gpg
+EOF
+dnf -y makecache
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "check"}}
+{{- with index .R "docker-ce-rpm"}}
+{{- if .Has}}
+`dnf install -y docker-ce-cli` fetches from {{.URL}}/, and the dashboard at {{$.Host}}/ counts the downloads in the {{.Name}} row.
+{{- else}}
+Until {{.Name}} is listed under `repos:`, Docker's repository stays on download.docker.com.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+dnf fetches the key from the mirror the first time it checks one of the repository's packages, and imports it: `dnf install -y` answers its question.
+{{template "pitfall:keys" .}}
+{{template "pitfalls:common" .}}
+{{end}}

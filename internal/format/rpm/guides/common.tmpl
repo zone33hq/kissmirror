@@ -1,0 +1,37 @@
+{{/*
+Blocks shared by every environment: the pitfalls of rpm spec §7, one line
+each, since a pitfall is one line of the guide; the check; the key fetch.
+*/}}
+
+{{define "pitfall:http"}}
+{{- if .Insecure}}This instance is addressed over plain http, which dnf takes: gpgcheck verifies every package's signature with keys the image holds, and dnf checks every index file against repomd.xml, so http loses nothing dnf relies on while no key comes through the mirror.
+{{- else}}This instance is addressed over https, which the RHEL family's images reach with the certificates they ship; with a private certificate authority, add its certificate to the image first (update-ca-trust). Plain http works as well while no key comes through the mirror: gpgcheck verifies every package's signature with keys the image holds.
+{{- end}}
+{{- end}}
+
+{{define "pitfall:keys"}}
+{{- /* The guides whose snippet fetches a signing key through the mirror. */ -}}
+The signing key is fetched through the mirror and trusted from then on: over plain http it is only as trustworthy as the network between the client and the mirror, so reach the mirror over https{{if .Insecure}} (this instance is addressed over http){{end}}, or put the key in the image.
+{{- end}}
+
+{{define "fetch"}}
+# fetch FILE URL: with curl or wget, whichever the image has.
+fetch() { if command -v curl >/dev/null; then curl -fsS -o "$1" "$2"; else wget -q -O "$1" "$2"; fi; }
+{{- end}}
+
+{{define "check:dnf"}}
+dnf makecache
+# The URLs of the enabled repositories that do not name the mirror, if any
+# (dnf 5 prints them with repo info, dnf 4 with repolist -v).
+if command -v dnf5 >/dev/null; then dnf repo info --enabled; else dnf repolist --enabled -v; fi 2>/dev/null |
+  grep -E '^ *(Repo-baseurl|Repo-mirrors|Repo-metalink|Base URL|Mirrorlist|Metalink) *:' |
+  grep -vF ': {{.Host}}/' || echo "every enabled repository goes through {{.Host}}"
+{{- end}}
+
+{{define "pitfalls:common"}}
+dnf keeps its metadata for metadata_expire (hours on most images) and the mirror revalidates repomd.xml every ttl (5 minutes): a push upstream reaches a client after both, so run `dnf makecache --refresh` when a new release must be seen at once.
+With repo_gpgcheck=1, a dnf that fetches repomd.xml and repomd.xml.asc while the upstream is pushing may get them from two generations and report a bad signature once: the next `dnf makecache` succeeds.
+A client whose metadata did not come through the mirror, or whose metadata came before the mirror last started, gets its packages proxied, not cached, until `dnf makecache` runs through the mirror.
+{{template "pitfall:http" .}}
+A repository file rewritten in a `RUN` step carries the mirror's URL into that image layer unless the same `RUN` puts the original back, as the Dockerfile guide's last line does.
+{{end}}
