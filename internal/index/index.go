@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -30,7 +31,12 @@ const (
 	// the least-recently-used index narrowed to proxy rows, which are the
 	// only ones cleanup may evict. pointers and tombstones are the tables of
 	// records/, each with its own version.
-	objectsVersion    = 3
+	//
+	// objectsVersion 4 is hosted PyPI's (Plan Q ruling Q20): the
+	// state_reason and summary columns, which a hosted page is rendered
+	// from. An objects table of version 3 is dropped, and the rebuild fills
+	// them from the sidecars.
+	objectsVersion    = 4
 	statsVersion      = 1
 	pointersVersion   = 1
 	tombstonesVersion = 1
@@ -78,6 +84,8 @@ CREATE TABLE objects (
   published_at INTEGER NOT NULL DEFAULT 0, -- Unix nanoseconds
   state        TEXT NOT NULL DEFAULT '',
   hold         TEXT NOT NULL DEFAULT '',
+  state_reason TEXT NOT NULL DEFAULT '',
+  summary      TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (repo, upstream, key)
 ) WITHOUT ROWID;
 CREATE INDEX objects_proxy_lru ON objects (last_access) WHERE upstream <> '_hosted';
@@ -144,6 +152,14 @@ type Index struct {
 	w, r     *sql.DB
 	ready    atomic.Bool
 	replaced error
+
+	// stale counts the writes the index was told failed (MarkStale), under
+	// completion, which also covers a rebuild's writing of its completion:
+	// a rebuild that ran across a failed write does not mark the index
+	// ready, since its walk may have passed the object before its sidecar
+	// was written (Plan Q ruling Q41).
+	completion sync.Mutex
+	stale      uint64
 }
 
 func dsn(path string) string {
@@ -314,6 +330,33 @@ func (ix *Index) markIncomplete() error {
 		return fmt.Errorf("index: %w", err)
 	}
 	ix.ready.Store(false)
+	return nil
+}
+
+// ErrStale is a rebuild that a failed write ran across (MarkStale): it is
+// not complete, and the next one is (the rebuild worker's next pass).
+var ErrStale = errors.New("index: a write failed while the index was rebuilt")
+
+// MarkStale records that a write to the index failed, so that it no longer
+// describes the store (Plan Q ruling Q41): Ready is false at once, whatever
+// the database answers, and the objects table is marked incomplete in the
+// database too, so that a restart rebuilds it as well. The next rebuild
+// (Late.Fill, which the rebuild worker calls every minute) restores it; one
+// under way when the write failed does not. The error is the database's,
+// when it could not record the mark: Ready is false all the same until the
+// process stops.
+//
+// The hosted checks that read the index to refuse a publish (the identity
+// of a file, the state of its release, Plan Q rulings Q28, Q31) fail closed
+// on it: they wait for Ready.
+func (ix *Index) MarkStale() error {
+	ix.completion.Lock()
+	defer ix.completion.Unlock()
+	ix.stale++
+	ix.ready.Store(false)
+	if err := setComplete(ix.w, 0); err != nil {
+		return fmt.Errorf("index: %w", err)
+	}
 	return nil
 }
 

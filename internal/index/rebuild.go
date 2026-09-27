@@ -3,6 +3,7 @@ package index
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/store"
@@ -10,6 +11,17 @@ import (
 
 // rebuildBatch is the number of rows per transaction. Tests lower it.
 var rebuildBatch = 1000
+
+// builds counts the rebuilds that finished, of every index of the process.
+var builds atomic.Uint64
+
+// Builds is the number of rebuilds of an index that finished in this
+// process, of this index or any other: a rebuild adds the rows of objects
+// that were written without one (an index that opened late, one that was
+// replaced), and what was rendered from the rows before it must be
+// rendered again (Plan Q ruling Q35). The hosted pages' generations add
+// it. It only grows.
+func (ix *Index) Builds() uint64 { return builds.Load() }
 
 // Rebuild walks the store and upserts one row per complete, described
 // object, with last_access set to now so that nothing is evicted early
@@ -27,7 +39,14 @@ var rebuildBatch = 1000
 // purge during a rebuild is not: the walk may have read the sidecar just
 // before it went, and the row it then writes describes an object that is
 // gone. Such a ghost row lives until reconcile removes it (Plan D).
+//
+// A write that failed while it ran (MarkStale) makes it ErrStale, and the
+// index is left not ready: the walk may have passed that object before its
+// sidecar was written.
 func (ix *Index) Rebuild(ctx context.Context, st store.Store, now time.Time) (int, error) {
+	ix.completion.Lock()
+	stale := ix.stale
+	ix.completion.Unlock()
 	batch := make([]Row, 0, rebuildBatch)
 	n := 0
 	flush := func() error {
@@ -63,6 +82,11 @@ func (ix *Index) Rebuild(ctx context.Context, st store.Store, now time.Time) (in
 	// Completion is written only here, at the successful end, the build
 	// time first: a complete flag beside an older build time would let
 	// reconcile take an original for an unanswered upload.
+	ix.completion.Lock()
+	defer ix.completion.Unlock()
+	if ix.stale != stale {
+		return n, fmt.Errorf("index: rebuild: %w", ErrStale)
+	}
 	if err := setBuiltAt(ix.w, now); err != nil {
 		return n, fmt.Errorf("index: rebuild: %w", err)
 	}
@@ -70,6 +94,7 @@ func (ix *Index) Rebuild(ctx context.Context, st store.Store, now time.Time) (in
 		return n, fmt.Errorf("index: rebuild: %w", err)
 	}
 	ix.ready.Store(true)
+	builds.Add(1)
 	return n, nil
 }
 

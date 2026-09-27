@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -257,12 +258,16 @@ func TestARecreatedRecordsTableMakesTheIndexIncomplete(t *testing.T) {
 			t.Errorf("%s: the other tables must survive", change)
 		}
 	}
-	// And an objects table of step 2 is dropped: objectsVersion is 3.
-	ix := reopen(t, filepath.Join(t.TempDir(), FileName), func(ix *Index) {
-		ix.w.Exec(`UPDATE schema SET version = 2 WHERE name = 'objects'`)
-	})
-	if ix.Ready() || tableCount(t, ix, "objects") != 0 {
-		t.Fatal("an objects table of version 2 must be rebuilt")
+	// And an objects table of step 2, or of Plan P (without state_reason
+	// and summary), is dropped: objectsVersion is 4 (Plan Q ruling Q20).
+	for _, v := range []int{2, 3} {
+		ix := reopen(t, filepath.Join(t.TempDir(), FileName), func(ix *Index) {
+			mustUpsert(t, ix, row("tools", hosted, "f", "raw", "", 1, t0))
+			ix.w.Exec(`UPDATE schema SET version = ? WHERE name = 'objects'`, v)
+		})
+		if ix.Ready() || tableCount(t, ix, "objects") != 0 {
+			t.Fatalf("an objects table of version %d must be rebuilt", v)
+		}
 	}
 }
 
@@ -308,7 +313,9 @@ func TestRebuildReadsHostedRecords(t *testing.T) {
 	st := newStore(t)
 	ctx := context.Background()
 	putHosted(t, st, store.ID{Repo: "tools", Upstream: hosted, Key: "dir/f.txt"}, "hello",
-		&store.Record{Package: "dir", PublishedAt: t0, PublishedBy: store.Publisher{Actor: "ci"}, Hold: &store.Hold{By: "a", At: t0, Reason: "keep"}})
+		&store.Record{Package: "dir", PublishedAt: t0, PublishedBy: store.Publisher{Actor: "ci"}, Hold: &store.Hold{By: "a", At: t0, Reason: "keep"},
+			State: store.StateYanked, StateReason: "broken build", StateAt: t0, StateBy: "admin",
+			Summary: json.RawMessage(`{"requires_python": ">=3.9", "metadata_sha256": "ab"}`)})
 	ts := &store.Tombstone{Repo: "tools", Key: "dir/old.txt", DeletedAt: t0, DeletedBy: store.Publisher{Actor: "alice"},
 		SHA256: strings.Repeat("ab", 32), Reason: store.TombstoneDelete}
 	p := &store.Pointer{Repo: "apps", Kind: store.RecordTags, Scope: "library/web", Name: "v1", Target: "sha256:aa", SetAt: t0, SetBy: store.Publisher{Actor: "ci"}}
@@ -339,7 +346,10 @@ func TestRebuildReadsHostedRecords(t *testing.T) {
 		t.Fatalf("Rebuild = %d, %v, ready %v", n, err, ix.Ready())
 	}
 	got, ok, _ := ix.Get("tools", hosted, "dir/f.txt")
-	if !ok || got.Hold != "keep" || !got.PublishedAt.Equal(t0) {
+	// The summary comes back compacted from the indented sidecar, escaped
+	// as the sidecar holds it.
+	if !ok || got.Hold != "keep" || !got.PublishedAt.Equal(t0) || got.State != store.StateYanked ||
+		got.StateReason != "broken build" || got.Summary != `{"requires_python":"\u003e=3.9","metadata_sha256":"ab"}` {
 		t.Fatalf("hosted row: %+v", got)
 	}
 	tomb, ok, _ := ix.GetTombstone("tools", "dir/old.txt")

@@ -278,6 +278,16 @@ func (l *Late) BuiltAt() (time.Time, error) {
 	return time.Time{}, nil
 }
 
+// MarkStale is Index.MarkStale of the index that is open (Plan Q ruling
+// Q41). Without one, there is nothing to mark: the writes go nowhere, and
+// the late open rebuilds (dirty).
+func (l *Late) MarkStale() error {
+	if ix := l.get(); ix != nil {
+		return ix.MarkStale()
+	}
+	return nil
+}
+
 func (l *Late) Ready() bool {
 	ix := l.get()
 	return ix != nil && ix.Ready()

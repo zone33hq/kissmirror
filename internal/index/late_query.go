@@ -104,6 +104,10 @@ func (l *Late) GetTombstone(repo, key string) (Tombstone, bool, error) {
 	return Tombstone{}, false, nil
 }
 
+// Builds is Index.Builds: the rebuilds of the process that finished,
+// whichever index they were of.
+func (l *Late) Builds() uint64 { return builds.Load() }
+
 // Tombstones is Index.Tombstones of the index that is open, or nothing.
 func (l *Late) Tombstones(repo, afterKey string, limit int) ([]Tombstone, error) {
 	if ix := l.get(); ix != nil {

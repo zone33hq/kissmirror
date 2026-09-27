@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -137,5 +138,111 @@ func TestRebuildRecordsItsBuildTime(t *testing.T) {
 	defer again.Close()
 	if at, err := again.BuiltAt(); err != nil || !at.Equal(built) {
 		t.Fatalf("after a reopen: BuiltAt %v, %v", at, err)
+	}
+}
+
+// Builds grows with every rebuild that finishes, and only then (Plan Q
+// ruling Q35): one that is stopped leaves it. Late's is the same count.
+func TestBuildsCountsFinishedRebuilds(t *testing.T) {
+	st := newStore(t)
+	ix := newIndex(t)
+	before := ix.Builds()
+	if _, err := ix.Rebuild(context.Background(), st, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if ix.Builds() != before+1 {
+		t.Fatalf("builds %d after %d", ix.Builds(), before)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := ix.Rebuild(ctx, st, time.Now()); err == nil {
+		t.Fatal("a stopped rebuild finished")
+	}
+	if ix.Builds() != before+1 {
+		t.Fatalf("a stopped rebuild counted: %d", ix.Builds())
+	}
+	if l := NewLate(filepath.Join(t.TempDir(), FileName), st, nil, nil, nil, nil); l.Builds() != ix.Builds() {
+		t.Fatalf("late %d, index %d", l.Builds(), ix.Builds())
+	}
+}
+
+// A write that failed marks the index stale (Plan Q ruling Q41): not ready
+// at once and after a restart, until a rebuild restores it.
+func TestMarkStale(t *testing.T) {
+	st := newStore(t)
+	path := filepath.Join(t.TempDir(), FileName)
+	ix, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { ix.Close() }()
+	if _, err := ix.Rebuild(context.Background(), st, t0); err != nil || !ix.Ready() {
+		t.Fatalf("rebuild: %v, ready %v", err, ix.Ready())
+	}
+	if err := ix.MarkStale(); err != nil {
+		t.Fatal(err)
+	}
+	if ix.Ready() {
+		t.Fatal("ready after a failed write")
+	}
+	ix.Close()
+	if ix, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	if ix.Ready() {
+		t.Fatal("ready after a restart")
+	}
+	if _, err := ix.Rebuild(context.Background(), st, t0); err != nil || !ix.Ready() {
+		t.Fatalf("rebuild: %v, ready %v", err, ix.Ready())
+	}
+}
+
+// staleDuringWalk is a store whose walk sees a write fail on the way.
+type staleDuringWalk struct {
+	*store.FS
+	ix *Index
+}
+
+func (s staleDuringWalk) Walk(ctx context.Context, fn func(*store.Meta) error) error {
+	if err := s.ix.MarkStale(); err != nil {
+		return err
+	}
+	return s.FS.Walk(ctx, fn)
+}
+
+// A rebuild that a failed write ran across leaves the index not ready: its
+// walk may have passed the object (Plan Q ruling Q41).
+func TestRebuildAcrossAFailedWriteIsNotReady(t *testing.T) {
+	st := newStore(t)
+	ix := newIndex(t)
+	_, err := ix.Rebuild(context.Background(), staleDuringWalk{FS: st, ix: ix}, t0)
+	if !errors.Is(err, ErrStale) || ix.Ready() {
+		t.Fatalf("got %v, ready %v; want ErrStale, not ready", err, ix.Ready())
+	}
+	if _, err := ix.Rebuild(context.Background(), st, t0); err != nil || !ix.Ready() {
+		t.Fatalf("the next rebuild: %v, ready %v", err, ix.Ready())
+	}
+}
+
+// Late.MarkStale marks the index that is open; without one it does nothing.
+func TestLateMarkStale(t *testing.T) {
+	st := newStore(t)
+	l := NewLate(filepath.Join(t.TempDir(), FileName), st, nil, nil, nil, nil)
+	if err := l.MarkStale(); err != nil {
+		t.Fatal(err)
+	}
+	l.Start(context.Background())
+	defer l.Close()
+	for i := 0; !l.Ready(); i++ {
+		if i == 500 {
+			t.Fatal("the index is never ready")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := l.MarkStale(); err != nil || l.Ready() {
+		t.Fatalf("%v, ready %v", err, l.Ready())
+	}
+	if !l.Fill(context.Background()) || !l.Ready() {
+		t.Fatal("the fill did not restore it")
 	}
 }

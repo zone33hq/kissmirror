@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -31,6 +32,12 @@ type Record struct {
 	// Format is the format's own data: PyPI core metadata, npm's version
 	// manifest, OCI's media type, config digest, platform and subject.
 	Format json.RawMessage `json:"format,omitempty"`
+	// Summary is the few fields of Format that a format's pages show, a
+	// JSON object of at most MaxRecordSummary bytes, which the index row
+	// carries (Plan Q ruling Q20): a page is rendered from the index, never
+	// from the sidecars, whose Format can be a megabyte each. PyPI's is
+	// requires_python, metadata_sha256 and metadata_size.
+	Summary json.RawMessage `json:"summary,omitempty"`
 }
 
 // Publisher is who made a change: the actor, the public id of the token it
@@ -61,8 +68,13 @@ const (
 	maxRecordName   = 256  // actor, token, address, version, state_by, hold by
 	maxRecordReason = 1024 // state_reason, hold reason
 	// MaxRecordFormat is the largest format document a record carries: npm's
-	// version manifest and PyPI's core metadata fit well within it.
-	MaxRecordFormat = 256 << 10
+	// version manifest, and PyPI's core metadata of a wheel whose METADATA
+	// embeds a long README (Plan Q ruling Q19), fit within it.
+	MaxRecordFormat = 1 << 20
+	// MaxRecordSummary is the largest summary a record carries (Plan Q
+	// ruling Q20): it is copied into the index row of every file, and a page
+	// holds the summaries of all its files at once.
+	MaxRecordSummary = 1 << 10
 )
 
 // stateRE is what a well-formed state looks like. Decoding accepts any of
@@ -116,8 +128,11 @@ func (r *Record) validate(where string) error {
 			return err
 		}
 	}
-	if len(r.Format) > MaxRecordFormat {
+	if overBound(r.Format, MaxRecordFormat) {
 		return fmt.Errorf("store: sidecar of %s: record format is larger than %d bytes", where, MaxRecordFormat)
+	}
+	if overBound(r.Summary, MaxRecordSummary) {
+		return fmt.Errorf("store: sidecar of %s: record summary is larger than %d bytes", where, MaxRecordSummary)
 	}
 	return nil
 }
@@ -137,6 +152,9 @@ func (r *Record) validateStrict(where string) error {
 	if len(r.Format) > 0 && !json.Valid(r.Format) {
 		return fmt.Errorf("store: sidecar of %s: record format is not JSON", where)
 	}
+	if len(r.Summary) > 0 && !isJSONObject(r.Summary) {
+		return fmt.Errorf("store: sidecar of %s: record summary is not a JSON object", where)
+	}
 	return nil
 }
 
@@ -154,4 +172,31 @@ func (r *Record) normalise() *Record {
 		c.Hold = &h
 	}
 	return &c
+}
+
+// overBound reports whether a document of a record is larger than max bytes
+// as a sidecar holds it: compacted, with <, >, & and the Unicode line and
+// paragraph separators escaped. A sidecar is written indented and
+// HTML-escaped (Meta.Encode), which indents and escapes the documents it
+// carries too, and a document that was within its bound when it was written
+// must not be over it, and the sidecar unreadable, once read back; nor may
+// escaping make a sidecar that was accepted too large to read. The measure is
+// the same before and after a write. Only a document longer than max as it
+// stands, or holding a character that escaping lengthens, pays for it.
+func overBound(doc json.RawMessage, max int) bool {
+	if len(doc) <= max && !bytes.ContainsAny(doc, "<>&\u2028\u2029") {
+		return false
+	}
+	var c, e bytes.Buffer
+	if err := json.Compact(&c, doc); err != nil {
+		return true
+	}
+	json.HTMLEscape(&e, c.Bytes())
+	return e.Len() > max
+}
+
+// isJSONObject reports whether b is one valid JSON object.
+func isJSONObject(b []byte) bool {
+	var v map[string]json.RawMessage
+	return json.Unmarshal(b, &v) == nil && v != nil
 }

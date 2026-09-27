@@ -158,6 +158,16 @@ func TestRecordValidation(t *testing.T) {
 		"hold without who":  func(r *Record) { r.Hold = &Hold{At: time.Now(), Reason: "x"} },
 		"hold without when": func(r *Record) { r.Hold = &Hold{By: "a", Reason: "x"} },
 		"huge format":       func(r *Record) { r.Format = json.RawMessage(`"` + strings.Repeat("x", MaxRecordFormat) + `"`) },
+		"huge summary": func(r *Record) {
+			r.Summary = json.RawMessage(`{"a":"` + strings.Repeat("x", MaxRecordSummary) + `"}`)
+		},
+		// Every < becomes \u003c in the sidecar: 1,200 bytes past 1 KiB.
+		"summary escaped past its bound": func(r *Record) {
+			r.Summary = json.RawMessage(`{"a":"` + strings.Repeat("<", 200) + `"}`)
+		},
+		"summary not an object": func(r *Record) { r.Summary = json.RawMessage(`["requires_python"]`) },
+		"summary null":          func(r *Record) { r.Summary = json.RawMessage(`null`) },
+		"summary not JSON":      func(r *Record) { r.Summary = json.RawMessage(`{"a":`) },
 		// Encode is strict where decoding is not.
 		"unknown state":        func(r *Record) { r.State = "quarantined" },
 		"reason without state": func(r *Record) { r.StateReason = "why" },
@@ -173,6 +183,31 @@ func TestRecordValidation(t *testing.T) {
 	m.Record.State, m.Record.StateReason = StateDeprecated, "use 2.x"
 	if _, err := m.Encode(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A record's summary (Plan Q ruling Q20) travels with the sidecar, and a
+// sidecar with the largest format document and summary this version writes
+// is read back whole (Plan Q ruling Q19): the sidecar is written indented,
+// which indents the documents too, and their bounds are the compacted
+// sizes.
+func TestRecordSummaryAndLargestFormat(t *testing.T) {
+	s := newFS(t)
+	r := sampleRecord()
+	r.Format = json.RawMessage(`"` + strings.Repeat("x", MaxRecordFormat-2) + `"`)
+	r.Summary = json.RawMessage(`{"a":"` + strings.Repeat("y", MaxRecordSummary-8) + `"}`)
+	if len(r.Format) != MaxRecordFormat || len(r.Summary) != MaxRecordSummary {
+		t.Fatalf("the test's documents: %d, %d", len(r.Format), len(r.Summary))
+	}
+	putHosted(t, s, hostedFile, "kept", r)
+	got, err := s.Stat(ctx, hostedFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var summary bytes.Buffer
+	must(t, json.Compact(&summary, got.Record.Summary))
+	if string(got.Record.Format) != string(r.Format) || summary.String() != string(r.Summary) {
+		t.Fatalf("read back %d and %d bytes", len(got.Record.Format), summary.Len())
 	}
 }
 

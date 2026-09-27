@@ -1,8 +1,10 @@
 package index
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -30,6 +32,12 @@ type Row struct {
 	PublishedAt time.Time
 	State       string
 	Hold        string
+	// StateReason is why the state was set, and Summary the record's
+	// summary, compacted and HTML-escaped, "" when it has none: what a hosted pypi page shows
+	// of a file besides its name and hash (Plan Q ruling Q20), so that a page
+	// is rendered from the index without reading a sidecar.
+	StateReason string
+	Summary     string
 }
 
 // Hosted reports whether the row is a hosted repo's object, which cleanup
@@ -44,9 +52,19 @@ func RowFromMeta(m *store.Meta, lastAccess time.Time) Row {
 		Platform: m.Platform,
 	}
 	if rec := m.Record; rec != nil {
-		r.Version, r.PublishedAt, r.State = rec.Version, rec.PublishedAt.UTC(), rec.State
+		r.Version, r.PublishedAt, r.State, r.StateReason = rec.Version, rec.PublishedAt.UTC(), rec.State, rec.StateReason
 		if rec.Hold != nil {
 			r.Hold = rec.Hold.Reason
+		}
+		if len(rec.Summary) > 0 {
+			// As the sidecar holds it, compacted: a sidecar read back has
+			// it indented and HTML-escaped (store.Meta.Encode), and the row
+			// of a publish and the row of a rebuild are the same.
+			var c, e bytes.Buffer
+			if json.Compact(&c, rec.Summary) == nil {
+				json.HTMLEscape(&e, c.Bytes())
+				r.Summary = e.String()
+			}
 		}
 	}
 	return r
@@ -60,20 +78,20 @@ type Access struct {
 }
 
 const rowColumns = "repo, upstream, key, kind, name, size, sha256, fetched_at, last_access, hits, platform, " +
-	"version, published_at, state, hold"
+	"version, published_at, state, hold, state_reason, summary"
 
 // A refreshed object keeps its hits and the later of the two access times.
 // A hosted object's record is the sidecar's, whole: a yank or a hold rewrites
 // the sidecar and upserts the row again.
 const upsertSQL = `
 INSERT INTO objects (repo, upstream, key, kind, name, size, sha256, fetched_at, last_access, hits, platform,
-  version, published_at, state, hold)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+  version, published_at, state, hold, state_reason, summary)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (repo, upstream, key) DO UPDATE SET
   kind = excluded.kind, name = excluded.name, size = excluded.size, sha256 = excluded.sha256,
   fetched_at = excluded.fetched_at, last_access = MAX(last_access, excluded.last_access),
   platform = excluded.platform, version = excluded.version, published_at = excluded.published_at,
-  state = excluded.state, hold = excluded.hold`
+  state = excluded.state, hold = excluded.hold, state_reason = excluded.state_reason, summary = excluded.summary`
 
 // unixNanoOrZero stores a publish time as Unix nanoseconds, and the zero time
 // as 0, so that a row without a record reads back with a zero PublishedAt.
@@ -91,7 +109,7 @@ func scanRow(s interface{ Scan(...any) error }) (Row, error) {
 	var r Row
 	var fetched, accessed, published int64
 	err := s.Scan(&r.Repo, &r.Upstream, &r.Key, &r.Kind, &r.Name, &r.Size, &r.SHA256, &fetched, &accessed, &r.Hits, &r.Platform,
-		&r.Version, &published, &r.State, &r.Hold)
+		&r.Version, &published, &r.State, &r.Hold, &r.StateReason, &r.Summary)
 	r.FetchedAt, r.LastAccess = time.Unix(fetched, 0).UTC(), time.Unix(accessed, 0).UTC()
 	if published != 0 {
 		r.PublishedAt = time.Unix(0, published).UTC()
@@ -135,7 +153,7 @@ func (ix *Index) upsertAll(rows []Row) error {
 	for _, r := range rows {
 		_, err := stmt.Exec(r.Repo, r.Upstream, r.Key, r.Kind, r.Name, r.Size, r.SHA256,
 			r.FetchedAt.Unix(), r.LastAccess.Unix(), r.Platform,
-			r.Version, unixNanoOrZero(r.PublishedAt), r.State, r.Hold)
+			r.Version, unixNanoOrZero(r.PublishedAt), r.State, r.Hold, r.StateReason, r.Summary)
 		if err != nil {
 			return fmt.Errorf("index: upsert %s/%s/%s: %w", r.Repo, r.Upstream, r.Key, err)
 		}
