@@ -139,7 +139,7 @@ func (e *Engine) heldMeta(ctx context.Context, id store.ID) *store.Meta {
 // rendered pages usually needs no more than Meta.FetchedAt.
 func (e *Engine) heldPage(id store.ID, up *config.Upstream, m *store.Meta, res Result, asked bool) *Page {
 	e.stamps.Record(id, e.now()) // a served object, whichever way it is served (spec §6.7)
-	return &Page{Meta: m, Upstream: up, Result: res, Asked: asked, read: func() ([]byte, error) {
+	p := &Page{Meta: m, Upstream: up, Result: res, Asked: asked, read: func() ([]byte, error) {
 		obj, cur, err := e.store.Open(e.ctx, id)
 		if err != nil {
 			return nil, err
@@ -158,4 +158,18 @@ func (e *Engine) heldPage(id store.ID, up *config.Upstream, m *store.Meta, res R
 		defer obj.Close()
 		return io.ReadAll(io.LimitReader(obj, upstream.MaxPage))
 	}}
+	// Open streams the same copy, with the same check, and no bound: the
+	// caller reads what the store holds as a client of the object would.
+	p.open = func() (io.ReadCloser, error) {
+		obj, cur, err := e.store.Open(e.ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if !sameCopy(cur, m) {
+			obj.Close()
+			return nil, ErrReplaced
+		}
+		return obj, nil
+	}
+	return p
 }
