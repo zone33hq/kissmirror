@@ -226,6 +226,43 @@ func TestListReadsTheIndexWhenItIsReady(t *testing.T) {
 	var _ Index = (*index.Late)(nil)
 }
 
+// A hold blocks a client's delete as it blocks retention (Plan P ruling
+// R28): the delete level does not lift a legal hold. The refusal is audited
+// and names the hold; the object and the name stay; after a release the
+// delete goes through.
+func TestAHoldBlocksEveryDelete(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("dir/app.tgz", "app")
+	if err := g.svc.Hold(ctx, admin, g.repo, "dir/app.tgz", "legal 7"); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+
+	err := g.svc.Delete(ctx, ci, g.repo, "dir/app.tgz", store.TombstoneDelete)
+	var he *HeldError
+	if !errors.Is(err, ErrHeld) || !errors.As(err, &he) || he.Reason != "legal 7" || he.Key != "dir/app.tgz" {
+		t.Fatalf("delete of a held object: %v", err)
+	}
+	if body, ok := g.held("dir/app.tgz"); !ok || body != "app" {
+		t.Fatal("the held object went")
+	}
+	if ok, _ := g.svc.Tombstoned(ctx, "tools", "dir/app.tgz"); ok {
+		t.Error("a refused delete wrote a tombstone")
+	}
+	calls := g.audit.recorded()
+	if len(calls) != 1 || calls[0].action != audit.ActionDelete || calls[0].result != audit.ResultRefused ||
+		calls[0].detail["reason"] != "held" || calls[0].detail["hold_reason"] != "legal 7" || calls[0].actor != "ci-bot" {
+		t.Fatalf("audit %+v", calls)
+	}
+
+	if err := g.svc.Release(ctx, admin, g.repo, "dir/app.tgz"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.svc.Delete(ctx, ci, g.repo, "dir/app.tgz", store.TombstoneDelete); err != nil {
+		t.Fatalf("delete after the release: %v", err)
+	}
+}
+
 // The tombstones of "a" and "a.json/b" would be a file and a directory of
 // one name (review I3); the sidecars of the two keys are too, so the two
 // objects never live at once, and the conflict is a tombstone outliving its
@@ -258,6 +295,9 @@ func TestTombstoneRecordConflictBothOrders(t *testing.T) {
 	}
 	if tb, err := g.svc.Tombstoned(ctx, "tools", "a"); tb || err != nil {
 		t.Errorf("a directory of tombstones read as the tombstone of a: %v %v", tb, err)
+	}
+	if err := g.svc.RemoveTombstone(ctx, admin, g.repo, "a"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("tombstone rm of a directory: %v", err)
 	}
 	g.audit.reset()
 	_, err = g.publish("a", "one")

@@ -163,6 +163,9 @@ type Service struct {
 	log     *slog.Logger
 	now     func() time.Time
 	uploads *metrics.Counter
+	// retained counts the units retention deleted, by repo (hosted spec
+	// §9.4): kissmirror_retention_deleted_units_total.
+	retained *metrics.Counter
 
 	// cleaning is held by the CanStore that runs a cleanup, which runs at
 	// most once per cleanupEvery; lastClean, under it, is when the last one
@@ -175,6 +178,10 @@ type Service struct {
 	// upload. The map holds configured repos only.
 	fullMu sync.Mutex
 	full   map[string]bool
+
+	// targets are the pointer checks by format (reconcile.go): none for
+	// raw, one each for the formats with tags and dist-tags.
+	targets map[string]PointerTarget
 }
 
 // The results of kissmirror_hosted_uploads_total.
@@ -209,9 +216,11 @@ func New(d Deps) (*Service, error) {
 	if d.Metrics == nil {
 		d.Metrics = metrics.NewRegistry()
 	}
-	s := &Service{d: d, log: d.Logger, now: d.Now, full: map[string]bool{},
+	s := &Service{d: d, log: d.Logger, now: d.Now, full: map[string]bool{}, targets: map[string]PointerTarget{},
 		cleaning: make(chan struct{}, 1)}
 	s.uploads = d.Metrics.Counter("kissmirror_hosted_uploads_total", "Uploads to hosted repos, by result.", "repo", "result")
+	s.retained = d.Metrics.Counter("kissmirror_retention_deleted_units_total",
+		"Units of hosted repos deleted by retention, by repo.", "repo")
 	// Every hosted repo has its series from the start, so that a dashboard
 	// draws them before the first upload.
 	for _, repo := range d.Config.Repos {
@@ -219,6 +228,7 @@ func New(d Deps) (*Service, error) {
 			for _, r := range uploadResults {
 				s.uploads.Add(0, repo.Name, r)
 			}
+			s.retained.Add(0, repo.Name)
 		}
 	}
 	return s, nil

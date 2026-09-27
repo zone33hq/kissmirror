@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/authz"
@@ -17,7 +18,10 @@ import (
 // audited as `delete`, or store.TombstoneRetention for retention, audited as
 // `retention.delete` (one record per key; a unit of several keys gets one
 // per key). A delete of a read-only repo is ErrReadOnly, retention's too:
-// read_only freezes the repo (review I6).
+// read_only freezes the repo (review I6). Nothing deletes a held object
+// (a *HeldError, which is ErrHeld): a hold that the delete level could
+// bypass would not be a hold (Plan P ruling R28). A client's refused delete
+// is audited as `delete` refused; retention skips the unit.
 //
 // The order is: the package lock, the audit record (fail closed), the
 // tombstone record, then the object. The tombstone goes first: a crash in
@@ -26,6 +30,16 @@ import (
 // finishes. The reverse would free the name of something deleted, and a
 // republish under it would pass for the original.
 func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo, key, reason string) error {
+	return s.delete(ctx, c, repo, key, reason, nil)
+}
+
+// delete is Delete of a key decided earlier when want is set: a retention
+// plan's (review I2). Under the package lock, a key that is no longer that
+// object, other bytes or the same published again, is ErrChanged, and one
+// that does not match its sidecar is ErrUndescribed (review M9): what was
+// decided about one object is never done to another, nor to bytes nobody
+// can vouch for.
+func (s *Service) delete(ctx context.Context, c authz.Caller, repo *config.Repo, key, reason string, want *UnitKey) error {
 	if err := s.hostedRepo(repo); err != nil {
 		return err
 	}
@@ -58,6 +72,27 @@ func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 	if err != nil {
 		return err
 	}
+	if want != nil {
+		if m.SHA256 != want.SHA256 || !publishedAt(m).Equal(want.PublishedAt) {
+			return fmt.Errorf("%w: %s", ErrChanged, key)
+		}
+		if undescribed {
+			return fmt.Errorf("%w: %s", ErrUndescribed, key)
+		}
+	}
+	// A hold exempts its unit from every retention rule (hosted spec §9.5)
+	// and from every delete (Plan P ruling R28). The plan already kept what
+	// was held when it was made; this is the hold set since, read under the
+	// lock the hold is written under.
+	if m.Record != nil && m.Record.Hold != nil {
+		held := &HeldError{Key: key, Reason: m.Record.Hold.Reason}
+		if reason == store.TombstoneDelete {
+			s.auditRefused(ctx, c, action, repo.Name, key, map[string]any{
+				"sha256": m.SHA256, "reason": "held", "hold_reason": m.Record.Hold.Reason})
+		}
+		return held
+	}
+
 	// A delete that could not leave its tombstone does not start: it would
 	// be audited, then fail, and a retry would fail the same (review I3).
 	if err := s.tombstoneRoom(ctx, repo.Name, key); err != nil {
@@ -130,6 +165,15 @@ func (s *Service) statDescribed(ctx context.Context, id store.ID) (*store.Meta, 
 	}
 	m, err := s.stat(ctx, id)
 	return m, false, err
+}
+
+// publishedAt is when a stored object was published: its record's time, the
+// one its index row carries.
+func publishedAt(m *store.Meta) time.Time {
+	if m.Record == nil {
+		return time.Time{}
+	}
+	return m.Record.PublishedAt
 }
 
 // packageOf is the package lock's name of a stored object: its record's

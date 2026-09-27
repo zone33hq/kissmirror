@@ -214,8 +214,20 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	}
 	// The same bytes over a lost original bring it back: a restore, from a
 	// backup or the client's own copy, audited as a publish that says so,
-	// under the record that was there (who published it and when).
+	// under the record that was there (who published it and when, a hold).
 	restore := lost && existing.SHA256 == staged.SHA256 && existing.Size == staged.Size
+	// A hold stands against every change of what it holds, an overwrite as
+	// much as a delete (Plan P ruling R28, review C1): a legal hold that the
+	// write level could replace would not be one. It is read here, under the
+	// package lock a hold is written under.
+	if existing != nil && !restore && existing.Record != nil && existing.Record.Hold != nil {
+		action := audit.ActionPublish
+		if u.Overwrite {
+			action = audit.ActionOverwrite
+		}
+		return refuseAs(action, resultRefused, "held", &HeldError{Key: u.Key, Reason: existing.Record.Hold.Reason},
+			map[string]any{"sha256": staged.SHA256, "old_sha256": existing.SHA256, "hold_reason": existing.Record.Hold.Reason})
+	}
 	switch {
 	case restore:
 	case lost && !u.Overwrite:

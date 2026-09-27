@@ -68,12 +68,6 @@ func (a *fakeAuditor) failing(result string, on bool) {
 	a.fail[result] = on
 }
 
-func (a *fakeAuditor) reset() {
-	a.mu.Lock()
-	a.calls = nil
-	a.mu.Unlock()
-}
-
 func (a *fakeAuditor) recorded() []auditCall {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -292,12 +286,4 @@ type failingReader struct{ t *testing.T }
 func (r failingReader) Read([]byte) (int, error) {
 	r.t.Error("the body was read")
 	return 0, errors.New("read")
-}
-
-func (g *rig) objectPath(key string) string {
-	return filepath.Join(g.st.Root(), "objects", "tools", store.HostedUpstream, filepath.FromSlash(key))
-}
-
-func (g *rig) sidecarPath(key string) string {
-	return filepath.Join(g.st.Root(), "meta", "tools", store.HostedUpstream, filepath.FromSlash(key)) + ".json"
 }

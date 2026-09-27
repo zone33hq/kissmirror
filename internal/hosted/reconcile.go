@@ -1,0 +1,293 @@
+package hosted
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// Reconcile's hosted rules (hosted spec §11). A hosted object is an
+// original: its sidecar without its bytes, or a tag or a dist-tag that
+// points to nothing, is data loss, which the weekly reconcile reports and
+// never removes. `kissmirror admin reconcile --accept-missing <repo>` is the
+// operator saying that the loss is known: AcceptMissing removes what is left
+// of it, audited.
+
+// PointerTarget reports whether the target of a pointer of a hosted repo
+// exists: an OCI tag's manifest, an npm dist-tag's version. Each format with
+// pointers has one; a format without, raw among them, has none, and its
+// pointers (it has none either) are never judged.
+type PointerTarget func(ctx context.Context, repo *config.Repo, p index.Pointer) (bool, error)
+
+// pointerKinds are the kinds of records/ that are pointers.
+var pointerKinds = []string{store.RecordTags, store.RecordDistTags}
+
+// maxListedKeys bounds the keys an accept-missing record and its report
+// name; the counts are always whole.
+const maxListedKeys = 100
+
+// DanglingPointers returns the pointers of a hosted repo whose target is
+// gone, for reconcile's report (hosted spec §11). A format with no
+// PointerTarget has none.
+func (s *Service) DanglingPointers(ctx context.Context, repo *config.Repo) ([]index.Pointer, error) {
+	if err := s.hostedRepo(repo); err != nil {
+		return nil, err
+	}
+	exists, ok := s.targets[repo.Format]
+	if !ok {
+		return nil, nil
+	}
+	var out []index.Pointer
+	for _, kind := range pointerKinds {
+		ps, err := s.d.Index.Pointers(repo.Name, kind, "")
+		if err != nil {
+			return nil, fmt.Errorf("hosted: %w", err)
+		}
+		for _, p := range ps {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			there, err := exists(ctx, repo, p)
+			if err != nil {
+				return nil, err
+			}
+			if !there {
+				out = append(out, p)
+			}
+		}
+	}
+	return out, nil
+}
+
+// FinishDeleted finishes a delete that stopped half way (review M2): a
+// hosted key whose bytes are gone, whose tombstone stands and names the same
+// sha256 as its sidecar (or, the sidecar gone too, as its index row: rowSHA
+// and rowPublishedAt, "" and zero when there is none), was deleted, audited,
+// and cut short by a crash inside the store's delete or a failed index
+// write. Reconcile calls it before it counts a loss: under the key's package
+// lock, then its object lock, what is left of it (the sidecar, the row) goes,
+// and it reports true. Anything else, no tombstone, another sha256, the
+// object back, a sidecar it cannot read, is left alone and reported false.
+//
+// The tombstone must also be as late as the publish (Plan P re-review N3): in
+// a repo that allows overwriting, the same bytes published again after a
+// delete leave a stale tombstone behind when its removal fails, and the loss
+// of that later publish is data loss, not a delete to finish. The tombstone
+// is read under the package lock, which a publish over it and its removal
+// take too.
+func (s *Service) FinishDeleted(ctx context.Context, id store.ID, rowSHA string, rowPublishedAt time.Time) (bool, error) {
+	if !id.Hosted() {
+		return false, nil
+	}
+	pkg := id.Key
+	if repo := s.d.Config.Repo(id.Repo); repo != nil {
+		pkg = PackageOf(repo, id.Key)
+	}
+	defer s.d.Engine.PackageLock(id.Repo, pkg)()
+	doc, err := s.d.Store.GetRecord(ctx, store.TombstoneKey(id.Repo, id.Key))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("hosted: tombstone of %s: %w", id, err)
+	}
+	t, err := store.DecodeTombstone(doc)
+	if err != nil {
+		return false, nil // not a tombstone this version can vouch for
+	}
+	sha, published := rowSHA, rowPublishedAt
+	switch m, err := s.d.Store.Sidecar(ctx, id); {
+	case err == nil:
+		sha, published = m.SHA256, publishedAt(m)
+	case errors.Is(err, store.ErrUnreadable):
+		return false, nil // a sidecar nobody can read vouches for nothing
+	case !errors.Is(err, store.ErrNotFound):
+		return false, fmt.Errorf("hosted: %w", err)
+	}
+	if sha == "" || sha != t.SHA256 || t.DeletedAt.Before(published) {
+		return false, nil
+	}
+	gone, err := s.d.Engine.DeleteHostedIfGone(ctx, id)
+	if err != nil || !gone {
+		return false, err
+	}
+	s.log.Info("reconcile finished a delete a crash cut short: the tombstone names these bytes",
+		"repo", id.Repo, "key", id.Key, "sha256", sha)
+	return true, nil
+}
+
+// AcceptReport is what AcceptMissing removed.
+type AcceptReport struct {
+	Repo string `json:"repo"`
+	// Objects is the lost objects whose sidecar and row went; Pointers the
+	// tags and dist-tags that pointed to nothing. Keys names up to 100 of the
+	// objects; Truncated says there were more.
+	Objects   int      `json:"objects"`
+	Pointers  int      `json:"pointers"`
+	Keys      []string `json:"keys,omitempty"`
+	Truncated bool     `json:"truncated,omitempty"`
+}
+
+// AcceptMissing removes what reconcile reported as lost in a hosted repo
+// (hosted spec §11): the sidecars and rows of objects whose bytes are gone,
+// and the pointers whose target is gone. It finds them first, then writes
+// reconcile.accept_missing with the counts and the candidate keys (stage
+// "planned"), fail closed: when the record cannot be written nothing is
+// removed (ErrUnaudited). Each object is looked at again under its lock
+// before it goes (Engine.DeleteHostedIfGone), so that an object restored in
+// the meantime, or a commit in progress, stays. A second record then names
+// what was removed (stage "done", or failed with the error), since a
+// candidate restored in between is kept and the first record alone would
+// name it as accepted (review M8). No tombstone is written: the key was not
+// deleted by anybody.
+func (s *Service) AcceptMissing(ctx context.Context, c authz.Caller, repo *config.Repo) (AcceptReport, error) {
+	rep := AcceptReport{Repo: repo.Name}
+	if err := s.hostedRepo(repo); err != nil {
+		return rep, err
+	}
+	if !s.d.Index.Ready() {
+		return rep, ErrIndexNotReady
+	}
+	lost, err := s.lostObjects(ctx, repo.Name)
+	if err != nil {
+		return rep, err
+	}
+	dangling, err := s.DanglingPointers(ctx, repo)
+	if err != nil {
+		return rep, err
+	}
+	listed := lost
+	if len(listed) > maxListedKeys {
+		listed, rep.Truncated = listed[:maxListedKeys], true
+	}
+	detail := map[string]any{"stage": "planned", "objects": len(lost), "pointers": len(dangling), "keys": listed}
+	if rep.Truncated {
+		detail["truncated"] = true
+	}
+	rep.Truncated = false
+	if err := s.d.Audit.Audit(ctx, c, audit.ActionReconcileAcceptMissing, repo.Name, "", audit.ResultOK, detail); err != nil {
+		return rep, fmt.Errorf("%w: %w", ErrUnaudited, err)
+	}
+	cctx := context.WithoutCancel(ctx)
+	var failures []error
+	for _, key := range lost {
+		gone, err := s.d.Engine.DeleteHostedIfGone(cctx, store.ID{Repo: repo.Name, Upstream: store.HostedUpstream, Key: key})
+		switch {
+		case err != nil:
+			failures = append(failures, fmt.Errorf("%s: %w", key, err))
+		case gone:
+			rep.Objects++
+			if len(rep.Keys) < maxListedKeys {
+				rep.Keys = append(rep.Keys, key)
+			}
+		}
+	}
+	rep.Truncated = rep.Objects > len(rep.Keys)
+	exists := s.targets[repo.Format]
+	for _, p := range dangling {
+		switch removed, err := s.removeDangling(cctx, repo, p, exists); {
+		case err != nil:
+			failures = append(failures, fmt.Errorf("%s/%s/%s: %w", p.Kind, p.Scope, p.Name, err))
+		case removed:
+			rep.Pointers++
+		}
+	}
+	// Best effort: the removals are made, and the first record said that
+	// they would be.
+	done := map[string]any{"stage": "done", "objects": rep.Objects, "pointers": rep.Pointers, "keys": rep.Keys}
+	if rep.Truncated {
+		done["truncated"] = true
+	}
+	result := audit.ResultOK
+	err = errors.Join(failures...)
+	if err != nil {
+		result, done["error"] = audit.ResultFailed, err.Error()
+	}
+	if aerr := s.d.Audit.Audit(cctx, c, audit.ActionReconcileAcceptMissing, repo.Name, "", result, done); aerr != nil {
+		s.log.Warn("what accept-missing removed could not be audited", "repo", repo.Name, "err", aerr)
+	}
+	if err != nil {
+		return rep, fmt.Errorf("hosted: accept missing: %w", err)
+	}
+	return rep, nil
+}
+
+// lostObjects lists the keys of a hosted repo whose bytes are not there
+// (Store.HasObject, whatever the sidecar says): the rows the index has for
+// them, and the sidecars it has none for (a rebuild indexes complete objects
+// only).
+func (s *Service) lostObjects(ctx context.Context, repo string) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	after := ""
+	for {
+		rows, err := s.d.Index.HostedRows(repo, after, unitPage)
+		if err != nil {
+			return nil, fmt.Errorf("hosted: %w", err)
+		}
+		for _, row := range rows {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			// Only bytes that are not there are lost: an object whose
+			// sidecar cannot be read, or that does not carry its stamp, is
+			// there, and accepting its loss would destroy it (Plan P
+			// re-review N2).
+			there, err := s.d.Store.HasObject(ctx, store.ID{Repo: repo, Upstream: store.HostedUpstream, Key: row.Key})
+			if err != nil {
+				return nil, fmt.Errorf("hosted: %w", err)
+			}
+			seen[row.Key] = true
+			if !there {
+				out = append(out, row.Key)
+			}
+		}
+		if len(rows) < unitPage {
+			break
+		}
+		after = rows[len(rows)-1].Key
+	}
+	// The whole store is walked for the sidecars no row names: accepting a
+	// loss is rare, and the walk is what reconcile itself does.
+	_, err := s.d.Store.Orphans(ctx, 0, func(o store.Orphan) error {
+		if o.Hosted && o.Reason == store.ReasonNoObject && o.ID.Repo == repo && !seen[o.ID.Key] {
+			seen[o.ID.Key] = true
+			if there, err := s.d.Store.HasObject(ctx, o.ID); err != nil || there {
+				return err
+			}
+			out = append(out, o.ID.Key)
+		}
+		return nil
+	})
+	if err != nil {
+		s.log.Warn("accept missing could not examine part of the store", "repo", repo, "err", err)
+	}
+	return out, ctx.Err()
+}
+
+// removeDangling removes one pointer whose target is gone, under the package
+// lock of its scope, after looking at the target again: a publish can have
+// brought it back.
+func (s *Service) removeDangling(ctx context.Context, repo *config.Repo, p index.Pointer, exists PointerTarget) (bool, error) {
+	defer s.d.Engine.PackageLock(repo.Name, p.Scope)()
+	if exists != nil {
+		there, err := exists(ctx, repo, p)
+		if err != nil || there {
+			return false, err
+		}
+	}
+	if err := s.d.Store.DeleteRecord(ctx, store.PointerKey(repo.Name, p.Kind, p.Scope, p.Name)); err != nil {
+		return false, err
+	}
+	if err := s.d.Index.DeletePointer(repo.Name, p.Kind, p.Scope, p.Name); err != nil {
+		s.log.Warn("index write failed", "op", "delete pointer", "repo", repo.Name, "err", err)
+	}
+	return true, nil
+}

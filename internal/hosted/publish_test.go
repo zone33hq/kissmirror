@@ -586,6 +586,9 @@ func TestAChunkedUploadAsksOnlyForMinFree(t *testing.T) {
 func TestPublishOverALostOriginal(t *testing.T) {
 	g := newRig(t)
 	first := g.mustPublish("d/f", "original")
+	if err := g.svc.Hold(ctx, admin, g.repo, "d/f", "evidence"); err != nil {
+		t.Fatal(err)
+	}
 	object := filepath.Join(g.st.Root(), "objects", "tools", store.HostedUpstream, "d", "f")
 	lose := func() {
 		t.Helper()
@@ -597,6 +600,13 @@ func TestPublishOverALostOriginal(t *testing.T) {
 	g.audit.reset()
 	g.clock.advance(time.Hour)
 
+	// Held, the lost original's hold stands against other bytes.
+	_, err := g.publish("d/f", "impostor")
+	wantErr(t, err, ErrHeld)
+	if _, stored := g.held("d/f"); stored {
+		t.Fatal("other bytes took the key of a lost, held original")
+	}
+
 	g.audit.reset()
 	m, err := g.publish("d/f", "original")
 	if err != nil {
@@ -605,7 +615,7 @@ func TestPublishOverALostOriginal(t *testing.T) {
 	if body, _ := g.held("d/f"); body != "original" {
 		t.Errorf("restored %q", body)
 	}
-	if !m.Record.PublishedAt.Equal(first.Record.PublishedAt) ||
+	if m.Record.Hold == nil || m.Record.Hold.Reason != "evidence" || !m.Record.PublishedAt.Equal(first.Record.PublishedAt) ||
 		m.LastModified != first.LastModified {
 		t.Errorf("the restore's record %+v, %s", m.Record, m.LastModified)
 	}
@@ -613,7 +623,10 @@ func TestPublishOverALostOriginal(t *testing.T) {
 		t.Errorf("audit %+v", c)
 	}
 
-	// Lost again: other bytes are refused as lost.
+	// Released and lost again: other bytes are refused as lost.
+	if err := g.svc.Release(ctx, admin, g.repo, "d/f"); err != nil {
+		t.Fatal(err)
+	}
 	lose()
 	g.audit.reset()
 	_, err = g.publish("d/f", "impostor")
