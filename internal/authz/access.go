@@ -29,7 +29,6 @@ type AccessReport struct {
 // RepoAccess is one repo's level and where it comes from ("" when nothing
 // grants it). Hosted says the repo is a hosted one, which the anonymous
 // group's '*' does not reach (hosted spec §7.1).
-
 type RepoAccess struct {
 	Repo   string     `json:"repo"`
 	Format string     `json:"format,omitempty"`

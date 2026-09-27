@@ -56,23 +56,23 @@ var (
 	// ErrIndexNotReady is a listing asked for while the index is being
 	// built: a hosted listing is rendered from it (hosted spec §8.1).
 	ErrIndexNotReady = errors.New("hosted: the index is not ready")
-	// ErrTombstoneConflict is a publish or a delete of a key whose
-	// tombstone's record would collide with another key's, "a" and
-	// "a.json/b" (review I3): the delete could never leave its tombstone,
-	// so neither happens. It wraps store.ErrConflict: 409.
+	// ErrUnreadable is a change of a hosted key whose sidecar is there but
+	// cannot be read, or names another object (Plan P re-review N1): what
+	// was published there cannot be told, so nothing replaces or deletes
+	// it, whatever the repo allows, and a hold on it can be neither set nor
+	// lifted. The operations return it as an *UnreadableError, which says
+	// what to do: 409.
+	ErrUnreadable = errors.New("hosted: the sidecar is unreadable")
 	// ErrLost is an upload of other bytes over a hosted object whose bytes
 	// are gone and whose sidecar stands (review I4), in a repo that does
 	// not allow overwriting: the sidecar is the evidence of what was
 	// published, and only those bytes, a restore, may take the key again,
 	// or the operator accepting the loss. It wraps ErrExists: 409.
-	// ErrUnreadable is a change of a hosted key whose sidecar is there but
-	// cannot be read, or names another object (Plan P re-review N1): what
-	// was published there cannot be told, so nothing replaces it, whatever
-	// the repo allows, and a hold on it can be neither set nor lifted. The
-	// operations return it as an *UnreadableError, which says what to do:
-	// 409.
-	ErrUnreadable        = errors.New("hosted: the sidecar is unreadable")
-	ErrLost              = fmt.Errorf("%w: the stored object is lost and its sidecar names other bytes", ErrExists)
+	ErrLost = fmt.Errorf("%w: the stored object is lost and its sidecar names other bytes", ErrExists)
+	// ErrTombstoneConflict is a publish or a delete of a key whose
+	// tombstone's record would collide with another key's, "a" and
+	// "a.json/b" (review I3): the delete could never leave its tombstone,
+	// so neither happens. It wraps store.ErrConflict: 409.
 	ErrTombstoneConflict = fmt.Errorf("%w: its tombstone would collide with the tombstone of another path", store.ErrConflict)
 )
 
