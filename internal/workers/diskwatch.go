@@ -13,7 +13,7 @@ type Disk struct {
 	// Low says that free bytes or free inodes are under min_free. It is what
 	// the engine's low-disk pass-through follows (spec §10).
 	Low bool
-	// Over says that the store holds more than max_size.
+	// Over says that the proxy objects hold more than max_size.
 	Over bool
 	// CleanupReason is why cleanup must run now, or "" when it need not.
 	CleanupReason string
@@ -67,10 +67,13 @@ func (w *Workers) CheckDisk(ctx context.Context) (Disk, error) {
 
 	// The store figures come from the index, so a rebuild that is still
 	// running hides rule 2 for a while. That is the same wait cleanup makes,
-	// and the disk half of the check works meanwhile.
+	// and the disk half of the check works meanwhile. max_size is held
+	// against proxy bytes, as rule 2 holds it (Plan P ruling R4): hosted
+	// bytes over the limit would otherwise ask for a cleanup every minute
+	// that can free none of them.
 	max := int64(w.deps.Config.Cleanup.MaxSize)
 	if max > 0 && w.deps.Index.Ready() {
-		total, err := w.deps.Index.TotalSize()
+		total, err := w.deps.Index.ProxyTotalSize()
 		if err != nil {
 			return d, fmt.Errorf("workers: disk watch: %w", err)
 		}

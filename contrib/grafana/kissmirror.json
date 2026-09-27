@@ -757,7 +757,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Store size against max_size",
-      "description": "Bytes held per repo, stacked, with the configured limit as a line. Cleanup rule 2 brings the store back to 90% of the limit (spec §10).",
+      "description": "Bytes held per repo, stacked, with the configured limit as a line. Cleanup rule 2 brings the proxy objects back to 90% of the limit (spec §10); the bytes published to hosted repos, dashed and not stacked, are part of each repo's figure and never counted against the limit nor evicted (hosted spec §6.2).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -788,7 +788,30 @@
             "mode": "palette-classic"
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "none",
+                  "group": "A"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [10, 10]
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
@@ -824,6 +847,17 @@
           "legendFormat": "max_size",
           "range": true,
           "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (repo) (kissmirror_hosted_bytes{repo=~\"$repo\"})",
+          "legendFormat": "{{repo}} hosted",
+          "range": true,
+          "refId": "C"
         }
       ]
     },

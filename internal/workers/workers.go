@@ -253,9 +253,12 @@ type Workers struct {
 
 type workerMetrics struct {
 	storeBytes, storeObjects, storePackages *metrics.Gauge
-	storeMax, diskFree                      *metrics.Gauge
-	dedupSaved                              *metrics.Gauge
-	deletedObjects, deletedBytes            *metrics.Counter
+	// hostedBytes is what each hosted repo holds (Plan P ruling R4):
+	// originals, counted apart from the cache that max_size bounds.
+	hostedBytes                  *metrics.Gauge
+	storeMax, diskFree           *metrics.Gauge
+	dedupSaved                   *metrics.Gauge
+	deletedObjects, deletedBytes *metrics.Counter
 }
 
 // Start registers the store and housekeeping metrics and starts one loop per
@@ -386,8 +389,10 @@ func (w *Workers) registerMetrics() {
 		storeBytes:    r.Gauge("kissmirror_store_bytes", "Bytes held in the store, by repo.", "repo"),
 		storeObjects:  r.Gauge("kissmirror_store_objects", "Objects held in the store, by repo.", "repo"),
 		storePackages: r.Gauge("kissmirror_store_packages", "Distinct package names held, by repo.", "repo"),
-		storeMax:      r.Gauge("kissmirror_store_max_bytes", "The configured size limit of the store; zero when there is none."),
-		diskFree:      r.Gauge("kissmirror_disk_free_bytes", "Free bytes on the filesystem that holds the data directory."),
+		hostedBytes: r.Gauge("kissmirror_hosted_bytes",
+			"Bytes published to a hosted repo and held in the store, by repo: originals, which no cleanup rule evicts.", "repo"),
+		storeMax: r.Gauge("kissmirror_store_max_bytes", "The configured size limit of the store; zero when there is none."),
+		diskFree: r.Gauge("kissmirror_disk_free_bytes", "Free bytes on the filesystem that holds the data directory."),
 		// OCI spec §9: what the blobs/ tree saves, store-wide. It has no
 		// label, because a blob belongs to no single repo.
 		dedupSaved: r.Gauge("kissmirror_blob_dedup_saved_bytes",
@@ -401,6 +406,9 @@ func (w *Workers) registerMetrics() {
 		w.m.storeBytes.Set(0, repo.Name)
 		w.m.storeObjects.Set(0, repo.Name)
 		w.m.storePackages.Set(0, repo.Name)
+		if repo.Hosted() {
+			w.m.hostedBytes.Set(0, repo.Name)
+		}
 	}
 	w.m.storeMax.Set(float64(w.deps.Config.Cleanup.MaxSize))
 }

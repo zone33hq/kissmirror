@@ -53,6 +53,10 @@ type Snapshot struct {
 	Blobs index.BlobFigures
 	// MaxBytes is cleanup.max_size, or zero when there is no limit.
 	MaxBytes int64
+	// HostedBytes is what the hosted repos hold together: originals, which
+	// max_size does not bound and nothing else holds a copy of (hosted spec
+	// §10). It is part of Bytes.
+	HostedBytes int64
 	// Disk is what the filesystem of the data directory has left.
 	Disk store.Usage
 	// Flushed is the per-repo tallies as of the last statistics flush, read
@@ -76,6 +80,9 @@ type RepoFigures struct {
 	// and the dashboard must both be able to see it.
 	Configured               bool
 	Bytes, Objects, Packages int64
+	// HostedBytes is the part of Bytes that was published to the repo
+	// (hosted spec §10): all of it for a hosted repo, none for a proxy one.
+	HostedBytes int64
 	// LastUsed is the latest read of any of the repo's objects, or zero when
 	// it holds none or the index is rebuilding. The dashboard folds a repo
 	// nobody has used for a week (defaults first-run spec §5.2).
@@ -148,6 +155,16 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 		}
 	}
 	prev := w.snap.Load()
+	// The hosted bytes follow the rule of the figures above: read when the
+	// index is ready and answered, else carried over, gauges untouched.
+	hosted, hostedKnown := map[string]int64{}, false
+	if ready {
+		if totals, err := w.deps.Index.HostedTotals(); err != nil {
+			errs = append(errs, err)
+		} else {
+			hosted, hostedKnown = totals, true
+		}
+	}
 	// The blob figures follow the same rule as the repos' figures: a pass
 	// that could not read them carries the last ones over, gauge included,
 	// because the store total below subtracts them: zeroes there would show a
@@ -196,6 +213,20 @@ func (w *Workers) RefreshAggregates(ctx context.Context) error {
 	for _, name := range order {
 		f := RepoFigures{Repo: name, Configured: w.deps.Config.Repo(name) != nil}
 		was := FiguresOf(prev, name)
+		switch n, ok := hosted[name]; {
+		case ok:
+			f.HostedBytes = n
+			w.m.hostedBytes.Set(float64(n), name)
+		case hostedKnown:
+			// Nothing hosted in this repo: a hosted repo whose last object
+			// went says zero, and a proxy repo gets no series.
+			if r := w.deps.Config.Repo(name); r != nil && r.Hosted() {
+				w.m.hostedBytes.Set(0, name)
+			}
+		default:
+			f.HostedBytes = was.HostedBytes
+		}
+		snap.HostedBytes += f.HostedBytes
 		switch a, ok := figures[name]; {
 		case ok:
 			f.Bytes, f.Objects, f.Packages, f.LastUsed = a.Bytes, a.Objects, a.Packages, a.LastAccess

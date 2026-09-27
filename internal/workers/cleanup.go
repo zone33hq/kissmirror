@@ -94,6 +94,11 @@ func (r *Report) add(rule string, deleted int, bytes int64) {
 // max_size, then the least recently used while the disk is under min_free.
 // It is what the nightly loop, the disk watch and `admin cleanup` all call.
 //
+// No rule ever evicts a hosted object (hosted spec §6.2): hosted repos are
+// skipped by rule 1, rules 2 and 3 read the proxy LRU alone and measure
+// max_size against proxy bytes (Plan P ruling R4), and delete refuses a
+// hosted row whatever query returned it.
+//
 // One pass at a time: two would read the same least recently used rows and
 // race each other's deletes. Deleting goes through the engine, which takes
 // the object's lock, so a delete never races a commit, and which removes the
@@ -136,10 +141,12 @@ func (w *Workers) RunCleanup(ctx context.Context, reason string) (Report, error)
 
 // cleanUnused is rule 1: for every repo whose unused_days is not zero,
 // delete the objects nobody has read since. The value is already resolved
-// per repo (its own, else cleanup.unused_days); zero keeps for ever.
+// per repo (its own, else cleanup.unused_days); zero keeps for ever. A
+// hosted repo is skipped whatever it says: configuration gives it zero, and
+// its objects are originals (hosted spec §6.2).
 func (w *Workers) cleanUnused(ctx context.Context, p *pass) error {
 	for _, repo := range w.deps.Config.Repos {
-		if repo.UnusedDays <= 0 {
+		if repo.UnusedDays <= 0 || repo.Hosted() {
 			continue
 		}
 		before := w.clock.Now().AddDate(0, 0, -repo.UnusedDays)
@@ -174,7 +181,8 @@ func (w *Workers) cleanUnused(ctx context.Context, p *pass) error {
 // cleanOverSize is rule 2: while the store is above max_size, delete the
 // least recently used objects until it is at ninety per cent of it. The
 // margin is what keeps the pass from running again on the next byte
-// committed.
+// committed. The store is its proxy objects (Plan P ruling R4): hosted
+// bytes are neither counted against max_size nor evicted to meet it.
 //
 // The store is measured again after every batch rather than debited with
 // what the batch deleted: deleting a reference to a layer that another
@@ -187,7 +195,7 @@ func (w *Workers) cleanOverSize(ctx context.Context, p *pass) error {
 	if max <= 0 {
 		return nil
 	}
-	total, err := w.deps.Index.TotalSize()
+	total, err := w.deps.Index.ProxyTotalSize()
 	if err != nil {
 		return fmt.Errorf("workers: cleanup: %w", err)
 	}
@@ -217,7 +225,7 @@ func (w *Workers) cleanOverSize(ctx context.Context, p *pass) error {
 		if deleted == 0 {
 			return nil
 		}
-		if total, err = w.deps.Index.TotalSize(); err != nil {
+		if total, err = w.deps.Index.ProxyTotalSize(); err != nil {
 			return fmt.Errorf("workers: cleanup: %w", err)
 		}
 	}
@@ -225,10 +233,10 @@ func (w *Workers) cleanOverSize(ctx context.Context, p *pass) error {
 }
 
 // cleanLowDisk is rule 3: while the filesystem is under min_free, delete the
-// least recently used objects until it is back above min_free plus one per
-// cent of the filesystem — the same margin the disk watch clears its flag
-// on, so that one pass ends the low-disk state instead of leaving it on the
-// edge.
+// least recently used proxy objects (hosted spec §6.2: never a hosted one)
+// until it is back above min_free plus one per cent of the filesystem, the
+// same margin the disk watch clears its flag on, so that one pass ends the
+// low-disk state instead of leaving it on the edge.
 //
 // Inodes are a target of their own, beside the bytes, because the disk watch
 // raises the flag on either (spec §10, CheckDisk): a cache of many small
@@ -333,9 +341,19 @@ func (r *Report) noteDiskTarget(missingBytes, missingInodes int64) {
 // last. A row whose object is already gone still counts bytes that were
 // freed earlier; asking the store first would cost a stat and a sidecar read
 // per deleted object to make a housekeeping counter a little more exact.
+//
+// A hosted row is refused before anything is touched, whatever query
+// returned it: the queries of the three rules never return one, and this is
+// the backstop that keeps a mistake there from deleting an original (hosted
+// spec §6.2). It is logged once per pass, like a failed delete.
 func (w *Workers) delete(ctx context.Context, rule string, row index.Row, p *pass) (freed, bool) {
 	id := store.ID{Repo: row.Repo, Upstream: row.Upstream, Key: row.Key}
 	if p.failed[id.String()] {
+		return freed{}, false
+	}
+	if id.Hosted() {
+		p.failed[id.String()] = true
+		w.log.Error("cleanup was handed a hosted object and left it alone", "id", id.String(), "rule", rule)
 		return freed{}, false
 	}
 	if err := w.deps.Engine.Delete(ctx, id); err != nil {
