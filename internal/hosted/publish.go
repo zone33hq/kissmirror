@@ -1,0 +1,427 @@
+package hosted
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"syscall"
+
+	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// Upload is one file arriving for a hosted repo.
+type Upload struct {
+	Repo *config.Repo
+	// Key is the store key the file is committed under.
+	Key string
+	// Package is the package lock's name (ruling R14) and the record's
+	// package: PackageOf(Repo, Key), which for raw is the key itself. A
+	// delete takes the lock of the record's package, and a tombstone's
+	// removal that of PackageOf, so all three must be the same name.
+	Package string
+	// Name is the sidecar's package name, the index's; "" for raw, which has
+	// no packages (spec §8.1).
+	Name    string
+	Version string
+	// Body is read once, up to the repo's max_upload and one byte more.
+	Body io.Reader
+	// Length is the Content-Length, -1 when unknown (a chunked body).
+	Length int64
+	Caller authz.Caller
+	Kind   store.Kind
+	// ContentType is what a GET answers with; "" for application/octet-stream.
+	ContentType string
+	// Format is the format's own data for the record (hosted spec §5.2).
+	Format json.RawMessage
+	// Overwrite lets the upload replace a different file at Key, and reuse a
+	// deleted key (raw's `overwrite: true`, hosted spec §8.1, §9.3). Without
+	// it an existing key is ErrExists, a tombstoned one ErrTombstone, and
+	// identical bytes ErrIdentical either way.
+	Overwrite bool
+	// Check runs on the staged file under the package lock, after the
+	// tombstone and existence checks and before the audit record: the
+	// format's own checks (names, digests, what the file says it is).
+	// ErrIdentical says that nothing needs writing; any other error refuses
+	// the upload and is returned as it is.
+	Check func(staged Staged) error
+}
+
+// Staged is an upload's file, received whole and hashed.
+type Staged struct {
+	SHA256 string
+	Size   int64
+	// Path is the local path of the staged file, for format checks that open
+	// it (a wheel's METADATA); it is gone once Publish returns.
+	Path string
+}
+
+// Publish stores one upload (hosted spec §6.1): the size against max_upload,
+// the disk, the body staged to tmp/ and hashed, then under the package lock
+// the tombstone, the existing object and the format's checks, the audit
+// record, and the commit of the object, its sidecar with the record, and its
+// index row.
+//
+// It returns the sidecar of what is stored: the new one, or with
+// ErrIdentical the one that was already there. Any other error means that
+// nothing was stored.
+func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
+	if err := s.hostedRepo(u.Repo); err != nil {
+		return nil, err
+	}
+	repo := u.Repo.Name
+	id, err := hostedID(repo, u.Key)
+	if err != nil {
+		return nil, err
+	}
+	if u.Repo.ReadOnly {
+		return nil, ErrReadOnly
+	}
+	limit := int64(u.Repo.MaxUpload)
+	if limit <= 0 {
+		limit = math.MaxInt64 - 1
+	}
+	refuseAs := func(action, result, reason string, err error, detail map[string]any) (*store.Meta, error) {
+		s.uploads.Inc(repo, result)
+		d := map[string]any{"reason": reason}
+		for k, v := range detail {
+			d[k] = v
+		}
+		s.auditRefused(ctx, u.Caller, action, repo, u.Key, d)
+		return nil, err
+	}
+	refuse := func(result, reason string, err error, detail map[string]any) (*store.Meta, error) {
+		return refuseAs(audit.ActionPublish, result, reason, err, detail)
+	}
+	if u.Length > limit {
+		return refuse(resultTooLarge, "too large", ErrTooLarge, map[string]any{"size": u.Length, "max_upload": limit})
+	}
+
+	// The disk before the body: a client is told 507 before it sends a
+	// byte (ruling R22). A body of unknown length asks only for min_free:
+	// max_upload is a cut, not a size, and asking for it would refuse a
+	// chunked upload of a few bytes whenever the disk has less than
+	// max_upload to spare (review I1). A body that outgrows the disk meets
+	// ENOSPC while it is staged, which is a 507 too.
+	want := u.Length
+	if want < 0 {
+		want = 0
+	}
+	if err := s.CanStore(ctx, want); err != nil {
+		if errors.Is(err, ErrNoSpace) {
+			s.setFull(repo, true)
+			return refuse(resultNoSpace, "no space", err, nil)
+		}
+		return nil, err
+	}
+
+	tmp, staged, err := s.stage(u.Body, u.Length, limit)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrTooLarge):
+			return refuse(resultTooLarge, "too large", err, map[string]any{"max_upload": limit})
+		case errors.Is(err, ErrNoSpace):
+			s.setFull(repo, true)
+			return refuse(resultNoSpace, "no space", err, nil)
+		}
+		s.uploads.Inc(repo, resultFailed)
+		return nil, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			store.Discard(tmp)
+		}
+	}()
+
+	// Everything from the checks to the commit happens under the package
+	// lock, so that two uploads of one name never both pass (hosted spec
+	// §6.1 step 6). The object lock is taken inside, by CommitStaged.
+	defer s.d.Engine.PackageLock(repo, u.Package)()
+
+	tombstoned, err := s.Tombstoned(ctx, repo, u.Key)
+	if err != nil {
+		s.uploads.Inc(repo, resultFailed)
+		return nil, err
+	}
+	if tombstoned && !u.Overwrite {
+		return refuse(resultRefused, "tombstone", fmt.Errorf("%w: %s", ErrTombstone, u.Key), map[string]any{"sha256": staged.SHA256})
+	}
+	// A key whose tombstone could not be written would be published and
+	// then never deleted (review I3).
+	if err := s.tombstoneRoom(ctx, repo, u.Key); err != nil {
+		if errors.Is(err, ErrTombstoneConflict) {
+			return refuse(resultRefused, "tombstone conflict", err, map[string]any{"sha256": staged.SHA256})
+		}
+		s.uploads.Inc(repo, resultFailed)
+		return nil, err
+	}
+	existing, err := s.d.Store.Stat(ctx, id)
+	undescribed, lost := false, false
+	switch {
+	case err == nil:
+		if existing.SHA256 == staged.SHA256 && existing.Size == staged.Size {
+			// A retried job: the answer the public registries give, and
+			// nothing written or audited (hosted spec §8.1).
+			s.uploads.Inc(repo, resultIdentical)
+			return existing, ErrIdentical
+		}
+	case errors.Is(err, store.ErrNotDescribed) && existing != nil:
+		// The object is on disk but does not carry its sidecar's stamp: an
+		// overwrite that a crash cut between its two renames (Plan P ruling
+		// R24), or a copy that lost its times.
+		undescribed = true
+	case errors.Is(err, store.ErrNotDescribed):
+		// A store that says so without the sidecar: nothing tells what is
+		// there, so nothing replaces it.
+		return refuse(resultRefused, "undescribed", fmt.Errorf("%w: %s", ErrUndescribed, u.Key),
+			map[string]any{"sha256": staged.SHA256})
+	case errors.Is(err, store.ErrUnreadable):
+		// A sidecar that cannot be read says nothing of what the object
+		// is, or whether it is there: an original all the same, which no
+		// upload replaces, whatever the repo allows (Plan P re-review N1).
+		return refuse(resultRefused, "unreadable", &UnreadableError{Key: u.Key},
+			map[string]any{"sha256": staged.SHA256})
+	case errors.Is(err, store.ErrNotFound):
+		// No object: a free key, or a lost original whose sidecar stands
+		// (review I4). The sidecar is the evidence of what was published,
+		// read here under the package lock, whatever the object says.
+		existing, err = s.d.Store.Sidecar(ctx, id)
+		switch {
+		case err == nil:
+			lost = true
+		case errors.Is(err, store.ErrUnreadable):
+			return refuse(resultRefused, "unreadable", &UnreadableError{Key: u.Key},
+				map[string]any{"sha256": staged.SHA256})
+		case errors.Is(err, store.ErrNotFound):
+			existing = nil
+		default:
+			s.uploads.Inc(repo, resultFailed)
+			return nil, fmt.Errorf("hosted: %w", err)
+		}
+	default:
+		s.uploads.Inc(repo, resultFailed)
+		return nil, fmt.Errorf("hosted: %w", err)
+	}
+	// The same bytes over a lost original bring it back: a restore, from a
+	// backup or the client's own copy, audited as a publish that says so,
+	// under the record that was there (who published it and when).
+	restore := lost && existing.SHA256 == staged.SHA256 && existing.Size == staged.Size
+	switch {
+	case restore:
+	case lost && !u.Overwrite:
+		return refuse(resultRefused, "lost", fmt.Errorf("%w: %s", ErrLost, u.Key),
+			map[string]any{"sha256": staged.SHA256, "old_sha256": existing.SHA256})
+	case existing != nil && !undescribed && !u.Overwrite:
+		return refuse(resultRefused, "exists", fmt.Errorf("%w: %s", ErrExists, u.Key),
+			map[string]any{"sha256": staged.SHA256, "old_sha256": existing.SHA256})
+	case undescribed && !u.Overwrite:
+		// Without overwrite, what is there is an original all the same, and
+		// nothing may replace it unseen: `index restamp` repairs a copy that
+		// lost its times, and a delete removes the pair (Plan P ruling R25).
+		// A repo that allows overwriting lets a retry replace the pair,
+		// audited as an overwrite of what the sidecar describes.
+		return refuse(resultRefused, "undescribed", fmt.Errorf("%w: %s", ErrUndescribed, u.Key),
+			map[string]any{"sha256": staged.SHA256, "old_sha256": existing.SHA256})
+	}
+	if u.Check != nil {
+		if err := u.Check(staged); err != nil {
+			if errors.Is(err, ErrIdentical) && !lost {
+				s.uploads.Inc(repo, resultIdentical)
+				return existing, ErrIdentical
+			}
+			return refuse(resultRefused, err.Error(), err, map[string]any{"sha256": staged.SHA256})
+		}
+	}
+
+	now := s.now().UTC()
+	m := &store.Meta{
+		V: store.MetaVersion, Repo: repo, Upstream: store.HostedUpstream, Key: u.Key,
+		Kind: u.Kind, Name: u.Name, Size: staged.Size, SHA256: staged.SHA256,
+		ContentType: u.ContentType, FetchedAt: now,
+		// What a raw GET answers as Last-Modified, and what `curl -z`
+		// compares against.
+		LastModified: now.Format(http.TimeFormat),
+		Record: &store.Record{
+			Package: u.Package, Version: u.Version, PublishedAt: now,
+			PublishedBy: publisher(u.Caller), Format: u.Format,
+		},
+	}
+	if restore && existing.Record != nil {
+		// The record and the answers a GET gave stay those of the original
+		// publish; only the bytes, and their stamp, are new.
+		rec := *existing.Record
+		m.Record, m.LastModified, m.ContentType = &rec, existing.LastModified, existing.ContentType
+	}
+	// The sidecar is validated before the audit record, so that a record
+	// that no sidecar can carry (a version too long, a format document too
+	// large) is refused rather than audited and then failed.
+	if _, err := m.Encode(); err != nil {
+		return refuse(resultRefused, "invalid record", fmt.Errorf("hosted: %w", err), nil)
+	}
+
+	action := audit.ActionPublish
+	detail := map[string]any{"sha256": staged.SHA256, "size": staged.Size}
+	switch {
+	case restore:
+		detail["restore"] = true
+	case existing != nil:
+		action = audit.ActionOverwrite
+		detail = map[string]any{"old_sha256": existing.SHA256, "new_sha256": staged.SHA256, "size": staged.Size}
+	}
+	if tombstoned {
+		detail["tombstone_removed"] = true
+	}
+	if undescribed {
+		detail["undescribed"] = true
+	}
+	if lost && !restore {
+		detail["lost"] = true
+	}
+	// Step 5: no publish without its record. An upload whose record cannot
+	// be written is refused before anything is committed.
+	if err := s.d.Audit.Audit(ctx, u.Caller, action, repo, u.Key, audit.ResultOK, detail); err != nil {
+		s.uploads.Inc(repo, resultFailed)
+		return nil, fmt.Errorf("%w: %w", ErrUnaudited, err)
+	}
+
+	// The record is written: the commit goes through even if the client
+	// has gone in the meantime, which it will see as an identical retry.
+	cctx := context.WithoutCancel(ctx)
+	committed = true // CommitStaged owns tmp from here, and removes it on failure
+	if err := s.d.Engine.CommitStaged(cctx, id, tmp, m); err != nil {
+		result := resultFailed
+		if errors.Is(err, syscall.ENOSPC) {
+			result, err = resultNoSpace, fmt.Errorf("%w: %w", ErrNoSpace, err)
+			s.d.Engine.SetLowDisk(true)
+			s.setFull(repo, true)
+		}
+		s.uploads.Inc(repo, result)
+		// Best effort: the publish record says what was attempted, and this
+		// one that it did not happen (hosted spec §6.1).
+		fd := map[string]any{"sha256": staged.SHA256, "error": err.Error()}
+		if aerr := s.d.Audit.Audit(cctx, u.Caller, audit.ActionPublishFailed, repo, u.Key, audit.ResultFailed, fd); aerr != nil {
+			s.log.Warn("publish.failed could not be audited", "repo", repo, "key", u.Key, "err", aerr)
+		}
+		return nil, fmt.Errorf("hosted: commit %s: %w", id, err)
+	}
+	if tombstoned {
+		// The key is in use again (overwrite: true). A tombstone left behind
+		// by a failure here blocks nothing under overwrite, so it is logged.
+		if err := s.d.Store.DeleteRecord(cctx, store.TombstoneKey(repo, u.Key)); err != nil {
+			s.log.Warn("tombstone not removed after a publish over it", "repo", repo, "key", u.Key, "err", err)
+		} else if err := s.d.Index.DeleteTombstone(repo, u.Key); err != nil {
+			s.log.Warn("index write failed", "op", "delete tombstone", "repo", repo, "key", u.Key, "err", err)
+		}
+	}
+	s.setFull(repo, false)
+	s.uploads.Inc(repo, resultPublished)
+	return m, nil
+}
+
+// stageWriter is where stage writes the staged file's bytes: the file
+// itself. Tests replace it to make a write fail as a full disk does.
+var stageWriter = func(f *os.File) io.Writer { return f }
+
+// stage copies body to a temporary file of the store, hashing it, and cuts it
+// past limit bytes (hosted spec §6.1 steps 2 and 3). length is the declared
+// Content-Length, -1 when unknown; a body that ends before it is ErrBody.
+func (s *Service) stage(body io.Reader, length, limit int64) (*os.File, Staged, error) {
+	tmp, err := s.d.Store.TempFile()
+	if err != nil {
+		if errors.Is(err, syscall.ENOSPC) {
+			s.d.Engine.SetLowDisk(true)
+			return nil, Staged{}, fmt.Errorf("%w: %w", ErrNoSpace, err)
+		}
+		return nil, Staged{}, fmt.Errorf("hosted: %w", err)
+	}
+	h := sha256.New()
+	n, err := copyStaged(io.MultiWriter(stageWriter(tmp), h), io.LimitReader(body, limit+1))
+	switch {
+	case err != nil && errors.Is(err, errWrite) && errors.Is(err, syscall.ENOSPC):
+		s.d.Engine.SetLowDisk(true)
+		err = fmt.Errorf("%w: %w", ErrNoSpace, err)
+	case err != nil && errors.Is(err, errWrite):
+		err = fmt.Errorf("hosted: staging: %w", err)
+	case err != nil:
+		err = fmt.Errorf("%w: %w", ErrBody, err)
+	case n > limit:
+		err = ErrTooLarge
+	case length >= 0 && n != length:
+		err = fmt.Errorf("%w: %d bytes of the %d announced", ErrBody, n, length)
+	}
+	if err != nil {
+		store.Discard(tmp)
+		return nil, Staged{}, err
+	}
+	return tmp, Staged{SHA256: hex.EncodeToString(h.Sum(nil)), Size: n, Path: tmp.Name()}, nil
+}
+
+// errWrite marks a failure of the staged file's side of the copy, which is
+// the disk's fault, not the client's.
+var errWrite = errors.New("write")
+
+// copyStaged is io.Copy that tells a failed write from a failed read.
+func copyStaged(dst io.Writer, src io.Reader) (int64, error) {
+	buf := make([]byte, 64<<10)
+	var n int64
+	for {
+		nr, rerr := src.Read(buf)
+		if nr > 0 {
+			nw, werr := dst.Write(buf[:nr])
+			n += int64(nw)
+			if werr == nil && nw != nr {
+				werr = io.ErrShortWrite
+			}
+			if werr != nil {
+				return n, fmt.Errorf("%w: %w", errWrite, werr)
+			}
+		}
+		if rerr == io.EOF {
+			return n, nil
+		}
+		if rerr != nil {
+			return n, rerr
+		}
+	}
+}
+
+// tombstoneRoom checks that the tombstone of a key could be written: nil,
+// ErrTombstoneConflict, or the error of a store that could not look.
+func (s *Service) tombstoneRoom(ctx context.Context, repo, key string) error {
+	switch err := s.d.Store.RecordConflict(ctx, store.TombstoneKey(repo, key)); {
+	case errors.Is(err, store.ErrConflict):
+		return fmt.Errorf("%w: %s", ErrTombstoneConflict, key)
+	case err != nil:
+		return fmt.Errorf("hosted: tombstone of %s/%s: %w", repo, key, err)
+	}
+	return nil
+}
+
+// Tombstoned reports whether a key of a hosted repo was deleted and its
+// tombstone stands (hosted spec §9.3). It reads the record file, which is the
+// truth, never the index (a directory of other tombstones at its path is no
+// tombstone, review I3): an index write can fail or be behind a rebuild, and
+// a name freed by mistake is a republished release.
+func (s *Service) Tombstoned(ctx context.Context, repo, key string) (bool, error) {
+	if _, err := hostedID(repo, key); err != nil {
+		return false, err
+	}
+	_, err := s.d.Store.GetRecord(ctx, store.TombstoneKey(repo, key))
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, store.ErrNotFound):
+		return false, nil
+	}
+	return false, fmt.Errorf("hosted: tombstone of %s/%s: %w", repo, key, err)
+}

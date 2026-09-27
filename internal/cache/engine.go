@@ -67,8 +67,14 @@ type Engine struct {
 	negative   *negative
 	unstorable *negative // the paths of spec §4.3, which are proxied
 	keys       *keyLocks
+	pkgs       *lockMap[packageKey] // the package locks of hosted repos (PackageLock)
 	stamps     *Stamps
-	lowDisk    atomic.Bool
+	// writes counts the Published and Deleted results per repo, which the
+	// tallies have no column for (they are the proxy's figures, stored as
+	// index rows): the map is built once for the configured repos and never
+	// grows.
+	writes  map[string]*[2]atomic.Int64
+	lowDisk atomic.Bool
 
 	ctx    context.Context // the life of the engine: fills hang on it, never on a client
 	cancel context.CancelFunc
@@ -108,10 +114,14 @@ func New(o Options) (*Engine, error) {
 		log: o.Logger, now: o.Now, onRequest: o.OnRequest,
 		clients: map[clientKey]*upstream.Client{}, slots: map[clientKey]chan struct{}{},
 		negative: newNegative(negativeEntries), unstorable: newNegative(unstorableEntries),
-		keys: newKeyLocks(), stamps: newStamps(),
-		fills: map[store.ID]*fill{}, flights: map[store.ID]*flight{}, confirms: map[store.ID]*flight{},
+		keys: newKeyLocks(), pkgs: newLockMap[packageKey](), stamps: newStamps(),
+		writes: map[string]*[2]atomic.Int64{},
+		fills:  map[store.ID]*fill{}, flights: map[store.ID]*flight{}, confirms: map[store.ID]*flight{},
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
+	for _, repo := range o.Config.Repos {
+		e.writes[repo.Name] = new([2]atomic.Int64)
+	}
 	um := upstream.NewMetrics(o.Registry)
 	for _, repo := range o.Config.Repos {
 		for _, up := range repo.Upstreams {
@@ -149,13 +159,16 @@ func (e *Engine) registerMetrics(r *metrics.Registry) {
 	}
 	// The client counters are read from the tallies at scrape time: one set
 	// of counters feeds the endpoint, the statistics and the dashboard.
-	results := []Result{Hit, Miss, Stale, NotFound, Passthrough, Refused, Failed}
+	results := []Result{Hit, Miss, Stale, NotFound, Passthrough, Refused, Failed, Published, Deleted}
 	r.Func("kissmirror_client_requests_total", "Client requests, by result.", "counter", []string{"repo", "format", "result"}, func() []metrics.Sample {
 		counts := e.tallies.Snapshot()
 		var out []metrics.Sample
 		for _, repo := range e.cfg.Repos {
 			c := counts[repo.Name]
 			by := map[Result]int64{Hit: c.Hits, Miss: c.Misses, Stale: c.Stale, NotFound: c.NotFound, Passthrough: c.Passthrough, Refused: c.Denied, Failed: c.Errors}
+			if w := e.writes[repo.Name]; w != nil {
+				by[Published], by[Deleted] = w[0].Load(), w[1].Load()
+			}
 			for _, result := range results {
 				out = append(out, metrics.Sample{Labels: []string{repo.Name, repo.Format, string(result)}, Value: float64(by[result])})
 			}

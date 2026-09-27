@@ -1,0 +1,175 @@
+package cache
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// The primitives of hosted repos (hosted spec §6, Plan P ruling R15). The
+// hosted package owns the upload pipeline; the engine keeps what must stay
+// under its locks, and what formats must not reach: the package lock, the
+// commit of a staged file, the delete of a hosted object, and serving one.
+
+// ErrNotHosted is what the hosted primitives answer for an ID of a proxy
+// repo's upstream: the engine's own fills commit and evict those, and nothing
+// else may.
+var ErrNotHosted = errors.New("cache: not a hosted object")
+
+// packageKey names one package of one repo, the unit the package lock
+// serialises.
+type packageKey struct{ repo, pkg string }
+
+// PackageLock waits for the lock of one package of a hosted repo (hosted spec
+// §6.1; hosted.PackageOf names it: a raw file is its own package) and
+// returns the function that releases it. It is held from the immutability
+// check to the commit, so that two concurrent uploads of one name never both
+// pass the check.
+//
+// The order is always the package lock first, then an object's lock
+// (CommitStaged and DeleteHosted take that one inside): a commit holds the
+// object lock only for its own rename, and taking them the other way round
+// would let a commit that waits for a package deadlock against an upload of
+// that package waiting for the object.
+func (e *Engine) PackageLock(repo, pkg string) (unlock func()) {
+	return e.pkgs.Lock(packageKey{repo, pkg})
+}
+
+// ServeStored answers a GET or a HEAD from the store, for an object that no
+// upstream can bring: Range support, the sha256 as ETag, conditional requests,
+// sendfile, and the access stamp that retention's keep_if_used_days reads
+// (hosted spec §9.1). The result is Hit. ok is false when the object is not
+// there, and nothing was written. The caller records the outcome.
+func (e *Engine) ServeStored(w http.ResponseWriter, r *http.Request, id store.ID) (Outcome, bool) {
+	return e.serveHeld(w, r, id, Hit, ownURL)
+}
+
+// CommitStaged stores a staged upload under a hosted ID and indexes it, under
+// the object's lock: the commit of hosted spec §6.1, step 6. tmp comes from
+// Store.TempFile and is owned by the call, closed and removed on failure like
+// Store.Commit's. m must carry the record of who published it; the store
+// refuses a hosted sidecar without one, and so does this, before anything is
+// written.
+//
+// An existing object of that ID is replaced (raw's overwrite): whether that
+// is allowed is the caller's check, made under the package lock.
+func (e *Engine) CommitStaged(ctx context.Context, id store.ID, tmp *os.File, m *store.Meta) error {
+	if !id.Hosted() {
+		store.Discard(tmp)
+		return fmt.Errorf("%w: %s", ErrNotHosted, id)
+	}
+	if m.Record == nil {
+		store.Discard(tmp)
+		return fmt.Errorf("cache: commit %s: a hosted object needs its record", id)
+	}
+	return e.commit(ctx, id, tmp, m)
+}
+
+// DeleteHosted removes a hosted object and its index row, under the object's
+// lock. It is the last step of an audited delete or of retention (hosted spec
+// §9), which write their audit record and the tombstone first; nothing else
+// removes a hosted object. A missing object is not an error, as for
+// Store.Delete.
+func (e *Engine) DeleteHosted(ctx context.Context, id store.ID) error {
+	if !id.Hosted() {
+		return fmt.Errorf("%w: %s", ErrNotHosted, id)
+	}
+	defer e.keys.Lock(id)()
+	if err := e.store.Delete(ctx, id); err != nil {
+		return err
+	}
+	e.indexed("delete", id, e.index.Delete(id.Repo, id.Upstream, id.Key))
+	return nil
+}
+
+// UpdateHosted rewrites the sidecar of a hosted object and its index row,
+// under the object's lock: a hold, a release, and later a yank or a
+// deprecation change the record, never the bytes (hosted spec §5.2, §9.5).
+// edit gets the sidecar as the store holds it and changes it in place; an
+// error from it changes nothing and is returned as it is. A missing object is
+// store.ErrNotFound. An object that does not carry its sidecar's stamp gets
+// its record changed all the same (Plan P re-review N4): a hold must not
+// wait for `index restamp`, and the sidecar keeps the stamp it had, so the
+// object stays undescribed and unserved until it is repaired.
+//
+// The row keeps its last access: the one written is the object's publish
+// time, and the index keeps the later of the two, so that a hold is never
+// counted as a use by keep_if_used_days.
+func (e *Engine) UpdateHosted(ctx context.Context, id store.ID, edit func(m *store.Meta) error) error {
+	if !id.Hosted() {
+		return fmt.Errorf("%w: %s", ErrNotHosted, id)
+	}
+	defer e.keys.Lock(id)()
+	m, err := e.store.Stat(ctx, id)
+	if err != nil && !(errors.Is(err, store.ErrNotDescribed) && m != nil) {
+		return err
+	}
+	if err := edit(m); err != nil {
+		return err
+	}
+	if m.Record == nil {
+		return fmt.Errorf("cache: update %s: a hosted object needs its record", id)
+	}
+	if err := e.store.PutMeta(ctx, id, m); err != nil {
+		return err
+	}
+	e.indexed("upsert", id, e.index.Upsert(index.RowFromMeta(m, m.FetchedAt)))
+	return nil
+}
+
+// DeleteHostedIfGone removes the sidecar and the index row of a hosted
+// object whose bytes are gone, and reports whether it did: what `kissmirror
+// admin reconcile --accept-missing` accepts as lost (hosted spec §11). The
+// look and the removal happen under the object's lock, so that a commit in
+// progress is never taken for a loss (a hosted commit renames its object
+// before its sidecar, Plan P ruling R24, and an overwrite's old sidecar
+// stands over the new bytes until the new one lands). Bytes that are there
+// are left alone, described or not, and whatever their sidecar says: the
+// look is at the object's path (Plan P re-review N2), since Stat answers
+// "not found" for bytes whose sidecar it cannot read.
+func (e *Engine) DeleteHostedIfGone(ctx context.Context, id store.ID) (bool, error) {
+	if !id.Hosted() {
+		return false, fmt.Errorf("%w: %s", ErrNotHosted, id)
+	}
+	defer e.keys.Lock(id)()
+	there, err := e.objectThere(ctx, id)
+	if err != nil || there {
+		return false, err
+	}
+	if err := e.store.Delete(ctx, id); err != nil {
+		return false, err
+	}
+	if err := e.index.Delete(id.Repo, id.Upstream, id.Key); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// objectLooker is a store that can say whether an object's bytes are there
+// without its sidecar: *store.FS.
+type objectLooker interface {
+	HasObject(ctx context.Context, id store.ID) (bool, error)
+}
+
+// objectThere reports whether the bytes of a hosted object are there. A
+// store that cannot look at them alone is asked through Stat, and whatever
+// it answers but plain absence counts as there: an unreadable sidecar as
+// much as an undescribed object.
+func (e *Engine) objectThere(ctx context.Context, id store.ID) (bool, error) {
+	if l, ok := e.store.(objectLooker); ok {
+		return l.HasObject(ctx, id)
+	}
+	switch _, err := e.store.Stat(ctx, id); {
+	case err == nil, errors.Is(err, store.ErrNotDescribed), errors.Is(err, store.ErrUnreadable):
+		return true, nil
+	case errors.Is(err, store.ErrNotFound):
+		return false, nil
+	default:
+		return false, err
+	}
+}

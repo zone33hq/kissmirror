@@ -29,6 +29,15 @@ const (
 	Failed      Result = "error"       // 5xx
 )
 
+// The results of the writes to a hosted repo (hosted spec §6.1, §9): an
+// upload that was stored, and a delete that removed an object and left its
+// tombstone. An upload that is refused ends with Refused or Failed like any
+// other request.
+const (
+	Published Result = "published"
+	Deleted   Result = "deleted"
+)
+
 // noResult is the label the duration histogram carries for a request that
 // ended with no result.
 const noResult = "none"
@@ -165,6 +174,14 @@ func (e *Engine) Record(r *http.Request, repo string, o Outcome, took time.Durat
 		return
 	}
 	e.tallies.Add(repo, o.counts())
+	if w := e.writes[repo]; w != nil {
+		switch o.Result {
+		case Published:
+			w[0].Add(1)
+		case Deleted:
+			w[1].Add(1)
+		}
+	}
 	result := string(o.Result)
 	if result == "" {
 		result = noResult

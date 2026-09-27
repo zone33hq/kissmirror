@@ -1,0 +1,334 @@
+package hosted
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+func TestDeleteLeavesATombstoneAndAnAuditRecord(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("dir/a.txt", "gone soon")
+	g.clock.advance(time.Hour)
+	if err := g.svc.Delete(ctx, ci, g.repo, "dir/a.txt", store.TombstoneDelete); err != nil {
+		t.Fatal(err)
+	}
+	if _, held := g.held("dir/a.txt"); held {
+		t.Error("the object is still there")
+	}
+	if _, ok, _ := g.ix.Get("tools", store.HostedUpstream, "dir/a.txt"); ok {
+		t.Error("the row is still there")
+	}
+	doc, err := g.st.GetRecord(ctx, store.TombstoneKey("tools", "dir/a.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tomb, err := store.DecodeTombstone(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tomb.SHA256 != sum("gone soon") || tomb.Reason != store.TombstoneDelete || !tomb.DeletedAt.Equal(g.clock.now()) ||
+		tomb.DeletedBy != (store.Publisher{Actor: "ci-bot", Token: "tok123", IP: "10.0.0.7"}) {
+		t.Errorf("tombstone %+v", tomb)
+	}
+	if row, ok, _ := g.ix.GetTombstone("tools", "dir/a.txt"); !ok || row.SHA256 != sum("gone soon") {
+		t.Errorf("index tombstone %+v %v", row, ok)
+	}
+	calls := g.audit.recorded()
+	last := calls[len(calls)-1]
+	if last.action != audit.ActionDelete || last.result != audit.ResultOK || last.detail["sha256"] != sum("gone soon") ||
+		last.detail["reason"] != store.TombstoneDelete {
+		t.Errorf("record %+v", last)
+	}
+	if ok, err := g.svc.Tombstoned(ctx, "tools", "dir/a.txt"); !ok || err != nil {
+		t.Errorf("Tombstoned %v %v", ok, err)
+	}
+	// A second delete finds nothing.
+	wantErr(t, g.svc.Delete(ctx, ci, g.repo, "dir/a.txt", store.TombstoneDelete), ErrNotFound)
+}
+
+// The audit record comes first, then the tombstone, then the object: at the
+// audit nothing has changed, and a tombstone never stands without its record.
+func TestDeleteOrder(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("a.txt", "a")
+	var sawHeld, sawTomb bool
+	g.audit.before = func(c auditCall) {
+		if c.action == audit.ActionDelete {
+			_, sawHeld = g.held("a.txt")
+			sawTomb, _ = g.svc.Tombstoned(ctx, "tools", "a.txt")
+		}
+	}
+	if err := g.svc.Delete(ctx, ci, g.repo, "a.txt", store.TombstoneDelete); err != nil {
+		t.Fatal(err)
+	}
+	if !sawHeld || sawTomb {
+		t.Errorf("at the audit: held %v, tombstone %v", sawHeld, sawTomb)
+	}
+}
+
+func TestDeleteWithTheAuditLogDownChangesNothing(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("a.txt", "a")
+	g.audit.failing(audit.ResultOK, true)
+	err := g.svc.Delete(ctx, ci, g.repo, "a.txt", store.TombstoneDelete)
+	wantErr(t, err, ErrUnaudited)
+	if _, held := g.held("a.txt"); !held {
+		t.Error("deleted without an audit record")
+	}
+	if ok, _ := g.svc.Tombstoned(ctx, "tools", "a.txt"); ok {
+		t.Error("a tombstone without an audit record")
+	}
+}
+
+// A tombstone written but the object not removed (a crash in between, or a
+// store that fails) blocks reuse and loses nothing; the delete is audited
+// as failed.
+func TestDeleteThatFailsAfterItsTombstone(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("a", "file")
+	// The tombstone record of "a" cannot be written: the store fails it.
+	g.st.mu.Lock()
+	g.st.putRecordErr = errors.New("disk on fire")
+	g.st.mu.Unlock()
+	err := g.svc.Delete(ctx, ci, g.repo, "a", store.TombstoneDelete)
+	if err == nil {
+		t.Fatal("the delete succeeded without its tombstone")
+	}
+	if _, held := g.held("a"); !held {
+		t.Error("the object went without its tombstone")
+	}
+	calls := g.audit.recorded()
+	if last := calls[len(calls)-1]; last.action != audit.ActionDelete || last.result != audit.ResultFailed || last.detail["error"] == nil {
+		t.Errorf("record %+v", last)
+	}
+}
+
+func TestDeleteRules(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("a.txt", "a")
+	wantErr(t, g.svc.Delete(ctx, ci, g.repo, "nothing", store.TombstoneDelete), ErrNotFound)
+	if err := g.svc.Delete(ctx, ci, g.repo, "a.txt", "overwrite"); err == nil {
+		t.Error("a delete with the reason of an overwrite")
+	}
+	if err := g.svc.Delete(ctx, ci, g.repo, "../a", store.TombstoneDelete); !errors.Is(err, store.ErrInvalidKey) {
+		t.Errorf("bad key: %v", err)
+	}
+	g.repo.ReadOnly = true
+	wantErr(t, g.svc.Delete(ctx, ci, g.repo, "a.txt", store.TombstoneDelete), ErrReadOnly)
+	// read_only freezes retention too (review I6).
+	wantErr(t, g.svc.Delete(ctx, ci, g.repo, "a.txt", store.TombstoneRetention), ErrReadOnly)
+	g.repo.ReadOnly = false
+	// A retention delete's record is retention.delete.
+	if err := g.svc.Delete(ctx, ci, g.repo, "a.txt", store.TombstoneRetention); err != nil {
+		t.Fatal(err)
+	}
+	calls := g.audit.recorded()
+	if last := calls[len(calls)-1]; last.action != audit.ActionRetentionDelete || last.detail["reason"] != store.TombstoneRetention {
+		t.Errorf("record %+v", last)
+	}
+	proxy := &config.Repo{Name: "tools", Format: config.FormatRaw}
+	if err := g.svc.Delete(ctx, ci, proxy, "a.txt", store.TombstoneDelete); err == nil {
+		t.Error("a delete of a proxy repo")
+	}
+}
+
+// Under overwrite: false a tombstone blocks the name for ever, even for the
+// same bytes; under overwrite: true a publish reuses it and removes the
+// tombstone (hosted spec §8.1, §9.3).
+func TestTombstoneBlocksReuseUnlessOverwrite(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("rel/v1.tar.gz", "release")
+	if err := g.svc.Delete(ctx, ci, g.repo, "rel/v1.tar.gz", store.TombstoneDelete); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{"release", "another"} {
+		_, err := g.publish("rel/v1.tar.gz", body)
+		wantErr(t, err, ErrTombstone)
+	}
+	calls := g.audit.recorded()
+	if last := calls[len(calls)-1]; last.result != audit.ResultRefused || last.detail["reason"] != "tombstone" {
+		t.Errorf("record %+v", last)
+	}
+
+	// The record file is the truth: an index that lost the row changes
+	// nothing.
+	if err := g.ix.DeleteTombstone("tools", "rel/v1.tar.gz"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := g.publish("rel/v1.tar.gz", "another")
+	wantErr(t, err, ErrTombstone)
+
+	g.repo.Overwrite = true
+	if _, err := g.publish("rel/v1.tar.gz", "another"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := g.svc.Tombstoned(ctx, "tools", "rel/v1.tar.gz"); ok {
+		t.Error("the tombstone is still there")
+	}
+	calls = g.audit.recorded()
+	if last := calls[len(calls)-1]; last.action != audit.ActionPublish || last.detail["tombstone_removed"] != true {
+		t.Errorf("record %+v", last)
+	}
+}
+
+// A tombstone record that cannot be read refuses the upload: a name is never
+// freed by an error.
+func TestUnreadableTombstoneRefusesTheUpload(t *testing.T) {
+	g := newRig(t)
+	g.unreadableRecord("a")
+	_, err := g.publish("a", "a")
+	if err == nil || errors.Is(err, ErrTombstone) {
+		t.Fatalf("err %v, want the read's own error", err)
+	}
+	if _, held := g.held("a"); held {
+		t.Error("published over a tombstone that could not be read")
+	}
+	if _, err := g.svc.Tombstoned(ctx, "tools", strings.Repeat("x", 300)); err == nil {
+		t.Error("an invalid key has no tombstone to read")
+	}
+}
+
+// unreadableRecord puts a file larger than any record where the tombstone
+// record of key would be: one that is there and cannot be read.
+func (g *rig) unreadableRecord(key string) {
+	g.t.Helper()
+	path := filepath.Join(g.st.Root(), "records", "tools", "tombstones", key+".json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		g.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.Repeat([]byte(" "), store.MaxRecord+1), 0o600); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func TestListReadsTheIndexWhenItIsReady(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("b.txt", "b")
+	g.mustPublish("a/c.txt", "c")
+	rows, err := g.svc.List("tools", "", 0)
+	if err != nil || len(rows) != 2 || rows[0].Key != "a/c.txt" || rows[1].Key != "b.txt" {
+		t.Fatalf("rows %+v %v", rows, err)
+	}
+	g.svc.d.Index = notReady{g.ix}
+	if _, err := g.svc.List("tools", "", 0); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("err %v", err)
+	}
+	var _ Index = (*index.Late)(nil)
+}
+
+// The tombstones of "a" and "a.json/b" would be a file and a directory of
+// one name (review I3); the sidecars of the two keys are too, so the two
+// objects never live at once, and the conflict is a tombstone outliving its
+// object. In both orders: a key whose tombstone could never be written is
+// not published, refused before any ok record, and a directory of
+// tombstones is no tombstone of the key it names.
+func TestTombstoneRecordConflictBothOrders(t *testing.T) {
+	// "a" deleted first: its tombstone is the file a.json.
+	g := newRig(t)
+	g.mustPublish("a", "one")
+	if err := g.svc.Delete(ctx, ci, g.repo, "a", store.TombstoneDelete); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	_, err := g.publish("a.json/b", "two")
+	wantErr(t, err, ErrTombstoneConflict)
+	wantErr(t, err, store.ErrConflict)
+	if _, stored := g.held("a.json/b"); stored {
+		t.Error("a key whose tombstone could never be written was published")
+	}
+	if calls := g.audit.recorded(); len(calls) != 1 || calls[0].result != audit.ResultRefused || calls[0].detail["reason"] != "tombstone conflict" {
+		t.Errorf("audit %+v", calls)
+	}
+
+	// "a.json/b" deleted first: its tombstone is under the directory a.json.
+	g = newRig(t, func(r *config.Repo) { r.Overwrite = true })
+	g.mustPublish("a.json/b", "two")
+	if err := g.svc.Delete(ctx, ci, g.repo, "a.json/b", store.TombstoneDelete); err != nil {
+		t.Fatal(err)
+	}
+	if tb, err := g.svc.Tombstoned(ctx, "tools", "a"); tb || err != nil {
+		t.Errorf("a directory of tombstones read as the tombstone of a: %v %v", tb, err)
+	}
+	g.audit.reset()
+	_, err = g.publish("a", "one")
+	wantErr(t, err, ErrTombstoneConflict)
+	if _, stored := g.held("a"); stored {
+		t.Error("a key whose tombstone could never be written was published")
+	}
+	if tb, _ := g.svc.Tombstoned(ctx, "tools", "a.json/b"); !tb {
+		t.Error("the other key's tombstone is gone")
+	}
+	for _, c := range g.audit.recorded() {
+		if c.result == audit.ResultOK {
+			t.Errorf("an ok record for a refused change: %+v", c)
+		}
+	}
+}
+
+// A delete whose tombstone could not be written does not start: refused
+// before its ok record, the object kept (review I3). The collision is made
+// by hand here; in service it takes a publish racing a delete of the other
+// key.
+func TestADeleteThatCouldLeaveNoTombstoneIsRefused(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("a.json/b", "two")
+	tb := store.Tombstone{Repo: "tools", Key: "a", DeletedAt: g.clock.now(), DeletedBy: store.Publisher{Actor: "x"}, SHA256: sum("one"), Reason: store.TombstoneDelete}
+	doc, err := tb.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.st.PutRecord(ctx, tb.RecordKey(), doc); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	err = g.svc.Delete(ctx, ci, g.repo, "a.json/b", store.TombstoneDelete)
+	wantErr(t, err, ErrTombstoneConflict)
+	if _, still := g.held("a.json/b"); !still {
+		t.Error("a delete that could leave no tombstone removed the object")
+	}
+	if calls := g.audit.recorded(); len(calls) != 1 || calls[0].action != audit.ActionDelete || calls[0].result != audit.ResultRefused {
+		t.Errorf("audit %+v", calls)
+	}
+}
+
+// A client's delete of an object that does not match its sidecar removes the
+// pair, and its record says so: the sha256 it names is the sidecar's, not
+// that of the bytes removed (Plan P re-review N4b). A described one's record
+// does not carry the flag.
+func TestDeleteOfAnUndescribedObjectSaysSo(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("d/f", "one")
+	g.mustPublish("d/g", "two")
+	old := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(g.objectPath("d/f"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	for _, key := range []string{"d/f", "d/g"} {
+		if err := g.svc.Delete(ctx, ci, g.repo, key, store.TombstoneDelete); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Lstat(g.objectPath("d/f")); !os.IsNotExist(err) {
+		t.Errorf("the undescribed object is still there: %v", err)
+	}
+	calls := g.audit.recorded()
+	if len(calls) != 2 || calls[0].action != audit.ActionDelete || calls[0].detail["undescribed"] != true || calls[0].detail["sha256"] != sum("one") {
+		t.Errorf("the delete of the undescribed object: %+v", calls)
+	}
+	if len(calls) == 2 {
+		if _, ok := calls[1].detail["undescribed"]; ok {
+			t.Errorf("the delete of a described object: %+v", calls[1])
+		}
+	}
+}

@@ -1,0 +1,302 @@
+// Package hosted is the engine side of hosted repositories (hosted spec §5,
+// §6, §9): the upload pipeline (stage, check, audit, commit), deletes and
+// their tombstones, and the disk check of uploads. Formats reach it through
+// format.Deps.Hosted and never see the store, the index or the engine's
+// primitives; this package may use all three (Plan P ruling R15).
+//
+// Every write follows two rules. No publish or delete happens without its
+// audit record, written first: a record that cannot be written stops the
+// change (fail closed, auth spec §8.4). And every write of one package holds
+// the package lock, taken before any object lock (cache.Engine.PackageLock).
+package hosted
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/cache"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// Errors of the hosted operations. The formats map them to statuses: 409 for
+// ErrExists, ErrTombstone, ErrTombstoneConflict and ErrUnreadable, 200 for ErrIdentical, 405 for ErrReadOnly, 413
+// for ErrTooLarge, 507 for ErrNoSpace, 503 for ErrUnaudited, 400 for ErrBody,
+// 404 for ErrNotFound.
+var (
+	ErrExists = errors.New("hosted: already exists")
+	// ErrUndescribed is an upload over an object that does not match its
+	// sidecar (an interrupted write, a copy that lost its times) in a repo
+	// that does not allow overwriting (Plan P ruling R25). It wraps
+	// ErrExists: it is a conflict with what is stored.
+	ErrUndescribed = fmt.Errorf("%w: the stored object does not match its sidecar", ErrExists)
+	ErrIdentical   = errors.New("hosted: identical to what is stored")
+	ErrTombstone   = errors.New("hosted: the name was used before and deleted")
+	ErrReadOnly    = errors.New("hosted: the repo is read-only")
+	ErrTooLarge    = errors.New("hosted: larger than max_upload")
+	ErrNoSpace     = errors.New("hosted: not enough disk space")
+	// ErrUnaudited is a change refused because its audit record could not
+	// be written (hosted spec §6.1 step 5). It wraps the Auditor's error as
+	// well, authz.ErrAuditUnavailable for the real one.
+	ErrUnaudited = errors.New("hosted: the audit record could not be written, so nothing was changed")
+	// ErrBody is an upload whose body could not be read whole: the client
+	// went away, stalled past UploadIdle, or sent fewer bytes than its
+	// Content-Length.
+	ErrBody = errors.New("hosted: the upload body could not be read")
+	// ErrNotFound is a delete of a key that holds nothing.
+	ErrNotFound = errors.New("hosted: not found")
+	// ErrIndexNotReady is a listing asked for while the index is being
+	// built: a hosted listing is rendered from it (hosted spec §8.1).
+	ErrIndexNotReady = errors.New("hosted: the index is not ready")
+	// ErrTombstoneConflict is a publish or a delete of a key whose
+	// tombstone's record would collide with another key's, "a" and
+	// "a.json/b" (review I3): the delete could never leave its tombstone,
+	// so neither happens. It wraps store.ErrConflict: 409.
+	// ErrLost is an upload of other bytes over a hosted object whose bytes
+	// are gone and whose sidecar stands (review I4), in a repo that does
+	// not allow overwriting: the sidecar is the evidence of what was
+	// published, and only those bytes, a restore, may take the key again,
+	// or the operator accepting the loss. It wraps ErrExists: 409.
+	// ErrUnreadable is a change of a hosted key whose sidecar is there but
+	// cannot be read, or names another object (Plan P re-review N1): what
+	// was published there cannot be told, so nothing replaces it, whatever
+	// the repo allows, and a hold on it can be neither set nor lifted. The
+	// operations return it as an *UnreadableError, which says what to do:
+	// 409.
+	ErrUnreadable        = errors.New("hosted: the sidecar is unreadable")
+	ErrLost              = fmt.Errorf("%w: the stored object is lost and its sidecar names other bytes", ErrExists)
+	ErrTombstoneConflict = fmt.Errorf("%w: its tombstone would collide with the tombstone of another path", store.ErrConflict)
+)
+
+// UnreadableError is the ErrUnreadable of one key, in the words a client and
+// an admin are told.
+type UnreadableError struct {
+	Key string
+}
+
+func (e *UnreadableError) Error() string {
+	return "hosted: " + e.Key + ": its sidecar is unreadable: restore it from a backup, or ask an admin (kissmirror admin reconcile)"
+}
+
+func (e *UnreadableError) Unwrap() error { return ErrUnreadable }
+
+// UploadIdle is the longest an upload's body may stall between two reads
+// (Plan P ruling R8). The server's ReadTimeout bounds every other request's
+// whole read; an upload replaces it with this rolling deadline (IdleBody), so
+// that a large file on a slow link is never cut while it keeps arriving.
+const UploadIdle = 60 * time.Second
+
+// Index is what the hosted package reads from and writes to the index.
+// *index.Late implements it. Writes follow the record files, which are the
+// truth: an index write that fails is logged, never an error of the
+// operation.
+type Index interface {
+	Ready() bool
+	HostedRows(repo, afterKey string, limit int) ([]index.Row, error)
+	PutTombstone(t index.Tombstone) error
+	DeleteTombstone(repo, key string) error
+	// Pointers and DeletePointer are the tags and dist-tags reconcile
+	// judges and accept-missing removes (hosted spec §11).
+	Pointers(repo, kind, scope string) ([]index.Pointer, error)
+	DeletePointer(repo, kind, scope, name string) error
+}
+
+// Auditor writes one audit record of a hosted action (Plan P design §5.1):
+// *authz.Service implements it. It is fail closed: an error means nothing was
+// recorded, and the caller makes no change.
+type Auditor interface {
+	Audit(ctx context.Context, c authz.Caller, action, repo, key, result string, detail map[string]any) error
+}
+
+// Store is the store with its records/ tree (hosted spec §5.1).
+type Store interface {
+	store.Store
+	store.Records
+	// RecordConflict says whether a record of that key could not be
+	// written because a directory of other records is where it goes, or a
+	// record file where a directory of its path goes (ErrConflict): a
+	// publish or a delete whose tombstone could never be written is refused
+	// before it is audited (review I3). *store.FS implements it; a store of
+	// keys without directories has no conflict to report.
+	RecordConflict(ctx context.Context, key string) error
+	// Sidecar returns the sidecar of an ID whether its object is there or
+	// not (store.ErrNotFound when there is none, store.ErrUnreadable when it
+	// cannot be read): a lost original is told from a free key by it
+	// (review I4).
+	Sidecar(ctx context.Context, id store.ID) (*store.Meta, error)
+	// HasObject reports whether a file is at an ID's object path, whatever
+	// its sidecar says: what accept-missing takes for lost is only what is
+	// not there (Plan P re-review N2).
+	HasObject(ctx context.Context, id store.ID) (bool, error)
+}
+
+// Deps is what the service is built from. Events, Metrics, Logger, Now and
+// Cleanup can be nil.
+type Deps struct {
+	Config  *config.Config
+	Store   Store
+	Index   Index
+	Engine  *cache.Engine
+	Audit   Auditor
+	Events  *metrics.Events
+	Metrics *metrics.Registry
+	Logger  *slog.Logger
+	Now     func() time.Time
+	// Cleanup runs a cleanup pass for a full disk (workers.TryCleanup with
+	// ReasonDisk), which evicts proxy objects only: CanStore asks it before
+	// it refuses an upload (Plan P ruling R22). It must not wait for a pass
+	// already running (review I5): it fails at once instead.
+	Cleanup func(ctx context.Context) error
+}
+
+// Service is the hosted repositories' engine side.
+type Service struct {
+	d       Deps
+	log     *slog.Logger
+	now     func() time.Time
+	uploads *metrics.Counter
+
+	// cleaning is held by the CanStore that runs a cleanup, which runs at
+	// most once per cleanupEvery; lastClean, under it, is when the last one
+	// started. A channel, so that a waiter can give up (cleanupWait).
+	cleaning  chan struct{}
+	lastClean time.Time
+
+	// full says, per hosted repo, that its last upload was refused for want
+	// of space: the dashboard event is raised when that changes, never per
+	// upload. The map holds configured repos only.
+	fullMu sync.Mutex
+	full   map[string]bool
+}
+
+// The results of kissmirror_hosted_uploads_total.
+const (
+	resultPublished = "published"
+	resultIdentical = "identical"
+	resultRefused   = "refused"
+	resultFailed    = "failed"
+	resultTooLarge  = "too_large"
+	resultNoSpace   = "no_space"
+)
+
+var uploadResults = []string{resultPublished, resultIdentical, resultRefused, resultFailed, resultTooLarge, resultNoSpace}
+
+// cleanupEvery is how often CanStore may run a cleanup pass (ruling R22).
+const cleanupEvery = time.Minute
+
+// New builds the service.
+func New(d Deps) (*Service, error) {
+	if d.Config == nil || d.Store == nil || d.Index == nil || d.Engine == nil || d.Audit == nil {
+		return nil, errors.New("hosted: Config, Store, Index, Engine and Audit are required")
+	}
+	if d.Logger == nil {
+		d.Logger = slog.New(slog.DiscardHandler)
+	}
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	if d.Events == nil {
+		d.Events = metrics.NewEvents()
+	}
+	if d.Metrics == nil {
+		d.Metrics = metrics.NewRegistry()
+	}
+	s := &Service{d: d, log: d.Logger, now: d.Now, full: map[string]bool{},
+		cleaning: make(chan struct{}, 1)}
+	s.uploads = d.Metrics.Counter("kissmirror_hosted_uploads_total", "Uploads to hosted repos, by result.", "repo", "result")
+	// Every hosted repo has its series from the start, so that a dashboard
+	// draws them before the first upload.
+	for _, repo := range d.Config.Repos {
+		if repo.Hosted() {
+			for _, r := range uploadResults {
+				s.uploads.Add(0, repo.Name, r)
+			}
+		}
+	}
+	return s, nil
+}
+
+// hostedRepo checks that repo is a configured hosted repo.
+func (s *Service) hostedRepo(repo *config.Repo) error {
+	if repo == nil || !repo.Hosted() {
+		return errors.New("hosted: not a hosted repo")
+	}
+	return nil
+}
+
+// publisher is who makes a change, as a record and a tombstone name them.
+func publisher(c authz.Caller) store.Publisher {
+	return store.Publisher{Actor: c.Principal.Name, Token: c.Principal.TokenID, IP: c.IP}
+}
+
+// PackageOf is the package of a key of a hosted repo: the name of the
+// package lock every write of the key holds (Plan P ruling R14), and the
+// package its record names. Each format has its own; a raw file is its own
+// package (review M7), so that the uploads of one directory never wait for
+// each other and only two of one path are serialised. keep_last's group of
+// raw is still the directory (rawUnits). The later formats add their case,
+// one line each (a PyPI file's project, an npm tarball's package).
+func PackageOf(repo *config.Repo, key string) string {
+	switch repo.Format {
+	default: // raw
+		return key
+	}
+}
+
+// hostedID is the store ID of a key of a hosted repo, validated.
+func hostedID(repo, key string) (store.ID, error) {
+	id := store.ID{Repo: repo, Upstream: store.HostedUpstream, Key: key}
+	if err := id.Validate(); err != nil {
+		return store.ID{}, fmt.Errorf("hosted: %w", err)
+	}
+	return id, nil
+}
+
+// List returns up to limit objects of a hosted repo ordered by key, after
+// afterKey: what a hosted listing renders (hosted spec §8.1). It answers
+// ErrIndexNotReady while the index is being built, rather than a listing
+// that looks empty.
+func (s *Service) List(repo string, afterKey string, limit int) ([]index.Row, error) {
+	if !s.d.Index.Ready() {
+		return nil, ErrIndexNotReady
+	}
+	return s.d.Index.HostedRows(repo, afterKey, limit)
+}
+
+// auditRefused records a refused write, best effort: the write is refused
+// whether the record is written or not, so its failure is only logged.
+func (s *Service) auditRefused(ctx context.Context, c authz.Caller, action, repo, key string, detail map[string]any) {
+	if err := s.d.Audit.Audit(context.WithoutCancel(ctx), c, action, repo, key, audit.ResultRefused, detail); err != nil {
+		s.log.Warn("a refused write could not be audited", "repo", repo, "key", key, "action", action, "err", err)
+	}
+}
+
+// setFull records whether a repo's uploads are refused for want of space,
+// and raises the event when that changes (hosted spec §6.2).
+func (s *Service) setFull(repo string, full bool) {
+	s.fullMu.Lock()
+	was := s.full[repo]
+	if was != full {
+		if full {
+			s.full[repo] = true
+		} else {
+			delete(s.full, repo)
+		}
+	}
+	s.fullMu.Unlock()
+	switch {
+	case full && !was:
+		s.d.Events.Add(metrics.Event{Time: s.now(), Level: "warn", Repo: repo,
+			Message: "uploads are refused: the disk is full and cleanup freed nothing (507); reads continue"})
+	case !full && was:
+		s.d.Events.Add(metrics.Event{Time: s.now(), Level: "info", Repo: repo, Message: "uploads are accepted again"})
+	}
+}

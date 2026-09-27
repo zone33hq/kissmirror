@@ -561,9 +561,16 @@ func TestCloseCancelsDownloads(t *testing.T) {
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	})
+	// What the reader sees depends on when Close lands: a broken transfer
+	// once the answer has begun, a 502 when the upstream's first bytes had
+	// not reached it yet (the upstream's hit, which the test waits for, comes
+	// before them). Never the file as if it were whole.
 	errs := make(chan error, 1)
 	go func() {
-		_, _, err := g.get("/file/up/never.whl")
+		resp, _, err := g.get("/file/up/never.whl")
+		if err == nil && resp.StatusCode >= 500 {
+			err = fmt.Errorf("status %d", resp.StatusCode)
+		}
 		errs <- err
 	}()
 	eventually(t, "the download to start", func() bool { return g.ups["up"].hitsOf("/files/never.whl") == 1 })
@@ -575,7 +582,7 @@ func TestCloseCancelsDownloads(t *testing.T) {
 		t.Fatal("Close must cancel the downloads in progress")
 	}
 	if err := <-errs; err == nil {
-		t.Error("the reader of a cancelled download must see a broken transfer")
+		t.Error("the reader of a cancelled download must see a broken transfer or a 502")
 	}
 	if !g.tmpIsEmpty() {
 		t.Error("a download that Close cancelled leaves nothing in tmp/")
