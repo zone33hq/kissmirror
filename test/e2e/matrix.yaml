@@ -3090,6 +3090,7 @@ rows:
       audit:
         - {action: publish, repo: tools-small, key: "{{.Family}}/small.bin"}
         - {action: publish, repo: tools-small, key: "{{.Family}}/chunked.bin", result: refused}
+        - {action: publish, repo: tools-small, key: "{{.Family}}/big.bin", result: refused}
 
   - id: hosted-anonymous
     title: "on the open instance, where anonymous reads every proxy repo, a hosted repo answers 401 to an upload and a download"

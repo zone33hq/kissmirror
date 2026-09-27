@@ -412,7 +412,8 @@ func TestHostedMethodsAndPaths(t *testing.T) {
 }
 
 // max_upload: a Content-Length over it is 413 before a byte is read; a
-// chunked body is cut once it passes it.
+// chunked body is cut once it passes it. Each is a refused publish, audited
+// and counted as too_large (Plan P final review I3).
 func TestHostedMaxUpload(t *testing.T) {
 	g := newHostedRig(t, func(r *config.Repo) { r.MaxUpload = 1000 })
 	// The headers alone: an answer that waited for the body would never come.
@@ -431,6 +432,15 @@ func TestHostedMaxUpload(t *testing.T) {
 	g.wantStatus(resp, body, http.StatusCreated)
 	if !g.tmpIsEmpty() {
 		t.Error("tmp/ is not empty")
+	}
+	want := []string{"publish refused big", "publish refused big", "publish refused big", "publish ok fits"}
+	if got := g.audit.recorded(); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("audit\n got %q\nwant %q", got, want)
+	}
+	var b bytes.Buffer
+	g.reg.WriteText(&b)
+	if line := `kissmirror_hosted_uploads_total{repo="tools",result="too_large"} 3`; !strings.Contains(b.String(), line) {
+		t.Errorf("missing %s", line)
 	}
 }
 

@@ -149,16 +149,10 @@ func (h *hostedHandler) put(w http.ResponseWriter, r *http.Request, key string) 
 	if refused != nil {
 		return *refused
 	}
-	// A declared length over max_upload is refused before a byte is read;
-	// the hosted package cuts a body without one as it streams.
-	if max := int64(h.repo.MaxUpload); max > 0 && r.ContentLength > max {
-		// The connection closes after the answer: net/http would otherwise
-		// read up to 256 KiB of the body it refused before answering, to
-		// keep the connection for the next request.
-		w.Header().Set("Connection", "close")
-		return cache.Fail(w, http.StatusRequestEntityTooLarge, cache.Refused, "",
-			"larger than max_upload ("+config.Size(max).String()+")")
-	}
+	// A declared length over max_upload is refused by Publish before a byte
+	// is read, audited and counted like every refused publish (Plan P final
+	// review I3); it cuts a body without one as it streams.
+	//
 	// A raw file is its own package (hosted.PackageOf): the uploads of one
 	// directory never wait for each other, only two of one path do.
 	m, err := h.f.deps.Hosted.Publish(r.Context(), hosted.Upload{
@@ -205,7 +199,10 @@ func (h *hostedHandler) put(w http.ResponseWriter, r *http.Request, key string) 
 	case errors.Is(err, hosted.ErrReadOnly):
 		return h.refuseMethod(w, "GET, HEAD")
 	case errors.Is(err, hosted.ErrTooLarge):
-		w.Header().Set("Connection", "close") // the rest of the body is not read
+		// The connection closes after the answer: net/http would otherwise
+		// read up to 256 KiB of the body it refused before answering, to
+		// keep the connection for the next request.
+		w.Header().Set("Connection", "close")
 		return cache.Fail(w, http.StatusRequestEntityTooLarge, cache.Refused, "",
 			"larger than max_upload ("+h.repo.MaxUpload.String()+")")
 	case errors.Is(err, hosted.ErrNoSpace):
