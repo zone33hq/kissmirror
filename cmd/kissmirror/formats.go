@@ -11,6 +11,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/format/oci"
 	"github.com/jonhicks/kissmirror/internal/format/pypi"
 	"github.com/jonhicks/kissmirror/internal/format/raw"
+	"github.com/jonhicks/kissmirror/internal/format/rpm"
 	"github.com/jonhicks/kissmirror/internal/guides"
 	"github.com/jonhicks/kissmirror/internal/metrics"
 )
@@ -29,6 +30,7 @@ func newFormats(deps format.Deps) map[string]format.Format {
 		npm.New(deps),
 		apt.New(deps),
 		apk.New(deps),
+		rpm.New(deps),
 	} {
 		out[f.Name()] = f
 	}

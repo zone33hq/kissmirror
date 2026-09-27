@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<repomd xmlns="http://linux.duke.edu/metadata/repo" xmlns:rpm="http://linux.duke.edu/metadata/rpm">
+  <revision>10-stream</revision>
+  <tags>
+    <distro cpeid="cpe:/o:centos-stream:centos-stream:10">CentOS Stream 10</distro>
+  </tags>
+  <data type="primary">
+    <checksum type="sha256">3e2acea8a634349a0c446c67277b3ebc88f0047541d5cabbf3851770abfc54d5</checksum>
+    <open-checksum type="sha256">eb39bb84a2f67f41bf4fcfb151b3d161e7ad0895bb2818a371ec852e911456fa</open-checksum>
+    <location href="repodata/3e2acea8a634349a0c446c67277b3ebc88f0047541d5cabbf3851770abfc54d5-primary.xml.gz"/>
+    <timestamp>1790088063</timestamp>
+    <size>7082926</size>
+    <open-size>57743490</open-size>
+  </data>
+  <data type="filelists">
+    <checksum type="sha256">5a0169f94a50e2ff63579823d2afe5e65964700b352d936ecd7ab2278d573db3</checksum>
+    <open-checksum type="sha256">b6bb4b13663d19aff6e0493d4ec6ab1aaea79ddb19b4a5a602633b0f224306a6</open-checksum>
+    <location href="repodata/5a0169f94a50e2ff63579823d2afe5e65964700b352d936ecd7ab2278d573db3-filelists.xml.gz"/>
+    <timestamp>1790088063</timestamp>
+    <size>1971386</size>
+    <open-size>26290876</open-size>
+  </data>
+  <data type="other">
+    <checksum type="sha256">ac7dc314d9fec944babc57c6f8339d04f9d5ff0a4e90375833e7233bb7e53e9c</checksum>
+    <open-checksum type="sha256">df1a2847acfd8b90d045fb0b8b38ebbadfc8842d6a791b62525e9a2a3f74983e</open-checksum>
+    <location href="repodata/ac7dc314d9fec944babc57c6f8339d04f9d5ff0a4e90375833e7233bb7e53e9c-other.xml.gz"/>
+    <timestamp>1790088063</timestamp>
+    <size>4650885</size>
+    <open-size>29407836</open-size>
+  </data>
+  <data type="primary_db">
+    <checksum type="sha256">657b5c6e5f0b81c1601f39bec728d70d771c30996c7fde5cbed13c0d5924ec20</checksum>
+    <open-checksum type="sha256">96947843981d26a6b70d654f430260524f0430f82bdcc9688c891b677e3ebd21</open-checksum>
+    <location href="repodata/657b5c6e5f0b81c1601f39bec728d70d771c30996c7fde5cbed13c0d5924ec20-primary.sqlite.xz"/>
+    <timestamp>1790088083</timestamp>
+    <size>6421376</size>
+    <open-size>69525504</open-size>
+    <database_version>10</database_version>
+  </data>
+  <data type="filelists_db">
+    <checksum type="sha256">b4cabb557c565e8ef34922138c6df5eca843b909c540c8416805a99f5e33ce8a</checksum>
+    <open-checksum type="sha256">aa5a586de7090bbb6c9ee0567732cbfdc22a3ebce6ea45d26d19439f604d1a68</open-checksum>
+    <location href="repodata/b4cabb557c565e8ef34922138c6df5eca843b909c540c8416805a99f5e33ce8a-filelists.sqlite.xz"/>
+    <timestamp>1790088067</timestamp>
+    <size>1676260</size>
+    <open-size>14790656</open-size>
+    <database_version>10</database_version>
+  </data>
+  <data type="other_db">
+    <checksum type="sha256">1007279f62eb4df84163ece4744d6bc34836c2d85fcdad7758f735a13218f0f3</checksum>
+    <open-checksum type="sha256">3f08fcd20dc7b8d8d76429892760e0c6d03c28883fbe4d35cda05803992aa0c5</open-checksum>
+    <location href="repodata/1007279f62eb4df84163ece4744d6bc34836c2d85fcdad7758f735a13218f0f3-other.sqlite.xz"/>
+    <timestamp>1790088067</timestamp>
+    <size>864188</size>
+    <open-size>29933568</open-size>
+    <database_version>10</database_version>
+  </data>
+  <data type="group">
+    <checksum type="sha256">52a0e57063729958b01f65d30a62571788de9a110250091446a24110dd76b903</checksum>
+    <location href="repodata/52a0e57063729958b01f65d30a62571788de9a110250091446a24110dd76b903-comps-BaseOS.x86_64.xml.zst"/>
+    <timestamp>1790088060</timestamp>
+    <size>69285</size>
+  </data>
+  <data type="group_xz">
+    <checksum type="sha256">f5896d96656243a488aa31211f0dcef9fc3a22826fb040058842e81dce2105de</checksum>
+    <open-checksum type="sha256">52a0e57063729958b01f65d30a62571788de9a110250091446a24110dd76b903</open-checksum>
+    <location href="repodata/f5896d96656243a488aa31211f0dcef9fc3a22826fb040058842e81dce2105de-comps-BaseOS.x86_64.xml.zst.xz"/>
+    <timestamp>1790088063</timestamp>
+    <size>69344</size>
+    <open-size>69285</open-size>
+  </data>
+</repomd>
