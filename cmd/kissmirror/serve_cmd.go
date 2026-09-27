@@ -18,6 +18,7 @@ import (
 
 	"github.com/jonhicks/kissmirror/internal/admin"
 	"github.com/jonhicks/kissmirror/internal/admin/authapi"
+	"github.com/jonhicks/kissmirror/internal/admin/hostedapi"
 	"github.com/jonhicks/kissmirror/internal/adminui"
 	"github.com/jonhicks/kissmirror/internal/buildinfo"
 	"github.com/jonhicks/kissmirror/internal/cache"
@@ -264,6 +265,10 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		Logger: log,
 	})
 
+	// The operations of hosted repos (hosted spec §9, §11), one set under
+	// the admin socket and the admin UI, like the step-1 service.
+	hostedOps := &hostedapi.Ops{Authz: az, Hosted: hostedSvc, Workers: work, Config: cfg}
+
 	// Failed credentials are counted by address, whatever they were offered
 	// to (auth spec §6.2): the repos' tokens in the server, the admin UI's
 	// sign-in form, one limiter for both.
@@ -297,6 +302,8 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 			Events:  events,
 			Logger:  log,
 			Limiter: failures,
+			// The retention pages (hosted spec §9.4, §9.5).
+			Hosted: hostedOps,
 		})
 		deps.Operator = ui
 	}
@@ -314,6 +321,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	// CLI is audited like one from the UI.
 	adminHandler := authapi.Handler(authapi.Options{
 		Authz: az, Audit: auditLog, Store: authStore, Admin: svc, Config: cfg, Status: statusHandler, Data: st.Root(),
+		Hosted: hostedOps,
 	})
 
 	srv, err := server.New(server.Options{

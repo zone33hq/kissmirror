@@ -1,0 +1,12 @@
+{{define "content"}}{{with .Page}}
+<h1>Retention</h1>
+<p class="muted">The hosted repos and what the next retention pass deletes from each: nightly, at cleanup.at, with the cleanup pass. A repo's page shows the plan unit by unit, holds and releases units, and runs a pass now.</p>
+<div class="scroll">
+<table>
+  <tr><th>repo</th><th>rules</th><th>units</th><th>the next pass deletes</th></tr>
+  {{range .Rows}}<tr{{if .Stopped}} class="warn"{{end}}><td><a href="{{.URL}}">{{.Name}}</a></td><td>{{.Rules}}</td>
+  {{if .Problem}}<td colspan="2" class="muted">{{.Problem}}</td>{{else}}<td>{{.Units}}</td><td>{{.Deletes}}{{if .Stopped}} <span class="badge warn">the safety valve stops it</span>{{end}}{{if .Frozen}} <span class="badge">read-only: frozen</span>{{end}}</td>{{end}}</tr>
+  {{end}}
+</table>
+</div>
+{{end}}{{end}}

@@ -1,0 +1,44 @@
+Usage: kissmirror retention <command> <repo> [flags]
+
+Commands:
+  plan <repo>      show the next pass: every unit, what it deletes and why it keeps the rest
+  run <repo>       run a pass now
+
+Flags:
+  --json           print the plan as the instance sent it (plan)
+  --confirm        run a pass the safety valve stopped: more than retention_max_fraction
+                   of the repo's units and more than ten (run)
+
+Flags of every command:
+  --admin URL     the instance's admin listener (default: admin_listen from the configuration)
+  --config file   the configuration file to read admin_listen from
+
+Usage: kissmirror hold <repo> <unit> --reason text
+
+Exempts a unit from every retention rule until it is released. A raw repo's
+unit is a file, named by its path.
+
+Flags:
+  --reason text    why, one line; required
+
+Flags of every command:
+  --admin URL     the instance's admin listener (default: admin_listen from the configuration)
+  --config file   the configuration file to read admin_listen from
+
+Usage: kissmirror release <repo> <unit>
+
+Lifts a unit's hold: retention applies to it again.
+
+Flags of every command:
+  --admin URL     the instance's admin listener (default: admin_listen from the configuration)
+  --config file   the configuration file to read admin_listen from
+
+Usage: kissmirror tombstone rm <repo> <key>
+
+Removes the tombstone a delete left, so that the key can be published again:
+the rare legitimate reuse of a name.
+
+Flags of every command:
+  --admin URL     the instance's admin listener (default: admin_listen from the configuration)
+  --config file   the configuration file to read admin_listen from
+

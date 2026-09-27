@@ -199,12 +199,25 @@ type StoreDoc struct {
 	BlobBytes      int64 `json:"blob_bytes"`
 	BlobReferences int64 `json:"blob_references"`
 	BlobSavedBytes int64 `json:"blob_saved_bytes"`
+	// HostedBytes is the part of Bytes published to the hosted repos the
+	// viewer reads, HostedRepos how many of them there are: originals on
+	// local disk that nothing else holds a copy of, until an S3 store
+	// replicates them (hosted spec §10, the backups). Added in Plan P under
+	// the same version.
+	HostedBytes int64 `json:"hosted_bytes"`
+	HostedRepos int   `json:"hosted_repos"`
 }
 
 // RepoDoc is one repo of the document.
 type RepoDoc struct {
 	Name   string `json:"name"`
 	Format string `json:"format"`
+	// Type is "hosted" for a hosted repo and "proxy" for every other
+	// (hosted spec §4); HostedBytes is what was published to it, which a
+	// repo that has left the configuration may still hold. Both added in
+	// Plan P under the same version.
+	Type        string `json:"type"`
+	HostedBytes int64  `json:"hosted_bytes,omitempty"`
 	// Configured is false for a repo whose objects are still in the store
 	// although it has left the configuration: its files take room, and an
 	// operator has to be able to see that before wondering where the disk
@@ -389,6 +402,8 @@ func Build(d Deps) StatusDoc {
 		}
 	}
 
+	countHosted(&doc)
+
 	if d.Events != nil {
 		for _, e := range d.Events.Recent() {
 			doc.Events = append(doc.Events, EventDoc{
@@ -418,13 +433,14 @@ func idle(lastUsed, started, now time.Time) bool {
 type repoSummary struct {
 	Name, Format string
 	Configured   bool
+	Hosted       bool
 }
 
 func reposOf(d Deps, status cache.Status, snap *Snapshot) []repoSummary {
 	if d.Config != nil {
 		out := make([]repoSummary, 0, len(d.Config.Repos))
 		for _, r := range d.Config.Repos {
-			out = append(out, repoSummary{Name: r.Name, Format: r.Format, Configured: true})
+			out = append(out, repoSummary{Name: r.Name, Format: r.Format, Configured: true, Hosted: r.Hosted()})
 		}
 		return out
 	}
@@ -469,13 +485,16 @@ func repoDoc(repo repoSummary, rf RepoFigures, st cache.RepoStatus, since index.
 	day.Add(since)
 	total.Add(since)
 	rd := RepoDoc{
-		Name: repo.Name, Format: repo.Format, Configured: repo.Configured,
-		Bytes: rf.Bytes, Objects: rf.Objects, Packages: rf.Packages,
+		Name: repo.Name, Format: repo.Format, Configured: repo.Configured, Type: config.TypeProxy,
+		Bytes: rf.Bytes, Objects: rf.Objects, Packages: rf.Packages, HostedBytes: rf.HostedBytes,
 		Day:   counters(day),
 		Total: counters(total),
 		// The snapshot's map is shared by every reader and never written
 		// after it is published, so the document may hold it as it is.
 		Platforms: rf.Platforms,
+	}
+	if repo.Hosted {
+		rd.Type = config.TypeHosted
 	}
 	// A last use that cannot be believed (the index is rebuilding, or the
 	// snapshot was built from an incomplete one) is null, so that the
@@ -600,4 +619,17 @@ func allowGetHead(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Allow", "GET, HEAD")
 	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	return false
+}
+
+// countHosted sums the hosted bytes and counts the hosted repos of the
+// document's repos: what the "not replicated" line says. Filter calls it
+// again on the repos a viewer reads.
+func countHosted(doc *StatusDoc) {
+	doc.Store.HostedBytes, doc.Store.HostedRepos = 0, 0
+	for _, rd := range doc.Repos {
+		doc.Store.HostedBytes += rd.HostedBytes
+		if rd.Type == config.TypeHosted {
+			doc.Store.HostedRepos++
+		}
+	}
 }

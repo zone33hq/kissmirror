@@ -8,11 +8,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/admin"
+	"github.com/jonhicks/kissmirror/internal/admin/hostedapi"
 	"github.com/jonhicks/kissmirror/internal/config"
 )
 
@@ -26,7 +29,7 @@ import (
 // accepted here too.
 
 func init() {
-	register("admin", "administer a running instance (status, ls, search, purge, invalidate, cleanup, blobs)", runAdmin)
+	register("admin", "administer a running instance (status, ls, search, purge, invalidate, cleanup, blobs, reconcile)", runAdmin)
 }
 
 const adminUsage = `Usage: kissmirror admin <command> [flags]
@@ -38,8 +41,11 @@ Commands:
   purge <repo> (<glob> | --all) [--upstream name]
                                           delete objects, sidecars and rows
   invalidate <repo> [glob]                revalidate on the next request, keeping the bytes
-  cleanup                                 run one cleanup pass now
+  cleanup                                 run one cleanup pass now (proxy objects only;
+                                          retention is kissmirror retention run)
   blobs [--after digest]                  list the shared image layers and how many references each has
+  reconcile [--accept-missing repo]       walk the store against the index now; with --accept-missing,
+                                          remove what reconcile reported lost in that hosted repo
 
 Flags:
   --admin URL     the instance's admin listener (default: admin_listen from the configuration)
@@ -49,7 +55,10 @@ Flags:
   --limit n       at most n rows (ls, search, blobs); 0 lists every row (default 1000)
   --upstream name only this upstream (ls, purge, invalidate)
   --all           the whole repo (purge)
-  --after digest  start after this digest, the last one of the previous page (blobs)`
+  --after digest  start after this digest, the last one of the previous page (blobs)
+  --accept-missing repo
+                  accept the loss of the hosted objects and pointers reconcile reported
+                  missing in that repo: their sidecars, rows and pointers go, audited (reconcile)`
 
 // defaultRows is what `ls` and `search` list without --limit: enough to read,
 // bounded enough not to print a repo of a million objects by accident.
@@ -72,6 +81,7 @@ func runAdmin(args []string, stdout, stderr io.Writer) int {
 	// all of them.
 	limit := fs.Int("limit", defaultRows, "at most this many rows; 0 means every row")
 	after := fs.String("after", "", "list the blobs after this digest (blobs)")
+	acceptMissing := fs.String("accept-missing", "", "accept the losses reconcile reported in this hosted repo (reconcile)")
 	// flag stops at the first argument that is not a flag, so the set is
 	// parsed again after each one: a command a person types puts its flags
 	// where it likes — `admin --admin URL ls tools`, `admin ls tools --limit
@@ -154,6 +164,11 @@ func runAdmin(args []string, stdout, stderr io.Writer) int {
 			return adminUsageError(stderr)
 		}
 		runErr = adminBlobs(ctx, client, stdout, *after, *limit, *walk)
+	case "reconcile":
+		if len(args) != 0 {
+			return adminUsageError(stderr)
+		}
+		runErr = adminReconcile(ctx, client, stdout, *acceptMissing)
 	default:
 		fmt.Fprintf(stderr, "kissmirror: unknown admin command %q\n\n%s\n", sub, adminUsage)
 		return 2
@@ -369,4 +384,48 @@ func humanBytes(n int64) string {
 		return fmt.Sprintf("%.0f %s", v, units[i])
 	}
 	return fmt.Sprintf("%.1f %s", v, units[i])
+}
+
+// adminReconcile runs a reconcile pass, or accepts a hosted repo's losses
+// (hosted spec §11), and prints what it did.
+func adminReconcile(ctx context.Context, c *admin.Client, out io.Writer, acceptMissing string) error {
+	var res hostedapi.ReconcileResult
+	err := c.Do(ctx, http.MethodPost, hostedapi.PathReconcile, nil, hostedapi.ReconcileRequest{AcceptMissing: acceptMissing}, &res)
+	if err != nil {
+		return err
+	}
+	if a := res.Accepted; a != nil {
+		fmt.Fprintf(out, "accepted the loss in %s: %d objects and %d pointers removed\n", a.Repo, a.Objects, a.Pointers)
+		for _, key := range a.Keys {
+			fmt.Fprintln(out, "  "+key)
+		}
+		if a.Truncated {
+			fmt.Fprintln(out, "  ...")
+		}
+		return nil
+	}
+	r := res.Reconcile
+	if r == nil {
+		return fmt.Errorf("the instance answered no report")
+	}
+	fmt.Fprintf(out, "walked %d sidecars, added %d rows, removed %d rows and %d orphan files (%d unreadable, %d undescribed, %d errors)\n",
+		r.Walked, r.Added, r.Removed, r.Orphans, r.Unreadable, r.Undescribed, r.Errors)
+	if r.FinishedDeletes > 0 {
+		fmt.Fprintf(out, "finished %d hosted deletes a crash had cut short (their tombstones name the bytes that went)\n", r.FinishedDeletes)
+	}
+	if r.Missing+r.HostedUnreadable+r.Dangling == 0 {
+		return nil
+	}
+	fmt.Fprintf(out, "hosted data loss: %d objects missing, %d unreadable sidecars, %d pointers to nothing; kept, not removed\n",
+		r.Missing, r.HostedUnreadable, r.Dangling)
+	repos := make([]string, 0, len(r.MissingByRepo))
+	for repo := range r.MissingByRepo {
+		repos = append(repos, repo)
+	}
+	sort.Strings(repos)
+	for _, repo := range repos {
+		fmt.Fprintf(out, "  %s: %d missing; restore them from a backup, or run kissmirror admin reconcile --accept-missing %s\n",
+			repo, r.MissingByRepo[repo], repo)
+	}
+	return nil
 }

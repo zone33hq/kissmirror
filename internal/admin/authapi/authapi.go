@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/admin"
+	"github.com/jonhicks/kissmirror/internal/admin/hostedapi"
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/authz"
@@ -100,6 +101,10 @@ type Options struct {
 	// Now is the clock of the relative times of the audit endpoints; nil is
 	// time.Now.
 	Now func() time.Time
+	// Hosted is the operations of hosted repos (hosted spec §9, §11):
+	// retention, holds, tombstones and reconcile, served at
+	// hostedapi.Paths(). Nil: those paths are unknown, like any other.
+	Hosted *hostedapi.Ops
 }
 
 // Handler is the whole admin socket: the endpoints of this package, and
@@ -148,6 +153,13 @@ func Handler(o Options) http.Handler {
 	route(PathExport, http.MethodGet, a.export)
 	route(PathImport, http.MethodPost, a.importDoc)
 	route(PathCheck, http.MethodGet, a.check)
+
+	if o.Hosted != nil {
+		h := hostedapi.Handler(o.Hosted, o.Config)
+		for _, path := range hostedapi.Paths() {
+			mux.Handle(path, h)
+		}
+	}
 
 	mux.Handle("/", admin.APIHandler(asCaller{az: o.Authz, inner: o.Admin}, o.Config, o.Status))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -26,6 +26,13 @@ func Filter(doc StatusDoc, az *authz.Service, p auth.Principal, now time.Time) (
 		// Hosted-aware (Plan P ruling R6): anonymous's '*' never shows a
 		// hosted repo, its figures or its events.
 		if az.LevelIn(rights, rd.Name) >= auth.Read {
+			if rd.HostedBytes > 0 && rights.Level(rd.Name, true) < auth.Read {
+				// The hosted bytes a proxy repo still holds (it was
+				// hosted once) are originals: not for a viewer that
+				// reads the repo only through anonymous's '*' (review
+				// M3), even when no hosted repo is configured.
+				rd.HostedBytes = 0
+			}
 			repos = append(repos, rd)
 			readable[rd.Name] = true
 		}
@@ -34,6 +41,7 @@ func Filter(doc StatusDoc, az *authz.Service, p auth.Principal, now time.Time) (
 		return StatusDoc{}, false
 	}
 	doc.Repos = repos
+	countHosted(&doc)
 	events := make([]EventDoc, 0, len(doc.Events))
 	for _, e := range doc.Events {
 		if e.AdminOnly && !rights.Admin() {

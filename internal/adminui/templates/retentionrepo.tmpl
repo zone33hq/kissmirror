@@ -1,0 +1,43 @@
+{{define "content"}}{{with .Page}}
+<h1>Retention of {{.Repo}}</h1>
+{{template "notices" .}}
+<section class="panel">
+<h3>rules, the first that matches a unit decides</h3>
+{{if .Rules}}<ul>{{range .Rules}}<li>{{.}}</li>{{end}}</ul>{{else}}<p class="muted">None: every unit is kept.</p>{{end}}
+<dl class="report">
+  <dt>units</dt><dd>{{.Total}}</dd>
+  <dt>the next pass deletes</dt><dd>{{.Deletes}}</dd>
+  <dt>retention_max_fraction</dt><dd>{{.MaxFraction}}</dd>
+</dl>
+{{if .Stopped}}<p class="notice warn">The safety valve stops this pass: it deletes more than {{.MaxFraction}} of the units, and more than ten. Nothing is deleted until a pass is run with the confirmation.</p>{{end}}
+{{if .Frozen}}<p class="notice">{{.Repo}} is read-only: retention is frozen with the rest of its writes, every unit is kept, and no pass runs until read_only is removed from its configuration.</p>
+{{else}}<form method="post" action="{{.Action}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="do" value="run-ask">
+<div class="actions"><button type="submit" class="danger">Run a pass now</button>
+<span class="muted">The next page says what it deletes and asks again.</span></div>
+</form>{{end}}
+</section>
+<section class="panel">
+<h3>deleted by the next pass</h3>
+{{if .Deleted}}{{template "unitrows" (unitTable .Deleted .CSRF .Action)}}{{if .MoreDeleted}}<p class="muted">and {{.MoreDeleted}} more: kissmirror retention plan {{.Repo}} lists every unit.</p>{{end}}
+{{else}}<p class="muted">Nothing.</p>{{end}}
+</section>
+<section class="panel">
+<h3>kept</h3>
+{{if .Kept}}{{template "unitrows" (unitTable .Kept .CSRF .Action)}}{{if .MoreKept}}<p class="muted">and {{.MoreKept}} more: kissmirror retention plan {{.Repo}} lists every unit.</p>{{end}}
+{{else}}<p class="muted">Nothing.</p>{{end}}
+</section>
+{{end}}{{end}}
+
+{{define "unitrows"}}
+<div class="scroll">
+<table>
+  <tr><th>unit</th><th>size</th><th>age</th><th>last use</th><th>why</th><th>hold</th></tr>
+  {{range .Rows}}<tr><td class="key">{{.Name}}</td><td>{{.Size}}</td><td>{{.Age}}</td><td>{{.LastUse}}</td><td>{{.Reason}}</td>
+  <td>{{if .Held}}<form method="post" action="{{$.Action}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="do" value="release"><input type="hidden" name="unit" value="{{.Name}}"><button type="submit">Release</button></form>
+  {{else}}<form method="post" action="{{$.Action}}" class="filters"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="do" value="hold"><input type="hidden" name="unit" value="{{.Name}}"><input type="text" name="reason" placeholder="why" maxlength="1000" required><button type="submit">Hold</button></form>{{end}}</td></tr>
+  {{end}}
+</table>
+</div>
+{{end}}

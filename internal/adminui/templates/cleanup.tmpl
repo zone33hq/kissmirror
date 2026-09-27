@@ -8,7 +8,7 @@
 <form method="post" action="/_admin/cleanup">
 <input type="hidden" name="csrf" value="{{$.Token}}">
 <div class="actions"><button type="submit" class="danger">Run cleanup now</button>
-<span class="muted">Deletes what the rules above select, now rather than at the scheduled time.</span></div>
+<span class="muted">Deletes what the rules above select, now rather than at the scheduled time: proxy objects only. The retention of hosted repos runs with the nightly pass, or from its own page.</span></div>
 </form>
 </section>
 <section class="panel">

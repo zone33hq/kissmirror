@@ -1,0 +1,19 @@
+{{define "content"}}{{with .Page}}
+<section class="panel">
+<h1>Run the retention pass of {{.Repo}} now?</h1>
+<dl class="report">
+  <dt>deletes</dt><dd>{{.Deletes}}</dd>
+  <dt>how</dt><dd>each unit audited as retention.delete, then its tombstone, then its objects</dd>
+</dl>
+<form method="post" action="{{.Back}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="do" value="run">
+{{if .Stopped}}<p class="notice warn">The safety valve stops this pass: it deletes more than {{.MaxFraction}} of the units, and more than ten. Check the plan before you confirm.</p>
+<label class="check"><input type="checkbox" name="confirm" value="on" required> run it past the safety valve</label>{{end}}
+<div class="actions">
+  <button type="submit" class="danger">Run</button>
+  <a href="{{.Back}}">Back</a>
+</div>
+</form>
+</section>
+{{end}}{{end}}

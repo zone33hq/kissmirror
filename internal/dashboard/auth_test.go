@@ -310,3 +310,33 @@ func TestFilterIsHostedAware(t *testing.T) {
 		t.Fatalf("anonymous with tools named sees %q", names(got))
 	}
 }
+
+// With no hosted repo configured, the hosted bytes a proxy repo still holds
+// (it was hosted once) are not shown through anonymous's '*' (review M3);
+// root sees them.
+func TestFilterHidesLeftoverHostedBytesFromAnonymous(t *testing.T) {
+	deps, _ := testDeps(t)
+	dir := t.TempDir()
+	st, err := auth.OpenFileStore(filepath.Join(dir, "auth"), func() time.Time { return testTime })
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := audit.Open(filepath.Join(dir, "audit"), audit.Options{Now: func() time.Time { return testTime }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { log.Close() })
+	az := authz.New(authz.Options{Store: st, Audit: log, Config: deps.Config, Now: func() time.Time { return testTime }, PasswordIterations: 1})
+	if err := az.Bootstrap(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	doc := StatusDoc{Repos: []RepoDoc{{Name: "pypi"}, {Name: "tools", HostedBytes: 4096}}}
+	got, ok := Filter(doc, az, auth.Anonymous, testTime)
+	if !ok || len(got.Repos) != 2 || got.Repos[1].HostedBytes != 0 || got.Store.HostedBytes != 0 {
+		t.Fatalf("anonymous sees %+v", got)
+	}
+	got, _ = Filter(doc, az, auth.Root, testTime)
+	if got.Repos[1].HostedBytes != 4096 || got.Store.HostedBytes != 4096 {
+		t.Fatalf("root sees %+v", got)
+	}
+}

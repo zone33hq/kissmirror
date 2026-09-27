@@ -140,6 +140,10 @@ type storeLine struct {
 	// store holds no blob: a line of zeroes would be noise on every
 	// instance that serves no image.
 	Dedup string
+	// Hosted is the line of the hosted repos (hosted spec §10): their
+	// bytes are originals on local disk, which only the operator's backup
+	// holds a copy of. "" without a hosted repo.
+	Hosted string
 }
 
 type pageRepo struct {
@@ -237,6 +241,9 @@ func build(d Deps, doc StatusDoc, r *http.Request) pageData {
 	if s := doc.Store; s.Blobs > 0 {
 		p.Store.Dedup = fmt.Sprintf("%s blobs, %s, referenced %s times, %s saved",
 			count(s.Blobs), humanBytes(s.BlobBytes), count(s.BlobReferences), humanBytes(s.BlobSavedBytes))
+	}
+	if s := doc.Store; s.HostedRepos > 0 || s.HostedBytes > 0 {
+		p.Store.Hosted = fmt.Sprintf("hosted repos on local disk: %s in %s, not replicated", humanBytes(s.HostedBytes), plural(s.HostedRepos, "repo", "repos"))
 	}
 	if doc.FiguresAt != nil {
 		p.FiguresAt = doc.FiguresAt.Format(time.RFC3339)

@@ -116,6 +116,9 @@ type Deps struct {
 	Limiter *limiter.Limiter
 	// LimiterWait is the wait after five failures; 10 s by default, tests shorten it (spec §10).
 	LimiterWait time.Duration
+	// Hosted is the operations of hosted repos, for the retention pages
+	// (retention.go); nil, or no hosted repo configured: there are none.
+	Hosted Hosted
 }
 
 // UI is the admin web UI. It implements dashboard.Operator, so that the
@@ -308,6 +311,7 @@ var rightOf = map[string]right{
 	pathUsers: adminRight, pathServiceAccounts: adminRight, pathGroups: adminRight,
 	pathTokens: adminRight, pathAccess: adminRight, pathAudit: adminRight,
 	pathAccount: anyone, pathConfirm: reader, dashboard.LogoutPath: anyone,
+	pathRetention: adminRight,
 }
 
 // allows reports whether a visit has a right.
@@ -359,7 +363,12 @@ var identityNav = []dashboard.NavLink{
 // session that must change its password has its account page alone.
 func (u *UI) nav(v *visit) []dashboard.NavLink {
 	var out []dashboard.NavLink
-	for _, l := range append(dashboard.OperatorNav(), identityNav...) {
+	links := dashboard.OperatorNav()
+	// The retention pages exist once a hosted repo does (hosted spec §9.4).
+	if u.hostedRepos() {
+		links = append(links, dashboard.NavLink{Name: "retention", URL: pathRetention})
+	}
+	for _, l := range append(links, identityNav...) {
 		if v.mustChange && l.URL != pathAccount {
 			continue
 		}
@@ -454,6 +463,8 @@ func (u *UI) serve(w http.ResponseWriter, r *http.Request) {
 		u.operator(w, r, path, http.MethodGet, true, u.access)
 	case pathAudit:
 		u.operator(w, r, path, http.MethodGet, true, u.auditPage)
+	case pathRetention:
+		u.operator(w, r, path, http.MethodGet, true, u.retention)
 	default:
 		// One record's page: /_admin/users/<name> and the like, with the
 		// right of its list. The page looks the name up in the store: a
@@ -466,6 +477,7 @@ func (u *UI) serve(w http.ResponseWriter, r *http.Request) {
 			{pathServiceAccounts, "GET, POST", u.serviceAccount},
 			{pathGroups, "GET, POST", u.group},
 			{pathAudit, http.MethodGet, u.auditFile},
+			{pathRetention, "GET, POST", u.retentionRepo},
 		} {
 			if name, ok := strings.CutPrefix(path, sub.base+"/"); ok && name != "" && !strings.Contains(name, "/") {
 				u.operator(w, r, sub.base, sub.methods, true, sub.p)
@@ -572,9 +584,15 @@ var pageNames = []string{
 	"blobs", "events", "cleanup", "config", "guides",
 	"account", "users", "user", "serviceaccounts", "serviceaccount", "groups", "group",
 	"tokens", "tokencreated", "access", "audit", "delete",
+	"retention", "retentionrepo", "retentionrun",
 }
 
 var funcs = template.FuncMap{
+	// unitTable gives the retention page's unit rows the form token and the
+	// action their hold and release forms post to.
+	"unitTable": func(rows []unitRow, csrf, action string) unitTable {
+		return unitTable{Rows: rows, CSRF: csrf, Action: action}
+	},
 	// objects says "1 object" and "3 objects". Counts on these pages are
 	// plain integers: "5000 or more" must read as the bound it is.
 	"objects": func(n int) string {
