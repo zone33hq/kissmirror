@@ -1,0 +1,46 @@
+{{define "purpose"}}
+{{- with index .R "hashicorp"}}
+{{- if .Has}}
+Install HashiCorp's tools (Terraform, Vault, Consul, Nomad, Packer) from rpm.releases.hashicorp.com through {{.Name}}: the repository file names the mirror for its packages and for its signing key.
+{{- else}}
+Add HashiCorp's repository through this instance once {{.Name}} is listed under `repos:`: until then it stays on rpm.releases.hashicorp.com.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "snippet:hashicorp.repo"}}
+{{- with index .R "hashicorp"}}
+{{- if .Note}}
+# {{.Note}}
+{{- else}}
+# As root. DISTRO is the directory of HashiCorp's repository for the
+# system: RHEL for the RHEL family, fedora for Fedora.
+DISTRO="${DISTRO:-RHEL}"
+cat > /etc/yum.repos.d/hashicorp.repo <<EOF
+[hashicorp]
+name=Hashicorp Stable - \$basearch
+baseurl={{.URL}}/$DISTRO/\$releasever/\$basearch/stable
+enabled=1
+gpgcheck=1
+gpgkey={{.URL}}/gpg
+EOF
+dnf -y makecache
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "check"}}
+{{- with index .R "hashicorp"}}
+{{- if .Has}}
+`dnf install -y terraform` fetches from {{.URL}}/, and the dashboard at {{$.Host}}/ counts the downloads in the {{.Name}} row.
+{{- else}}
+Until {{.Name}} is listed under `repos:`, HashiCorp's repository stays on rpm.releases.hashicorp.com.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+HashiCorp's repository keeps every release of every tool: its primary index is read once per push, and the first package miss after a push waits for that read.
+{{template "pitfall:keys" .}}
+{{template "pitfalls:common" .}}
+{{end}}

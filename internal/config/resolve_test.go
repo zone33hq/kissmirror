@@ -27,7 +27,7 @@ func TestValidationFailures(t *testing.T) {
 		{"bad repo name", "data: /d\nrepos: { Bad_Name: { format: raw, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", "repos.Bad_Name: invalid repo name"},
 		{"empty repo", "data: /d\nrepos: { tools: ~ }\n", "repos.tools: a new repo needs format and upstreams"},
 		{"no format", "data: /d\nrepos: { tools: { upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", "repos.tools: a new repo needs format and upstreams"},
-		{"unknown format", "data: /d\nrepos: { tools: { format: maven, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi", "raw", "oci", "npm", "apt" or "apk"`},
+		{"unknown format", "data: /d\nrepos: { tools: { format: maven, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", `format must be "pypi", "raw", "oci", "npm", "apt", "apk" or "rpm"`},
 		{"no upstreams", "data: /d\nrepos: { tools: { format: raw } }\n", "at least one upstream"},
 		{"empty deny glob", "data: /d\nrepos: { tools: { format: raw, deny: [\"\"], upstreams: [ { name: a, url: \"https://x/\" } ] } }\n", "empty pattern"},
 		{"unknown preset", raw(`{ preset: nope }`), `unknown preset "nope"`},

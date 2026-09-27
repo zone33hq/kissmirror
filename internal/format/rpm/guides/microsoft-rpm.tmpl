@@ -1,0 +1,47 @@
+{{define "purpose"}}
+{{- with index .R "microsoft-rpm"}}
+{{- if .Has}}
+Install Microsoft's packages (PowerShell, .NET, azure-cli, SQL Server tools) from packages.microsoft.com through {{.Name}}: the repository file names the mirror for its packages and for its signing key.
+{{- else}}
+Add Microsoft's repository through this instance once {{.Name}} is listed under `repos:`: until then it stays on packages.microsoft.com.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "snippet:microsoft-rpm.repo"}}
+{{- with index .R "microsoft-rpm"}}
+{{- if .Note}}
+# {{.Note}}
+{{- else}}
+# As root. REPO_PATH is the repository below packages.microsoft.com:
+# rhel/<major>/prod for the RHEL family (the default, from the system's
+# major version), fedora/<version>/prod on Fedora.
+REPO_PATH="${REPO_PATH:-rhel/$(rpm -E %rhel)/prod}"
+cat > /etc/yum.repos.d/microsoft-prod.repo <<EOF
+[packages-microsoft-com-prod]
+name=packages-microsoft-com-prod
+baseurl={{.URL}}/$REPO_PATH/
+enabled=1
+gpgcheck=1
+gpgkey={{.URL}}/keys/microsoft.asc
+EOF
+dnf -y makecache
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "check"}}
+{{- with index .R "microsoft-rpm"}}
+{{- if .Has}}
+`dnf install -y powershell` fetches from {{.URL}}/, and the dashboard at {{$.Host}}/ counts the downloads in the {{.Name}} row.
+{{- else}}
+Until {{.Name}} is listed under `repos:`, Microsoft's repository stays on packages.microsoft.com.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+Microsoft publishes one repository for every architecture, and several per distribution (prod, and product repositories such as mssql-server-2022): each is another REPO_PATH, in a [section] of its own.
+{{template "pitfall:keys" .}}
+{{template "pitfalls:common" .}}
+{{end}}

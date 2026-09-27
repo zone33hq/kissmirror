@@ -1,0 +1,48 @@
+{{define "purpose"}}
+{{- with index .R "nodesource-rpm"}}
+{{- if .Has}}
+Install Node.js from NodeSource's RPM repository through {{.Name}}: the repository file names the mirror for its packages and for its signing key.
+{{- else}}
+Add NodeSource's repository through this instance once {{.Name}} is listed under `repos:`: until then it stays on rpm.nodesource.com.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "snippet:nodesource-rpm.repo"}}
+{{- with index .R "nodesource-rpm"}}
+{{- if .Note}}
+# {{.Note}}
+{{- else}}
+# As root. NODE_MAJOR is the Node.js major version; NodeSource builds one
+# repository per major version for every RPM distribution (nodistro).
+NODE_MAJOR="${NODE_MAJOR:-22}"
+cat > /etc/yum.repos.d/nodesource-nodejs.repo <<EOF
+[nodesource-nodejs]
+name=Node.js Packages for \$basearch
+baseurl={{.URL}}/pub_$NODE_MAJOR.x/nodistro/nodejs/\$basearch
+priority=9
+enabled=1
+gpgcheck=1
+gpgkey={{.URL}}/gpgkey/ns-operations-public.key
+module_hotfixes=1
+EOF
+dnf -y makecache
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "check"}}
+{{- with index .R "nodesource-rpm"}}
+{{- if .Has}}
+`dnf install -y nodejs` fetches from {{.URL}}/, and the dashboard at {{$.Host}}/ counts the downloads in the {{.Name}} row.
+{{- else}}
+Until {{.Name}} is listed under `repos:`, NodeSource's repository stays on rpm.nodesource.com.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+priority=9 and module_hotfixes=1 are NodeSource's own: they make its nodejs win over the distribution's nodejs module.
+{{template "pitfall:keys" .}}
+{{template "pitfalls:common" .}}
+{{end}}

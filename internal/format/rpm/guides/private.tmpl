@@ -1,0 +1,42 @@
+{{define "purpose"}}
+Use a company RPM repository through {{if .Private}}{{.Private}}{{else}}a repo of its own on this instance{{end}}: a signed repomd.xml cannot be merged with another, so the repository is its own repo and its own section in `/etc/yum.repos.d`, beside the distribution's.
+{{end}}
+
+{{define "snippet:repos.private"}}
+# As root. The repository is a repo of its own under repos:, and gets a
+# section of its own. REPO_PATH is where its repodata/ is below the repo
+# (el9/$basearch for el9/<arch>/repodata/repomd.xml: dnf fills in $basearch
+# and $releasever, so quote it with single quotes), empty when repodata/ is
+# at the repo's root; KEY is the path of its signing key below the repo.
+# (No apostrophe inside the messages below: some shells misread one there.)
+{{- if .Private}}
+REPO="${REPO:-{{.Private}}}"
+{{- else}}
+REPO="${REPO:?set REPO to the name, under repos:, of the repo of the company repository}"
+{{- end}}
+REPO_PATH="${REPO_PATH-}"
+KEY="${KEY:?set KEY to the path of the signing key below the repo, such as RPM-GPG-KEY-acme}"
+{{- template "fetch"}}
+fetch "/etc/pki/rpm-gpg/RPM-GPG-KEY-$REPO" "{{.Host}}/$REPO/$KEY"
+cat > "/etc/yum.repos.d/$REPO.repo" <<EOF
+[$REPO]
+name=$REPO through KissMirror
+baseurl={{.Host}}/$REPO${REPO_PATH:+/$REPO_PATH}/
+enabled=1
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-$REPO
+EOF
+dnf -y makecache
+{{end}}
+
+{{define "check"}}
+`dnf repolist -v` names {{.Host}}/{{if .Private}}{{.Private}}{{else}}<repo>{{end}}/ for the repository, and the dashboard at {{.Host}}/ counts the downloads in the {{if .Private}}{{.Private}}{{else}}repo's{{end}} row.
+{{end}}
+
+{{define "pitfalls"}}
+A repository kept beside the distribution's in one repo is a pin on its path (`names: [9/acme/*]` on the company upstream): each repomd.xml is still its own, and its packages follow the upstream whose primary index listed them.
+The key is fetched with curl or wget, whichever the image has, into /etc/pki/rpm-gpg; dnf imports it the first time it checks a package. In a Dockerfile, `ADD {{.Host}}/{{if .Private}}{{.Private}}{{else}}<repo>{{end}}/<key> /etc/pki/rpm-gpg/` fetches it instead.
+With repo_gpgcheck=1 in the section, dnf checks the signature of repomd.xml too: the repository must publish repomd.xml.asc, which the mirror serves beside it.
+{{template "pitfall:keys" .}}
+{{template "pitfalls:common" .}}
+{{end}}

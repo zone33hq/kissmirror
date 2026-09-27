@@ -1,0 +1,42 @@
+{{define "purpose"}}
+{{- with .R.ubi}}
+{{- if .Has}}
+Point a Red Hat Universal Base Image at this instance: the UBI repositories of cdn-ubi.redhat.com through {{.Name}}. Only the host and the prefix of each baseurl change.
+{{- else}}
+Point a Red Hat Universal Base Image at this instance once {{.Name}} is listed under `repos:`: until then its repositories stay on cdn-ubi.redhat.com.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "snippet:repos.ubi"}}
+# As root, on ubi9/ubi or ubi10/ubi: every baseurl of ubi.repo, disabled
+# repositories included, is rewritten to the mirror.
+{{- with .R.ubi}}
+{{- if .Note}}
+# {{.Note}}
+{{- else}}
+sed -i -E {{.Sed}} /etc/yum.repos.d/ubi.repo
+{{- end}}
+{{- end}}
+dnf makecache
+{{end}}
+
+{{define "snippet:dnf.check"}}
+{{- template "check:dnf" .}}
+{{end}}
+
+{{define "check"}}
+{{- with .R.ubi}}
+{{- if .Has}}
+`dnf repolist -v` names {{.URL}}/ for every enabled repository, and `curl -sI {{.URL}}/ubi$(rpm -E %rhel)/$(rpm -E %rhel)/$(uname -m)/baseos/os/repodata/repomd.xml` shows an `X-KissMirror-Cache` header. The dashboard at {{$.Host}}/ counts the downloads in the {{.Name}} row.
+{{- else}}
+Until {{.Name}} is listed under `repos:`, dnf fetches the UBI metadata from cdn-ubi.redhat.com, and the check prints its URLs.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+The UBI repositories are the freely redistributable part of RHEL only: a RHEL host's subscription repositories (cdn.redhat.com, with client certificates) are not a preset, and stay on Red Hat's CDN.
+ubi-minimal has microdnf, which reads the same ubi.repo: the snippet works there too, with microdnf in place of dnf.
+{{template "pitfalls:common" .}}
+{{end}}

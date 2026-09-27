@@ -1,0 +1,41 @@
+{{define "purpose"}}
+{{- with .R.oracle}}
+{{- if .Has}}
+Point an Oracle Linux system at this instance: every repository of yum.oracle.com through {{.Name}}. Only the host and the prefix of each baseurl change.
+{{- else}}
+Point an Oracle Linux system at this instance once {{.Name}} is listed under `repos:`: until then its repositories stay on yum.oracle.com.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "snippet:repos.oracle"}}
+# As root, on Oracle Linux: every baseurl on yum$ociregion.$ocidomain (which
+# is yum.oracle.com outside Oracle's cloud) is rewritten to the mirror.
+{{- with .R.oracle}}
+{{- if .Note}}
+# {{.Note}}
+{{- else}}
+sed -i -E {{.Sed}} /etc/yum.repos.d/*.repo
+{{- end}}
+{{- end}}
+dnf makecache
+{{end}}
+
+{{define "snippet:dnf.check"}}
+{{- template "check:dnf" .}}
+{{end}}
+
+{{define "check"}}
+{{- with .R.oracle}}
+{{- if .Has}}
+`dnf repolist -v` names {{.URL}}/ for every enabled repository, and `curl -sI {{.URL}}/OL$(rpm -E %rhel)/baseos/latest/$(uname -m)/repodata/repomd.xml` shows an `X-KissMirror-Cache` header. The dashboard at {{$.Host}}/ counts the downloads in the {{.Name}} row.
+{{- else}}
+Until {{.Name}} is listed under `repos:`, dnf fetches Oracle Linux's metadata from yum.oracle.com, and the check prints its URLs.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+Oracle's baseos/latest primary index is the largest of the presets, about 1 GB of text: the first package miss after each push waits a few seconds while the mirror reads it.
+{{template "pitfalls:common" .}}
+{{end}}

@@ -1,0 +1,44 @@
+{{define "purpose"}}
+{{- with index .R "centos-stream"}}
+{{- if .Has}}
+Point a CentOS Stream system at this instance: every repository of mirror.stream.centos.org through {{.Name}}. The image ships metalinks only, so each one becomes the baseurl of its repository's directory on the mirror, under `$stream` (9-stream, 10-stream).
+{{- else}}
+Point a CentOS Stream system at this instance once {{.Name}} is listed under `repos:`: until then its repositories stay on mirrors.centos.org's metalinks.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "snippet:repos.centos-stream"}}
+# As root, on CentOS Stream 9 or 10: each repository's metalink becomes the
+# baseurl of its directory on the mirror (BaseOS, AppStream, CRB, the
+# add-ons and the Extras SIG's extras-common); the metalinks left, those of
+# the debuginfo and source repositories, are commented out.
+{{- with index .R "centos-stream"}}
+{{- if .Note}}
+# {{.Note}}
+{{- else}}
+sed -i -E {{.Sed}} /etc/yum.repos.d/centos*.repo
+{{- end}}
+{{- end}}
+dnf makecache
+{{end}}
+
+{{define "snippet:dnf.check"}}
+{{- template "check:dnf" .}}
+{{end}}
+
+{{define "check"}}
+{{- with index .R "centos-stream"}}
+{{- if .Has}}
+`dnf repolist -v` names {{.URL}}/ for every enabled repository, and `curl -sI {{.URL}}/$(rpm -E %rhel)-stream/BaseOS/$(uname -m)/os/repodata/repomd.xml` shows an `X-KissMirror-Cache` header. The dashboard at {{$.Host}}/ counts the downloads in the {{.Name}} row.
+{{- else}}
+Until {{.Name}} is listed under `repos:`, dnf fetches CentOS Stream's metadata through its metalinks, and the check prints them.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+{{with index .R "centos-stream"}}{{if .Has}}The debuginfo and source repositories are left with neither a metalink nor a baseurl: to enable one, give it a baseurl of {{.URL}}/$stream/<Repository>/$basearch/debug/tree/ or {{.URL}}/$stream/<Repository>/source/tree/.{{end}}{{end}}
+The rewrite recognises the metalinks the image ships (repo=centos-<repository>-$stream): a repository file of another origin is left as it is, and the check prints it.
+{{template "pitfalls:common" .}}
+{{end}}

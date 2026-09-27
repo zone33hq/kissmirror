@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<repomd xmlns="http://linux.duke.edu/metadata/repo" xmlns:rpm="http://linux.duke.edu/metadata/rpm">
+  <revision>1790390487</revision>
+  <data type="primary">
+    <checksum type="sha256">9933361456bdd3fb702a23326fce846fbef97faba807180ee27838d387762ec1</checksum>
+    <open-checksum type="sha256">106aa96578c561b3bb4adf52c597aa7e8dae45dffb5d99a7fc784dcbbfb639ac</open-checksum>
+    <location href="repodata/9933361456bdd3fb702a23326fce846fbef97faba807180ee27838d387762ec1-primary.xml.zst"/>
+    <timestamp>1790390483</timestamp>
+    <size>4548605</size>
+    <open-size>55765461</open-size>
+  </data>
+  <data type="filelists">
+    <checksum type="sha256">596a452fcddcf94261e1105495d30f7aaab44f5861a46deb37b2a7338a240a39</checksum>
+    <open-checksum type="sha256">feceb449dc5f5a278a8fcafd176780afe1d5d9bcfb54ce5a7cfae238afbd0098</open-checksum>
+    <location href="repodata/596a452fcddcf94261e1105495d30f7aaab44f5861a46deb37b2a7338a240a39-filelists.xml.zst"/>
+    <timestamp>1790390483</timestamp>
+    <size>12405261</size>
+    <open-size>201183461</open-size>
+  </data>
+  <data type="other">
+    <checksum type="sha256">29397d56d64c8ebfd6ec4056775e106d1dd3cec4f43438c76fbd51652610602e</checksum>
+    <open-checksum type="sha256">ce4d1c898916f063aa8b99804e468f6e167fc4c4352ab7e84fbd7b77b97af62a</open-checksum>
+    <location href="repodata/29397d56d64c8ebfd6ec4056775e106d1dd3cec4f43438c76fbd51652610602e-other.xml.zst"/>
+    <timestamp>1790390483</timestamp>
+    <size>2076616</size>
+    <open-size>37823767</open-size>
+  </data>
+  <data type="primary_db">
+    <checksum type="sha256">53372c5b698c18bfcabd76f0c68fa9f3c1af1b94047e10fe3bc472a28da64fb6</checksum>
+    <open-checksum type="sha256">0f2b05ca564de4df259814336887857a26acc46272e9dbd1c0612d616a61566a</open-checksum>
+    <location href="repodata/53372c5b698c18bfcabd76f0c68fa9f3c1af1b94047e10fe3bc472a28da64fb6-primary.sqlite.zst"/>
+    <timestamp>1790390486</timestamp>
+    <size>11325308</size>
+    <open-size>53727232</open-size>
+    <database_version>10</database_version>
+  </data>
+  <data type="filelists_db">
+    <checksum type="sha256">0068f2eb4a81f4def068944cd0dbd9d99528787479920c07c71a6e83b6a39a5f</checksum>
+    <open-checksum type="sha256">d705cc887a1f5c696c26111e535b1afaefe1032e6dd20011b1d4f8032b324d95</open-checksum>
+    <location href="repodata/0068f2eb4a81f4def068944cd0dbd9d99528787479920c07c71a6e83b6a39a5f-filelists.sqlite.zst"/>
+    <timestamp>1790390487</timestamp>
+    <size>16707729</size>
+    <open-size>99827712</open-size>
+    <database_version>10</database_version>
+  </data>
+  <data type="other_db">
+    <checksum type="sha256">61238455bf4516f443d58fdd7fd253a91597feee46ee3b86e6da7d29e8fc5714</checksum>
+    <open-checksum type="sha256">203c81c83906af90edff3e61ead54dacce86933c71716f424787da9ad2051f30</open-checksum>
+    <location href="repodata/61238455bf4516f443d58fdd7fd253a91597feee46ee3b86e6da7d29e8fc5714-other.sqlite.zst"/>
+    <timestamp>1790390485</timestamp>
+    <size>4617182</size>
+    <open-size>31424512</open-size>
+    <database_version>10</database_version>
+  </data>
+  <data type="group">
+    <checksum type="sha256">4fb4a95d94ecd7f7dca980dc91e4b1b1ede2b3e76b5685956857815c07adee43</checksum>
+    <open-checksum type="sha256">dfac34358f4e56c86a6690e8e7f2402a674b5debc049f2df6e126c424dacace3</open-checksum>
+    <location href="repodata/4fb4a95d94ecd7f7dca980dc91e4b1b1ede2b3e76b5685956857815c07adee43-comps-Everything.x86_64.xml.zst"/>
+    <timestamp>1790390457</timestamp>
+    <size>42335</size>
+    <open-size>178478</open-size>
+  </data>
+  <data type="updateinfo">
+    <checksum type="sha256">740a9b644a27dd1b871a27d03d665204ed4e118209c385e5180a8b49ad0e7f15</checksum>
+    <open-checksum type="sha256">f66a480959b359fb94f3b6b77cb63c5fcbbbfc97c570424fae27c3b66880b2e2</open-checksum>
+    <location href="repodata/740a9b644a27dd1b871a27d03d665204ed4e118209c385e5180a8b49ad0e7f15-updateinfo.xml.zst"/>
+    <timestamp>1790390551</timestamp>
+    <size>2994880</size>
+    <open-size>63538262</open-size>
+  </data>
+</repomd>

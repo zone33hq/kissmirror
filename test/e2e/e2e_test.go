@@ -32,6 +32,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/format/oci"
 	"github.com/jonhicks/kissmirror/internal/format/pypi"
 	"github.com/jonhicks/kissmirror/internal/format/raw"
+	"github.com/jonhicks/kissmirror/internal/format/rpm"
 	"github.com/jonhicks/kissmirror/internal/guides"
 	"github.com/jonhicks/kissmirror/test/e2e/fixture"
 )
@@ -110,6 +111,9 @@ func referenceRegistry() (*guides.Registry, map[string]*config.Repo) {
 		"apk": {Name: "alpine", Format: "apk", Upstreams: []*config.Upstream{
 			{Name: "dl-cdn.alpinelinux.org", Preset: "dl-cdn.alpinelinux.org", URL: "https://dl-cdn.alpinelinux.org/alpine/"},
 		}},
+		"rpm": {Name: "rocky", Format: "rpm", Upstreams: []*config.Upstream{
+			{Name: "dl.rockylinux.org", Preset: "dl.rockylinux.org", URL: "https://dl.rockylinux.org/pub/rocky/"},
+		}},
 	}
 }
 
@@ -133,6 +137,9 @@ func newGuides() *guides.Registry {
 	}
 	for _, tpl := range apk.Templates() {
 		reg.Add("apk", tpl)
+	}
+	for _, tpl := range rpm.Templates() {
+		reg.Add("rpm", tpl)
 	}
 	return reg
 }
@@ -211,6 +218,7 @@ func TestE2E(t *testing.T) {
 	assertPinsHeld(t, in)
 	assertNPMPinsHeld(t, in)
 	assertAPKTamper(t, in)
+	assertRPMTamper(t, in)
 	in.assertCredentialsKept(t)
 }
 
@@ -282,6 +290,9 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 		if i == 1 && r.APKGeneration != "" {
 			in.apkPush(t, r)
 		}
+		if i == 1 && r.RPMGeneration != "" {
+			in.rpmPush(t, r)
+		}
 		before := u.Snapshot()
 		out, code := dockerEnv(t, fmt.Sprintf("%s#%d", r.ID, i+1), script, in.tokenEnv(r), in.runArgs(r)...)
 		assertOutput(t, r, v, out, code, i+1)
@@ -304,6 +315,8 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 		assertAPT(t, r, first, last, total)
 	case "apk":
 		assertAPK(t, r, first, last, total)
+	case "rpm":
+		assertRPM(t, r, first, last, total)
 	default:
 		assertFixture(t, r, v, first, last, total)
 	}
@@ -418,6 +431,9 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 		return
 	case "apk":
 		assertAPK(t, r, first, last, total)
+		return
+	case "rpm":
+		assertRPM(t, r, first, last, total)
 		return
 	}
 	assertFixture(t, r, v, first, last, total)

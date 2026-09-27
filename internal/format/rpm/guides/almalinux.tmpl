@@ -1,0 +1,44 @@
+{{define "purpose"}}
+{{- with index .R "almalinux"}}
+{{- if .Has}}
+Point an AlmaLinux system at this instance: every repository of repo.almalinux.org through {{.Name}}. Only the URLs change, so the repositories, their keys and `$releasever` stay what the system had.
+{{- else}}
+Point an AlmaLinux system at this instance once {{.Name}} is listed under `repos:`: until then its repositories stay on repo.almalinux.org.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "snippet:repos.almalinux"}}
+# As root, on AlmaLinux 9 or 10: each repository's baseurl, which the
+# image ships commented out on repo.almalinux.org, is written on the
+# mirror, and its mirrorlist commented out; the debuginfo and source
+# repositories keep vault.almalinux.org.
+{{- with index .R "almalinux"}}
+{{- if .Note}}
+# {{.Note}}
+{{- else}}
+sed -i -E {{.Sed}} /etc/yum.repos.d/almalinux*.repo
+{{- end}}
+{{- end}}
+dnf makecache
+{{end}}
+
+{{define "snippet:dnf.check"}}
+{{- template "check:dnf" .}}
+{{end}}
+
+{{define "check"}}
+{{- with index .R "almalinux"}}
+{{- if .Has}}
+`dnf repolist -v` names {{.URL}}/ for every enabled repository, and `curl -sI {{.URL}}/$(rpm -E %rhel)/BaseOS/$(uname -m)/os/repodata/repomd.xml` shows an `X-KissMirror-Cache` header. Install a package on two machines: the dashboard at {{$.Host}}/ counts a miss for the first and a hit for the second in the {{.Name}} row.
+{{- else}}
+Until {{.Name}} is listed under `repos:`, dnf fetches AlmaLinux's metadata from repo.almalinux.org, and the check prints its mirror lists.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+{{with index .R "almalinux"}}{{if .Has}}The rewrite changes the URLs on repo.almalinux.org only: a system set up with another mirror names that mirror's URL instead, which you replace with {{.URL}}/ by hand.{{end}}{{end}}
+The debuginfo and source repositories are on vault.almalinux.org, which the mirror does not proxy: they keep it, and stay disabled unless you enable them.
+{{template "pitfalls:common" .}}
+{{end}}
