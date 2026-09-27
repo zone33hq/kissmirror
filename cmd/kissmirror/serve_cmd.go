@@ -190,7 +190,8 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 			if work == nil {
 				return nil
 			}
-			_, err := work.RunCleanup(ctx, workers.ReasonDisk)
+			// Never behind a pass already running (review I5).
+			_, err := work.TryCleanup(ctx, workers.ReasonDisk)
 			return err
 		},
 	})
@@ -215,6 +216,8 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		Config: cfg, Store: st, Index: ix, Engine: eng,
 		Registry: reg, Tallies: tallies, Events: events, Logger: log,
 		TokenUses: authStore, Tokens: az, Audit: auditLog,
+		// Retention in the nightly pass, and reconcile's pointers.
+		Hosted: hostedSvc,
 	})
 	if err != nil {
 		return err

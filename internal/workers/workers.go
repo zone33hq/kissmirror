@@ -25,8 +25,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/cache"
 	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/hosted"
 	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/metrics"
 	"github.com/jonhicks/kissmirror/internal/store"
@@ -105,7 +107,21 @@ type Index interface {
 var (
 	_ Index  = (*index.Late)(nil)
 	_ Engine = (*cache.Engine)(nil)
+	_ Hosted = (*hosted.Service)(nil)
 )
+
+// Hosted is the hosted service as the workers use it: the retention pass the
+// nightly cleanup runs over every hosted repo with rules (hosted spec §9.4),
+// and the pointers reconcile reports when their target is gone (§11).
+type Hosted interface {
+	Run(ctx context.Context, c authz.Caller, repo *config.Repo, confirm bool) (hosted.RetentionReport, error)
+	DanglingPointers(ctx context.Context, repo *config.Repo) ([]index.Pointer, error)
+	// FinishDeleted finishes a delete a crash cut short: bytes gone, the
+	// tombstone naming the same sha256 (review M2) and no older than the
+	// publish (re-review N3). It reports whether it did, which is then no
+	// data loss.
+	FinishDeleted(ctx context.Context, id store.ID, rowSHA string, rowPublishedAt time.Time) (bool, error)
+}
 
 // Engine is what the workers need of the cache engine: the batch of access
 // stamps, the delete that takes the object's lock so that cleanup never
@@ -139,6 +155,10 @@ type Deps struct {
 	TokenUses TokenUses
 	Tokens    TokenExpiry
 	Audit     AuditLog
+
+	// Hosted is the hosted service: nil turns retention and reconcile's
+	// pointer phase off, which an instance with no hosted repo never misses.
+	Hosted Hosted
 }
 
 // Clock is the workers' one source of time: every schedule, every pause and
@@ -214,6 +234,9 @@ type Workers struct {
 	// nightly, on a disk-watch trigger and on demand, and two passes at once
 	// would fight over the same least recently used rows.
 	cleanupSem chan struct{}
+	// reconcileSem is held by the reconcile pass that runs: the weekly one
+	// or one an admin asked for, never both (review M5).
+	reconcileSem chan struct{}
 
 	// started is when Start ran. It is the fallback schedule of the first
 	// reconcile, for a data directory that has never recorded one.
@@ -243,6 +266,10 @@ type Workers struct {
 		prune     time.Time
 	}
 
+	// hostedWarned says that the disk watch has raised the early warning of
+	// a disk filling with hosted objects, and not yet its end (diskwatch.go).
+	hostedWarned atomic.Bool
+
 	// expiry is the day each expiring token last raised its event, so that
 	// the hourly pass raises one a day (auth.go).
 	expiry struct {
@@ -255,7 +282,10 @@ type workerMetrics struct {
 	storeBytes, storeObjects, storePackages *metrics.Gauge
 	// hostedBytes is what each hosted repo holds (Plan P ruling R4):
 	// originals, counted apart from the cache that max_size bounds.
-	hostedBytes                  *metrics.Gauge
+	hostedBytes *metrics.Gauge
+	// hostedMissing is the hosted objects the last reconcile found without
+	// their bytes (hosted spec §11, Plan P ruling R10).
+	hostedMissing                *metrics.Gauge
 	storeMax, diskFree           *metrics.Gauge
 	dedupSaved                   *metrics.Gauge
 	deletedObjects, deletedBytes *metrics.Counter
@@ -276,7 +306,8 @@ func Start(ctx context.Context, d Deps) (*Workers, error) {
 	if d.Clock == nil {
 		d.Clock = SystemClock{}
 	}
-	w := &Workers{deps: d, log: d.Logger, clock: d.Clock, cleanupSem: make(chan struct{}, 1)}
+	w := &Workers{deps: d, log: d.Logger, clock: d.Clock, cleanupSem: make(chan struct{}, 1),
+		reconcileSem: make(chan struct{}, 1)}
 	w.registerMetrics()
 	w.registerAuthMetrics()
 	now := w.clock.Now()
@@ -391,6 +422,8 @@ func (w *Workers) registerMetrics() {
 		storePackages: r.Gauge("kissmirror_store_packages", "Distinct package names held, by repo.", "repo"),
 		hostedBytes: r.Gauge("kissmirror_hosted_bytes",
 			"Bytes published to a hosted repo and held in the store, by repo: originals, which no cleanup rule evicts.", "repo"),
+		hostedMissing: r.Gauge("kissmirror_hosted_missing_objects",
+			"Objects of a hosted repo whose bytes the last reconcile found gone, by repo: data loss, until kissmirror admin reconcile --accept-missing.", "repo"),
 		storeMax: r.Gauge("kissmirror_store_max_bytes", "The configured size limit of the store; zero when there is none."),
 		diskFree: r.Gauge("kissmirror_disk_free_bytes", "Free bytes on the filesystem that holds the data directory."),
 		// OCI spec §9: what the blobs/ tree saves, store-wide. It has no
@@ -408,6 +441,7 @@ func (w *Workers) registerMetrics() {
 		w.m.storePackages.Set(0, repo.Name)
 		if repo.Hosted() {
 			w.m.hostedBytes.Set(0, repo.Name)
+			w.m.hostedMissing.Set(0, repo.Name)
 		}
 	}
 	w.m.storeMax.Set(float64(w.deps.Config.Cleanup.MaxSize))
@@ -487,7 +521,7 @@ func (w *Workers) reconcilePass(ctx context.Context) {
 		return
 	}
 	_, err := w.RunReconcile(ctx)
-	if errors.Is(err, ErrIndexNotReady) || ctx.Err() != nil {
+	if errors.Is(err, ErrIndexNotReady) || errors.Is(err, ErrReconcileRunning) || ctx.Err() != nil {
 		return
 	}
 	// Only a pass that finished marks the week done, and RunReconcile is what

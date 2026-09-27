@@ -3,7 +3,10 @@ package workers
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 
+	"github.com/jonhicks/kissmirror/internal/metrics"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
 
@@ -85,7 +88,89 @@ func (w *Workers) CheckDisk(ctx context.Context) (Disk, error) {
 	case d.Low:
 		d.CleanupReason = ReasonDisk
 	}
+	w.watchHostedRoom(usage, needBytes)
 	return d, nil
+}
+
+// watchHostedRoom is the early warning of hosted spec §6.2 (Plan P ruling
+// R22): when the free space comes within a tenth of the filesystem above
+// min_free while the hosted repos hold more than the cache, cleanup can
+// free too little for long, and uploads will get 507 once the disk is
+// full. One event when that starts, listing the hosted repos by size, and
+// one when it ends, never one per minute. It ends with a margin on both of
+// its conditions (review M10), so that a disk hovering at the line or an
+// upload and a cleanup trading places do not flap: free space back above a
+// fifth of the filesystem over min_free, or the hosted repos down to half
+// the cache. The event is an admin's: it names every hosted repo. The index
+// answers the sizes; while it rebuilds, the state waits.
+func (w *Workers) watchHostedRoom(usage store.Usage, need uint64) {
+	if usage.TotalBytes == 0 || !w.deps.Index.Ready() {
+		return
+	}
+	near := usage.FreeBytes < need+usage.TotalBytes/10
+	roomy := usage.FreeBytes >= need+usage.TotalBytes/5
+	warned := w.hostedWarned.Load()
+	if !near && !warned {
+		return
+	}
+	totals, err := w.deps.Index.HostedTotals()
+	if err != nil {
+		w.report("disk", err)
+		return
+	}
+	proxy, err := w.deps.Index.ProxyTotalSize()
+	if err != nil {
+		w.report("disk", err)
+		return
+	}
+	var hostedBytes int64
+	for _, n := range totals {
+		hostedBytes += n
+	}
+	heavy := hostedBytes > proxy
+	light := hostedBytes <= proxy/2
+	switch {
+	case near && heavy && !warned:
+		w.hostedWarned.Store(true)
+		repos := make([]string, 0, len(totals))
+		for repo := range totals {
+			repos = append(repos, repo)
+		}
+		sort.Slice(repos, func(i, j int) bool {
+			if totals[repos[i]] != totals[repos[j]] {
+				return totals[repos[i]] > totals[repos[j]]
+			}
+			return repos[i] < repos[j]
+		})
+		listed := make([]string, len(repos))
+		for i, repo := range repos {
+			listed[i] = repo + " " + approxBytes(totals[repo])
+		}
+		w.log.Warn("the disk is close to min_free and hosted repos hold most of the store", "free", usage.FreeBytes,
+			"hosted_bytes", hostedBytes, "proxy_bytes", proxy)
+		w.deps.Events.Add(metrics.Event{Time: w.clock.Now(), Level: "warn", AdminOnly: true, Message: fmt.Sprintf(
+			"the disk is within 10%% of min_free and hosted repos hold most of the store (%s): "+
+				"their objects are originals that cleanup never evicts, so uploads will get 507 once the disk is full; "+
+				"add room, or tighten their retention", strings.Join(listed, ", "))})
+	case warned && (roomy || light):
+		w.hostedWarned.Store(false)
+		w.deps.Events.Add(metrics.Event{Time: w.clock.Now(), Level: "info", AdminOnly: true,
+			Message: "the disk has room again above min_free for the hosted repos"})
+	}
+}
+
+// approxBytes is a size for a person, in binary units with one decimal.
+func approxBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit && exp < 4; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTP"[exp])
 }
 
 // freeBytesWanted is min_free of the filesystem the store lives on.

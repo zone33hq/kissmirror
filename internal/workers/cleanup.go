@@ -56,6 +56,10 @@ type Report struct {
 	// do. An inode-starved filesystem frees no measurable space, so a report
 	// that said only "0 bytes" would read as a pass that did nothing.
 	DiskTarget string `json:"disk_target,omitempty"`
+	// Retention is what the retention rules of the hosted repos deleted,
+	// per repo, in a nightly or an admin pass (hosted spec §9.4); their
+	// deletions are not in the totals above, which are the cache's.
+	Retention []RetentionSummary `json:"retention,omitempty"`
 }
 
 // RuleReport is what one rule of spec §10 deleted.
@@ -94,6 +98,11 @@ func (r *Report) add(rule string, deleted int, bytes int64) {
 // max_size, then the least recently used while the disk is under min_free.
 // It is what the nightly loop, the disk watch and `admin cleanup` all call.
 //
+// A nightly pass then applies the retention rules of the hosted repos
+// (retention.go), which delete through the hosted service, audited, with
+// their tombstones: that is the only way a pass removes a hosted object. A
+// pass an admin asked for is cleanup only (review M4).
+//
 // No rule ever evicts a hosted object (hosted spec §6.2): hosted repos are
 // skipped by rule 1, rules 2 and 3 read the proxy LRU alone and measure
 // max_size against proxy bytes (Plan P ruling R4), and delete refuses a
@@ -111,6 +120,29 @@ func (w *Workers) RunCleanup(ctx context.Context, reason string) (Report, error)
 	case <-ctx.Done():
 		return Report{Reason: reason}, ctx.Err()
 	}
+	return w.runCleanup(ctx, reason)
+}
+
+// ErrCleanupBusy is TryCleanup's answer while a pass is running.
+var ErrCleanupBusy = errors.New("workers: a cleanup pass is running")
+
+// TryCleanup is RunCleanup for a caller that must not wait (review I5): an
+// upload short of room asks for a pass for a full disk, and behind a nightly
+// pass that deletes for minutes its client would wait for nothing. It
+// answers ErrCleanupBusy at once while a pass runs; the upload then answers
+// 507, and its retry comes after the pass.
+func (w *Workers) TryCleanup(ctx context.Context, reason string) (Report, error) {
+	select {
+	case w.cleanupSem <- struct{}{}:
+		defer func() { <-w.cleanupSem }()
+	default:
+		return Report{Reason: reason}, ErrCleanupBusy
+	}
+	return w.runCleanup(ctx, reason)
+}
+
+// runCleanup is a pass, the caller holding cleanupSem.
+func (w *Workers) runCleanup(ctx context.Context, reason string) (Report, error) {
 	if !w.deps.Index.Ready() {
 		return Report{Reason: reason}, ErrIndexNotReady
 	}
@@ -121,9 +153,11 @@ func (w *Workers) RunCleanup(ctx context.Context, reason string) (Report, error)
 	// figures it already had.
 	w.report("stamps", w.FlushStamps())
 	p := &pass{rep: Report{Reason: reason}, failed: map[string]bool{}}
-	for _, rule := range []func(context.Context, *pass) error{
-		w.cleanUnused, w.cleanOverSize, w.cleanLowDisk,
-	} {
+	rules := []func(context.Context, *pass) error{w.cleanUnused, w.cleanOverSize, w.cleanLowDisk}
+	if retains(reason) {
+		rules = append(rules, w.runRetention)
+	}
+	for _, rule := range rules {
 		if err := rule(ctx, p); err != nil {
 			w.cleanupRecord(ctx, p.rep, err)
 			return p.rep, err

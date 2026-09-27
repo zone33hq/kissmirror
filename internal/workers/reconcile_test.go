@@ -461,3 +461,29 @@ func TestReconcileClearsADamagedBlobAndItsReferences(t *testing.T) {
 		t.Errorf("%d rows are left", g.rows())
 	}
 }
+
+// One reconcile pass at a time (review M5): while one runs, another is
+// refused at once with ErrReconcileRunning, and the weekly tick skips.
+func TestReconcileOnePassAtATime(t *testing.T) {
+	g := newRig(t)
+	g.index(base)
+	w := g.start()
+	w.reconcileSem <- struct{}{} // a pass is running
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.RunReconcile(ctx)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrReconcileRunning) {
+			t.Errorf("a second pass: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second pass waited for the first")
+	}
+	<-w.reconcileSem
+	if _, err := w.RunReconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

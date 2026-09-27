@@ -503,3 +503,33 @@ func TestCleanupRule3CountsTheInodesAReferenceGivesBack(t *testing.T) {
 		t.Error("the pass deleted more than the inode target asked for")
 	}
 }
+
+// TryCleanup never waits for a pass already running (review I5): an upload
+// short of room is answered at once, and runs its pass when none runs.
+func TestTryCleanupDoesNotWaitForARunningPass(t *testing.T) {
+	g := newRig(t)
+	old := g.put("tools", "up", "old.txt", 100)
+	g.index(base.Add(-100 * 24 * time.Hour))
+	w := g.start()
+	w.cleanupSem <- struct{}{} // a pass is running
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.TryCleanup(ctx, ReasonDisk)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrCleanupBusy) {
+			t.Errorf("behind a running pass: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("TryCleanup waited for the running pass")
+	}
+	<-w.cleanupSem
+	if _, err := w.TryCleanup(ctx, ReasonNightly); err != nil {
+		t.Fatal(err)
+	}
+	if g.has(old) {
+		t.Error("the pass TryCleanup ran deleted nothing")
+	}
+}

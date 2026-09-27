@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/metrics"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
 
@@ -23,24 +26,80 @@ var (
 	reconcileBatch = 500
 )
 
-// ReconcileReport is what one reconcile pass did.
+// ErrReconcileRunning is RunReconcile's answer while a pass runs.
+var ErrReconcileRunning = errors.New("workers: a reconcile pass is running")
+
+// ReconcileReport is what one reconcile pass did. The admin API marshals it
+// as it stands (`kissmirror admin reconcile`).
 type ReconcileReport struct {
 	// Walked is the sidecars read, Added the rows written for objects the
 	// index did not know.
-	Walked, Added int
+	Walked int `json:"walked"`
+	Added  int `json:"added"`
 	// Scanned is the index rows examined, Removed the ones whose object is
 	// gone.
-	Scanned, Removed int
+	Scanned int `json:"scanned"`
+	Removed int `json:"removed"`
 	// Orphans is the files removed, Skipped the ones left alone because they
 	// had changed since they were reported, Unreadable the sidecars that
 	// could not be parsed and were removed with the rest.
-	Orphans, Skipped, Unreadable int
+	Orphans    int `json:"orphans"`
+	Skipped    int `json:"skipped"`
+	Unreadable int `json:"unreadable"`
 	// Undescribed is the pairs whose object is on disk but does not carry the
 	// sidecar's stamp. Nothing is done about them here — `index restamp` is
 	// what repairs them — but the operator hears about them once per pass.
-	Undescribed int
+	Undescribed int `json:"undescribed"`
 	// Errors counts the failures the pass walked past.
-	Errors int
+	Errors int `json:"errors"`
+
+	// The data loss of hosted repos (hosted spec §11), reported and never
+	// removed: Missing is the hosted objects whose sidecar is there and whose
+	// bytes are not, each counted once whether its row, its sidecar or both
+	// said so; HostedUnreadable the hosted sidecars that cannot be parsed;
+	// Dangling the tags and dist-tags that point to nothing. MissingByRepo
+	// breaks Missing down; `kissmirror admin reconcile --accept-missing
+	// <repo>` removes what is left of them.
+	Missing          int            `json:"missing"`
+	HostedUnreadable int            `json:"hosted_unreadable"`
+	Dangling         int            `json:"dangling"`
+	MissingByRepo    map[string]int `json:"missing_by_repo,omitempty"`
+	// FinishedDeletes is the hosted keys whose bytes were gone because a
+	// delete had removed them, its tombstone naming the same sha256, and a
+	// crash had cut it short: what was left of them went, and none is a
+	// loss (review M2).
+	FinishedDeletes int `json:"finished_deletes,omitempty"`
+
+	// loss is the counts per repo the events are raised from.
+	loss map[string]*repoLoss
+}
+
+// repoLoss is what one pass found lost in one hosted repo.
+type repoLoss struct {
+	missing, unreadable, dangling int
+}
+
+// lost returns the loss of a repo, creating it.
+func (r *ReconcileReport) lost(repo string) *repoLoss {
+	if r.loss == nil {
+		r.loss = map[string]*repoLoss{}
+	}
+	l := r.loss[repo]
+	if l == nil {
+		l = &repoLoss{}
+		r.loss[repo] = l
+	}
+	return l
+}
+
+// noteMissing counts one hosted object whose bytes are gone.
+func (r *ReconcileReport) noteMissing(repo string) {
+	r.Missing++
+	r.lost(repo).missing++
+	if r.MissingByRepo == nil {
+		r.MissingByRepo = map[string]int{}
+	}
+	r.MissingByRepo[repo]++
 }
 
 // RunReconcile walks the store and the index against each other (spec §9.3):
@@ -56,6 +115,15 @@ type ReconcileReport struct {
 // reference whose blob is gone loses its row in phase 2, because the store
 // answers "not cached" for it, and its sidecar in phase 3.
 //
+// A hosted repo's objects are originals (hosted spec §11): a row or a
+// sidecar whose bytes are gone is data loss, counted, logged per key and
+// raised as one event per repo per pass with the gauge
+// kissmirror_hosted_missing_objects (Plan P ruling R10), and neither is
+// removed. An unreadable hosted sidecar is reported and kept too. Only a
+// hosted object without a sidecar, older than the grace period, is removed:
+// an upload that never committed. A fourth phase reports the tags and
+// dist-tags whose target is gone.
+//
 // It runs weekly and paces itself, so it is not a rebuild: a rebuild is what
 // fills an index that describes nothing, and this pass refuses to run before
 // one has finished, because every row it would then find missing is a row
@@ -67,6 +135,16 @@ type ReconcileReport struct {
 // failed records nothing — the next tick tries again.
 func (w *Workers) RunReconcile(ctx context.Context) (ReconcileReport, error) {
 	var rep ReconcileReport
+	// One pass at a time (review M5): two would walk the same store, count
+	// the same losses twice and race each other's removals. A second one
+	// is refused at once rather than queued: its report would be the
+	// first's.
+	select {
+	case w.reconcileSem <- struct{}{}:
+		defer func() { <-w.reconcileSem }()
+	default:
+		return rep, ErrReconcileRunning
+	}
 	if !w.deps.Index.Ready() {
 		return rep, ErrIndexNotReady
 	}
@@ -79,7 +157,11 @@ func (w *Workers) RunReconcile(ctx context.Context) (ReconcileReport, error) {
 	if err := w.removeOrphans(ctx, &rep); err != nil {
 		return rep, err
 	}
+	if err := w.reconcilePointers(ctx, &rep); err != nil {
+		return rep, err
+	}
 	w.reportReconcile(rep)
+	w.reportLoss(rep)
 	w.markReconciled(w.clock.Now())
 	return rep, nil
 }
@@ -150,6 +232,10 @@ func (w *Workers) reconcileIndex(ctx context.Context, rep *ReconcileReport) erro
 			rep.Scanned++
 			w.pace(ctx, rep.Scanned)
 			id := store.ID{Repo: row.Repo, Upstream: row.Upstream, Key: row.Key}
+			if id.Hosted() {
+				w.checkHostedRow(ctx, id, row, rep)
+				continue
+			}
 			switch removed, err := w.deps.Engine.DeleteRowIfGone(ctx, id); {
 			case err != nil:
 				rep.Errors++
@@ -162,10 +248,40 @@ func (w *Workers) reconcileIndex(ctx context.Context, rep *ReconcileReport) erro
 	}
 }
 
+// checkHostedRow is phase 2 for a hosted row: a row whose object is gone
+// is data loss, which is counted and logged, and the row stays, so that the
+// listing and the operator still see what was published (hosted spec §11).
+// An object that is there but does not carry its sidecar's stamp is not
+// lost: `index restamp` repairs it.
+func (w *Workers) checkHostedRow(ctx context.Context, id store.ID, row index.Row, rep *ReconcileReport) {
+	_, err := w.deps.Store.Stat(ctx, id)
+	switch {
+	case err == nil, errors.Is(err, store.ErrNotDescribed):
+	case errors.Is(err, store.ErrUnreadable):
+		// The bytes may well be there: phase 3 reports the sidecar as
+		// unreadable, and counting it missing here too would count it twice.
+	case errors.Is(err, store.ErrNotFound):
+		if w.finishedDelete(ctx, id, row.SHA256, row.PublishedAt, rep) {
+			return
+		}
+		rep.noteMissing(id.Repo)
+		w.log.Error("a hosted object is missing from the store: its bytes are gone, and only a backup has them",
+			"repo", id.Repo, "key", id.Key)
+	default:
+		rep.Errors++
+		w.log.Warn("reconcile could not look at a hosted object", "id", id.String(), "err", err)
+	}
+}
+
 // removeOrphans removes the files that belong to no complete, described
 // object and are older than the grace period. A file that was written again
 // since it was reported is left alone: between the report and here a commit
 // can have put a live object at that path.
+//
+// A hosted repo's sidecar without its bytes, or one that cannot be read, is
+// reported and kept (hosted spec §11): the first is counted as missing
+// unless phase 2 already counted it by its row. A hosted object without a
+// sidecar goes like any other.
 func (w *Workers) removeOrphans(ctx context.Context, rep *ReconcileReport) error {
 	notices, err := w.deps.Store.Orphans(ctx, store.OrphanGrace, func(o store.Orphan) error {
 		if err := ctx.Err(); err != nil {
@@ -173,6 +289,9 @@ func (w *Workers) removeOrphans(ctx context.Context, rep *ReconcileReport) error
 		}
 		rep.Scanned++
 		w.pace(ctx, rep.Scanned)
+		if o.Hosted && o.Reason != store.ReasonNoSidecar {
+			return w.keepHostedOrphan(ctx, o, rep)
+		}
 		switch err := w.deps.Store.RemoveOrphan(ctx, o); {
 		case errors.Is(err, store.ErrOrphanChanged):
 			rep.Skipped++
@@ -199,6 +318,125 @@ func (w *Workers) removeOrphans(ctx context.Context, rep *ReconcileReport) error
 	w.log.Warn("reconcile could not examine part of the store", "err", err)
 	w.event("warn", "reconcile could not examine part of the store")
 	return nil
+}
+
+// finishedDelete asks the hosted service whether a hosted key whose bytes
+// are gone was deleted, its tombstone naming the same sha256, and has it
+// finish that delete (review M2): true means it did, and there is no loss.
+func (w *Workers) finishedDelete(ctx context.Context, id store.ID, sha string, published time.Time, rep *ReconcileReport) bool {
+	if w.deps.Hosted == nil {
+		return false
+	}
+	done, err := w.deps.Hosted.FinishDeleted(ctx, id, sha, published)
+	if err != nil {
+		rep.Errors++
+		w.log.Warn("reconcile could not look at the tombstone of a hosted object", "id", id.String(), "err", err)
+		return false
+	}
+	if done {
+		rep.FinishedDeletes++
+	}
+	return done
+}
+
+// keepHostedOrphan counts a hosted sidecar that phase 3 must not remove.
+func (w *Workers) keepHostedOrphan(ctx context.Context, o store.Orphan, rep *ReconcileReport) error {
+	if o.Reason == store.ReasonUnreadable {
+		rep.HostedUnreadable++
+		rep.lost(o.ID.Repo).unreadable++
+		w.log.Error("a hosted sidecar cannot be read; it is kept, and its object is not served",
+			"repo", o.ID.Repo, "key", o.ID.Key, "path", o.Path)
+		return nil
+	}
+	// The row of a lost object was counted in phase 2; a sidecar the index
+	// has no row for (a rebuild indexes complete objects only) is counted
+	// here.
+	if _, ok, err := w.deps.Index.Get(o.ID.Repo, o.ID.Upstream, o.ID.Key); err != nil {
+		return err
+	} else if ok {
+		return nil
+	}
+	if w.finishedDelete(ctx, o.ID, "", time.Time{}, rep) {
+		return nil
+	}
+	rep.noteMissing(o.ID.Repo)
+	w.log.Error("a hosted object is missing from the store: its bytes are gone, and only a backup has them",
+		"repo", o.ID.Repo, "key", o.ID.Key)
+	return nil
+}
+
+// reconcilePointers is phase 4: the tags and dist-tags of hosted repos whose
+// target is gone, reported per pointer in the log and counted (hosted spec
+// §11). The hosted service judges them, by format.
+func (w *Workers) reconcilePointers(ctx context.Context, rep *ReconcileReport) error {
+	if w.deps.Hosted == nil {
+		return nil
+	}
+	for _, repo := range w.deps.Config.Repos {
+		if !repo.Hosted() {
+			continue
+		}
+		ps, err := w.deps.Hosted.DanglingPointers(ctx, repo)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			rep.Errors++
+			w.log.Warn("reconcile could not judge the pointers of a hosted repo", "repo", repo.Name, "err", err)
+			continue
+		}
+		for _, p := range ps {
+			rep.Dangling++
+			rep.lost(repo.Name).dangling++
+			w.log.Error("a tag or dist-tag of a hosted repo points to nothing", "repo", repo.Name,
+				"kind", p.Kind, "scope", p.Scope, "name", p.Name, "target", p.Target)
+		}
+	}
+	return nil
+}
+
+// reportLoss sets kissmirror_hosted_missing_objects for every hosted repo,
+// and raises one event per repo that lost something (Plan P ruling R10):
+// never one per key, which would push everything else out of the ring of
+// fifty.
+func (w *Workers) reportLoss(rep ReconcileReport) {
+	for _, repo := range w.deps.Config.Repos {
+		if repo.Hosted() {
+			w.m.hostedMissing.Set(float64(rep.MissingByRepo[repo.Name]), repo.Name)
+		}
+	}
+	repos := make([]string, 0, len(rep.loss))
+	for repo := range rep.loss {
+		repos = append(repos, repo)
+	}
+	sort.Strings(repos)
+	for _, repo := range repos {
+		l := rep.loss[repo]
+		// A hosted repo that has left the configuration still holds
+		// originals: its figure is set too.
+		w.m.hostedMissing.Set(float64(l.missing), repo)
+		var parts []string
+		if l.missing > 0 {
+			parts = append(parts, fmt.Sprintf("%s missing from the store", count(l.missing, "hosted object is", "hosted objects are")))
+		}
+		if l.unreadable > 0 {
+			parts = append(parts, count(l.unreadable, "hosted sidecar cannot be read", "hosted sidecars cannot be read"))
+		}
+		if l.dangling > 0 {
+			parts = append(parts, fmt.Sprintf("%s to nothing", count(l.dangling, "tag or dist-tag points", "tags or dist-tags point")))
+		}
+		w.deps.Events.Add(metrics.Event{Time: w.clock.Now(), Level: "warn", Repo: repo, Message: fmt.Sprintf(
+			"%s: %s; see the log and kissmirror_hosted_missing_objects, restore from a backup, or accept the loss with kissmirror admin reconcile --accept-missing %s",
+			repo, strings.Join(parts, "; "), repo)})
+	}
+}
+
+// count is "1 thing is" or "3 things are".
+func count(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }
 
 // pace pauses for a moment every paceEvery entries, so that a weekly walk of
