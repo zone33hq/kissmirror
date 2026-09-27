@@ -6,6 +6,7 @@
 package raw
 
 import (
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/jonhicks/kissmirror/internal/hosted"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
 
@@ -24,7 +26,12 @@ type Format struct {
 }
 
 // New builds the raw format over the engine it serves from.
-func New(deps format.Deps) *Format { return &Format{deps: deps} }
+func New(deps format.Deps) *Format {
+	if deps.Logger == nil {
+		deps.Logger = slog.New(slog.DiscardHandler)
+	}
+	return &Format{deps: deps}
+}
 
 // Name is the format's name in the configuration.
 func (f *Format) Name() string { return config.FormatRaw }
@@ -38,8 +45,12 @@ func (f *Format) PackageName(string) string { return "" }
 func (f *Format) Guides() []guides.Template { return Templates() }
 
 // Handler serves one raw repo. The request's path has the repo prefix
-// stripped, so it starts with "/".
+// stripped, so it starts with "/". A hosted repo is served by the hosted
+// handler (hosted.go).
 func (f *Format) Handler(repo *config.Repo) http.Handler {
+	if repo.Hosted() {
+		return &hostedHandler{f: f, repo: repo, idle: hosted.UploadIdle}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.serve(w, r, repo)
 	})

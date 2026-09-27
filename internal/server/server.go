@@ -49,8 +49,11 @@ import (
 	"github.com/jonhicks/kissmirror/internal/metrics"
 )
 
-// Timeouts of the public listener (Plan C ruling 3). Bodies are never read,
-// so ReadTimeout only bounds a client that opened a connection and stalled.
+// Timeouts of the public listener (Plan C ruling 3). ReadTimeout bounds a
+// client that opened a connection and stalled. The one body read, an upload
+// to a hosted repo, replaces it with a rolling deadline of its own
+// (hosted.IdleBody, Plan P ruling R8), so that a large file on a slow link
+// is not cut after 30 s while it keeps arriving.
 const (
 	readHeaderTimeout = 10 * time.Second
 	readTimeout       = 30 * time.Second

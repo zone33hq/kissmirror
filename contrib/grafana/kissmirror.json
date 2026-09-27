@@ -37,7 +37,7 @@
       "id": 1,
       "type": "timeseries",
       "title": "Client requests by result",
-      "description": "Every answered request, by the cache result of spec §6.8. Misses and stale are work the upstream did; hits are what KissMirror is for.",
+      "description": "Every answered request, by the cache result of spec §6.8. Misses and stale are work the upstream did; hits are what KissMirror is for. Published and deleted are the writes to hosted repos; the uploads by their own result (published, identical, refused, failed, too_large, no_space), dashed and not stacked, say why the others were not stored (hosted spec §6).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -68,7 +68,30 @@
             "mode": "palette-classic"
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "none",
+                  "group": "A"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [10, 10]
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
@@ -93,6 +116,17 @@
           "legendFormat": "{{result}}",
           "range": true,
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (result) (rate(kissmirror_hosted_uploads_total{repo=~\"$repo\"}[$__rate_interval]))",
+          "legendFormat": "upload {{result}}",
+          "range": true,
+          "refId": "B"
         }
       ]
     },
@@ -1678,6 +1712,79 @@
           "legendFormat": "write errors",
           "range": true,
           "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 600,
+      "type": "row",
+      "title": "Hosted repos",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 73
+      },
+      "panels": []
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "Retention deletions",
+      "description": "Units of hosted repos deleted by retention, by repo (hosted spec §9.4): each audited as retention.delete and leaving its tombstone. A pass the safety valve stopped deletes nothing and raises a dashboard event instead.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 74
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": true,
+            "axisLabel": "",
+            "gradientMode": "none"
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (repo) (increase(kissmirror_retention_deleted_units_total{repo=~\"$repo\"}[$__rate_interval]))",
+          "legendFormat": "{{repo}}",
+          "range": true,
+          "refId": "A"
         }
       ]
     }

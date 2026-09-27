@@ -26,6 +26,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/format/apt"
 	"github.com/jonhicks/kissmirror/internal/format/maven"
+	"github.com/jonhicks/kissmirror/internal/hosted"
 	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/limiter"
 	"github.com/jonhicks/kissmirror/internal/mcp"
@@ -176,7 +177,29 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	}
 	defer eng.Close()
 
-	formats := newFormats(format.Deps{Engine: eng, Index: ix, Logger: log, Events: events, Now: time.Now, Trusted: cfg.TrustsProxy, Config: cfg})
+	// The engine side of hosted repos (hosted spec §6): its audit records go
+	// through authz, fail closed, and an upload short of room asks for the
+	// cleanup of a full disk, which evicts proxy objects only (Plan P ruling
+	// R22). The workers start below, before anything is served, so the
+	// closure always finds them.
+	var work *workers.Workers
+	hostedSvc, err := hosted.New(hosted.Deps{
+		Config: cfg, Store: st, Index: ix, Engine: eng, Audit: az,
+		Events: events, Metrics: reg, Logger: log, Now: time.Now,
+		Cleanup: func(ctx context.Context) error {
+			if work == nil {
+				return nil
+			}
+			_, err := work.RunCleanup(ctx, workers.ReasonDisk)
+			return err
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	formats := newFormats(format.Deps{Engine: eng, Index: ix, Logger: log, Events: events, Now: time.Now, Trusted: cfg.TrustsProxy, Config: cfg,
+		Hosted: hostedSvc})
 	guideReg := newGuides(formats)
 
 	background, stopBackground := context.WithCancel(context.Background())
@@ -188,7 +211,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	// is needed, stays in the index's own goroutine. The workers are stopped
 	// before the index and the store, which their last flush writes to.
 	ix.Start(background)
-	work, err := workers.Start(background, workers.Deps{
+	work, err = workers.Start(background, workers.Deps{
 		Config: cfg, Store: st, Index: ix, Engine: eng,
 		Registry: reg, Tallies: tallies, Events: events, Logger: log,
 		TokenUses: authStore, Tokens: az, Audit: auditLog,

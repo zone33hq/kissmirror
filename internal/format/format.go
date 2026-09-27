@@ -10,10 +10,14 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/cache"
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/jonhicks/kissmirror/internal/hosted"
+	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/store"
 )
 
 // Lister is what a format reads from the index: the listing of a repo, and
@@ -39,6 +43,20 @@ type Deps struct {
 	// Config is the resolved configuration, for the format-wide settings
 	// a format reads at start (apt.index_cache); nil in client-config.
 	Config *config.Config
+	// Hosted is the engine side of hosted repos (hosted spec §6, Plan P
+	// ruling R15): uploads, deletes, tombstones and listings. nil where
+	// nothing is served (client-config); a hosted repo then answers 503.
+	Hosted Hosted
+}
+
+// Hosted is what a format asks of the hosted package: *hosted.Service. The
+// format decides what a request means (a key, a package, its own checks in
+// Upload.Check); the hosted package stores, audits and deletes.
+type Hosted interface {
+	Publish(ctx context.Context, u hosted.Upload) (*store.Meta, error)
+	Delete(ctx context.Context, c authz.Caller, repo *config.Repo, key, reason string) error
+	Tombstoned(ctx context.Context, repo, key string) (bool, error)
+	List(repo, afterKey string, limit int) ([]index.Row, error)
 }
 
 // Format is one repository format.
@@ -76,3 +94,6 @@ func Prefix(r *http.Request, def string) string {
 	}
 	return def
 }
+
+// The hosted service is what formats are given.
+var _ Hosted = (*hosted.Service)(nil)
