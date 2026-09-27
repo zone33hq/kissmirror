@@ -56,6 +56,29 @@ var ErrIndexNotReady = errors.New("the index is being rebuilt, so it does not de
 // with the same status (step-3 spec §7: one service, two fronts).
 var ErrUnavailable = errors.New("admin: unavailable")
 
+// RefuseHosted is the refusal of a purge or an invalidate of a hosted repo
+// (Plan P ruling R9), op being "purge" or "invalidate": a hosted object is
+// an original, deleted only by an audited DELETE that leaves a tombstone,
+// or by retention (hosted spec §2, §9), and has no upstream to revalidate
+// against. It wraps ErrInvalid, so the API, the admin UI, the CLI and MCP
+// answer it 400 with its sentence. authz refuses it before it audits the
+// operation; this package refuses it again for any other caller.
+func RefuseHosted(op, repo string) error {
+	if op == "invalidate" {
+		return invalid("repo %s is hosted: its objects are originals with no upstream to revalidate against", repo)
+	}
+	return invalid("repo %s is hosted: delete with DELETE /%s/<path> (the delete level), which leaves a tombstone", repo, repo)
+}
+
+// hosted reports whether a repo is configured as a hosted one.
+func (o *Operations) hosted(repo string) bool {
+	if o.d.Engine == nil {
+		return false
+	}
+	r := o.d.Engine.Repo(repo)
+	return r != nil && r.Hosted()
+}
+
 // invalid is an ErrInvalid with the sentence the API sends after its prefix.
 func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))
@@ -150,6 +173,8 @@ func (o *Operations) Purge(ctx context.Context, req PurgeRequest) (PurgeResult, 
 		return PurgeResult{}, invalid("give a glob or all, not both")
 	case !req.All && req.Glob == "" && len(req.Keys) == 0:
 		return PurgeResult{}, invalid("give a glob, or all to purge the whole repo")
+	case o.hosted(req.Repo):
+		return PurgeResult{}, RefuseHosted("purge", req.Repo)
 	}
 	keys, err := keySet(req.Keys)
 	if err != nil {
@@ -164,6 +189,16 @@ func (o *Operations) Purge(ctx context.Context, req PurgeRequest) (PurgeResult, 
 		return PurgeResult{}, err
 	}
 
+	// A hosted row in a repo that is no longer configured as hosted (taken
+	// out of the configuration, or turned into a proxy) is still an
+	// original: the purge refuses the whole selection before deleting
+	// anything, rather than delete around it (hosted spec §2).
+	for _, row := range rows {
+		if row.Upstream == store.HostedUpstream {
+			return PurgeResult{Source: source}, invalid("repo %s holds hosted objects (%s), which a purge never deletes: "+
+				"configure it as a hosted repo again and delete with DELETE /%s/<path>", req.Repo, row.Key, req.Repo)
+		}
+	}
 	configured := o.d.Engine != nil && o.d.Engine.Repo(req.Repo) != nil
 	result := PurgeResult{Source: source, Configured: configured}
 	for _, row := range rows {
@@ -222,6 +257,8 @@ func (o *Operations) Invalidate(ctx context.Context, req InvalidateRequest) (Inv
 		return InvalidateResult{}, invalid("repo is required")
 	case len(req.Keys) > 0 && req.Glob != "":
 		return InvalidateResult{}, invalid("give keys or a glob, not both")
+	case o.hosted(req.Repo):
+		return InvalidateResult{}, RefuseHosted("invalidate", req.Repo)
 	}
 	keys, err := keySet(req.Keys)
 	if err != nil {

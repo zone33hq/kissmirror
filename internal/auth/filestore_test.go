@@ -250,7 +250,7 @@ func TestApplyEveryChange(t *testing.T) {
 	if _, ok := snap.User("alice"); !ok {
 		t.Fatal("alice")
 	}
-	if got, _ := snap.Token(tok.ID); got != tok {
+	if got, _ := snap.Token(tok.ID); !reflect.DeepEqual(got, tok) {
 		t.Fatalf("token %+v", got)
 	}
 	if snap.Rights(Principal{Name: "ci", Kind: KindServiceAccount}).Level("pypi", false) != Write {
@@ -502,13 +502,17 @@ func TestOpenFileStoreTightensLooseDirectories(t *testing.T) {
 func TestExportImportRoundTrip(t *testing.T) {
 	s := openStore(t, t.TempDir())
 	_, tok := newToken(t, "alice")
+	// A scoped token travels with its scope (hosted spec §7.2): an import
+	// that dropped it would widen the token.
+	_, scoped := newToken(t, "ci")
+	scoped.Repos = []string{"apps", "tools"}
 	anon, _ := s.Snapshot().Group(AnonymousGroup)
 	anon.Grants = map[string]Level{"pypi": Read}
 	apply(t, s, Change{
 		PutGroups:          []Group{anon, {Name: "dev", Grants: map[string]Level{"pypi": Write}, CreatedAt: t0, UpdatedAt: t0}},
 		PutUsers:           []User{newUser("alice", "dev")},
 		PutServiceAccounts: []ServiceAccount{{Name: "ci", Owner: "alice", Groups: []string{"dev"}, CreatedAt: t0, UpdatedAt: t0}},
-		PutTokens:          []Token{tok},
+		PutTokens:          []Token{tok, scoped},
 	})
 	var out bytes.Buffer
 	if err := s.Export(context.Background(), &out); err != nil {
@@ -537,6 +541,9 @@ func TestExportImportRoundTrip(t *testing.T) {
 	}
 	if a, b := everything(s.Snapshot()), everything(openStore(t, dir).Snapshot()); !reflect.DeepEqual(a, b) {
 		t.Fatal("the import was not written")
+	}
+	if got, _ := openStore(t, dir).Snapshot().Token(scoped.ID); !slices.Equal(got.Repos, []string{"apps", "tools"}) {
+		t.Fatalf("the imported token's scope is %v", got.Repos)
 	}
 	// A store that holds anything is refused.
 	if err := fresh.Import(context.Background(), bytes.NewReader(out.Bytes())); !errors.Is(err, ErrNotEmpty) {

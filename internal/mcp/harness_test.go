@@ -128,7 +128,7 @@ func newHarness(t *testing.T) *harness {
 // token makes a token for owner and keeps it under who.
 func (h *harness) token(t *testing.T, who, owner string, readOnly bool) {
 	t.Helper()
-	secret, tok, err := h.authz.CreateToken(ctx, root, owner, who, readOnly, 0)
+	secret, tok, err := h.authz.CreateToken(ctx, root, owner, authz.TokenSpec{Name: who, ReadOnly: readOnly})
 	must(t, err)
 	h.tokens[who], h.ids[who] = secret, tok.ID
 }

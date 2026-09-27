@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -44,22 +45,22 @@ func TestAuthenticate(t *testing.T) {
 	h := newHarness(t)
 	h.users(t, map[string][]string{"alice": nil, "dave": nil})
 	must(t, h.s.CreateServiceAccount(ctx, root, "ci", "runners", "", nil))
-	secret, tok, err := h.s.CreateToken(ctx, root, "ci", "gitlab runners", false, 0)
+	secret, tok, err := h.s.CreateToken(ctx, root, "ci", TokenSpec{Name: "gitlab runners"})
 	must(t, err)
-	readOnly, _, err := h.s.CreateToken(ctx, session("alice"), "alice", "laptop", true, 0)
+	readOnly, _, err := h.s.CreateToken(ctx, session("alice"), "alice", TokenSpec{Name: "laptop", ReadOnly: true})
 	must(t, err)
-	daves, _, err := h.s.CreateToken(ctx, root, "dave", "x", false, 0)
+	daves, _, err := h.s.CreateToken(ctx, root, "dave", TokenSpec{Name: "x"})
 	must(t, err)
-	revoked, rtok, err := h.s.CreateToken(ctx, root, "ci", "old", false, 0)
+	revoked, rtok, err := h.s.CreateToken(ctx, root, "ci", TokenSpec{Name: "old"})
 	must(t, err)
 	must(t, h.s.RevokeToken(ctx, root, rtok.ID))
-	expiring, _, err := h.s.CreateToken(ctx, root, "ci", "short", false, 24*time.Hour)
+	expiring, _, err := h.s.CreateToken(ctx, root, "ci", TokenSpec{Name: "short", TTL: 24 * time.Hour})
 	must(t, err)
 	must(t, h.s.DisableUser(ctx, root, "dave"))
 	h.clock.Add(25 * time.Hour)
 
 	p, err := h.s.Authenticate(ctx, "", "10.0.0.1")
-	if err != nil || p != auth.Anonymous {
+	if err != nil || !reflect.DeepEqual(p, auth.Anonymous) {
 		t.Fatalf("no header: %+v, %v", p, err)
 	}
 	for name, header := range map[string]string{
@@ -115,7 +116,7 @@ func TestAuthenticate(t *testing.T) {
 	}
 	for name, f := range failures {
 		p, err := h.s.Authenticate(ctx, f.header, "10.0.0.1")
-		if !errors.Is(err, ErrInvalidCredentials) || !errors.Is(err, f.cause) || p != auth.Anonymous {
+		if !errors.Is(err, ErrInvalidCredentials) || !errors.Is(err, f.cause) || !reflect.DeepEqual(p, auth.Anonymous) {
 			t.Errorf("%s: %+v, %v", name, p, err)
 		}
 		if _, listed := notTokens[name]; !listed && errors.Is(err, ErrNotToken) {
@@ -189,7 +190,7 @@ func TestAllowed(t *testing.T) {
 func TestRefusedAndAuthFailed(t *testing.T) {
 	h := newHarness(t)
 	h.users(t, map[string][]string{"alice": nil})
-	_, tok, err := h.s.CreateToken(ctx, session("alice"), "alice", "t", false, 0)
+	_, tok, err := h.s.CreateToken(ctx, session("alice"), "alice", TokenSpec{Name: "t"})
 	must(t, err)
 	c := Caller{Principal: auth.Principal{Name: "alice", Kind: auth.KindUser, TokenID: tok.ID}, Via: audit.ViaAPI, IP: "10.0.0.5"}
 	before := len(h.records(t))
@@ -225,7 +226,7 @@ func TestRefusedAndAuthFailed(t *testing.T) {
 	if recs := h.records(t)[before:]; len(recs) != 3 || recs[2].Detail["reason"] != "malformed" {
 		t.Fatalf("four more invented tokens and a password: %+v", recs)
 	}
-	secret, tok2, err := h.s.CreateToken(ctx, root, "alice", "revoked", false, 0)
+	secret, tok2, err := h.s.CreateToken(ctx, root, "alice", TokenSpec{Name: "revoked"})
 	must(t, err)
 	must(t, h.s.RevokeToken(ctx, root, tok2.ID))
 	before = len(h.records(t))
@@ -258,7 +259,7 @@ func TestCallerInContext(t *testing.T) {
 	}
 	c := session("alice")
 	got, ok := CallerFrom(WithCaller(ctx, c))
-	if !ok || got != c {
+	if !ok || !reflect.DeepEqual(got, c) {
 		t.Fatalf("%+v, %v", got, ok)
 	}
 }

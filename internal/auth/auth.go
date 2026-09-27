@@ -100,14 +100,19 @@ var (
 )
 
 // Principal is who a request or a change is from: a user or a service
-// account by name, root or anonymous. TokenID and ReadOnly are set when the
-// principal was authenticated by a token; ReadOnly caps its rights at read
-// and removes admin (spec §4.2).
+// account by name, root or anonymous. TokenID, ReadOnly and Repos are set
+// when the principal was authenticated by a token; ReadOnly caps its rights
+// at read and removes admin (spec §4.2), Repos narrows them to those repos
+// and removes admin too (hosted spec §7.2, Plan P ruling R5).
+//
+// Repos makes a Principal a value that == cannot compare: compare names and
+// kinds, or use reflect.DeepEqual.
 type Principal struct {
-	Name     string `json:"name"`
-	Kind     Kind   `json:"kind"`
-	TokenID  string `json:"token,omitempty"`
-	ReadOnly bool   `json:"read_only,omitempty"`
+	Name     string   `json:"name"`
+	Kind     Kind     `json:"kind"`
+	TokenID  string   `json:"token,omitempty"`
+	ReadOnly bool     `json:"read_only,omitempty"`
+	Repos    []string `json:"repos,omitempty"`
 }
 
 // Errors of the store and of token checks. The four token errors are all a

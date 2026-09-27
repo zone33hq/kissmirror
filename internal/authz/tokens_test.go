@@ -18,7 +18,7 @@ func TestTokens(t *testing.T) {
 	must(t, h.s.CreateServiceAccount(ctx, root, "ci", "", "", nil))
 	alice, carol := session("alice"), session("carol")
 
-	secret, tok, err := h.s.CreateToken(ctx, alice, "alice", "laptop", true, 0)
+	secret, tok, err := h.s.CreateToken(ctx, alice, "alice", TokenSpec{Name: "laptop", ReadOnly: true})
 	must(t, err)
 	if !strings.HasPrefix(secret, "km_alice_") || tok.Owner != "alice" || !tok.ReadOnly || tok.CreatedBy != "alice" ||
 		!tok.ExpiresAt.Equal(t0.Add(90*24*time.Hour)) || tok.Hash != "" || tok.ID != auth.TokenID(secret) {
@@ -31,27 +31,27 @@ func TestTokens(t *testing.T) {
 	}
 
 	// Another's token: an admin may, a user may not.
-	_, _, err = h.s.CreateToken(ctx, alice, "bob", "x", false, 0)
+	_, _, err = h.s.CreateToken(ctx, alice, "bob", TokenSpec{Name: "x"})
 	wantErr(t, err, ErrForbidden)
-	_, ciTok, err := h.s.CreateToken(ctx, carol, "ci", "runners", false, 365*24*time.Hour)
+	_, ciTok, err := h.s.CreateToken(ctx, carol, "ci", TokenSpec{Name: "runners", TTL: 365 * 24 * time.Hour})
 	must(t, err)
 	checkRecord(t, h.last(t), "carol", audit.ActionTokenCreate, "sa:ci/token:"+ciTok.ID, audit.ResultOK)
 	for _, ttl := range []time.Duration{366 * 24 * time.Hour, -time.Hour} {
-		_, _, err := h.s.CreateToken(ctx, carol, "ci", "x", false, ttl)
+		_, _, err := h.s.CreateToken(ctx, carol, "ci", TokenSpec{Name: "x", TTL: ttl})
 		wantErr(t, err, ErrInvalid)
 	}
-	_, _, err = h.s.CreateToken(ctx, carol, "nobody", "x", false, 0)
+	_, _, err = h.s.CreateToken(ctx, carol, "nobody", TokenSpec{Name: "x"})
 	wantErr(t, err, ErrNotFound)
-	_, _, err = h.s.CreateToken(ctx, carol, "ci", "a\nname", false, 0)
+	_, _, err = h.s.CreateToken(ctx, carol, "ci", TokenSpec{Name: "a\nname"})
 	wantErr(t, err, ErrInvalid)
 	// A token cannot mint another.
 	byToken := alice
 	byToken.Principal.TokenID = tok.ID
-	_, _, err = h.s.CreateToken(ctx, byToken, "alice", "x", false, 0)
+	_, _, err = h.s.CreateToken(ctx, byToken, "alice", TokenSpec{Name: "x"})
 	wantErr(t, err, ErrForbidden)
 	// A disabled owner gets none.
 	must(t, h.s.DisableServiceAccount(ctx, root, "ci"))
-	_, _, err = h.s.CreateToken(ctx, root, "ci", "x", false, 0)
+	_, _, err = h.s.CreateToken(ctx, root, "ci", TokenSpec{Name: "x"})
 	wantErr(t, err, ErrInvalid)
 	must(t, h.s.EnableServiceAccount(ctx, root, "ci"))
 
@@ -65,7 +65,7 @@ func TestTokens(t *testing.T) {
 	}
 
 	// Listing: a user sees their own, an admin all; hashes never leave.
-	_, bobTok, err := h.s.CreateToken(ctx, session("bob"), "bob", "b", false, 10*24*time.Hour)
+	_, bobTok, err := h.s.CreateToken(ctx, session("bob"), "bob", TokenSpec{Name: "b", TTL: 10 * 24 * time.Hour})
 	must(t, err)
 	mine, err := h.s.ListTokens(alice, TokenFilter{})
 	must(t, err)
@@ -146,13 +146,13 @@ func sortedIDs(s ...string) []string { slices.Sort(s); return s }
 func TestExpireTokens(t *testing.T) {
 	h := newHarness(t)
 	h.users(t, map[string][]string{"alice": nil})
-	_, short, err := h.s.CreateToken(ctx, session("alice"), "alice", "short", false, 24*time.Hour)
+	_, short, err := h.s.CreateToken(ctx, session("alice"), "alice", TokenSpec{Name: "short", TTL: 24 * time.Hour})
 	must(t, err)
-	_, week, err := h.s.CreateToken(ctx, session("alice"), "alice", "week", false, 6*24*time.Hour)
+	_, week, err := h.s.CreateToken(ctx, session("alice"), "alice", TokenSpec{Name: "week", TTL: 6 * 24 * time.Hour})
 	must(t, err)
-	_, _, err = h.s.CreateToken(ctx, session("alice"), "alice", "long", false, 0)
+	_, _, err = h.s.CreateToken(ctx, session("alice"), "alice", TokenSpec{Name: "long"})
 	must(t, err)
-	_, gone, err := h.s.CreateToken(ctx, session("alice"), "alice", "revoked", false, 24*time.Hour)
+	_, gone, err := h.s.CreateToken(ctx, session("alice"), "alice", TokenSpec{Name: "revoked", TTL: 24 * time.Hour})
 	must(t, err)
 	must(t, h.s.RevokeToken(ctx, root, gone.ID))
 
@@ -192,7 +192,7 @@ func TestAccess(t *testing.T) {
 	must(t, h.s.Grant(ctx, root, "dev", "pypi", auth.Write))
 	must(t, h.s.Grant(ctx, root, "dev", "gone", auth.Delete))
 	h.users(t, map[string][]string{"alice": {"dev"}, "carol": {auth.AdminsGroup}})
-	_, tok, err := h.s.CreateToken(ctx, session("alice"), "alice", "ro", true, 0)
+	_, tok, err := h.s.CreateToken(ctx, session("alice"), "alice", TokenSpec{Name: "ro", ReadOnly: true})
 	must(t, err)
 
 	rep, err := h.s.Access(session("carol"), "alice")

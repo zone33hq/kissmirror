@@ -2,6 +2,7 @@ package auth
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -245,7 +246,7 @@ func TestSnapshotAccessorsCopy(t *testing.T) {
 	if got := names(len(groups), func(i int) string { return groups[i].Name }); !slices.IsSorted(got) || len(got) != 6 {
 		t.Errorf("groups: %v", got)
 	}
-	if m := s.Members("dev"); !slices.Equal(m, []Principal{user("alice"), user("bob"), {Name: "ci", Kind: KindServiceAccount}, user("gina")}) {
+	if m := s.Members("dev"); !reflect.DeepEqual(m, []Principal{user("alice"), user("bob"), {Name: "ci", Kind: KindServiceAccount}, user("gina")}) {
 		t.Errorf("members of dev: %v", m)
 	}
 	for name, want := range map[string]bool{AdminsGroup: true, AnonymousGroup: true, "dev": false} {

@@ -2,6 +2,7 @@ package adminui
 
 import (
 	"encoding/base64"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -176,7 +177,7 @@ func TestSessionKeepsANameAndAKind(t *testing.T) {
 	s := newSessions(time.Hour, newClock().now)
 	id := s.create(auth.Principal{Name: "alice", Kind: auth.KindUser, TokenID: "3f9a0c21b7e4", ReadOnly: true}).id
 	got, ok := s.peek(id)
-	if !ok || got.principal != (auth.Principal{Name: "alice", Kind: auth.KindUser}) {
+	if !ok || !reflect.DeepEqual(got.principal, auth.Principal{Name: "alice", Kind: auth.KindUser}) {
 		t.Errorf("session principal %+v", got.principal)
 	}
 }

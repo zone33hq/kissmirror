@@ -28,9 +28,10 @@ the page it is on. */ -}}
   <label>name <input type="text" name="name" placeholder="gitlab runners" maxlength="100"></label>
   <label>expires after, in days <input type="number" name="days" value="{{.Default}}" min="1" max="{{.Maximum}}" required></label>
   <label class="check"><input type="checkbox" name="read_only" value="on"> read-only</label>
+  <label>only these repos <input type="text" name="repos" placeholder="apps-ci, buildcache" maxlength="4096"></label>
   <button type="submit">Create a token</button>
 </form>
-<p class="muted">A token lives 1 to {{.Maximum}} days. Its secret is shown once, on the next page.</p>
+<p class="muted">A token lives 1 to {{.Maximum}} days. Its secret is shown once, on the next page. With repos, it reaches only those, never more than its owner, and has no admin right; without, every repo its owner reaches.</p>
 {{end}}
 
 {{- /* choices are checkboxes of one field, for groups and members. */ -}}

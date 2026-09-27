@@ -23,7 +23,9 @@ func Filter(doc StatusDoc, az *authz.Service, p auth.Principal, now time.Time) (
 	repos := make([]RepoDoc, 0, len(doc.Repos))
 	readable := make(map[string]bool, len(doc.Repos))
 	for _, rd := range doc.Repos {
-		if rights.Level(rd.Name, false) >= auth.Read {
+		// Hosted-aware (Plan P ruling R6): anonymous's '*' never shows a
+		// hosted repo, its figures or its events.
+		if az.LevelIn(rights, rd.Name) >= auth.Read {
 			repos = append(repos, rd)
 			readable[rd.Name] = true
 		}

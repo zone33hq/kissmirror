@@ -22,6 +22,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -245,10 +247,89 @@ func (s *Service) Bootstrap(ctx context.Context) error {
 // Rights returns what a principal may do now.
 func (s *Service) Rights(p auth.Principal) auth.Rights { return s.store.Snapshot().Rights(p) }
 
-// Allowed reports whether a principal has a level on a repo. Every repo is
-// a proxy repo in this step, so none is hosted (ruling 5).
+// Allowed reports whether a principal has a level on a repo, hosted-aware
+// (Level).
 func (s *Service) Allowed(p auth.Principal, repo string, lvl auth.Level) bool {
-	return s.Rights(p).Level(repo, false) >= lvl
+	return s.Level(p, repo) >= lvl
+}
+
+// Level is the caller's level on a repo, hosted-aware (Plan P ruling R6):
+// the anonymous group's '*' never reaches a hosted repo, which is readable
+// anonymously only when the group names it (auth spec §4.2, hosted spec
+// §7.1). For auth.AllRepos it is the level on every repo, which a principal
+// that reaches the hosted repos only through anonymous's '*' does not have
+// once a hosted repo is configured: what "reads every repo" shortcuts (a
+// search, /_metrics) must ask.
+func (s *Service) Level(p auth.Principal, repo string) auth.Level {
+	return s.LevelIn(s.Rights(p), repo)
+}
+
+// LevelIn is Level from rights already read, for a page or a tool that
+// answers one request from one snapshot.
+func (s *Service) LevelIn(r auth.Rights, repo string) auth.Level {
+	return r.Level(repo, s.Hosted(repo))
+}
+
+// SourceIn is LevelIn with the group that grants the level, for the Access
+// and account pages.
+func (s *Service) SourceIn(r auth.Rights, repo string) (auth.Level, string) {
+	return r.Source(repo, s.Hosted(repo))
+}
+
+// Hosted reports whether repo is a configured hosted repo; for auth.AllRepos,
+// whether any configured repo is. The configuration is fixed for the life of
+// the process, so the answer is too.
+func (s *Service) Hosted(repo string) bool {
+	if repo == auth.AllRepos {
+		return slices.ContainsFunc(s.cfg.Repos, (*config.Repo).Hosted)
+	}
+	r := s.cfg.Repo(repo)
+	return r != nil && r.Hosted()
+}
+
+// MethodLevel is the level a request of that method needs on a repo (Plan
+// P ruling R7, hosted spec §7.1): on a hosted repo, PUT, POST and PATCH
+// write, DELETE deletes, and anything else reads; on a proxy repo every
+// method reads, since a POST the format refuses or passes through (npm's
+// audit) still names only the repo's content.
+func (s *Service) MethodLevel(repo, method string) auth.Level {
+	if !s.Hosted(repo) {
+		return auth.Read
+	}
+	switch method {
+	case http.MethodPut, http.MethodPost, http.MethodPatch:
+		return auth.Write
+	case http.MethodDelete:
+		return auth.Delete
+	}
+	return auth.Read
+}
+
+// Audit writes one audit record of an action on a hosted repo (hosted spec
+// §7.3), for the hosted package: publish, overwrite, delete and the others
+// of audit's hosted actions. It is fail closed: when the record cannot be
+// written it returns ErrAuditUnavailable, and the caller does not make the
+// change (hosted spec §6.1 step 5). result is audit.ResultOK, ResultRefused
+// or ResultFailed; the target is repo:<repo>, and key goes into the detail
+// as "key". The caller's token, when it came with one, is named as in every
+// record. detail is copied, never changed; it must not carry a "hash" key,
+// which the audit writer drops as a secret (Plan P ruling R19): sha256,
+// old_sha256 and new_sha256 are the names.
+//
+// A record of a failure after the fact (publish.failed) is written with the
+// same call, its error ignored: best effort, as authz's own failed records.
+func (s *Service) Audit(ctx context.Context, c Caller, action, repo, key, result string, detail map[string]any) error {
+	d := make(map[string]any, len(detail)+2)
+	for k, v := range detail {
+		d[k] = v
+	}
+	if key != "" {
+		d["key"] = key
+	}
+	if err := s.log.Write(ctx, s.record(c, action, repoTarget(repo), result, d)); err != nil {
+		return fmt.Errorf("%w: %v", ErrAuditUnavailable, err)
+	}
+	return nil
 }
 
 // maxAuthorization bounds the header Authenticate reads: a token is under a

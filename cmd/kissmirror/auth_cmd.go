@@ -131,6 +131,8 @@ Flags:
   --state state    only the tokens in this state: active, expiring, expired, revoked, unused (list)
   --name text      what the token is for, "gitlab runners" (create)
   --read-only      cap the token at read, whatever its owner may do (create)
+  --repos a,b      reach only these repos, never more than the owner, and no admin
+                   right (create; default every repo of the owner)
   --expires 90d    how long it lives, in days (create; default auth.token_default_days)` + socketFlags
 
 const accessUsage = `Usage: kissmirror access <user|service-account|token-id> [flags]
@@ -559,6 +561,7 @@ func runToken(args []string, stdout, stderr io.Writer) int {
 	state := c.fs.String("state", "", "only the tokens in this state")
 	name := c.fs.String("name", "", "what the token is for")
 	readOnly := c.fs.Bool("read-only", false, "cap the token at read")
+	repos := c.fs.String("repos", "", "reach only these repos, comma-separated")
 	expires := c.fs.String("expires", "", "how long it lives, in days")
 	pos, ok := c.parse(args)
 	if !ok {
@@ -587,9 +590,9 @@ func runToken(args []string, stdout, stderr io.Writer) int {
 		tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(tw, "ID\tOWNER\tNAME\tSCOPE\tSTATE\tEXPIRES\tLAST USED")
 		for _, t := range res.Tokens {
-			scope := "full"
-			if t.ReadOnly {
-				scope = "read-only"
+			scope := auth.ScopeText(t.ReadOnly, t.Repos)
+			if len(t.Dormant) > 0 {
+				scope += " (not configured: " + strings.Join(t.Dormant, ",") + ")"
 			}
 			used := "never"
 			if !t.LastUsedAt.IsZero() {
@@ -609,15 +612,21 @@ func runToken(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		var res authapi.TokenCreated
-		req := authapi.TokenRequest{Owner: rest[0], Name: *name, ReadOnly: *readOnly, Days: days}
+		req := authapi.TokenRequest{Owner: rest[0], Name: *name, ReadOnly: *readOnly, Days: days, Repos: splitList(*repos)}
 		if err := c.post(authapi.PathTokenCreate, req, &res); err != nil {
 			return c.finish(err)
 		}
 		// The secret alone on standard output (§7.3), so that a script can
 		// capture it; what a person reads goes to standard error.
 		fmt.Fprintln(stdout, res.Secret)
-		fmt.Fprintf(stderr, "token %s of %s, expires %s; the secret above is shown once and stored nowhere\n",
-			res.Token.ID, res.Token.Owner, day(res.Token.ExpiresAt))
+		fmt.Fprintf(stderr, "token %s of %s, %s, expires %s; the secret above is shown once and stored nowhere\n",
+			res.Token.ID, res.Token.Owner, auth.ScopeText(res.Token.ReadOnly, res.Token.Repos), day(res.Token.ExpiresAt))
+		if len(res.Token.Dormant) > 0 {
+			// Accepted, like a grant on a repo that is not configured (auth
+			// spec §4.2): a typo is worth a word.
+			fmt.Fprintf(stderr, "kissmirror: not configured, so the token reaches nothing there until they are: %s\n",
+				strings.Join(res.Token.Dormant, ", "))
+		}
 		return 0
 	case "revoke":
 		if len(rest) != 1 {
@@ -626,6 +635,18 @@ func runToken(args []string, stdout, stderr io.Writer) int {
 		return c.done(c.post(authapi.PathTokenRevoke, authapi.TokenIDRequest{ID: rest[0]}, nil), "token %s revoked", rest[0])
 	}
 	return c.usageError()
+}
+
+// splitList reads a comma-separated flag: "a, b,c" is a, b and c; "" is
+// none.
+func splitList(s string) []string {
+	var out []string
+	for _, f := range strings.Split(s, ",") {
+		if f = strings.TrimSpace(f); f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // parseDays reads --expires: a number of days, with or without its "d".
@@ -657,9 +678,7 @@ func runAccess(args []string, stdout, stderr io.Writer) int {
 	who := fmt.Sprintf("%s %s", strings.ReplaceAll(string(rep.Principal.Kind), "_", " "), rep.Principal.Name)
 	if rep.Principal.TokenID != "" {
 		who = fmt.Sprintf("token %s of %s", rep.Principal.TokenID, who)
-		if rep.Principal.ReadOnly {
-			who += ", read-only"
-		}
+		who += ", " + auth.ScopeText(rep.Principal.ReadOnly, rep.Principal.Repos)
 		who += ", " + rep.TokenState
 	}
 	if rep.Disabled {
@@ -676,10 +695,17 @@ func runAccess(args []string, stdout, stderr io.Writer) int {
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "REPO\tLEVEL\tFROM")
 	for _, r := range rep.Repos {
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", r.Repo, levelString(r.Level), orDash(r.Group))
+		name := r.Repo
+		if r.Hosted {
+			name += " (hosted)"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", name, levelString(r.Level), orDash(r.Group))
 	}
 	for _, g := range rep.Dormant {
 		fmt.Fprintf(tw, "%s (unknown repo)\t%s\t%s\n", g.Repo, levelString(g.Level), g.Group)
+	}
+	for _, r := range rep.DormantScope {
+		fmt.Fprintf(tw, "%s (unknown repo, in the token's repos)\tnone\t-\n", r)
 	}
 	tw.Flush()
 	return 0

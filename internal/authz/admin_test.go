@@ -26,7 +26,13 @@ func (f *fakeAdmin) Ready() bool { return true }
 
 func (f *fakeAdmin) Objects(_ context.Context, q admin.ObjectsQuery) (admin.ObjectsResult, error) {
 	f.calls = append(f.calls, "objects "+q.Repo)
-	return admin.ObjectsResult{Source: "index"}, nil
+	var objs []admin.Object
+	for _, o := range f.objects {
+		if o.Repo == q.Repo {
+			objs = append(objs, o)
+		}
+	}
+	return admin.ObjectsResult{Source: "index", Count: len(objs), Objects: objs}, nil
 }
 
 func (f *fakeAdmin) Search(_ context.Context, text string, limit int, _ bool) (admin.ObjectsResult, error) {

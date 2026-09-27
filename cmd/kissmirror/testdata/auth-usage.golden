@@ -68,6 +68,8 @@ Flags:
   --state state    only the tokens in this state: active, expiring, expired, revoked, unused (list)
   --name text      what the token is for, "gitlab runners" (create)
   --read-only      cap the token at read, whatever its owner may do (create)
+  --repos a,b      reach only these repos, never more than the owner, and no admin
+                   right (create; default every repo of the owner)
   --expires 90d    how long it lives, in days (create; default auth.token_default_days)
 
 Flags of every command:

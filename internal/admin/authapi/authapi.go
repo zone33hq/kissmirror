@@ -231,12 +231,14 @@ type MembersRequest struct {
 	Members []string `json:"members"`
 }
 
-// TokenRequest creates a token. Days 0 is auth.token_default_days.
+// TokenRequest creates a token. Days 0 is auth.token_default_days. Repos is
+// the token's scope (hosted spec §7.2), none for every repo of the owner.
 type TokenRequest struct {
-	Owner    string `json:"owner"`
-	Name     string `json:"name,omitempty"`
-	ReadOnly bool   `json:"read_only,omitempty"`
-	Days     int    `json:"days,omitempty"`
+	Owner    string   `json:"owner"`
+	Name     string   `json:"name,omitempty"`
+	ReadOnly bool     `json:"read_only,omitempty"`
+	Days     int      `json:"days,omitempty"`
+	Repos    []string `json:"repos,omitempty"`
 }
 
 // TokenIDRequest names a token by its public id.
@@ -278,12 +280,16 @@ type GroupsResult struct {
 	Groups []GroupDoc `json:"groups"`
 }
 
-// TokenDoc is a token without its hash, with its state now.
+// TokenDoc is a token without its hash, with its state now. Repos is its
+// scope, and Dormant the repos of the scope that are not configured (auth
+// spec §4.2: kept, reaching nothing until the repo is back).
 type TokenDoc struct {
 	ID         string    `json:"id"`
 	Owner      string    `json:"owner"`
 	Name       string    `json:"name"`
 	ReadOnly   bool      `json:"read_only"`
+	Repos      []string  `json:"repos,omitempty"`
+	Dormant    []string  `json:"dormant,omitempty"`
 	State      string    `json:"state"`
 	CreatedAt  time.Time `json:"created_at"`
 	CreatedBy  string    `json:"created_by"`
@@ -486,8 +492,9 @@ func (a api) groupMembers(w http.ResponseWriter, r *http.Request) {
 }
 
 // tokenDoc is a token as the API shows it, its state as of now.
-func tokenDoc(t auth.Token, now time.Time) TokenDoc {
-	return TokenDoc{ID: t.ID, Owner: t.Owner, Name: t.Name, ReadOnly: t.ReadOnly, State: t.State(now),
+func (a api) tokenDoc(t auth.Token, now time.Time) TokenDoc {
+	return TokenDoc{ID: t.ID, Owner: t.Owner, Name: t.Name, ReadOnly: t.ReadOnly, Repos: t.Repos,
+		Dormant: a.o.Authz.Dormant(t.Repos), State: t.State(now),
 		CreatedAt: t.CreatedAt, CreatedBy: t.CreatedBy, ExpiresAt: t.ExpiresAt,
 		LastUsedAt: t.LastUsedAt, LastUsedIP: t.LastUsedIP, RevokedAt: t.RevokedAt, RevokedBy: t.RevokedBy}
 }
@@ -502,7 +509,7 @@ func (a api) tokens(w http.ResponseWriter, r *http.Request) {
 	now := a.o.Now()
 	res := TokensResult{Tokens: []TokenDoc{}}
 	for _, t := range list {
-		res.Tokens = append(res.Tokens, tokenDoc(t, now))
+		res.Tokens = append(res.Tokens, a.tokenDoc(t, now))
 	}
 	admin.WriteJSON(w, http.StatusOK, res)
 }
@@ -516,13 +523,13 @@ func (a api) tokenCreate(w http.ResponseWriter, r *http.Request) {
 		admin.Fail(w, http.StatusBadRequest, "a token lives at least one day")
 		return
 	}
-	secret, tok, err := a.o.Authz.CreateToken(r.Context(), caller(r), req.Owner, req.Name, req.ReadOnly,
-		time.Duration(req.Days)*24*time.Hour)
+	secret, tok, err := a.o.Authz.CreateToken(r.Context(), caller(r), req.Owner, authz.TokenSpec{Name: req.Name,
+		ReadOnly: req.ReadOnly, TTL: time.Duration(req.Days) * 24 * time.Hour, Repos: req.Repos})
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	admin.WriteJSON(w, http.StatusOK, TokenCreated{Secret: secret, Token: tokenDoc(tok, a.o.Now())})
+	admin.WriteJSON(w, http.StatusOK, TokenCreated{Secret: secret, Token: a.tokenDoc(tok, a.o.Now())})
 }
 
 func (a api) tokenRevoke(w http.ResponseWriter, r *http.Request) {

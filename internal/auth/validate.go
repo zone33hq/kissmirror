@@ -2,8 +2,11 @@ package auth
 
 import (
 	"slices"
+	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jonhicks/kissmirror/internal/store"
 )
 
 // The longest free texts a record holds, in characters.
@@ -11,6 +14,63 @@ const (
 	MaxDescription = 200
 	MaxTokenName   = 100
 )
+
+// MaxTokenRepos is how many repos a token's scope may name (hosted spec
+// §7.2): a scope is a short list a person types, and every request of the
+// token looks its repo up in it.
+const MaxTokenRepos = 64
+
+// TokenRepos is a token's scope as a record holds it: each name a repo name
+// as the configuration accepts it (never '*': no scope already means every
+// repo), sorted, duplicates dropped, at most MaxTokenRepos. A repo that is
+// not configured is accepted: the scope keeps it, dormant (auth spec §4.2).
+// nil and an empty list are no scope, returned as nil.
+func TokenRepos(repos []string) ([]string, error) {
+	if len(repos) == 0 {
+		return nil, nil
+	}
+	out := slices.Clone(repos)
+	for _, r := range out {
+		if r == AllRepos {
+			return nil, invalid("a token's repos are repo names; a token without repos already reaches every repo of its owner")
+		}
+		if store.ValidateRepo(r) != nil {
+			return nil, invalid("%q is not a repo name", short(r))
+		}
+	}
+	slices.Sort(out)
+	out = slices.Compact(out)
+	if len(out) > MaxTokenRepos {
+		return nil, invalid("a token names at most %d repos (%d given)", MaxTokenRepos, len(out))
+	}
+	return out, nil
+}
+
+// ScopeText says what a token reaches, as the Tokens pages and `kissmirror
+// token list` show it: "full", "read-only", "repos: a,b" or "read-only,
+// repos: a,b" (hosted spec §7.2).
+func ScopeText(readOnly bool, repos []string) string {
+	var parts []string
+	if readOnly {
+		parts = append(parts, "read-only")
+	}
+	if len(repos) > 0 {
+		parts = append(parts, "repos: "+strings.Join(repos, ","))
+	}
+	if len(parts) == 0 {
+		return "full"
+	}
+	return strings.Join(parts, ", ")
+}
+
+// short cuts a name a client typed to 64 bytes for an error message, which
+// quotes it with %q: an overlong name is not echoed whole.
+func short(s string) string {
+	if len(s) > 64 {
+		return s[:64] + "..."
+	}
+	return s
+}
 
 // ValidText reports whether s can be a description or a token's name: valid
 // UTF-8, at most max characters, no control character (a newline in a name
@@ -110,6 +170,19 @@ func checkToken(key string, t Token) error {
 		return invalid("token %q has no expiry", t.ID)
 	case !ValidText(t.Name, MaxTokenName):
 		return invalid("token %q: the name must be at most %d characters, without control characters", t.ID, MaxTokenName)
+	case len(t.Repos) > MaxTokenRepos:
+		return invalid("token %q names %d repos, more than %d", t.ID, len(t.Repos), MaxTokenRepos)
+	}
+	for i, r := range t.Repos {
+		switch {
+		case store.ValidateRepo(r) != nil:
+			return invalid("token %q: %q is not a repo name", t.ID, short(r))
+		case i > 0 && t.Repos[i-1] >= r:
+			// Sorted and unique, as TokenRepos makes them: a scope read
+			// back is the scope written, and a hand-edited file that
+			// repeats or shuffles names is a mistake worth stopping on.
+			return invalid("token %q: the repos are not sorted without duplicates", t.ID)
+		}
 	}
 	return nil
 }

@@ -111,6 +111,30 @@ const (
 	ActionAuditPrune    = "audit.prune"
 )
 
+// The actions of hosted repositories (hosted spec §7.3). Their target is
+// "repo:<repo>" and their detail carries the store key as "key"; digests go
+// under "sha256", "old_sha256" and "new_sha256", never "hash", which the
+// writer drops as a secret (secretKeys). They are declared together by the
+// hosted core plan; the PyPI, npm and OCI plans use the ones they need.
+const (
+	ActionPublish                = "publish"
+	ActionPublishFailed          = "publish.failed"
+	ActionOverwrite              = "overwrite"
+	ActionTagSet                 = "tag.set"
+	ActionTagDelete              = "tag.delete"
+	ActionYank                   = "yank"
+	ActionUnyank                 = "unyank"
+	ActionDeprecate              = "deprecate"
+	ActionDelete                 = "delete"
+	ActionHold                   = "hold"
+	ActionRelease                = "release"
+	ActionTombstoneRemove        = "tombstone.remove"
+	ActionRetentionDelete        = "retention.delete"
+	ActionRetentionPass          = "retention.pass"
+	ActionRetentionStopped       = "retention.stopped"
+	ActionReconcileAcceptMissing = "reconcile.accept_missing"
+)
+
 // secretKeys are detail keys that could only hold what a record must never
 // carry. A caller that sets one has a bug; the key is dropped rather than
 // the record refused, because refusing would turn the bug into a refused

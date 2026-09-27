@@ -64,10 +64,12 @@ func newSnapshot(r records) *Snapshot {
 }
 
 // Rights returns what a principal may do (spec §4.2): the union of its
-// groups' grants and the anonymous group's, capped at read without admin for
-// a read-only token. A disabled or unknown principal has none. Root has
-// everything and is not capped (ruling 12); whether root exists at all is the
-// configuration's business, which authz checks before asking.
+// groups' grants and the anonymous group's, narrowed to a scoped token's
+// repos and capped at read for a read-only token, either without admin
+// (hosted spec §7.2, Plan P ruling R5). A disabled or unknown principal has
+// none. Root has everything and is not capped (ruling 12); whether root
+// exists at all is the configuration's business, which authz checks before
+// asking.
 func (s *Snapshot) Rights(p Principal) Rights {
 	var r Rights
 	switch p.Kind {
@@ -82,6 +84,9 @@ func (s *Snapshot) Rights(p Principal) Rights {
 	}
 	if p.ReadOnly {
 		r.cap = Read
+	}
+	if len(p.Repos) > 0 {
+		r.scope = p.Repos
 	}
 	return r
 }
@@ -109,7 +114,7 @@ func (s *Snapshot) CheckToken(secret string, now time.Time) (Principal, Token, e
 	case !now.Before(t.ExpiresAt):
 		return Principal{}, t, ErrTokenExpired
 	}
-	p := Principal{Name: t.Owner, TokenID: t.ID, ReadOnly: t.ReadOnly}
+	p := Principal{Name: t.Owner, TokenID: t.ID, ReadOnly: t.ReadOnly, Repos: t.Repos}
 	if u, ok := s.r.users[t.Owner]; ok && !u.Disabled {
 		p.Kind = KindUser
 	} else if a, ok := s.r.sas[t.Owner]; ok && !a.Disabled {
@@ -227,6 +232,9 @@ type Rights struct {
 	star, starNamed Grant
 	repos           map[string]Grant
 	cap             Level // Read for a read-only token, None for no cap
+	// scope is a scoped token's repos (hosted spec §7.2), nil for none: a
+	// repo outside it has no level, and '*' is never inside it.
+	scope []string
 }
 
 // Grant is one right and where it comes from: the level on a repo (or '*')
@@ -272,8 +280,13 @@ func newRights(groups []Group) Rights {
 }
 
 // Admin reports whether the principal has the admin right (spec §4.2). A
-// read-only token never has it.
-func (r Rights) Admin() bool { return r.all || r.admin != "" && r.cap == None }
+// read-only token never has it, nor a scoped one (Plan P ruling R5): admin
+// reaches every repo and every identity, which a scope exists to rule out.
+func (r Rights) Admin() bool { return r.all || r.admin != "" && r.cap == None && r.scope == nil }
+
+// Scoped reports whether the rights are a scoped token's, narrowed to some
+// repos (hosted spec §7.2).
+func (r Rights) Scoped() bool { return r.scope != nil }
 
 // AdminGroup is the group that gives the admin right, "" for none (and for
 // root, which needs no group).
@@ -285,8 +298,11 @@ func (r Rights) AdminGroup() string {
 }
 
 // Level is the principal's level on a repo. hosted says the repo is a hosted
-// one, which the anonymous group's '*' never reaches (ruling 5); every caller
-// passes false until hosted repos exist.
+// one, which the anonymous group's '*' never reaches (ruling 5). Only authz
+// knows which repos are hosted: every other package asks it (authz.Service
+// Level, LevelIn and SourceIn, Plan P ruling R6). For AllRepos, hosted says
+// that some configured repo is hosted, so that "reads every repo" is never
+// true of a principal that reads the hosted ones only through anonymous.
 func (r Rights) Level(repo string, hosted bool) Level {
 	l, _ := r.Source(repo, hosted)
 	return l
@@ -295,9 +311,15 @@ func (r Rights) Level(repo string, hosted bool) Level {
 // Source is Level with the group that grants it, "" when nothing does. A
 // repo's own grant wins over a '*' of the same level: it is the one an
 // administrator wrote for that repo.
+//
+// A scoped token has no level on a repo outside its scope, and none on '*',
+// which no scope covers (hosted spec §7.2).
 func (r Rights) Source(repo string, hosted bool) (Level, string) {
 	if r.all {
 		return Delete, ""
+	}
+	if r.scope != nil && !slices.Contains(r.scope, repo) {
+		return None, ""
 	}
 	best := r.repos[repo]
 	star := r.star
@@ -320,8 +342,20 @@ func (r Rights) capped(l Level) Level {
 // Grants lists the grants that count, the best per repo key, '*' first and
 // then by repo, capped: what the Access page and the MCP access tool show
 // (spec §7.2, §9.2). Root has none to list: it has everything.
+//
+// A scoped token's grants are one per repo of its scope that anything
+// reaches, the repo's own grant or a '*' as Source gives it for a proxy
+// repo, and no '*' entry: the scope is what it may reach (hosted spec §7.2).
 func (r Rights) Grants() []Grant {
 	var out []Grant
+	if r.scope != nil {
+		for _, repo := range r.scope {
+			if lvl, group := r.Source(repo, false); lvl > None {
+				out = append(out, Grant{Repo: repo, Level: lvl, Group: group})
+			}
+		}
+		return out
+	}
 	if r.star.Level > None {
 		out = append(out, Grant{Repo: AllRepos, Level: r.capped(r.star.Level), Group: r.star.Group})
 	}

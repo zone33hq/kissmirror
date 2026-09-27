@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -42,7 +43,7 @@ func TestUserSignsIn(t *testing.T) {
 		t.Fatal("alice is not signed in")
 	}
 	c, ok := g.ui.Caller(withCookie(s))
-	if !ok || c.Principal != (auth.Principal{Name: "alice", Kind: auth.KindUser}) || c.Via != audit.ViaUI {
+	if !ok || !reflect.DeepEqual(c.Principal, auth.Principal{Name: "alice", Kind: auth.KindUser}) || c.Via != audit.ViaUI {
 		t.Errorf("Caller = %+v, %v", c, ok)
 	}
 	r, ok := g.lastRecord(audit.ActionLogin)

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -430,5 +431,32 @@ func TestParseTime(t *testing.T) {
 		if _, err := ParseTime(bad, now); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}
+	}
+}
+
+// A token's repos (hosted spec §7.2) through the socket: sorted and
+// deduplicated, the ones not configured listed as dormant, in the creation's
+// answer and in the list; a scope that is not repo names is a 400.
+func TestTokenRepos(t *testing.T) {
+	g := newRig(t)
+	g.must(g.post(PathSACreate, ServiceAccountRequest{Name: "ci"}, nil))
+	var created TokenCreated
+	g.must(g.post(PathTokenCreate, TokenRequest{Owner: "ci", Repos: []string{"tools", "gone", "tools"}}, &created))
+	if !slices.Equal(created.Token.Repos, []string{"gone", "tools"}) || !slices.Equal(created.Token.Dormant, []string{"gone"}) {
+		t.Fatalf("created %+v", created.Token)
+	}
+	var list TokensResult
+	g.must(g.get(PathTokens, nil, &list))
+	if len(list.Tokens) != 1 || !slices.Equal(list.Tokens[0].Repos, []string{"gone", "tools"}) || !slices.Equal(list.Tokens[0].Dormant, []string{"gone"}) {
+		t.Fatalf("list %+v", list)
+	}
+	if err := g.post(PathTokenCreate, TokenRequest{Owner: "ci", Repos: []string{"*"}}, nil); httpStatus(err) != http.StatusBadRequest {
+		t.Errorf("a scope of '*': %v", err)
+	}
+	// An unscoped token has neither field.
+	var raw json.RawMessage
+	g.must(g.post(PathTokenCreate, TokenRequest{Owner: "ci"}, &raw))
+	if strings.Contains(string(raw), `"repos"`) || strings.Contains(string(raw), `"dormant"`) {
+		t.Errorf("an unscoped token: %s", raw)
 	}
 }

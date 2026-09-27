@@ -33,7 +33,7 @@
 <div class="scroll">
 <table>
   <tr><th>repo</th><th>level</th><th>granted by</th></tr>
-  {{range .Rights}}<tr><td>{{.Repo}}{{with .Format}} <span class="badge">{{.}}</span>{{end}}</td><td>{{.Level}}</td><td>{{.Group}}</td></tr>
+  {{range .Rights}}<tr><td>{{.Repo}}{{with .Format}} <span class="badge">{{.}}</span>{{end}}{{if .Hosted}} <span class="badge">hosted</span>{{end}}</td><td>{{.Level}}</td><td>{{.Group}}</td></tr>
   {{end}}
 </table>
 </div>

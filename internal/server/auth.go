@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jonhicks/kissmirror/internal/audit"
@@ -156,10 +157,13 @@ func authAttrs(r *http.Request) []any {
 	return attrs
 }
 
-// admitRepo decides a request for a repo (§6.2): read is the level every
-// method needs in this step, since a POST the format refuses or passes
-// through (npm's audit) still names the repo's content. It answers the
-// refusal itself and returns false.
+// admitRepo decides a request for a repo (§6.2) at the level its method
+// needs, which authz says (Plan P ruling R7): on a hosted repo PUT, POST and
+// PATCH need write and DELETE needs delete; anything else, and every method
+// on a proxy repo, needs read, since a POST the format refuses or passes
+// through (npm's audit) still names only the repo's content. It answers the
+// refusal itself and returns false. A read_only repo's 405 and max_upload's
+// 413 are the format's: they come after this, to a caller that may write.
 func (s *Server) admitRepo(w http.ResponseWriter, r *http.Request, repo string, v2 bool) bool {
 	st := authOf(r)
 	if st == nil {
@@ -169,14 +173,15 @@ func (s *Server) admitRepo(w http.ResponseWriter, r *http.Request, repo string, 
 		s.refuseCredentials(w, r, st, repo, v2, challengeBasic)
 		return false
 	}
-	if s.authz.Allowed(st.caller.Principal, repo, auth.Read) {
+	need := s.authz.MethodLevel(repo, r.Method)
+	if s.authz.Allowed(st.caller.Principal, repo, need) {
 		return true
 	}
 	if st.err != nil {
 		s.refuseCredentials(w, r, st, repo, v2, challengeBasic)
 		return false
 	}
-	s.refuseRight(w, st, repo, v2)
+	s.refuseRight(w, st, repo, v2, need)
 	return false
 }
 
@@ -223,7 +228,9 @@ func (s *Server) admitProbe(w http.ResponseWriter, r *http.Request, repos []stri
 // repo, as after an upgrade; otherwise a token whose owner is an admin or
 // reads `*`, which is what Prometheus's credentials_file sends. A principal
 // always has anonymous's grants too (lane A ruling 1), so one question covers
-// both.
+// both. Every repo includes the hosted ones (Plan P ruling R6): once a
+// hosted repo is configured, anonymous's '*' no longer opens the metrics,
+// which name hosted repos and count their uploads.
 func (s *Server) admitMetrics(w http.ResponseWriter, r *http.Request) bool {
 	st := authOf(r)
 	if st == nil {
@@ -234,7 +241,7 @@ func (s *Server) admitMetrics(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	rights := s.authz.Rights(st.caller.Principal)
-	if rights.Admin() || rights.Level(auth.AllRepos, false) >= auth.Read {
+	if rights.Admin() || s.authz.LevelIn(rights, auth.AllRepos) >= auth.Read {
 		return true
 	}
 	if st.err != nil {
@@ -315,23 +322,43 @@ func (s *Server) refuseCredentials(w http.ResponseWriter, r *http.Request, st *a
 	}
 }
 
-// refuseRight answers a caller that lacks read on the repo: a 401 with the
-// challenge when it sent no credentials, since a client with a token sends
-// it only when asked; a 403 naming the repo and the level otherwise,
-// audited as auth.refused.
-func (s *Server) refuseRight(w http.ResponseWriter, st *authState, repo string, v2 bool) {
+// refuseRight answers a caller that lacks the level need on the repo: a 401
+// with the challenge when it sent no credentials, since a client with a
+// token sends it only when asked, and anonymous never writes (hosted spec
+// §6.1); a 403 naming the repo and the level otherwise, audited as
+// auth.refused with that level. A scoped token refused outside its scope is
+// told its scope (hosted spec §7.2).
+func (s *Server) refuseRight(w http.ResponseWriter, st *authState, repo string, v2 bool, need auth.Level) {
 	st.refused = true
 	if st.caller.Principal.TokenID == "" {
 		challenge(w, v2, challengeBasic)
 		return
 	}
-	s.authz.Refused(st.caller, repo, auth.Read)
-	msg := fmt.Sprintf("%s may not read repo %s", st.caller.Principal.Name, repo)
+	s.authz.Refused(st.caller, repo, need)
+	msg := refusal(st.caller.Principal, repo, need)
 	if v2 {
 		ociError(w, http.StatusForbidden, "DENIED", msg)
 		return
 	}
 	http.Error(w, msg, http.StatusForbidden)
+}
+
+// refusal is the 403's sentence: "alice may not read repo tools", "alice
+// may not write to repo tools (write needed)", "... delete from ...".
+func refusal(p auth.Principal, repo string, need auth.Level) string {
+	var msg string
+	switch need {
+	case auth.Write:
+		msg = fmt.Sprintf("%s may not write to repo %s (write needed)", p.Name, repo)
+	case auth.Delete:
+		msg = fmt.Sprintf("%s may not delete from repo %s (delete needed)", p.Name, repo)
+	default:
+		msg = fmt.Sprintf("%s may not read repo %s", p.Name, repo)
+	}
+	if len(p.Repos) > 0 && !slices.Contains(p.Repos, repo) {
+		msg += "; the token reaches only " + strings.Join(p.Repos, ", ")
+	}
+	return msg
 }
 
 // challenge is the 401 of §6.2, with the registry's error body under /v2/.

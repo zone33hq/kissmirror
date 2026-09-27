@@ -15,9 +15,11 @@
 <div class="scroll">
 <table>
   <tr><th>repo</th><th>level</th><th>granted by</th></tr>
-  {{range $.Page.Rows}}<tr><td>{{.Repo}}{{with .Format}} <span class="badge">{{.}}</span>{{end}}</td><td>{{.Level}}</td><td>{{.Group}}</td></tr>
+  {{range $.Page.Rows}}<tr><td>{{.Repo}}{{with .Format}} <span class="badge">{{.}}</span>{{end}}{{if .Hosted}} <span class="badge">hosted</span>{{end}}</td><td>{{.Level}}</td><td>{{.Group}}</td></tr>
   {{end}}
   {{range .Dormant}}<tr class="warn"><td>{{.Repo}} <span class="badge warn">unknown repo</span></td><td>{{.Level}}, granting nothing</td><td>{{.Group}}</td></tr>
+  {{end}}
+  {{range .DormantScope}}<tr class="warn"><td>{{.}} <span class="badge warn">unknown repo</span></td><td>in the token's repos, reaching nothing</td><td></td></tr>
   {{end}}
 </table>
 </div>

@@ -68,8 +68,19 @@ type Token struct {
 	Hash  string `json:"hash"`
 	Owner string `json:"owner"`
 	// Name is free text, "gitlab runners".
-	Name      string    `json:"name"`
-	ReadOnly  bool      `json:"read_only,omitempty"`
+	Name     string `json:"name"`
+	ReadOnly bool   `json:"read_only,omitempty"`
+	// Repos is the token's scope (hosted spec §7.2): exact repo names,
+	// sorted, without duplicates, at most MaxTokenRepos. The owner's rights
+	// are narrowed to them, and the admin right goes (Plan P ruling R5).
+	// Empty is every repo of the owner, as before scopes existed. A repo
+	// that is not configured is kept, dormant, like a group's grant (auth
+	// spec §4.2).
+	//
+	// A binary older than data format 4 would read a scoped token and drop
+	// the field, widening the token; format 4 keeps such a binary from
+	// opening the data directory at all.
+	Repos     []string  `json:"repos,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	CreatedBy string    `json:"created_by"`
 	ExpiresAt time.Time `json:"expires_at"`

@@ -17,6 +17,8 @@ import (
 
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/dashboard"
 	"github.com/jonhicks/kissmirror/internal/guides"
 	"github.com/jonhicks/kissmirror/internal/metrics"
@@ -506,5 +508,31 @@ func TestToolCallsAreLogged(t *testing.T) {
 	}
 	if strings.Contains(h.logText(), h.tokens["agent-ops"]) {
 		t.Error("a log line carries the secret")
+	}
+}
+
+// The tools are hosted-aware (Plan P ruling R6): with anonymous's '*: read'
+// back, a reader sees every proxy repo but not a hosted one, which only
+// anonymous's '*' would reach; and an admin's token scoped to one repo
+// (hosted spec §7.2) sees that repo alone and has no admin tools.
+func TestToolsAreHostedAwareAndScoped(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.Repos[2].Type = config.TypeHosted // secret
+	must(t, h.authz.Grant(ctx, root, auth.AnonymousGroup, auth.AllRepos, auth.Read))
+	var st StatusOut
+	must(t, call(t, h.connect(t, "nobody"), "status", nil, &st))
+	if len(st.Repos) != 2 || st.Repos[0].Name != "npm" || st.Repos[1].Name != "pypi" {
+		t.Fatalf("nobody's status: %+v", st.Repos)
+	}
+	secret, _, err := h.authz.CreateToken(ctx, root, "alice", authz.TokenSpec{Name: "scoped", Repos: []string{"secret"}})
+	must(t, err)
+	h.tokens["alice-scoped"] = secret
+	s := h.connect(t, "alice-scoped")
+	must(t, call(t, s, "status", nil, &st))
+	if len(st.Repos) != 1 || st.Repos[0].Name != "secret" {
+		t.Fatalf("the scoped token's status: %+v", st.Repos)
+	}
+	if names := toolNames(t, s); slices.Contains(names, "access") || slices.Contains(names, "audit") {
+		t.Errorf("a scoped admin token has the admin tools: %v", names)
 	}
 }

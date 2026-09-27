@@ -14,6 +14,7 @@ import (
 
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/jonhicks/kissmirror/internal/authz"
 )
 
 var secretRE = regexp.MustCompile(`km_[a-z0-9._-]{1,63}_[A-Za-z0-9_-]{43}`)
@@ -102,7 +103,7 @@ func TestAccountRevokesOnlyOwnTokens(t *testing.T) {
 	g := newRig(t)
 	pw := g.user("alice")
 	g.user("bob")
-	_, bobs, err := g.az.CreateToken(context.Background(), rootCaller, "bob", "ci", false, 0)
+	_, bobs, err := g.az.CreateToken(context.Background(), rootCaller, "bob", authz.TokenSpec{Name: "ci"})
 	must(t, err)
 	s, token := g.signInAs("alice", pw)
 	wantPage(t, g.post(pathAccount, s, form(token, "do", "token-revoke", "id", bobs.ID)), http.StatusForbidden)
@@ -118,11 +119,11 @@ func TestTokensPage(t *testing.T) {
 	g.user("alice")
 	g.user("bob")
 	ctx := context.Background()
-	_, a, err := g.az.CreateToken(ctx, rootCaller, "alice", "laptop", true, 0)
+	_, a, err := g.az.CreateToken(ctx, rootCaller, "alice", authz.TokenSpec{Name: "laptop", ReadOnly: true})
 	must(t, err)
-	_, b, err := g.az.CreateToken(ctx, rootCaller, "bob", "ci", false, 10*24*time.Hour)
+	_, b, err := g.az.CreateToken(ctx, rootCaller, "bob", authz.TokenSpec{Name: "ci", TTL: 10 * 24 * time.Hour})
 	must(t, err)
-	_, c, err := g.az.CreateToken(ctx, rootCaller, "bob", "old", false, 0)
+	_, c, err := g.az.CreateToken(ctx, rootCaller, "bob", authz.TokenSpec{Name: "old"})
 	must(t, err)
 	must(t, g.az.RevokeToken(ctx, rootCaller, c.ID))
 	s, token := g.signIn()
@@ -155,7 +156,7 @@ func TestAccessPage(t *testing.T) {
 	g.closeAnonymous()
 	g.group("readers", false, map[string]auth.Level{"pypi": auth.Read, "gone": auth.Read})
 	g.user("alice", "readers")
-	_, tok, err := g.az.CreateToken(context.Background(), rootCaller, "alice", "laptop", true, 0)
+	_, tok, err := g.az.CreateToken(context.Background(), rootCaller, "alice", authz.TokenSpec{Name: "laptop", ReadOnly: true})
 	must(t, err)
 	s, _ := g.signIn()
 	body := wantPage(t, g.get(pathAccess, s), http.StatusOK)
@@ -245,7 +246,7 @@ func TestNoSecretOrHashOnAnyPage(t *testing.T) {
 	g.user("alice", auth.AdminsGroup)
 	ctx := context.Background()
 	must(t, g.az.CreateServiceAccount(ctx, rootCaller, "ci", "", "alice", nil))
-	secret, tok, err := g.az.CreateToken(ctx, rootCaller, "ci", "runner", false, 0)
+	secret, tok, err := g.az.CreateToken(ctx, rootCaller, "ci", authz.TokenSpec{Name: "runner"})
 	must(t, err)
 	hash := auth.TokenHash(secret)
 	s, _ := g.signIn()
@@ -267,7 +268,7 @@ func TestNoSecretOrHashOnAnyPage(t *testing.T) {
 func TestMustChangeCannotCreateOrRevokeTokens(t *testing.T) {
 	g := newRig(t)
 	must(t, g.az.CreateUser(context.Background(), rootCaller, "carol", "one-time-password", nil))
-	_, tok, err := g.az.CreateToken(context.Background(), rootCaller, "carol", "ci", false, 0)
+	_, tok, err := g.az.CreateToken(context.Background(), rootCaller, "carol", authz.TokenSpec{Name: "ci"})
 	must(t, err)
 	w := g.post("/_admin/login", nil, url.Values{"name": {"carol"}, "password": {"one-time-password"}})
 	s := sessionCookie(w)

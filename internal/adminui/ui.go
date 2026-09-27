@@ -229,6 +229,9 @@ type visit struct {
 	// rights are read from the store's snapshot for this request (§7.1).
 	rights     auth.Rights
 	mustChange bool
+	// az answers which repos are hosted, which rights alone do not know
+	// (Plan P ruling R6).
+	az *authz.Service
 }
 
 // visit looks the request's session up and checks it against the store:
@@ -259,7 +262,7 @@ func (u *UI) visit(r *http.Request, extend bool) (*visit, bool) {
 	return &visit{
 		id: c.Value, token: s.token, mustChange: mustChange,
 		caller: authz.Caller{Principal: s.principal, Via: audit.ViaUI, IP: u.clientAddr(r)},
-		rights: u.az.Rights(s.principal),
+		rights: u.az.Rights(s.principal), az: u.az,
 	}, true
 }
 
@@ -335,9 +338,10 @@ func (u *UI) readsAny(v *visit) bool {
 }
 
 // reads reports whether the visit can read a repo, and may reports whether it
-// has a level on it. Every repo is a proxy repo in this step (auth ruling 5).
+// has a level on it, hosted-aware (Plan P ruling R6): anonymous's '*' never
+// reaches a hosted repo, and '*' is every repo, hosted ones included.
 func (v *visit) reads(repo string) bool               { return v.may(repo, auth.Read) }
-func (v *visit) may(repo string, lvl auth.Level) bool { return v.rights.Level(repo, false) >= lvl }
+func (v *visit) may(repo string, lvl auth.Level) bool { return v.az.LevelIn(v.rights, repo) >= lvl }
 
 // identityNav is the top bar's part for auth spec §7.2, after step 3's pages;
 // the account comes last, beside sign-out.

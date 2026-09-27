@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -82,7 +83,7 @@ func (g *rig) tokenWith(name string, readOnly bool, grants map[string]auth.Level
 		must(g.t, g.az.SetGroupAdmin(ctx, rootCaller, name+"-group", true))
 	}
 	must(g.t, g.az.CreateServiceAccount(ctx, rootCaller, name, "", "", []string{name + "-group"}))
-	secret, _, err := g.az.CreateToken(ctx, rootCaller, name, "test", readOnly, 0)
+	secret, _, err := g.az.CreateToken(ctx, rootCaller, name, authz.TokenSpec{Name: "test", ReadOnly: readOnly})
 	must(g.t, err)
 	return secret
 }
@@ -496,7 +497,7 @@ func TestAuthMCPEndpoint(t *testing.T) {
 	for range 6 {
 		got = authz.Caller{}
 		resp, _ = g.get("/_mcp", "Authorization", bad)
-		if resp.StatusCode != http.StatusUnauthorized || got.Principal != auth.Anonymous || got.Via != audit.ViaMCP {
+		if resp.StatusCode != http.StatusUnauthorized || !reflect.DeepEqual(got.Principal, auth.Anonymous) || got.Via != audit.ViaMCP {
 			t.Fatalf("invalid: status %d, caller %+v", resp.StatusCode, got)
 		}
 	}
@@ -528,7 +529,7 @@ func TestAuthCallerReachesTheInstanceEndpoints(t *testing.T) {
 	if resp, _ := g.get("/_admin/", "Authorization", "Bearer nope", "X-Forwarded-For", "10.1.0.7"); resp.StatusCode != http.StatusOK {
 		t.Fatalf("admin UI: %d", resp.StatusCode)
 	}
-	if !ok || got.Principal != auth.Anonymous || got.Via != audit.ViaUI || got.IP != "10.1.0.7" {
+	if !ok || !reflect.DeepEqual(got.Principal, auth.Anonymous) || got.Via != audit.ViaUI || got.IP != "10.1.0.7" {
 		t.Errorf("caller %+v (%v)", got, ok)
 	}
 }

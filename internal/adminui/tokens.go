@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/authz"
@@ -49,12 +50,9 @@ func (u *UI) tokenRows(v *visit, toks []auth.Token, action, do string) tokenTabl
 	snap := u.az.Snapshot()
 	t := tokenTable{Action: action, Do: do, CSRF: v.token}
 	for _, tok := range toks {
-		row := tokenRow{ID: tok.ID, Owner: tok.Owner, Name: tok.Name, Scope: "full",
+		row := tokenRow{ID: tok.ID, Owner: tok.Owner, Name: tok.Name, Scope: u.scopeText(tok),
 			Created: when(tok.CreatedAt), CreatedBy: tok.CreatedBy, Expires: tok.ExpiresAt.UTC().Format(time.DateOnly),
 			LastUsed: "never", State: tok.State(now)}
-		if tok.ReadOnly {
-			row.Scope = "read-only"
-		}
 		if !tok.LastUsedAt.IsZero() {
 			row.LastUsed = when(tok.LastUsedAt) + " from " + tok.LastUsedIP
 		}
@@ -70,8 +68,18 @@ func (u *UI) tokenRows(v *visit, toks []auth.Token, action, do string) tokenTabl
 	return t
 }
 
+// scopeText is a token's scope as the pages say it (hosted spec §7.2), its
+// repos that are not configured marked as such.
+func (u *UI) scopeText(tok auth.Token) string {
+	s := auth.ScopeText(tok.ReadOnly, tok.Repos)
+	if dormant := u.az.Dormant(tok.Repos); len(dormant) > 0 {
+		s += " (not configured: " + strings.Join(dormant, ",") + ")"
+	}
+	return s
+}
+
 // tokenForm is the creation form: a name, a lifetime in days (the default
-// filled in, the maximum said), read-only.
+// filled in, the maximum said), read-only, and the repos it is limited to.
 type tokenForm struct {
 	Action           string
 	CSRF             string
@@ -96,7 +104,7 @@ func (u *UI) tokenDays() (def, max int) {
 // snippets of the guides rendered with it for the repos its owner can read.
 type tokenCreatedPage struct {
 	Secret, ID, Owner, Name, Expires string
-	ReadOnly                         bool
+	Scope                            string
 	Back                             string
 	Pattern                          string
 	Repos                            []tokenRepo
@@ -127,35 +135,52 @@ func (u *UI) createToken(w http.ResponseWriter, r *http.Request, v *visit, owner
 		again(sentence(invalidForm("a token lives 1 to %d days (auth.token_max_days)", max)))
 		return
 	}
-	secret, tok, err := u.az.CreateToken(r.Context(), v.caller, owner, strings.TrimSpace(f.Get("name")), f.Get("read_only") != "",
-		time.Duration(days)*24*time.Hour)
+	if len(f.Get("repos")) > maxReposField {
+		again(sentence(invalidForm("the repos field is at most %d characters", maxReposField)))
+		return
+	}
+	spec := authz.TokenSpec{Name: strings.TrimSpace(f.Get("name")), ReadOnly: f.Get("read_only") != "",
+		TTL: time.Duration(days) * 24 * time.Hour, Repos: splitRepos(f.Get("repos"))}
+	secret, tok, err := u.az.CreateToken(r.Context(), v.caller, owner, spec)
 	if u.changed(w, v, err, back, again) {
 		return
 	}
 	// The id is public; the secret goes nowhere but the page.
 	u.log.Info("a token was created from the admin UI", "id", tok.ID, "owner", owner, "by", v.caller.Principal.Name, "client", v.caller.IP)
-	p := tokenCreatedPage{Secret: secret, ID: tok.ID, Owner: owner, Name: tok.Name, ReadOnly: tok.ReadOnly,
-		Expires: tok.ExpiresAt.UTC().Format(time.DateOnly), Back: back, Pattern: secretPattern, Repos: u.tokenGuides(r, owner, secret)}
+	p := tokenCreatedPage{Secret: secret, ID: tok.ID, Owner: owner, Name: tok.Name, Scope: u.scopeText(tok),
+		Expires: tok.ExpiresAt.UTC().Format(time.DateOnly), Back: back, Pattern: secretPattern, Repos: u.tokenGuides(r, tok, secret)}
 	u.render(w, http.StatusOK, "tokencreated", view{Title: "Token created", who: v, Page: p})
 }
 
-// tokenGuides renders the guides of every repo the owner can read with the
+// maxReposField bounds the form's repos field, what a person types: 64
+// repos of 63 characters (auth.MaxTokenRepos) with their separators.
+const maxReposField = 4096
+
+// splitRepos reads the form's repos field: names separated by commas or
+// spaces, as a person types them. authz validates each.
+func splitRepos(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+}
+
+// tokenGuides renders the guides of every repo the token can read with the
 // secret in them, and keeps the snippets that carry it: the guides' "with a
 // token" variants (auth spec §11). A guide without one shows nothing here;
-// its anonymous snippets are at /_guides/ as ever.
-func (u *UI) tokenGuides(r *http.Request, owner, secret string) []tokenRepo {
+// its anonymous snippets are at /_guides/ as ever. The token's own rights
+// decide, its scope and read-only cap included (hosted spec §7.2).
+func (u *UI) tokenGuides(r *http.Request, tok auth.Token, secret string) []tokenRepo {
 	if u.d.Guides == nil || u.d.Config == nil {
 		return nil
 	}
-	p, ok := u.az.Snapshot().PrincipalOf(owner)
+	p, ok := u.az.Snapshot().PrincipalOf(tok.Owner)
 	if !ok {
 		return nil
 	}
+	p.TokenID, p.ReadOnly, p.Repos = tok.ID, tok.ReadOnly, tok.Repos
 	rights := u.az.Rights(p)
 	var out []tokenRepo
 	for _, e := range u.d.Guides.List(u.d.Config) {
 		repo := u.d.Config.Repo(e.Repo)
-		if repo == nil || rights.Level(e.Repo, false) < auth.Read {
+		if repo == nil || u.az.LevelIn(rights, e.Repo) < auth.Read {
 			continue
 		}
 		d := guides.DataFor(r, repo, u.d.Config, u.d.Trusted)
@@ -202,6 +227,7 @@ type accountPage struct {
 
 type rightRow struct {
 	Repo, Format, Level, Group string
+	Hosted                     bool
 }
 
 // account is GET and POST /_admin/account.
@@ -262,12 +288,12 @@ func (u *UI) accountPage(w http.ResponseWriter, r *http.Request, v *visit, statu
 		p.NewToken = u.tokenForm(v, pathAccount)
 	}
 	if !p.Root {
-		lvl, group := v.rights.Source(auth.AllRepos, false)
+		lvl, group := u.az.SourceIn(v.rights, auth.AllRepos)
 		p.Rights = append(p.Rights, rightRow{Repo: auth.AllRepos, Level: lvl.String(), Group: group})
 		if u.d.Config != nil {
 			for _, repo := range u.d.Config.Repos {
-				lvl, group := v.rights.Source(repo.Name, false)
-				p.Rights = append(p.Rights, rightRow{Repo: repo.Name, Format: repo.Format, Level: lvl.String(), Group: group})
+				lvl, group := u.az.SourceIn(v.rights, repo.Name)
+				p.Rights = append(p.Rights, rightRow{Repo: repo.Name, Format: repo.Format, Hosted: repo.Hosted(), Level: lvl.String(), Group: group})
 			}
 		}
 	}

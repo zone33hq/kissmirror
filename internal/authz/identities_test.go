@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -25,7 +26,7 @@ func TestLogin(t *testing.T) {
 	must(t, h.s.DisableUser(ctx, root, "dave"))
 
 	p, mustChange, err := h.s.Login(ctx, "root", rootPassword, "10.0.0.1")
-	if err != nil || p != auth.Root || mustChange {
+	if err != nil || !reflect.DeepEqual(p, auth.Root) || mustChange {
 		t.Fatalf("root: %+v, %v, %v", p, mustChange, err)
 	}
 	r := h.last(t)
@@ -56,7 +57,7 @@ func TestLogin(t *testing.T) {
 	}
 	for name, f := range failures {
 		p, _, err := h.s.Login(ctx, f[0], f[1], "10.0.0.2")
-		if !errors.Is(err, ErrInvalidCredentials) || p != (auth.Principal{}) {
+		if !errors.Is(err, ErrInvalidCredentials) || !reflect.DeepEqual(p, auth.Principal{}) {
 			t.Errorf("%s: %+v, %v", name, p, err)
 			continue
 		}
@@ -179,9 +180,9 @@ func TestUserLifecycle(t *testing.T) {
 	// Deleting a user revokes its tokens, each named in the record. bob
 	// changes the password alice reset first: until then he has no token.
 	must(t, h.s.SetUserPassword(ctx, session("bob"), "bob", "a-reset-long-password", "bobs-own-long-password"))
-	secret1, t1, err := h.s.CreateToken(ctx, session("bob"), "bob", "one", false, 0)
+	secret1, t1, err := h.s.CreateToken(ctx, session("bob"), "bob", TokenSpec{Name: "one"})
 	must(t, err)
-	_, t2, err := h.s.CreateToken(ctx, session("bob"), "bob", "two", false, 0)
+	_, t2, err := h.s.CreateToken(ctx, session("bob"), "bob", TokenSpec{Name: "two"})
 	must(t, err)
 	must(t, h.s.DeleteUser(ctx, root, "bob"))
 	r = h.last(t)
@@ -348,7 +349,7 @@ func TestServiceAccountsAndGroups(t *testing.T) {
 	}
 	wantErr(t, h.s.DeleteGroup(ctx, root, "ci"), ErrNotFound)
 
-	_, tok, err := h.s.CreateToken(ctx, root, "build", "t", false, 0)
+	_, tok, err := h.s.CreateToken(ctx, root, "build", TokenSpec{Name: "t"})
 	must(t, err)
 	must(t, h.s.DeleteServiceAccount(ctx, root, "build"))
 	r = h.last(t)
@@ -371,7 +372,7 @@ func TestChangesRollBackWhenTheAuditLogFails(t *testing.T) {
 	wantErr(t, h.s.CreateUser(ctx, root, "bob", "a-long-password", nil), ErrAuditUnavailable)
 	wantErr(t, h.s.SetGroupMembers(ctx, root, "dev", []string{"carl"}), ErrAuditUnavailable)
 	wantErr(t, h.s.SetUserPassword(ctx, session("alice"), "alice", "alice-password-long", "a-new-long-password"), ErrAuditUnavailable)
-	_, _, err := h.s.CreateToken(ctx, root, "alice", "t", false, 0)
+	_, _, err := h.s.CreateToken(ctx, root, "alice", TokenSpec{Name: "t"})
 	wantErr(t, err, ErrAuditUnavailable)
 
 	after := h.s.Snapshot()
@@ -407,11 +408,11 @@ func TestMustChangeComesFirst(t *testing.T) {
 	h := newHarness(t)
 	h.users(t, map[string][]string{"dave": nil})
 	must(t, h.s.CreateUser(ctx, root, "carol", "carol-password-long", []string{auth.AdminsGroup}))
-	_, tok, err := h.s.CreateToken(ctx, root, "carol", "made by root", false, 0)
+	_, tok, err := h.s.CreateToken(ctx, root, "carol", TokenSpec{Name: "made by root"})
 	must(t, err)
 	carol := session("carol")
 	refused := map[string]error{
-		"create a token": func() error { _, _, err := h.s.CreateToken(ctx, carol, "carol", "t", false, 0); return err }(),
+		"create a token": func() error { _, _, err := h.s.CreateToken(ctx, carol, "carol", TokenSpec{Name: "t"}); return err }(),
 		"revoke a token": h.s.RevokeToken(ctx, carol, tok.ID),
 		"create a user":  h.s.CreateUser(ctx, carol, "erin", "erin-password-long", nil),
 		"disable a user": h.s.DisableUser(ctx, carol, "dave"),
@@ -457,7 +458,7 @@ func TestAccessRemovalsStayAppliedWhenTheAuditLogFails(t *testing.T) {
 	h.users(t, map[string][]string{"alice": {"dev", "ops"}, "bob": {"dev"}, "carl": nil})
 	must(t, h.s.CreateServiceAccount(ctx, root, "ci", "", "", []string{"dev"}))
 	must(t, h.s.CreateServiceAccount(ctx, root, "old", "", "", nil))
-	_, tok, err := h.s.CreateToken(ctx, root, "ci", "t", false, 0)
+	_, tok, err := h.s.CreateToken(ctx, root, "ci", TokenSpec{Name: "t"})
 	must(t, err)
 	h.s.log = l
 	l.Close()

@@ -14,12 +14,25 @@ import (
 
 const day = 24 * time.Hour
 
+// TokenSpec is what a new token is: its name (free text), whether it is
+// read-only, how long it lives (0 is auth.token_default_days), and its repos
+// scope (hosted spec §7.2; none is every repo of its owner).
+type TokenSpec struct {
+	Name     string
+	ReadOnly bool
+	TTL      time.Duration
+	Repos    []string
+}
+
 // CreateToken makes a token for owner and returns its secret, which exists
-// nowhere else: the store keeps its hash, the record its public id. ttl 0 is
-// auth.token_default_days; more than auth.token_max_days is refused, since
-// expiry is mandatory. The Token returned has no hash: nothing outside the
-// store needs it.
-func (s *Service) CreateToken(ctx context.Context, c Caller, owner, name string, readOnly bool, ttl time.Duration) (string, auth.Token, error) {
+// nowhere else: the store keeps its hash, the record its public id. A TTL of
+// 0 is auth.token_default_days; more than auth.token_max_days is refused,
+// since expiry is mandatory. The repos are sorted and deduplicated
+// (auth.TokenRepos); one that is not configured is kept, dormant, like a
+// group's grant (auth spec §4.2), and Dormant tells the caller which. The
+// Token returned has no hash: nothing outside the store needs it.
+func (s *Service) CreateToken(ctx context.Context, c Caller, owner string, spec TokenSpec) (string, auth.Token, error) {
+	name, readOnly, ttl := spec.Name, spec.ReadOnly, spec.TTL
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snap := s.store.Snapshot()
@@ -51,6 +64,10 @@ func (s *Service) CreateToken(ctx context.Context, c Caller, owner, name string,
 		return "", auth.Token{}, s.refuse(ctx, c, o.action, o.target, nil,
 			invalid("a token's name is at most %d characters, without control characters", auth.MaxTokenName))
 	}
+	repos, err := auth.TokenRepos(spec.Repos)
+	if err != nil {
+		return "", auth.Token{}, s.refuse(ctx, c, o.action, o.target, nil, storeError(err))
+	}
 	secret, id, hash, err := auth.NewToken(owner)
 	if err != nil {
 		return "", auth.Token{}, err
@@ -63,16 +80,33 @@ func (s *Service) CreateToken(ctx context.Context, c Caller, owner, name string,
 		}
 	}
 	now := s.now().UTC()
-	tok := auth.Token{ID: id, Hash: hash, Owner: owner, Name: name, ReadOnly: readOnly,
+	tok := auth.Token{ID: id, Hash: hash, Owner: owner, Name: name, ReadOnly: readOnly, Repos: repos,
 		CreatedAt: now, CreatedBy: c.Principal.Name, ExpiresAt: now.Add(ttl)}
 	o.target += "/token:" + id
 	o.detail = map[string]any{"name": name, "read_only": readOnly, "expires": tok.ExpiresAt.Format(time.DateOnly)}
+	if repos != nil {
+		// The scope is part of what was granted (hosted spec §7.2).
+		o.detail["repos"] = repos
+	}
 	o.change.PutTokens = []auth.Token{tok}
 	if err := s.apply(ctx, c, o); err != nil {
 		return "", auth.Token{}, err
 	}
 	tok.Hash = ""
 	return secret, tok, nil
+}
+
+// Dormant lists the repos of names that the configuration does not
+// have, in their order: a token scope's or a grant's dormant repos, which a
+// page or the CLI shows as such (auth spec §4.2).
+func (s *Service) Dormant(names []string) []string {
+	var out []string
+	for _, n := range names {
+		if n != auth.AllRepos && s.cfg.Repo(n) == nil {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // disabled reports whether a principal is disabled.

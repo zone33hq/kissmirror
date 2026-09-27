@@ -1,6 +1,7 @@
 package adminui
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -108,12 +109,14 @@ func (u *UI) search(w http.ResponseWriter, r *http.Request, v *visit) {
 func (p *listing) fill(res admin.ObjectsResult, v *visit) {
 	p.Source = res.Source
 	p.Full = len(res.Objects) >= p.Limit
+	// A hosted repo is never purged or invalidated (Plan P ruling R9), so
+	// its objects offer neither.
 	if p.Repo != "" {
-		p.Invalidate, p.Purge = v.may(p.Repo, auth.Write), v.may(p.Repo, auth.Delete)
+		p.Invalidate, p.Purge = v.mayChange(p.Repo, auth.Write), v.mayChange(p.Repo, auth.Delete)
 	}
 	for _, o := range res.Objects {
-		p.Invalidate = p.Invalidate || v.may(o.Repo, auth.Write)
-		p.Purge = p.Purge || v.may(o.Repo, auth.Delete)
+		p.Invalidate = p.Invalidate || v.mayChange(o.Repo, auth.Write)
+		p.Purge = p.Purge || v.mayChange(o.Repo, auth.Delete)
 		row := objectRow{
 			Value: url.Values{"repo": {o.Repo}, "upstream": {o.Upstream}, "key": {o.Key}, "size": {strconv.FormatInt(o.Size, 10)}}.Encode(),
 			Repo:  o.Repo, Upstream: o.Upstream, Key: o.Key, Kind: o.Kind,
@@ -343,8 +346,17 @@ func (p plan) refusal(v *visit) string {
 		if !v.may(repo, need) {
 			return fmt.Sprintf("%s may not %s in repo %s: that needs %s on it.", v.caller.Principal.Name, verb, repo, need)
 		}
+		if v.az.Hosted(repo) {
+			return sentence(errors.New(invalidText(admin.RefuseHosted(verb, repo))))
+		}
 	}
 	return ""
+}
+
+// mayChange reports whether the visit may purge (auth.Delete) or invalidate
+// (auth.Write) in a repo: the level, on a repo that is not hosted.
+func (v *visit) mayChange(repo string, lvl auth.Level) bool {
+	return v.may(repo, lvl) && !v.az.Hosted(repo)
 }
 
 // backIfKnown is back, or the objects page when the form did not say where

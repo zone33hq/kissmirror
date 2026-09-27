@@ -6,7 +6,7 @@
 <dl class="report">
   <dt>owner</dt><dd>{{.Owner}}</dd>
   <dt>name</dt><dd>{{.Name}}</dd>
-  <dt>scope</dt><dd>{{if .ReadOnly}}read-only{{else}}full{{end}}</dd>
+  <dt>scope</dt><dd>{{.Scope}}</dd>
   <dt>expires</dt><dd>{{.Expires}}</dd>
 </dl>
 <p class="muted">Secret scanners can recognise it with <code>{{.Pattern}}</code>. Give each pipeline or runner group its own service-account token.</p>

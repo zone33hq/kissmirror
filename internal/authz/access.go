@@ -7,7 +7,7 @@ import "github.com/jonhicks/kissmirror/internal/auth"
 // rights per configured repo, each with the group that grants it.
 type AccessReport struct {
 	// Principal is the user or service account; for a token, its owner with
-	// the token's id and read-only cap.
+	// the token's id, read-only cap and repos scope (hosted spec §7.2).
 	Principal auth.Principal `json:"principal"`
 	Disabled  bool           `json:"disabled"`
 	// TokenState is the token's state (auth.TokenActive…), for a token.
@@ -21,13 +21,19 @@ type AccessReport struct {
 	// Dormant are the grants on repos that are not configured: kept, shown
 	// as "unknown repo", granting nothing until the repo is back (§4.2).
 	Dormant []auth.Grant `json:"dormant"`
+	// DormantScope are the repos of a token's scope that are not
+	// configured: kept, reaching nothing until the repo is back.
+	DormantScope []string `json:"dormant_scope,omitempty"`
 }
 
 // RepoAccess is one repo's level and where it comes from ("" when nothing
-// grants it).
+// grants it). Hosted says the repo is a hosted one, which the anonymous
+// group's '*' does not reach (hosted spec §7.1).
+
 type RepoAccess struct {
 	Repo   string     `json:"repo"`
 	Format string     `json:"format,omitempty"`
+	Hosted bool       `json:"hosted,omitempty"`
 	Level  auth.Level `json:"level"`
 	Group  string     `json:"group,omitempty"`
 }
@@ -52,7 +58,7 @@ func (s *Service) Access(c Caller, target string) (AccessReport, error) {
 		// An owner that is gone leaves a principal of no kind, which has
 		// no rights.
 		p, _ = snap.PrincipalOf(tok.Owner)
-		p.Name, p.TokenID, p.ReadOnly = tok.Owner, tok.ID, tok.ReadOnly
+		p.Name, p.TokenID, p.ReadOnly, p.Repos = tok.Owner, tok.ID, tok.ReadOnly, tok.Repos
 		rep.TokenState = tok.State(s.now())
 	}
 	rep.Principal = p
@@ -68,14 +74,15 @@ func (s *Service) Access(c Caller, target string) (AccessReport, error) {
 		rights = auth.Rights{}
 	}
 	rep.Admin, rep.AdminGroup = rights.Admin(), rights.AdminGroup()
-	lvl, group := rights.Source(auth.AllRepos, false)
+	lvl, group := s.SourceIn(rights, auth.AllRepos)
 	rep.Repos = append(rep.Repos, RepoAccess{Repo: auth.AllRepos, Level: lvl, Group: group})
 	configured := map[string]bool{}
 	for _, r := range s.cfg.Repos {
 		configured[r.Name] = true
-		lvl, group := rights.Source(r.Name, false)
-		rep.Repos = append(rep.Repos, RepoAccess{Repo: r.Name, Format: r.Format, Level: lvl, Group: group})
+		lvl, group := s.SourceIn(rights, r.Name)
+		rep.Repos = append(rep.Repos, RepoAccess{Repo: r.Name, Format: r.Format, Hosted: r.Hosted(), Level: lvl, Group: group})
 	}
+	rep.DormantScope = s.Dormant(p.Repos)
 	rep.Dormant = []auth.Grant{}
 	for _, g := range rights.Grants() {
 		if g.Repo != auth.AllRepos && !configured[g.Repo] {

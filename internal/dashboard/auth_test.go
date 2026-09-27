@@ -52,11 +52,11 @@ func authDeps(t *testing.T) (Deps, map[string]string) {
 	must(az.CreateServiceAccount(ctx, rootCaller, "ops", "", "", []string{auth.AdminsGroup}))
 	secrets := map[string]string{}
 	for _, owner := range []string{"ci", "ops"} {
-		s, _, err := az.CreateToken(ctx, rootCaller, owner, "t", false, 0)
+		s, _, err := az.CreateToken(ctx, rootCaller, owner, authz.TokenSpec{Name: "t"})
 		must(err)
 		secrets[owner] = s
 	}
-	_, soon, err := az.CreateToken(ctx, rootCaller, "ci", "soon", false, 3*24*time.Hour)
+	_, soon, err := az.CreateToken(ctx, rootCaller, "ci", authz.TokenSpec{Name: "soon", TTL: 3 * 24 * time.Hour})
 	must(err)
 	secrets["soon"] = soon.ID
 	deps.Authz = az
@@ -145,7 +145,7 @@ func TestStatusWithNothingReadable(t *testing.T) {
 	if err := deps.Authz.RevokeGrant(ctx, rootCaller, "python", "pypi"); err != nil {
 		t.Fatal(err)
 	}
-	s, _, err := deps.Authz.CreateToken(ctx, rootCaller, "ci", "t2", false, 0)
+	s, _, err := deps.Authz.CreateToken(ctx, rootCaller, "ci", authz.TokenSpec{Name: "t2"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,4 +262,51 @@ func (f sessionOperator) NavLinks(*http.Request) []NavLink {
 		return nil
 	}
 	return []NavLink{{"tokens", "/_admin/tokens"}}
+}
+
+// A hosted repo is not shown through anonymous's '*' (Plan P ruling R6):
+// the document of anonymous, or of a principal whose only '*' is
+// anonymous's, has the proxy repos without the hosted one and without its
+// events; naming it in anonymous's grants shows it.
+func TestFilterIsHostedAware(t *testing.T) {
+	deps, _ := testDeps(t)
+	deps.Config.Repos[1].Type = config.TypeHosted // tools
+	dir := t.TempDir()
+	st, err := auth.OpenFileStore(filepath.Join(dir, "auth"), func() time.Time { return testTime })
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := audit.Open(filepath.Join(dir, "audit"), audit.Options{Now: func() time.Time { return testTime }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { log.Close() })
+	az := authz.New(authz.Options{Store: st, Audit: log, Config: deps.Config, Now: func() time.Time { return testTime }, PasswordIterations: 1})
+	if err := az.Bootstrap(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	doc := StatusDoc{
+		Repos:  []RepoDoc{{Name: "pypi"}, {Name: "tools"}},
+		Events: []EventDoc{{Repo: "tools", Message: "tools: 3 hosted objects are missing"}, {Repo: "pypi", Message: "pypi"}},
+	}
+	names := func(d StatusDoc) string {
+		var s []string
+		for _, r := range d.Repos {
+			s = append(s, r.Name)
+		}
+		for _, e := range d.Events {
+			s = append(s, "event "+e.Repo)
+		}
+		return strings.Join(s, ",")
+	}
+	got, ok := Filter(doc, az, auth.Anonymous, testTime)
+	if !ok || names(got) != "pypi,event pypi" {
+		t.Fatalf("anonymous sees %q", names(got))
+	}
+	if err := az.Grant(context.Background(), rootCaller, auth.AnonymousGroup, "tools", auth.Read); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := Filter(doc, az, auth.Anonymous, testTime); names(got) != "pypi,tools,event tools,event pypi" {
+		t.Fatalf("anonymous with tools named sees %q", names(got))
+	}
 }

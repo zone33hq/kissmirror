@@ -73,7 +73,9 @@ func (t *tools) log(tool string, err error) {
 	t.d.Logger.Info("mcp", attrs...)
 }
 
-func (t *tools) readable(repo string) bool { return t.rights.Level(repo, false) >= auth.Read }
+// readable reports whether the caller reads a repo, hosted-aware (Plan P
+// ruling R6): anonymous's '*' never reaches a hosted repo.
+func (t *tools) readable(repo string) bool { return t.d.Authz.LevelIn(t.rights, repo) >= auth.Read }
 
 // repo is a configured repo the caller can read. One it cannot read is
 // answered exactly as one that does not exist, so that asking by name

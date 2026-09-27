@@ -158,6 +158,27 @@ func (s *Service) requireAdmin(ctx context.Context, c Caller, action, target str
 	return nil
 }
 
+// RequireAdmin refuses a caller without the admin right, or a user who must
+// change their password first: the rule of the hosted repos' operations
+// (hosted spec §7.1: hold, release, a retention run, a tombstone's removal,
+// and reconcile), which the admin API and the admin UI call before the
+// hosted service, which audits the operation itself. A refusal of a change
+// (action set) is audited, refused, with target repo:<repo>; one of a read,
+// such as a retention plan (action ""), is not.
+func (s *Service) RequireAdmin(ctx context.Context, c Caller, action, repo string) error {
+	var err error
+	switch {
+	case s.mustChange(c):
+		err = forbidden("change your password first")
+	case !s.Rights(c.Principal).Admin():
+		err = forbidden("%s does not have the admin right this needs", c.Principal.Name)
+	}
+	if err != nil && action != "" {
+		return s.refuse(ctx, c, action, repoTarget(repo), nil, err)
+	}
+	return err
+}
+
 // mustChange reports whether the caller is a user whose password must
 // change (spec §4.1: "the next sign-in leads to the password page and
 // nothing else"). Such a user changes identities and tokens only once it

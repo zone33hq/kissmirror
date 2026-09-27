@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/authz"
 )
 
@@ -41,13 +42,10 @@ func (u *UI) access(w http.ResponseWriter, r *http.Request, v *visit) {
 		p.Report = &rep
 		p.Kind = strings.ReplaceAll(string(rep.Principal.Kind), "_", " ")
 		if rep.Principal.TokenID != "" {
-			p.Scope = "full"
-			if rep.Principal.ReadOnly {
-				p.Scope = "read-only"
-			}
+			p.Scope = auth.ScopeText(rep.Principal.ReadOnly, rep.Principal.Repos)
 		}
 		for _, ra := range rep.Repos {
-			p.Rows = append(p.Rows, rightRow{Repo: ra.Repo, Format: ra.Format, Level: ra.Level.String(), Group: ra.Group})
+			p.Rows = append(p.Rows, rightRow{Repo: ra.Repo, Format: ra.Format, Hosted: ra.Hosted, Level: ra.Level.String(), Group: ra.Group})
 		}
 	}
 	u.render(w, http.StatusOK, "access", view{Title: "Access", Nav: "access", who: v, Page: p})

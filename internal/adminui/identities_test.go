@@ -10,6 +10,7 @@ import (
 
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/jonhicks/kissmirror/internal/authz"
 )
 
 // form is a POST form with the session's token.
@@ -366,7 +367,7 @@ func TestEveryNewFormCarriesTheToken(t *testing.T) {
 	g.user("bob")
 	must(t, g.az.CreateServiceAccount(context.Background(), rootCaller, "ci", "", "", nil))
 	for _, owner := range []string{"bob", "ci"} {
-		_, _, err := g.az.CreateToken(context.Background(), rootCaller, owner, "t", false, 0)
+		_, _, err := g.az.CreateToken(context.Background(), rootCaller, owner, authz.TokenSpec{Name: "t"})
 		must(t, err)
 	}
 	s, token := g.signIn()
@@ -380,7 +381,7 @@ func TestEveryNewFormCarriesTheToken(t *testing.T) {
 	}
 	// A user's own account page, with its tokens.
 	pw := g.user("carl")
-	_, _, err := g.az.CreateToken(context.Background(), rootCaller, "carl", "t", false, 0)
+	_, _, err := g.az.CreateToken(context.Background(), rootCaller, "carl", authz.TokenSpec{Name: "t"})
 	must(t, err)
 	cs, ctoken := g.signInAs("carl", pw)
 	body := wantPage(t, g.get(pathAccount, cs), http.StatusOK)

@@ -7,6 +7,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/admin"
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/jonhicks/kissmirror/internal/store"
 )
 
 // Admin returns the step-1 admin operations as c may use them (spec §4.2's
@@ -41,6 +42,17 @@ func (g *guarded) need(repo string, lvl auth.Level) error {
 	return forbidden("%s may not %s repo %s (%s needed)", g.c.Principal.Name, verb(lvl), repo, lvl)
 }
 
+// needUnhosted is need, then the refusal of op on a hosted repo.
+func (g *guarded) needUnhosted(op, repo string, lvl auth.Level) error {
+	if err := g.need(repo, lvl); err != nil {
+		return err
+	}
+	if g.s.Hosted(repo) {
+		return admin.RefuseHosted(op, repo)
+	}
+	return nil
+}
+
 func verb(l auth.Level) string {
 	switch l {
 	case auth.Write:
@@ -51,11 +63,27 @@ func verb(l auth.Level) string {
 	return "read"
 }
 
+// Objects lists a repo the caller reads. A repo that is not configured as
+// hosted can still hold the rows of a hosted one, having left the
+// configuration or changed its type: those are originals, shown only to a
+// principal that reads the repo as a hosted repo, never through anonymous's
+// '*' (Plan P ruling R6), as Search does.
 func (g *guarded) Objects(ctx context.Context, q admin.ObjectsQuery) (admin.ObjectsResult, error) {
 	if err := g.need(q.Repo, auth.Read); err != nil {
 		return admin.ObjectsResult{}, err
 	}
-	return g.inner.Objects(ctx, q)
+	res, err := g.inner.Objects(ctx, q)
+	if err != nil || g.s.Hosted(q.Repo) || g.s.Rights(g.c.Principal).Level(q.Repo, true) >= auth.Read {
+		return res, err
+	}
+	kept := make([]admin.Object, 0, len(res.Objects))
+	for _, o := range res.Objects {
+		if o.Upstream != store.HostedUpstream {
+			kept = append(kept, o)
+		}
+	}
+	res.Objects, res.Count = kept, len(kept)
+	return res, nil
 }
 
 // searchScan and searchScanMax bound the search a filtered caller is served
@@ -71,10 +99,31 @@ const (
 // That search is bounded, or a reader of one small repo would make every
 // search of theirs read the whole index or walk the whole store; one that
 // reaches its bound before the page is full says Truncated.
+//
+// Reading every repo is asked hosted-aware (Plan P ruling R6): once a hosted
+// repo is configured, a principal that reaches it only through anonymous's
+// '*' is served the filtered search, and a hosted row is kept only for a
+// principal that reads it as a hosted repo, whether or not its repo is still
+// configured.
 func (g *guarded) Search(ctx context.Context, text string, limit int, walk bool) (admin.ObjectsResult, error) {
 	rights := g.s.Rights(g.c.Principal)
-	if rights.Level(auth.AllRepos, false) >= auth.Read {
-		return g.inner.Search(ctx, text, limit, walk)
+	if g.s.LevelIn(rights, auth.AllRepos) >= auth.Read {
+		res, err := g.inner.Search(ctx, text, limit, walk)
+		if err != nil || rights.Level(auth.AllRepos, true) >= auth.Read {
+			return res, err
+		}
+		// No hosted repo is configured, and this reader has every repo
+		// only through anonymous's '*': the rows a hosted repo left behind
+		// (a repo removed from the configuration, or made a proxy) are
+		// originals it does not read (review M3).
+		kept := make([]admin.Object, 0, len(res.Objects))
+		for _, o := range res.Objects {
+			if o.Upstream != store.HostedUpstream || rights.Level(o.Repo, true) >= auth.Read {
+				kept = append(kept, o)
+			}
+		}
+		res.Objects, res.Count = kept, len(kept)
+		return res, nil
 	}
 	scan := searchScanMax
 	if limit > 0 && limit < searchScanMax/searchScan {
@@ -90,7 +139,7 @@ func (g *guarded) Search(ctx context.Context, text string, limit int, walk bool)
 		if limit > 0 && len(kept) == limit {
 			break
 		}
-		if rights.Level(o.Repo, false) >= auth.Read {
+		if rights.Level(o.Repo, g.s.Hosted(o.Repo) || o.Upstream == store.HostedUpstream) >= auth.Read {
 			kept = append(kept, o)
 		}
 	}
@@ -106,9 +155,12 @@ func (g *guarded) Blobs(ctx context.Context, after string, limit int, walk bool)
 	return g.inner.Blobs(ctx, after, limit, walk)
 }
 
+// Purge and Invalidate of a hosted repo are refused (Plan P ruling R9),
+// after the level check so that a caller without the level learns nothing
+// more, and before the operation's ok record, which would say it ran.
 func (g *guarded) Purge(ctx context.Context, req admin.PurgeRequest) (admin.PurgeResult, error) {
 	detail := map[string]any{"glob": req.Glob, "all": req.All, "keys": len(req.Keys), "upstream": req.Upstream}
-	return audited(ctx, g, audit.ActionPurge, repoTarget(req.Repo), detail, g.need(req.Repo, auth.Delete),
+	return audited(ctx, g, audit.ActionPurge, repoTarget(req.Repo), detail, g.needUnhosted("purge", req.Repo, auth.Delete),
 		func() (admin.PurgeResult, error) { return g.inner.Purge(ctx, req) },
 		func(r admin.PurgeResult) map[string]any {
 			return map[string]any{"deleted": r.Deleted, "bytes": r.Bytes}
@@ -117,7 +169,7 @@ func (g *guarded) Purge(ctx context.Context, req admin.PurgeRequest) (admin.Purg
 
 func (g *guarded) Invalidate(ctx context.Context, req admin.InvalidateRequest) (admin.InvalidateResult, error) {
 	detail := map[string]any{"glob": req.Glob, "keys": len(req.Keys), "upstream": req.Upstream}
-	return audited(ctx, g, audit.ActionInvalidate, repoTarget(req.Repo), detail, g.need(req.Repo, auth.Write),
+	return audited(ctx, g, audit.ActionInvalidate, repoTarget(req.Repo), detail, g.needUnhosted("invalidate", req.Repo, auth.Write),
 		func() (admin.InvalidateResult, error) { return g.inner.Invalidate(ctx, req) },
 		func(r admin.InvalidateResult) map[string]any { return map[string]any{"invalidated": r.Invalidated} })
 }
