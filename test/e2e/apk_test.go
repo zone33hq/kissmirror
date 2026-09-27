@@ -150,19 +150,25 @@ func assertAPK(t *testing.T, r *Row, first, last, total fixture.Counts) {
 // has it again, is stored, and keeps being served from the store while the
 // upstream is altered once more. It needs no container: the requests are
 // the harness's own, on the tamper check's repo.
+//
+// The client keeps no connection alive: after a transfer the mirror broke,
+// a kept connection is the next request's EOF, which is not the answer
+// under test. A request that fails outright (EOF, a reset) is the broken
+// transfer, as a short body is.
 func assertAPKTamper(t *testing.T, in *instance) {
 	t.Run(apkTamperFamily, func(t *testing.T) {
 		dir := "/v3.24/main/x86_64/"
 		pkg := dir + "km-hello-1.0-r0.apk"
 		mirror := "http://" + in.addr + "/" + apkTamperFamily
 		upstream := "/" + apkTamperFamily + "/alpine" + pkg
+		client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 		// get answers the status and the body, or 0 for a transfer that
-		// broke before its end.
+		// broke before its end or a request that failed.
 		get := func(p string) (int, []byte) {
 			t.Helper()
-			resp, err := http.Get(mirror + p)
+			resp, err := client.Get(mirror + p)
 			if err != nil {
-				t.Fatal(err)
+				return 0, nil
 			}
 			defer resp.Body.Close()
 			body, err := io.ReadAll(resp.Body)

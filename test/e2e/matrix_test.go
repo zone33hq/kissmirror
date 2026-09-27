@@ -127,6 +127,21 @@ type Row struct {
 	APKTTL        string `yaml:"apk_ttl"`
 	APKGeneration string `yaml:"apk_generation"`
 
+	// RPMPreset, RPMTTL and RPMGeneration are the rpm rows' counterparts
+	// (rpm spec §8.2): the preset of the row's own repo, pointed at the
+	// row's family on the rpm fixture (fixture.RPMPrivate for a company
+	// repository, which has none), its ttl (10m by default, 0s for the push
+	// row), and the generation the family moves to after the first run.
+	RPMPreset     string `yaml:"rpm_preset"`
+	RPMTTL        string `yaml:"rpm_ttl"`
+	RPMGeneration string `yaml:"rpm_generation"`
+	// RPMRepos are more repos of an rpm row, by name, each with the preset
+	// it names, pointed at the row's family like the row's own: a row whose
+	// guide installs from a distribution's repositories as well (the EPEL
+	// row, whose epel-release comes from Rocky Linux's extras). snippet_repos
+	// names the one a snippet is rendered for.
+	RPMRepos map[string]string `yaml:"rpm_repos"`
+
 	// Family is the fixture project family this row installs; it defaults to
 	// the row's id, so that rows can run in parallel and still assert what
 	// their own client made the fixture serve.
@@ -303,6 +318,12 @@ type Fixture struct {
 	// apk_packages_min, apk_packages_last, apk_package_repeats_max,
 	// apk_indexes_min and apk_indexes_last.
 	fixture.APKExpect `yaml:",inline"`
+
+	// The rpm rows' keys, counted over the row's family on the rpm fixture:
+	// rpm_packages_min, rpm_packages_last, rpm_package_repeats_max,
+	// rpm_repomd_min, rpm_repomd_last, rpm_index_repeats_max,
+	// rpm_signatures_min and rpm_others_min.
+	fixture.RPMExpect `yaml:",inline"`
 }
 
 func loadMatrix(path string) (*Matrix, error) {
@@ -412,6 +433,15 @@ func (r *Row) normalise() error {
 	}
 	if r.Format == "apk" {
 		return r.normaliseAPK()
+	}
+	if r.Format != "rpm" && (r.RPMPreset != "" || r.RPMTTL != "" || r.RPMGeneration != "") {
+		return fmt.Errorf("rpm_preset, rpm_ttl and rpm_generation are for rpm rows")
+	}
+	if r.Format != "rpm" && len(r.RPMRepos) > 0 {
+		return fmt.Errorf("rpm_repos is for rpm rows")
+	}
+	if r.Format == "rpm" {
+		return r.normaliseRPM()
 	}
 	if r.Format != "oci" {
 		if r.Repo != "" || r.Registry != "" || len(r.SnippetRepos) > 0 || r.MoveTag != nil {
