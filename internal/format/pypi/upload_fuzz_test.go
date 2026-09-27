@@ -32,7 +32,7 @@ func FuzzPEP440(f *testing.F) {
 		if got == "" || got != strings.ToLower(got) || strings.ContainsAny(got, " \t\n\r\f\v-_") {
 			t.Fatalf("NormalizeVersion(%q) = %q, which is not canonical", v, got)
 		}
-		if len(got) > 2*MaxVersion {
+		if len(got) > MaxVersion {
 			t.Fatalf("NormalizeVersion(%q) = %q grew past its bound", v, got)
 		}
 	})

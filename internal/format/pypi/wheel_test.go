@@ -204,10 +204,11 @@ func TestParseWheelMetadataSizeBound(t *testing.T) {
 	}
 }
 
-// TestMaxMetadataFitsTheRecord proves why MaxMetadata is not the 256 KiB of
-// store.MaxRecordFormat: the record's format document of Plan Q ruling Q11,
-// with the largest METADATA and the worst Requires-Python (every byte one
-// that JSON escapes to six), still fits the record.
+// TestMaxMetadataFitsTheRecord proves why MaxMetadata is not the 1 MiB of
+// store.MaxRecordFormat but some three quarters of it, less 8 KiB: the
+// record's format document of Plan Q ruling Q11, with the largest METADATA
+// base64-encoded and the worst Requires-Python (every byte one that JSON
+// escapes to six), still fits the record.
 func TestMaxMetadataFitsTheRecord(t *testing.T) {
 	doc, err := json.Marshal(map[string]string{
 		"requires_python": strings.Repeat("<", MaxRequiresPython),
@@ -336,6 +337,64 @@ func TestParseMetadataHeaderLinesBound(t *testing.T) {
 		if n > maxMetadataHeaderLines && !errors.Is(err, ErrBadWheel) {
 			t.Errorf("%d lines: %v; want ErrBadWheel", n, err)
 		}
+	}
+}
+
+// TestParseMetadataFoldedValueBound proves each kept header's own bound
+// holds across folded lines: a folded Requires-Python of exactly
+// MaxRequiresPython bytes is kept, one byte more is refused, and so are a
+// folded Name past MaxFilename and a folded Version past MaxVersion.
+func TestParseMetadataFoldedValueBound(t *testing.T) {
+	const meta = "Name: foo\nVersion: 1.0\n"
+	// "x", 126 folds of "x", then one of last: 1 + 2*126 + 1 + len(last).
+	folded := "Requires-Python: x\n" + strings.Repeat(" x\n", 126)
+	m, err := parseMetadataHeaders([]byte(meta + folded + " xx\n"))
+	if err != nil || len(m.RequiresPython) != MaxRequiresPython {
+		t.Errorf("a folded Requires-Python of %d bytes: %+v, %v", MaxRequiresPython, m, err)
+	}
+	for _, tc := range []struct {
+		name, doc string
+		bound     int
+	}{
+		{"Requires-Python", meta + folded + " xxx\n", MaxRequiresPython},
+		{"Name", "Name: foo\n" + strings.Repeat("\tbar\n", MaxFilename/4) + "Version: 1.0\n", MaxFilename},
+		{"Version", "Name: foo\nVersion: 1.0\n" + strings.Repeat(" 0\n", MaxVersion/2), MaxVersion},
+	} {
+		_, err := parseMetadataHeaders([]byte(tc.doc))
+		want := fmt.Sprintf("%s header is longer than %d bytes", tc.name, tc.bound)
+		if !errors.Is(err, ErrBadWheel) || !strings.Contains(err.Error(), want) {
+			t.Errorf("a folded %s past its bound: %v; want ErrBadWheel saying %q", tc.name, err, want)
+		}
+	}
+}
+
+// A kept header folded over thousands of lines (some 760 KiB of METADATA,
+// deflating to about a kilobyte in a wheel) was appended to line by line:
+// 3.6 GiB allocated before the Name was refused. It is refused once the
+// value passes its bound, having allocated little (Plan Q Task 5 review I1).
+func TestParseMetadataFoldedValueMemory(t *testing.T) {
+	fold := " " + strings.Repeat("a", 75) + "\n"
+	for _, head := range []string{"Name: foo\n", "Version: 1.0\n", "Requires-Python: >=3\n"} {
+		doc := []byte(head + strings.Repeat(fold, maxMetadataHeaderLines-10) + "\n")
+		var err error
+		alloc := allocated(func() { _, err = parseMetadataHeaders(doc) })
+		if !errors.Is(err, ErrBadWheel) {
+			t.Errorf("%q folded: %v; want ErrBadWheel", head, err)
+		}
+		if alloc > 1<<20 {
+			t.Errorf("%q folded: %d KiB allocated reading the headers", head, alloc>>10)
+		}
+	}
+	// The same through a wheel, where the METADATA deflates to little.
+	d, _ := ParseDistFilename("foo-1.0-py3-none-any.whl")
+	wheel := buildZip(t, zipEntry{"foo-1.0.dist-info/METADATA", "Name: foo\n" + strings.Repeat(fold, maxMetadataHeaderLines-10) + "Version: 1.0\n\n"})
+	var err error
+	alloc := allocated(func() { _, err = ParseWheelMetadata(bytes.NewReader(wheel), int64(len(wheel)), d) })
+	if !errors.Is(err, ErrBadWheel) {
+		t.Errorf("a wheel of %d bytes with a folded Name: %v; want ErrBadWheel", len(wheel), err)
+	}
+	if alloc > 16<<20 {
+		t.Errorf("a wheel of %d bytes with a folded Name: %d MiB allocated", len(wheel), alloc>>20)
 	}
 }
 

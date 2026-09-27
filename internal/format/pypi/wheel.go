@@ -133,7 +133,8 @@ func ReadWheelMetadata(path string, d Dist) (*WheelMetadata, error) {
 //     zip bomb, or an entry that declares less than it inflates to, is cut
 //     at the bound and refused);
 //   - its headers (RFC 822, folded lines unfolded, at most 10,000 lines)
-//     give one Name and one Version, which match d's project and version,
+//     give one Name (at most MaxFilename bytes) and one Version (at most
+//     MaxVersion bytes), which match d's project and version,
 //     and at most one Requires-Python, of printable ASCII within
 //     MaxRequiresPython bytes.
 //
@@ -401,11 +402,21 @@ func findMetadata(files []*zip.File) (dir string, meta *zip.File, err error) {
 // metadata specification: RFC 822 headers, then a blank line and the
 // description as its body): Name, Version and Requires-Python. The body is
 // not read. A folded line (one starting with a space or a tab) continues the
-// header above it, and is unfolded with a single space.
+// header above it, and is unfolded with a single space. A kept value is
+// refused as soon as it passes its own bound (Name: MaxFilename, Version:
+// MaxVersion, Requires-Python: MaxRequiresPython), before a folded line is
+// appended to it: appended line by line, a header folded over the 10,000
+// lines would reallocate its value on each, gigabytes for a METADATA of
+// under a megabyte (Plan Q Task 5 review I1).
 func parseMetadataHeaders(b []byte) (*WheelMetadata, error) {
 	var name, version, requires *string
-	var cur *string // the value a folded line continues; nil for a header not kept
+	var cur *string   // the value a folded line continues; nil for a header not kept
+	var curKey string // the name of cur's header
+	var curBound int  // the longest value cur's header may keep, in bytes
 	var m WheelMetadata
+	tooLong := func() error {
+		return fmt.Errorf("%w: its METADATA's %s header is longer than %d bytes", ErrBadWheel, curKey, curBound)
+	}
 	for n := 0; len(b) > 0; n++ {
 		var line []byte
 		line, b, _ = bytes.Cut(b, []byte("\n"))
@@ -421,7 +432,11 @@ func parseMetadataHeaders(b []byte) (*WheelMetadata, error) {
 				return nil, fmt.Errorf("%w: its METADATA starts with a folded line", ErrBadWheel)
 			}
 			if cur != nil {
-				*cur += " " + strings.TrimSpace(string(line))
+				more := bytes.TrimSpace(line)
+				if len(*cur)+1+len(more) > curBound {
+					return nil, tooLong()
+				}
+				*cur += " " + string(more)
 			}
 			continue
 		}
@@ -432,11 +447,11 @@ func parseMetadataHeaders(b []byte) (*WheelMetadata, error) {
 		var slot **string
 		switch k := string(key); {
 		case strings.EqualFold(k, "Name"):
-			slot, cur = &name, &m.Name
+			slot, cur, curKey, curBound = &name, &m.Name, "Name", MaxFilename
 		case strings.EqualFold(k, "Version"):
-			slot, cur = &version, &m.Version
+			slot, cur, curKey, curBound = &version, &m.Version, "Version", MaxVersion
 		case strings.EqualFold(k, "Requires-Python"):
-			slot, cur = &requires, &m.RequiresPython
+			slot, cur, curKey, curBound = &requires, &m.RequiresPython, "Requires-Python", MaxRequiresPython
 		default:
 			cur = nil
 			continue
@@ -444,7 +459,10 @@ func parseMetadataHeaders(b []byte) (*WheelMetadata, error) {
 		if *slot != nil {
 			return nil, fmt.Errorf("%w: its METADATA has two %s headers", ErrBadWheel, key)
 		}
-		*slot, *cur = cur, strings.TrimSpace(string(value))
+		if value = bytes.TrimSpace(value); len(value) > curBound {
+			return nil, tooLong()
+		}
+		*slot, *cur = cur, string(value)
 	}
 	if name == nil || version == nil {
 		return nil, fmt.Errorf("%w: its METADATA has no Name or no Version", ErrBadWheel)
