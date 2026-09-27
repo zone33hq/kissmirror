@@ -73,7 +73,7 @@ func TestServeStartsWithIdentitiesAndAnAuditLog(t *testing.T) {
 	in.stop()
 
 	marker, err := os.ReadFile(filepath.Join(data, "kissmirror.json"))
-	if err != nil || !strings.Contains(string(marker), `"format": 3`) && !strings.Contains(string(marker), `"format":3`) {
+	if err != nil || !strings.Contains(string(marker), `"format": 4`) && !strings.Contains(string(marker), `"format":4`) {
 		t.Errorf("marker %s (%v)", marker, err)
 	}
 	for _, g := range []string{"anonymous", "admins"} {

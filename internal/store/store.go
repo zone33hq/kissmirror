@@ -24,6 +24,12 @@ var (
 	// which would otherwise delete a whole restorable store. `kissmirror
 	// index restamp` is what repairs it.
 	ErrNotDescribed = fmt.Errorf("%w: the object does not carry its sidecar's stamp", ErrNotFound)
+	// ErrUnreadable is the half of ErrNotFound where a sidecar is there but
+	// cannot be decoded, or names another object. It wraps ErrNotFound, so
+	// that a proxy object with such a sidecar is simply fetched again; what
+	// it buys is the hosted upload, which must not take the key of an
+	// original it cannot read for a free one (Plan P re-review N1).
+	ErrUnreadable = fmt.Errorf("%w: the sidecar cannot be read", ErrNotFound)
 	// ErrConflict means the object cannot be stored because its path is
 	// both a file and a directory (spec §4.3). The caller serves it
 	// without caching.
@@ -59,6 +65,15 @@ type Orphan struct {
 	Path    string
 	Reason  string
 	ModTime time.Time
+	// Hosted says that the file belongs to a hosted repo's _hosted slot
+	// (hosted spec §11): a sidecar without its object there is data loss to
+	// report, never garbage to remove, and only an object without a sidecar
+	// (an upload that crashed before its answer) may go.
+	Hosted bool
+	// ID is the hosted object the file belongs to, set with Hosted: reconcile
+	// names it in the log line of a data loss, and asks the index whether it
+	// has already counted it. It is the zero ID for every other file.
+	ID ID
 }
 
 // Usage is what the storage of the data directory has left. Inodes matter
@@ -102,7 +117,8 @@ const (
 type Store interface {
 	// Open returns the object and its sidecar, or ErrNotFound.
 	Open(ctx context.Context, id ID) (Object, *Meta, error)
-	// Stat returns the sidecar of a cached object, or ErrNotFound.
+	// Stat returns the sidecar of a cached object, or ErrNotFound. With
+	// ErrNotDescribed it also returns the sidecar the object does not match.
 	Stat(ctx context.Context, id ID) (*Meta, error)
 	// TempFile creates a local file for a download in progress. The caller
 	// then calls Commit or Discard.

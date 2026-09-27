@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // absent reports whether err means "there is nothing at this path": the
@@ -70,6 +71,9 @@ func (s *FS) TempFile() (*os.File, error) {
 // A blob reference (kind blob) follows OCI spec §6.1 instead: its key must be
 // blobs/sha256/<m.SHA256>, the bytes go to the shared tree first and the
 // reference second (commitBlob).
+//
+// A hosted object reverses the proxy order (Plan P ruling R24): the object is
+// renamed first and the sidecar second (commitHosted).
 func (s *FS) Commit(ctx context.Context, id ID, tmp *os.File, m *Meta) (err error) {
 	name := tmp.Name()
 	defer func() {
@@ -109,6 +113,11 @@ func (s *FS) Commit(ctx context.Context, id ID, tmp *os.File, m *Meta) (err erro
 	if fi.Size() != m.Size {
 		return fmt.Errorf("store: commit %s: the file has %d bytes, the sidecar says %d", id, fi.Size(), m.Size)
 	}
+	if id.Hosted() {
+		if fi, err = s.ownStamp(id, tmp, fi); err != nil {
+			return failed("commit", id, err)
+		}
+	}
 	m.V, m.Repo, m.Upstream, m.Key = MetaVersion, id.Repo, id.Upstream, id.Key
 	m.FetchedAt = fi.ModTime().UTC()
 	// The sidecar is validated before anything is created on disk.
@@ -134,6 +143,9 @@ func (s *FS) Commit(ctx context.Context, id ID, tmp *os.File, m *Meta) (err erro
 	if err = s.room(object); err != nil {
 		return failed("commit", id, err)
 	}
+	if id.Hosted() {
+		return s.commitHosted(id, name, object, sidecar)
+	}
 	if err = s.writeSidecar(id, sidecar); err != nil {
 		return err
 	}
@@ -142,6 +154,67 @@ func (s *FS) Commit(ctx context.Context, id ID, tmp *os.File, m *Meta) (err erro
 		return failed("commit", id, err)
 	}
 	return nil
+}
+
+// commitHosted is the end of a hosted object's commit (Plan P ruling R24):
+// the object is renamed into place first, the sidecar second, the reverse
+// of a proxy fill's order. A crash in between then leaves an object without
+// a sidecar, which reconcile removes after the grace as an upload that was
+// never answered (hosted spec §11), where the proxy order would leave a
+// sidecar without its object, which reconcile must report as data loss. In an
+// overwrite the same crash leaves the new bytes under the old sidecar: they
+// do not carry its stamp (ownStamp sees to it), so they are not served, and
+// never under the old sha256.
+//
+// A hosted object is an original (hosted spec §2): nothing can fetch it
+// again, so each rename is made durable, with the directories it created,
+// before the next step. The object's is durable before the sidecar is
+// written, so that no power cut can keep the sidecar and lose the object.
+func (s *FS) commitHosted(id ID, name, object string, sidecar []byte) (err error) {
+	_, serr := os.Lstat(object)
+	replaced := serr == nil
+	if err = s.renameInto(name, object); err != nil {
+		return failed("commit", id, err)
+	}
+	if err = s.syncDirs(filepath.Dir(object), s.objects); err != nil {
+		return failed("commit", id, err)
+	}
+	if err = s.writeSidecar(id, sidecar); err != nil {
+		// A first publish goes back to nothing. The bytes of an overwrite
+		// have already replaced the old ones: they stay, undescribed and
+		// not served, until the client's retry replaces them (Plan P
+		// ruling R25) or reconcile's report names them.
+		if !replaced {
+			os.Remove(object)
+		}
+		return err
+	}
+	if err = s.syncDirs(filepath.Dir(s.metaPath(id)), s.meta); err != nil {
+		return failed("commit", id, err)
+	}
+	return nil
+}
+
+// ownStamp makes sure that a hosted object about to replace another does not
+// carry the stamp of the sidecar it replaces (Plan P ruling R24): the new
+// bytes are renamed before the new sidecar, and between the two only a stamp
+// of their own keeps the old sidecar from describing them. Two uploads of one
+// size within the timestamp precision of the filesystem would share it, so
+// the new file's time is moved one second on, and made durable again. It
+// returns the file's information as it now is.
+func (s *FS) ownStamp(id ID, tmp *os.File, fi os.FileInfo) (os.FileInfo, error) {
+	old, err := s.readMeta(id)
+	if err != nil || old.Size != fi.Size() || !old.FetchedAt.Equal(fi.ModTime().UTC()) {
+		return fi, nil
+	}
+	t := fi.ModTime().Add(time.Second)
+	if err := os.Chtimes(tmp.Name(), t, t); err != nil {
+		return nil, err
+	}
+	if err := tmp.Sync(); err != nil {
+		return nil, err
+	}
+	return tmp.Stat()
 }
 
 // makeRoom creates the parent directory of path and checks that path itself
@@ -195,6 +268,9 @@ func (s *FS) writeSidecar(id ID, sidecar []byte) error {
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
+	if err == nil && s.fault != nil {
+		err = s.fault("sidecar", s.metaPath(id))
+	}
 	if err == nil {
 		err = s.renameInto(tmp.Name(), s.metaPath(id))
 	}
@@ -205,8 +281,9 @@ func (s *FS) writeSidecar(id ID, sidecar []byte) error {
 	return nil
 }
 
-// readMeta returns the sidecar of id, or ErrNotFound when it is missing,
-// unreadable or names another object.
+// readMeta returns the sidecar of id, ErrNotFound when it is missing, or
+// ErrUnreadable (an ErrNotFound) when it cannot be decoded or names another
+// object.
 func (s *FS) readMeta(id ID) (*Meta, error) {
 	b, err := os.ReadFile(s.metaPath(id))
 	if err != nil {
@@ -217,7 +294,7 @@ func (s *FS) readMeta(id ID) (*Meta, error) {
 	}
 	m, err := DecodeMeta(b)
 	if err != nil || m.ID() != id {
-		return nil, ErrNotFound
+		return nil, ErrUnreadable
 	}
 	return m, nil
 }
@@ -261,9 +338,48 @@ func (s *FS) Stat(ctx context.Context, id ID) (*Meta, error) {
 		return nil, err
 	}
 	if err := s.checkObject(m); err != nil {
+		if errors.Is(err, ErrNotDescribed) {
+			// The sidecar is still the truth about what was stored: an
+			// overwrite of a hosted object replaces such a pair and audits
+			// the sha256 it describes (Plan P ruling R25).
+			return m, err
+		}
 		return nil, err
 	}
 	return m, nil
+}
+
+// Sidecar returns the sidecar of id whether its object is there or not,
+// ErrNotFound when there is none, or ErrUnreadable when it is there but
+// cannot be decoded or names another object. It is what a hosted upload
+// reads to tell a lost original from a free key (review I4): Stat answers
+// ErrNotFound for both. Stat answers ErrUnreadable too, whatever the object
+// (Plan P re-review N1).
+func (s *FS) Sidecar(ctx context.Context, id ID) (*Meta, error) {
+	if err := id.Validate(); err != nil {
+		return nil, err
+	}
+	return s.readMeta(id)
+}
+
+// HasObject reports whether a file is at the object path of id, whatever its
+// sidecar says or whether there is one: the look that decides that a hosted
+// original's bytes are gone before what is left of it is removed (Plan P
+// re-review N2). Stat cannot decide it, since it answers ErrNotFound for a
+// sidecar it cannot read over bytes that are there. A directory at the path
+// is not the object's bytes.
+func (s *FS) HasObject(ctx context.Context, id ID) (bool, error) {
+	if err := id.Validate(); err != nil {
+		return false, err
+	}
+	fi, err := os.Lstat(s.objectPath(id))
+	switch {
+	case err == nil:
+		return !fi.IsDir(), nil
+	case absent(err):
+		return false, nil
+	}
+	return false, failed("stat", id, err)
 }
 
 // checkObject returns nil when the object m names is described by m. It
@@ -297,14 +413,27 @@ func (s *FS) PutMeta(ctx context.Context, id ID, m *Meta) error {
 	if err != nil {
 		return err
 	}
-	if err := s.checkObject(m); err != nil {
+	// A hosted object that does not carry its sidecar's stamp still gets its
+	// record rewritten, a hold or a release (Plan P re-review N4): the stamp
+	// written is the one the sidecar had, so the pair stays undescribed.
+	if err := s.checkObject(m); err != nil && !(id.Hosted() && errors.Is(err, ErrNotDescribed)) {
 		return err
 	}
-	return s.writeSidecar(id, sidecar)
+	if err := s.writeSidecar(id, sidecar); err != nil {
+		return err
+	}
+	// A hosted sidecar's record changes by a yank, a deprecation or a
+	// hold, each audited as done: it is made durable like the commit.
+	if id.Hosted() {
+		if err := s.syncDirs(filepath.Dir(s.metaPath(id)), s.meta); err != nil {
+			return failed("sidecar of", id, err)
+		}
+	}
+	return nil
 }
 
 // Delete removes the object, then its sidecar, then the directories that
-// became empty.
+// became empty; a hosted object's sidecar goes first.
 //
 // For a blob key it then removes the blob when that sidecar was its last
 // reference (OCI spec §6.4), under the digest's stripe, so that no commit in
@@ -319,15 +448,28 @@ func (s *FS) Delete(ctx context.Context, id ID) error {
 	if blob {
 		defer s.lockBlob(hex)()
 	}
-	for _, p := range []struct{ path, root string }{
+	files := []struct{ path, root string }{
 		{s.objectPath(id), s.objects},
 		{s.metaPath(id), s.meta},
-	} {
+	}
+	// A hosted object loses its sidecar first (Plan P ruling R24, the
+	// commit's order reversed): a crash in between leaves an object without
+	// a sidecar, which reconcile removes after the grace, and never a
+	// sidecar without its object, which it would report as data loss.
+	if id.Hosted() {
+		files[0], files[1] = files[1], files[0]
+	}
+	for _, p := range files {
 		if fi, err := os.Lstat(p.path); err != nil || fi.IsDir() {
 			if err != nil && !absent(err) {
 				return failed("delete", id, err)
 			}
 			continue
+		}
+		if s.fault != nil {
+			if err := s.fault("remove", p.path); err != nil {
+				return failed("delete", id, err)
+			}
 		}
 		if err := os.Remove(p.path); err != nil && !absent(err) {
 			return failed("delete", id, err)

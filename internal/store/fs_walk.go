@@ -145,7 +145,9 @@ func (s *FS) Orphans(ctx context.Context, olderThan time.Duration, fn func(Orpha
 				return nil
 			}
 			if reason != "" {
-				return fn(Orphan{Path: path, Reason: reason, ModTime: info.ModTime()})
+				o := Orphan{Path: path, Reason: reason, ModTime: info.ModTime()}
+				o.ID, o.Hosted = hostedID(root, path, root == s.meta)
+				return fn(o)
 			}
 			return nil
 		})
@@ -191,9 +193,32 @@ func (s *FS) Orphans(ctx context.Context, olderThan time.Duration, fn func(Orpha
 	return notices, nil
 }
 
+// hostedID reports whether path, inside the tree root, is in a repo's
+// _hosted slot, <root>/<repo>/_hosted/<key>, and returns the ID it names; a
+// sidecar's path ends in ".json", which is not part of the key. The blobs/
+// tree has no slot and is never hosted: a layer belongs to every reference.
+func hostedID(root, path string, sidecar bool) (ID, bool) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return ID{}, false
+	}
+	parts := strings.SplitN(filepath.ToSlash(rel), "/", 3)
+	if len(parts) != 3 || parts[1] != HostedUpstream {
+		return ID{}, false
+	}
+	key := parts[2]
+	if sidecar {
+		key = strings.TrimSuffix(key, ".json")
+	}
+	return ID{Repo: parts[0], Upstream: HostedUpstream, Key: key}, true
+}
+
 // RemoveOrphan removes a file that Orphans reported, and the directories
 // that became empty. It refuses any path outside objects/, meta/ and blobs/,
 // and anything that is not a file.
+//
+// records/ is outside too: Orphans never visits it, and a record is never
+// garbage (hosted spec §5.1).
 //
 // A file whose modification time is no longer the one Orphans reported is
 // refused with ErrOrphanChanged: it is a new file at an old path, which a

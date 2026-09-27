@@ -80,11 +80,12 @@ func (in *instance) prepareWithOldBinary(t *testing.T, cfgPath string) {
 }
 
 // assertUpgraded is what the upgrade must have done before any row runs:
-// the marker is 3, and anonymous reads every repo, as the only grant it has.
+// the marker is the current format (4 since hosted repositories, hosted
+// spec §5.1), and anonymous reads every repo, as the only grant it has.
 func (in *instance) assertUpgraded(t *testing.T) {
 	t.Helper()
-	if got := dataFormat(t, in.data); got != 3 {
-		t.Fatalf("after the upgrade the data directory is format %d, want 3", got)
+	if got := dataFormat(t, in.data); got != 4 {
+		t.Fatalf("after the upgrade the data directory is format %d, want 4", got)
 	}
 	b, err := os.ReadFile(filepath.Join(in.data, "auth", "groups", auth.AnonymousGroup+".json"))
 	if err != nil {

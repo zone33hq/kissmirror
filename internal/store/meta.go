@@ -82,6 +82,11 @@ type Meta struct {
 	FetchedAt time.Time `json:"fetched_at"`
 	// CheckedAt is the last time the upstream confirmed the object.
 	CheckedAt time.Time `json:"checked_at"`
+	// Record is the publication record of a hosted object (hosted spec
+	// §5.2), and nil for every other. It needs no bump of MetaVersion: the
+	// data directory's format 4 is what keeps an older version, which would
+	// drop it on a rewrite, from opening the directory at all.
+	Record *Record `json:"record,omitempty"`
 }
 
 // ID returns the identifier the sidecar names.
@@ -118,6 +123,14 @@ func (m *Meta) validate() error {
 	if m.Platform != "" && !platformRE.MatchString(m.Platform) {
 		return fmt.Errorf("store: sidecar of %s: malformed platform %.80q", m.ID(), m.Platform)
 	}
+	if m.Record != nil {
+		if m.Upstream != HostedUpstream {
+			return fmt.Errorf("store: sidecar of %s: only a hosted object has a record", m.ID())
+		}
+		if err := m.Record.validate(m.ID().String()); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -135,9 +148,23 @@ func (m *Meta) Encode() ([]byte, error) {
 	if m.Platform != "" && m.Kind != KindManifest {
 		return nil, fmt.Errorf("store: sidecar of %s: only a manifest has a platform", m.ID())
 	}
+	// Every hosted object says who published it (hosted spec §6.1): the
+	// audit record is written before the commit, and the sidecar carries
+	// the same facts beside the object.
+	if m.Upstream == HostedUpstream {
+		if m.Record == nil {
+			return nil, fmt.Errorf("store: sidecar of %s: a hosted object needs a record", m.ID())
+		}
+		if err := m.Record.validateStrict(m.ID().String()); err != nil {
+			return nil, err
+		}
+	}
 	c := *m
 	c.FetchedAt = m.FetchedAt.UTC()
 	c.CheckedAt = m.CheckedAt.UTC().Truncate(time.Second)
+	if m.Record != nil {
+		c.Record = m.Record.normalise()
+	}
 	b, err := json.MarshalIndent(&c, "", "  ")
 	if err != nil {
 		return nil, err

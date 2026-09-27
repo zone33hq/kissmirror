@@ -22,6 +22,12 @@ const (
 	MaxKey = 2048
 )
 
+// HostedUpstream is the upstream slot of a hosted repo's objects (hosted spec
+// §5.1): objects/<repo>/_hosted/<key>. An upstream name cannot begin with
+// '_' (ValidateUpstream), so it never collides with a configured one; an ID
+// accepts it as the one exception, and configuration keeps refusing it.
+const HostedUpstream = "_hosted"
+
 // ErrInvalidKey is wrapped by every validation error of an ID.
 var ErrInvalidKey = errors.New("store: invalid key")
 
@@ -78,10 +84,14 @@ type ID struct {
 	Repo, Upstream, Key string
 }
 
-// Validate checks the three parts. Every error wraps ErrInvalidKey.
+// Validate checks the three parts. Every error wraps ErrInvalidKey. The
+// upstream is a configured upstream's name, or HostedUpstream.
 func (id ID) Validate() error {
 	if err := ValidateRepo(id.Repo); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidKey, err)
+	}
+	if id.Upstream == HostedUpstream {
+		return ValidateKey(id.Key)
 	}
 	if err := ValidateUpstream(id.Upstream); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidKey, err)
@@ -90,3 +100,6 @@ func (id ID) Validate() error {
 }
 
 func (id ID) String() string { return id.Repo + "/" + id.Upstream + "/" + id.Key }
+
+// Hosted reports whether the ID names an object of a hosted repo.
+func (id ID) Hosted() bool { return id.Upstream == HostedUpstream }

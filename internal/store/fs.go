@@ -27,11 +27,21 @@ const (
 	// directory with no authentication at all, so the marker is raised again
 	// to make it refuse. A version-2 directory is upgraded at open, like a
 	// version-1 one: the store's own layout did not change.
-	FormatVersion = 3
-	// formatStep1 and formatStep2 are the versions of a step-1 and a step-2
-	// data directory, whose layouts are subsets of this one's.
+	//
+	// Version 4 adds hosted repositories (hosted spec §5.1): the _hosted
+	// objects and their sidecars' records, and the records/ tree of tags,
+	// dist-tags and tombstones. A format-3 binary would find the _hosted
+	// sidecars unreadable and remove them in its reconcile, evict hosted
+	// objects in its cleanup, drop the records on a rewrite and widen scoped
+	// tokens; the marker is raised so that it refuses the directory instead.
+	// A version-3 directory is upgraded at open, like the earlier ones.
+	FormatVersion = 4
+	// formatStep1, formatStep2 and formatStep3 are the versions of a step-1,
+	// a step-2 and an auth-step data directory, whose layouts are subsets of
+	// this one's.
 	formatStep1 = 1
 	formatStep2 = 2
+	formatStep3 = 3
 	formatFile  = "kissmirror.json"
 	lockName    = ".lock"
 )
@@ -48,7 +58,9 @@ type FSOptions struct {
 // the blobs/sha256/<hex> tree of OCI spec §6.1.
 type FS struct {
 	root, objects, meta, tmp, blobs string
-	lock                            *os.File
+	// records is the records/ tree of hosted spec §5.1 (records.go).
+	records string
+	lock    *os.File
 	// mu orders the renames into the trees (read side) against the pruning
 	// of empty directories (write side), so that a directory cannot vanish
 	// between its creation and the rename that fills it. One process owns
@@ -56,6 +68,11 @@ type FS struct {
 	mu sync.RWMutex
 	// blobLocks order what decides whether a blob exists: see lockBlob.
 	blobLocks [blobStripes]sync.Mutex
+	// fault, set by tests only, makes a step of a hosted commit or delete
+	// fail ("sidecar": the sidecar's rename, "remove": a file's removal):
+	// permissions cannot, since root ignores them. nil in every FS that
+	// OpenFS returns.
+	fault func(op, path string) error
 }
 
 // OpenFS prepares the data directory and takes its lock. Nothing but the
@@ -73,6 +90,7 @@ func OpenFS(dir string, opts FSOptions) (*FS, error) {
 		meta:    filepath.Join(root, "meta"),
 		tmp:     filepath.Join(root, "tmp"),
 		blobs:   filepath.Join(root, "blobs"),
+		records: filepath.Join(root, "records"),
 	}
 	// 0750 applies to a directory this call creates; an existing one keeps
 	// the mode its owner chose, so MkdirAll and never a chmod.
@@ -95,10 +113,11 @@ func (s *FS) prepare(opts FSOptions) error {
 	if err := s.checkFormat(); err != nil {
 		return err
 	}
-	// The four trees keep the 0755 of every directory inside the store;
+	// The five trees keep the 0755 of every directory inside the store;
 	// the root above them is what keeps other users out. blobs/ is created
-	// here for a data directory of step 1 too: the layout only grows.
-	for _, d := range []string{s.objects, s.meta, s.tmp, s.blobs} {
+	// here for a data directory of step 1 too, and records/ for every
+	// earlier one: the layout only grows.
+	for _, d := range []string{s.objects, s.meta, s.tmp, s.blobs, s.records} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return fmt.Errorf("store: %w", err)
 		}
@@ -117,7 +136,8 @@ func (s *FS) prepare(opts FSOptions) error {
 }
 
 // cleanTmp removes the temporary files of an interrupted run: regular files
-// named as TempFile and writeSidecar name theirs, and nothing else. A
+// named as TempFile, writeSidecar and PutRecord name theirs, and nothing
+// else. A
 // symlinked tmp/ is refused rather than followed, and RemoveAll is never
 // used: whatever else lives here belongs to somebody.
 func (s *FS) cleanTmp() error {
@@ -134,7 +154,7 @@ func (s *FS) cleanTmp() error {
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if !strings.HasPrefix(name, "dl-") && !strings.HasPrefix(name, "meta-") {
+		if !strings.HasPrefix(name, "dl-") && !strings.HasPrefix(name, "meta-") && !strings.HasPrefix(name, recordTempPrefix) {
 			continue
 		}
 		info, err := e.Info()
@@ -171,6 +191,12 @@ func (s *FS) cleanTmp() error {
 // format 3 only adds auth/ and audit/, which the auth and audit packages
 // create. A rollback to step 2 needs the marker put back to 2 by hand, and
 // the operator then knowingly runs without authentication.
+//
+// A format-3 directory is adopted the same way (hosted spec §5.1): format 4
+// only adds the _hosted slot, the records of its sidecars and records/. A
+// rollback to format 3 needs the marker put back to 3 by hand, and only
+// before anything was published: the older binary deletes hosted sidecars as
+// unreadable, evicts hosted objects and ignores the repos scope of tokens.
 func (s *FS) checkFormat() error {
 	path := filepath.Join(s.root, formatFile)
 	b, err := os.ReadFile(path)
@@ -190,7 +216,7 @@ func (s *FS) checkFormat() error {
 	if err := json.Unmarshal(b, &doc); err != nil {
 		return fmt.Errorf("store: %s: %w", path, err)
 	}
-	if doc.Format == formatStep1 || doc.Format == formatStep2 {
+	if doc.Format == formatStep1 || doc.Format == formatStep2 || doc.Format == formatStep3 {
 		return s.writeFormat(path)
 	}
 	if doc.Format != FormatVersion {

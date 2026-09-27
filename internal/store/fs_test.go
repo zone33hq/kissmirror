@@ -22,14 +22,14 @@ func newFS(t *testing.T) *FS {
 
 func TestOpenFSCreatesTheLayout(t *testing.T) {
 	s := newFS(t)
-	for _, name := range []string{"objects", "meta", "tmp", "blobs"} {
+	for _, name := range []string{"objects", "meta", "tmp", "blobs", "records"} {
 		fi, err := os.Stat(filepath.Join(s.Root(), name))
 		if err != nil || !fi.IsDir() {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	b, err := os.ReadFile(filepath.Join(s.Root(), "kissmirror.json"))
-	if err != nil || string(b) != "{\"format\": 3}\n" {
+	if err != nil || string(b) != "{\"format\": 4}\n" {
 		t.Fatalf("format file: %q, %v", b, err)
 	}
 	if _, err := os.Stat(filepath.Join(s.Root(), ".lock")); err != nil {
@@ -39,17 +39,17 @@ func TestOpenFSCreatesTheLayout(t *testing.T) {
 
 func TestOpenFSRejectsAnotherFormat(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "kissmirror.json"), []byte(`{"format": 4}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "kissmirror.json"), []byte(`{"format": 5}`), 0o644)
 	_, err := OpenFS(dir, FSOptions{AllowCaseInsensitive: true})
-	if err == nil || !strings.Contains(err.Error(), "data directory format 4 is not supported by this version (want 3)") {
+	if err == nil || !strings.Contains(err.Error(), "data directory format 5 is not supported by this version (want 4)") {
 		t.Fatalf("got %v, want the newer-format refusal", err)
 	}
 	// The refused marker is left as it was.
-	if b, _ := os.ReadFile(filepath.Join(dir, "kissmirror.json")); string(b) != `{"format": 4}` {
+	if b, _ := os.ReadFile(filepath.Join(dir, "kissmirror.json")); string(b) != `{"format": 5}` {
 		t.Fatalf("the refused marker was rewritten: %q", b)
 	}
 	// The failed open must have released the lock.
-	os.WriteFile(filepath.Join(dir, "kissmirror.json"), []byte(`{"format": 3}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "kissmirror.json"), []byte(`{"format": 4}`), 0o644)
 	s, err := OpenFS(dir, FSOptions{AllowCaseInsensitive: true})
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func TestOpenFSRejectsAnotherFormat(t *testing.T) {
 }
 
 // A step-2 data directory (format 2) is adopted and its marker rewritten to
-// 3 at open (auth spec §5.5), so that a step-2 binary started on it
+// the current format at open (auth spec §5.5), so that a step-2 binary started on it
 // afterwards refuses it rather than serving a directory that holds
 // identities with no authentication at all. The objects and blobs it holds
 // are kept.
@@ -74,7 +74,7 @@ func TestOpenFSUpgradesAFormatTwoDirectory(t *testing.T) {
 	}
 	s.Close()
 	b, err := os.ReadFile(filepath.Join(dir, "kissmirror.json"))
-	if err != nil || string(b) != "{\"format\": 3}\n" {
+	if err != nil || string(b) != "{\"format\": 4}\n" {
 		t.Fatalf("format file: %q, %v", b, err)
 	}
 	if b, err := os.ReadFile(kept); err != nil || string(b) != "layer" {
@@ -88,7 +88,7 @@ func TestOpenFSUpgradesAFormatTwoDirectory(t *testing.T) {
 }
 
 // A step-1 data directory (format 1) is adopted and its marker rewritten
-// to 3 at open (OCI spec §6.1), so that a step-1 binary started on it
+// to the current format at open (OCI spec §6.1), so that a step-1 binary started on it
 // afterwards refuses it rather than reconciling the blob references away.
 // The objects it holds are kept.
 func TestOpenFSUpgradesAFormatOneDirectory(t *testing.T) {
@@ -103,13 +103,48 @@ func TestOpenFSUpgradesAFormatOneDirectory(t *testing.T) {
 	}
 	s.Close()
 	b, err := os.ReadFile(filepath.Join(dir, "kissmirror.json"))
-	if err != nil || string(b) != "{\"format\": 3}\n" {
+	if err != nil || string(b) != "{\"format\": 4}\n" {
 		t.Fatalf("format file: %q, %v", b, err)
 	}
 	if b, err := os.ReadFile(kept); err != nil || string(b) != "wheel" {
 		t.Fatalf("a step-1 object was touched: %q, %v", b, err)
 	}
 	// And the upgraded directory opens again as it is.
+	s, err = OpenFS(dir, FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+}
+
+// An auth-step data directory (format 3) is adopted and its marker rewritten
+// to 4 at open (hosted spec §5.1), so that a format-3 binary started on it
+// afterwards refuses it rather than deleting hosted sidecars as unreadable.
+// What it holds is kept, and records/ is created beside it.
+func TestOpenFSUpgradesAFormatThreeDirectory(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(dir, "kissmirror.json"), []byte(`{"format": 3}`), 0o644))
+	kept := filepath.Join(dir, "objects", "raw", "files", "a.txt")
+	must(t, os.MkdirAll(filepath.Dir(kept), 0o755))
+	must(t, os.WriteFile(kept, []byte("file"), 0o644))
+	for _, d := range []string{"auth", "audit"} {
+		must(t, os.MkdirAll(filepath.Join(dir, d), 0o700))
+	}
+	s, err := OpenFS(dir, FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	b, err := os.ReadFile(filepath.Join(dir, "kissmirror.json"))
+	if err != nil || string(b) != "{\"format\": 4}\n" {
+		t.Fatalf("format file: %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(kept); err != nil || string(b) != "file" {
+		t.Fatalf("a format-3 object was touched: %q, %v", b, err)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "records")); err != nil || !fi.IsDir() {
+		t.Fatalf("records/: %v", err)
+	}
 	s, err = OpenFS(dir, FSOptions{AllowCaseInsensitive: true})
 	if err != nil {
 		t.Fatal(err)
@@ -198,7 +233,7 @@ func TestOpenFSTreatsAnEmptyFormatFileAsMissing(t *testing.T) {
 	}
 	s.Close()
 	b, err := os.ReadFile(filepath.Join(dir, formatFile))
-	if err != nil || string(b) != "{\"format\": 3}\n" {
+	if err != nil || string(b) != "{\"format\": 4}\n" {
 		t.Fatalf("format file: %q, %v", b, err)
 	}
 }
@@ -211,7 +246,7 @@ func TestOpenFSCleansOnlyItsOwnTemporaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	tmp := filepath.Join(dir, "tmp")
-	gone := []string{"dl-123", "meta-456"}
+	gone := []string{"dl-123", "meta-456", "rec-789"}
 	kept := []string{"somebody-elses-file", ".hidden"}
 	for _, name := range append(append([]string{}, gone...), kept...) {
 		must(t, os.WriteFile(filepath.Join(tmp, name), []byte("x"), 0o600))
