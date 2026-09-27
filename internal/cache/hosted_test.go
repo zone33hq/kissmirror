@@ -503,3 +503,58 @@ func TestRemoveHostedOrphanNeedsTheSidecarGoneAndTheSameFile(t *testing.T) {
 		t.Errorf("a proxy orphan: %v", err)
 	}
 }
+
+// staleCountingIndex fails every write, and counts the times it is marked stale.
+type staleCountingIndex struct {
+	*index.Index
+	stale int
+}
+
+func (x *staleCountingIndex) Upsert(index.Row) error { return errors.New("index: disk I/O error") }
+func (x *staleCountingIndex) Delete(repo, upstream, key string) error {
+	return errors.New("index: disk I/O error")
+}
+func (x *staleCountingIndex) MarkStale() error {
+	x.stale++
+	return x.Index.MarkStale()
+}
+
+// A hosted index write that fails leaves the operation done (the sidecar is
+// the truth) and marks the index stale, which the hosted checks that read
+// it wait for (Plan Q re-review N4, ruling Q41); a write that works marks
+// nothing.
+func TestAFailedHostedIndexWriteMarksTheIndexStale(t *testing.T) {
+	g := newRig(t)
+	if _, err := g.ix.Rebuild(ctx, g.st, g.clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	id := hostedID("dir/a.txt")
+	if err := g.eng.CommitStaged(ctx, id, g.staged("first"), hostedMeta(g, "first")); err != nil {
+		t.Fatal(err)
+	}
+	if !g.ix.Ready() {
+		t.Fatal("a write that worked marked the index stale")
+	}
+	fi := &staleCountingIndex{Index: g.ix}
+	g.eng.index = fi
+	if err := g.eng.CommitStaged(ctx, id, g.staged("second"), hostedMeta(g, "second")); err != nil {
+		t.Fatal(err)
+	}
+	if fi.stale != 1 || g.ix.Ready() {
+		t.Fatalf("after a failed upsert: marked %d, ready %v", fi.stale, g.ix.Ready())
+	}
+	if err := g.eng.UpdateHosted(ctx, id, func(m *store.Meta) error { m.Record.State = store.StateYanked; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.eng.DeleteHosted(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if fi.stale != 3 {
+		t.Errorf("marked %d times; want once per failed write", fi.stale)
+	}
+	var b bytes.Buffer
+	g.reg.WriteText(&b)
+	if !strings.Contains(b.String(), "kissmirror_index_write_errors_total 3") {
+		t.Errorf("the failed writes are not counted:\n%s", b.String())
+	}
+}

@@ -54,8 +54,42 @@ type Upload struct {
 	// it derives from the file goes into the record (Plan Q ruling Q2).
 	// ErrIdentical says that nothing needs writing, and is honoured only
 	// over an object that is stored and described (Plan P carry-over a);
-	// any other error refuses the upload and is returned as it is.
+	// ErrBody says that the body failed after the file's bytes (the rest of
+	// a form), which is no refusal: it is returned unaudited, as a body
+	// that failed during the file is (Plan Q ruling Q34). Any other error
+	// refuses the upload and is returned as it is.
 	Check func(staged Staged) (Derived, error)
+	// SameFile, when set, reports whether another key of the upload's
+	// package names the same file as Key, however it is spelt: pypi's file
+	// identity (Plan Q ruling Q28), where foo-1.0.tar.gz and Foo-1.0.0.tar.gz
+	// are one sdist to pip. Under the package lock, before Check, Publish
+	// asks it of every other key of the package that the index lists, live
+	// or deleted: one it matches refuses the upload, whatever the repo
+	// allows, as a *SameFileError. The index must be ready
+	// (ErrIndexNotReady): the keys of a package are listed from it.
+	SameFile func(key string) bool
+}
+
+// SameFileError is an upload refused because another key of its package
+// names the same file (Plan Q ruling Q28): Other, stored, which makes it
+// ErrExists, or deleted, whose tombstone stands, which makes it ErrTombstone.
+type SameFileError struct {
+	Key, Other string
+	Deleted    bool
+}
+
+func (e *SameFileError) Error() string {
+	if e.Deleted {
+		return fmt.Sprintf("%v: %s is the file %s, which was deleted", ErrTombstone, e.Key, e.Other)
+	}
+	return fmt.Sprintf("%v: %s is the file %s", ErrExists, e.Key, e.Other)
+}
+
+func (e *SameFileError) Unwrap() error {
+	if e.Deleted {
+		return ErrTombstone
+	}
+	return ErrExists
 }
 
 // Derived is what a format's Check read from the staged file (Plan Q ruling
@@ -181,6 +215,30 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	// §6.1 step 6). The object lock is taken inside, by CommitStaged.
 	defer s.d.Engine.PackageLock(repo, u.Package)()
 
+	// The same file under another spelling of its name, stored or deleted,
+	// is that key's, which neither a new upload nor a reupload of a deleted
+	// release may take (Plan Q ruling Q28). Read under the package lock,
+	// which every write of the package's keys holds, and before the key's
+	// own tombstone and object: on a case-insensitive filesystem
+	// Foo-1.0.tar.gz is where foo-1.0.tar.gz is stored, or its tombstone,
+	// and is refused as the file it is, as on any other.
+	if u.SameFile != nil {
+		other, deleted, err := s.sameFile(ctx, u.Repo, u.Key, u.Package, u.SameFile)
+		switch {
+		case errors.Is(err, ErrIndexNotReady):
+			return refuse(resultRefused, "index not ready", err, map[string]any{"sha256": staged.SHA256})
+		case err != nil:
+			s.uploads.Inc(repo, resultFailed)
+			return nil, err
+		case other != "":
+			reason := "same file"
+			if deleted {
+				reason = "same file deleted"
+			}
+			return refuse(resultRefused, reason, &SameFileError{Key: u.Key, Other: other, Deleted: deleted},
+				map[string]any{"sha256": staged.SHA256, "other": other})
+		}
+	}
 	tombstoned, err := s.Tombstoned(ctx, repo, u.Key)
 	if err != nil {
 		s.uploads.Inc(repo, resultFailed)
@@ -295,6 +353,9 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 			// mistake.
 			err = fmt.Errorf("%w: the check of %s called it identical to what is stored, and nothing stored is: %v", ErrInternal, u.Key, err)
 			return refuse(resultRefused, "check: identical to nothing", err, map[string]any{"sha256": staged.SHA256})
+		case errors.Is(err, ErrBody):
+			s.uploads.Inc(repo, resultFailed)
+			return nil, err
 		case err != nil:
 			return refuse(resultRefused, err.Error(), err, map[string]any{"sha256": staged.SHA256})
 		}
@@ -308,6 +369,20 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 			formatDoc = derived.Format
 		}
 		summary = derived.Summary
+	}
+	// A file published into a release takes the release's yank and hold
+	// (Plan Q ruling Q31): a yank is of the version, which a resolver would
+	// otherwise pick again for the new file, and a legal hold covers the
+	// release, whatever is added to it. A restore keeps its own record.
+	var in inheritance
+	if u.Repo.Format == config.FormatPyPI && !restore && version != "" {
+		if in, err = s.releaseState(ctx, u.Repo, u.Package, u.Key, version); err != nil {
+			if errors.Is(err, ErrIndexNotReady) {
+				return refuse(resultRefused, "index not ready", err, map[string]any{"sha256": staged.SHA256})
+			}
+			s.uploads.Inc(repo, resultFailed)
+			return nil, err
+		}
 	}
 
 	now := s.now().UTC()
@@ -328,6 +403,13 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		// publish; only the bytes, and their stamp, are new.
 		rec := *existing.Record
 		m.Record, m.LastModified, m.ContentType = &rec, existing.LastModified, existing.ContentType
+	}
+	if y := in.yank; y != nil {
+		m.Record.State, m.Record.StateReason, m.Record.StateAt, m.Record.StateBy = y.State, y.StateReason, y.StateAt, y.StateBy
+	}
+	if in.hold != nil {
+		h := *in.hold
+		m.Record.Hold = &h
 	}
 	// The sidecar is validated before the audit record, so that a record
 	// that no sidecar can carry (a version too long, a format document too
@@ -353,6 +435,12 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	}
 	if lost && !restore {
 		detail["lost"] = true
+	}
+	if in.yank != nil {
+		detail["inherited_state"] = in.yank.State
+	}
+	if in.hold != nil {
+		detail["inherited_hold"] = in.hold.Reason
 	}
 	// Step 5: no publish without its record. An upload whose record cannot
 	// be written is refused before anything is committed.

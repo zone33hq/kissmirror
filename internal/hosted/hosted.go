@@ -110,6 +110,13 @@ type Index interface {
 	Get(repo, upstream, key string) (index.Row, bool, error)
 	PutTombstone(t index.Tombstone) error
 	DeleteTombstone(repo, key string) error
+	// Tombstones are a repo's tombstones in key order, which a publish
+	// reads for a deleted file of the same identity (Plan Q ruling Q28).
+	Tombstones(repo, afterKey string, limit int) ([]index.Tombstone, error)
+	// Builds counts the index rebuilds that finished: each can add rows
+	// without a change of their package, so the pages' generations add it
+	// (Plan Q ruling Q35).
+	Builds() uint64
 	// Pointers and DeletePointer are the tags and dist-tags reconcile
 	// judges and accept-missing removes (hosted spec §11).
 	Pointers(repo, kind, scope string) ([]index.Pointer, error)

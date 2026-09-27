@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/store"
@@ -59,8 +60,9 @@ func TestPackageOfAPyPIKey(t *testing.T) {
 	}
 }
 
-// A PyPI unit is a version with all its files (hosted spec §9.1, Plan Q
-// ruling Q5): named <project>==<version>, matched by its version, kept_last
+// A PyPI unit is a release with all its files (hosted spec §9.1, Plan Q
+// rulings Q5, Q29): named <project>==<release key>, matched by its release
+// key, kept_last
 // per project, published when its first file was, last used when any of its
 // files was, held when any is, yanked when every file is.
 func TestPyPIUnits(t *testing.T) {
@@ -177,5 +179,253 @@ func TestProjectRowsPage(t *testing.T) {
 		if !strings.HasPrefix(r.Key, "files/big/") {
 			t.Fatalf("row %s", r.Key)
 		}
+	}
+}
+
+// The release key drops the trailing .0 segments of a canonical version's
+// release down to two segments, and nothing else (Plan Q rulings Q29,
+// Q37): the versions PEP 440 calls equal have one key, which reads like a
+// release.
+func TestPyPIReleaseKey(t *testing.T) {
+	for v, want := range map[string]string{
+		"1":                     "1.0",
+		"1.0":                   "1.0",
+		"1.0.0":                 "1.0",
+		"0":                     "0.0",
+		"0.0":                   "0.0",
+		"0.0.0":                 "0.0",
+		"10.0":                  "10.0",
+		"1.2.0":                 "1.2",
+		"1.2.3.0":               "1.2.3",
+		"1.10":                  "1.10",
+		"1.10.0":                "1.10",
+		"3.0.1":                 "3.0.1",
+		"2rc1":                  "2.0rc1",
+		"2.0rc1":                "2.0rc1",
+		"2.0.0rc1":              "2.0rc1",
+		"1.0.post0":             "1.0.post0",
+		"1.0.0.dev3":            "1.0.dev3",
+		"1.0a1.post2.dev3":      "1.0a1.post2.dev3",
+		"1!2.0.0":               "1!2.0",
+		"1!2.0.0.post1+local.0": "1!2.0.post1+local.0",
+		"1.0.0+abc.0":           "1.0+abc.0",
+		"7.0.1":                 "7.0.1",
+		"":                      "",
+		"x":                     "x",
+	} {
+		if got := PyPIReleaseKey(v); got != want {
+			t.Errorf("%q: %q, want %q", v, got, want)
+		}
+		if got := PyPIReleaseKey(want); got != want {
+			t.Errorf("%q is not its own key: %q", want, got)
+		}
+	}
+	if PyPIUnit("demo", "1.0.0") != "demo==1.0" {
+		t.Error(PyPIUnit("demo", "1.0.0"))
+	}
+}
+
+// The files of 1.0 and 1.0.0 are one release, pip's and uv's: one unit,
+// which a hold, a yank and a lookup by either spelling find whole (Plan Q
+// ruling Q29). Each record keeps its version as uploaded.
+func TestPyPIUnitsGroupEqualVersions(t *testing.T) {
+	g := pypiRig(t)
+	g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+	g.mustPublishPyPI("demo", "demo-1.0.0-py3-none-any.whl", "1.0.0")
+	g.mustPublishPyPI("demo", "demo-1.0.1.tar.gz", "1.0.1")
+	units, err := g.svc.Units(ctx, g.repo)
+	if err != nil || len(units) != 2 || units[0].Name != "demo==1.0" || units[0].Match != "1.0" || len(units[0].Keys) != 2 || units[1].Name != "demo==1.0.1" {
+		t.Fatalf("units %+v %v", units, err)
+	}
+	for _, name := range []string{"demo==1.0", "demo==1.0", "demo==1.0.0"} {
+		if u, err := (pypiUnits{g.ix}).Unit(ctx, g.repo, name); err != nil || u.Name != "demo==1.0" || len(u.Keys) != 2 {
+			t.Errorf("%s: %+v %v", name, u, err)
+		}
+	}
+	if err := g.svc.Yank(ctx, admin, g.repo, "demo==1.0.0", "x"); err != nil {
+		t.Fatal(err)
+	}
+	for key, version := range map[string]string{"files/demo/demo-1.0.tar.gz": "1.0", "files/demo/demo-1.0.0-py3-none-any.whl": "1.0.0"} {
+		if m, err := g.st.Stat(ctx, g.id(key)); err != nil || m.Record.State != store.StateYanked || m.Record.Version != version {
+			t.Errorf("%s: %+v %v", key, m.Record, err)
+		}
+	}
+}
+
+// A unit operation reads no more than its release's rows, whatever the size
+// of its project (Plan Q ruling Q30): in a project of more than 10,000
+// files, whose page cannot be rendered, retention deletes a release, and a
+// hold and a yank find theirs, which is the remedy. A release of more than
+// 10,000 files is ErrTooManyFiles.
+func TestUnitOperationsOfAProjectPastTheBound(t *testing.T) {
+	g := pypiRig(t, func(r *config.Repo) {
+		r.Retention = []config.RetentionRule{{Match: pattern(`^1\.0$`)}}
+	})
+	g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+	g.mustPublishPyPI("demo", "demo-1.0-py3-none-any.whl", "1.0")
+	g.mustPublishPyPI("demo", "demo-3.0.tar.gz", "3.0")
+	for i := 0; i < maxProjectFiles+1; i++ {
+		if err := g.ix.Upsert(indexRow("tools", fmt.Sprintf("files/demo/demo-2.%d.tar.gz", i), fmt.Sprintf("2.%d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := g.svc.Rows(ctx, "tools", "demo"); !errors.Is(err, ErrTooManyFiles) {
+		t.Fatalf("the page's rows: %v", err)
+	}
+	if err := g.svc.Hold(ctx, admin, g.repo, "demo==3", "legal"); err != nil {
+		t.Fatalf("hold: %v", err)
+	}
+	if err := g.svc.Yank(ctx, admin, g.repo, "demo==3", "broken"); err != nil {
+		t.Fatalf("yank: %v", err)
+	}
+	rep, err := g.svc.Run(ctx, admin, g.repo, false)
+	if err != nil || rep.Deleted != 1 || rep.Keys != 2 || rep.Failed != 0 {
+		t.Fatalf("retention: %+v %v", rep, err)
+	}
+	for _, f := range []string{"demo-1.0.tar.gz", "demo-1.0-py3-none-any.whl"} {
+		if _, ok := g.held("files/demo/" + f); ok {
+			t.Errorf("%s is still there", f)
+		}
+	}
+
+	// A release of more than 10,000 files is refused whole.
+	for i := 0; i < maxProjectFiles+1; i++ {
+		if err := g.ix.Upsert(indexRow("tools", fmt.Sprintf("files/big/big-1.0-%d-py3-none-any.whl", i), "1.0")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := g.svc.Hold(ctx, admin, g.repo, "big==1", "legal"); !errors.Is(err, ErrTooManyFiles) {
+		t.Fatalf("hold of a release past the bound: %v", err)
+	}
+}
+
+// A file whose SameFile names another key of its package is refused under
+// the package lock, before its check, whatever the repo allows: a stored
+// one as a *SameFileError that is ErrExists, a deleted one as one that is
+// ErrTombstone, each audited as a refused publish that names the other key
+// (Plan Q ruling Q28). Keys of other projects, and the key itself, are not
+// asked about; nothing is published while the index is being built.
+func TestPublishRefusesTheSameFileUnderAnotherName(t *testing.T) {
+	g := pypiRig(t, func(r *config.Repo) { r.Overwrite = true })
+	g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+	g.mustPublishPyPI("demo", "demo-2.0.tar.gz", "2.0")
+	g.mustPublishPyPI("demox", "demox-3.0.tar.gz", "3.0")
+	if err := g.svc.Delete(ctx, ci, g.repo, "files/demo/demo-2.0.tar.gz", store.TombstoneDelete); err != nil {
+		t.Fatal(err)
+	}
+	// same says that every key holding the version of the upload is its
+	// file, as the pypi format's identity does for 1.0 and 1.0.0.
+	upload := func(file, version string, same func(string) bool) (Upload, *[]string) {
+		asked := &[]string{}
+		u := g.pypiUpload("demo", file, version, "other bytes of "+file)
+		u.SameFile = func(key string) bool {
+			*asked = append(*asked, key)
+			return same(key)
+		}
+		u.Check = func(Staged) (Derived, error) {
+			if !strings.HasPrefix(file, "demo-3.0") {
+				t.Errorf("%s was checked", file)
+			}
+			return Derived{}, nil
+		}
+		return u, asked
+	}
+	contains := func(s string) func(string) bool { return func(k string) bool { return strings.Contains(k, s) } }
+
+	g.audit.reset()
+	u, asked := upload("demo-1.0.0.tar.gz", "1.0.0", contains("-1.0"))
+	_, err := g.svc.Publish(ctx, u)
+	var same *SameFileError
+	if !errors.As(err, &same) || same.Other != "files/demo/demo-1.0.tar.gz" || same.Deleted || !errors.Is(err, ErrExists) || errors.Is(err, ErrTombstone) {
+		t.Fatalf("the same file stored: %v", err)
+	}
+	for _, k := range *asked {
+		if !strings.HasPrefix(k, "files/demo/") || k == u.Key {
+			t.Errorf("asked about %s", k)
+		}
+	}
+	if _, ok := g.held(u.Key); ok {
+		t.Fatal("published")
+	}
+	calls := g.audit.recorded()
+	if len(calls) != 1 || calls[0].result != audit.ResultRefused || calls[0].detail["reason"] != "same file" ||
+		calls[0].detail["other"] != "files/demo/demo-1.0.tar.gz" || calls[0].key != u.Key {
+		t.Fatalf("audit %+v", calls)
+	}
+
+	u, _ = upload("demo-2.0.0.tar.gz", "2.0.0", contains("-2.0"))
+	_, err = g.svc.Publish(ctx, u)
+	if !errors.As(err, &same) || same.Other != "files/demo/demo-2.0.tar.gz" || !same.Deleted || !errors.Is(err, ErrTombstone) || errors.Is(err, ErrExists) {
+		t.Fatalf("the same file deleted: %v", err)
+	}
+	if calls := g.audit.recorded(); calls[len(calls)-1].detail["reason"] != "same file deleted" {
+		t.Fatalf("audit %+v", calls[len(calls)-1])
+	}
+
+	// Another file of the project, and one whose identity is only the key's
+	// own, are published.
+	u, _ = upload("demo-3.0.tar.gz", "3.0", contains("-3.0"))
+	if _, err := g.svc.Publish(ctx, u); err != nil {
+		t.Fatalf("another file: %v", err)
+	}
+
+	g.svc.d.Index = notReady{g.ix}
+	u, _ = upload("demo-4.0.tar.gz", "4.0", contains("-4.0"))
+	if _, err := g.svc.Publish(ctx, u); !errors.Is(err, ErrIndexNotReady) {
+		t.Fatalf("while the index is built: %v", err)
+	}
+}
+
+// A file published into a release takes the release's yank and hold (Plan
+// Q ruling Q31): yanked with the release's reason, time and actor when all
+// its files are, held with its hold when any is, each said in the publish's
+// audit record; a release only partly yanked yanks nothing new, and a
+// restore keeps its own record.
+func TestPublishIntoAReleaseInheritsItsYankAndHold(t *testing.T) {
+	g := pypiRig(t)
+	g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+	g.mustPublishPyPI("demo", "demo-2.0.tar.gz", "2.0")
+	g.mustPublishPyPI("demo", "demo-2.0-py3-none-any.whl", "2.0")
+	yankedAt := g.clock.now().Add(time.Hour)
+	g.clock.advance(time.Hour)
+	if err := g.svc.Yank(ctx, admin, g.repo, "demo==1.0", "CVE-2026-1234"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.svc.Hold(ctx, admin, g.repo, "demo==1.0", "legal"); err != nil {
+		t.Fatal(err)
+	}
+	g.clock.advance(time.Hour)
+	g.audit.reset()
+	m := g.mustPublishPyPI("demo", "demo-1.0.0-py3-none-any.whl", "1.0.0")
+	if r := m.Record; r.State != store.StateYanked || r.StateReason != "CVE-2026-1234" || r.StateBy != "alice" || !r.StateAt.Equal(yankedAt) ||
+		r.Hold == nil || r.Hold.Reason != "legal" || r.Hold.By != "alice" || !r.Hold.At.Equal(yankedAt) || r.Version != "1.0.0" {
+		t.Fatalf("the new file's record %+v (hold %+v)", r, r.Hold)
+	}
+	if row, _, _ := g.ix.Get("tools", store.HostedUpstream, "files/demo/demo-1.0.0-py3-none-any.whl"); row.State != store.StateYanked || row.Hold != "legal" {
+		t.Errorf("row %+v", row)
+	}
+	calls := g.audit.recorded()
+	if len(calls) != 1 || calls[0].detail["inherited_state"] != store.StateYanked || calls[0].detail["inherited_hold"] != "legal" {
+		t.Fatalf("audit %+v", calls)
+	}
+	u, err := (pypiUnits{g.ix}).Unit(ctx, g.repo, "demo==1.0")
+	if err != nil || u.State != store.StateYanked || u.Protected != "hold: legal" || len(u.Keys) != 2 {
+		t.Fatalf("unit %+v %v", u, err)
+	}
+
+	// Partly yanked: nothing new is yanked; nothing held: nothing is.
+	if err := g.eng.UpdateHosted(ctx, g.id("files/demo/demo-2.0.tar.gz"), func(m *store.Meta) error {
+		m.Record.State = store.StateYanked
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	m = g.mustPublishPyPI("demo", "demo-2.0-py2-none-any.whl", "2.0")
+	if m.Record.State != "" || m.Record.Hold != nil {
+		t.Fatalf("a file of a release partly yanked: %+v", m.Record)
+	}
+	if calls := g.audit.recorded(); calls[0].detail["inherited_state"] != nil || calls[0].detail["inherited_hold"] != nil {
+		t.Fatalf("audit %+v", calls)
 	}
 }

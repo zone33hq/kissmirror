@@ -280,3 +280,19 @@ func TestRefuseUpload(t *testing.T) {
 		t.Errorf("refused %d", g.uploads(resultRefused))
 	}
 }
+
+// An index rebuild that finishes moves every generation (Plan Q ruling
+// Q35): it can add the rows of objects written while there was no index,
+// of any project, without a change of theirs, and a page rendered from the
+// rows before it would miss them.
+func TestARebuildMovesEveryGeneration(t *testing.T) {
+	g := pypiRig(t)
+	g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+	demo, repo := g.svc.Generation("tools", "demo"), g.svc.Generation("tools", "")
+	if _, err := g.ix.Rebuild(ctx, g.st, g.clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	if g.svc.Generation("tools", "demo") == demo || g.svc.Generation("tools", "") == repo {
+		t.Fatal("a rebuild left the generations where they were")
+	}
+}

@@ -75,7 +75,7 @@ func (e *Engine) CommitStaged(ctx context.Context, id store.ID, tmp *os.File, m 
 	if err := e.store.Commit(ctx, id, tmp, m); err != nil {
 		return err
 	}
-	e.indexed("upsert", id, e.index.Upsert(index.RowFromMeta(m, time.Time{})))
+	e.HostedIndexFailed("upsert", id, e.index.Upsert(index.RowFromMeta(m, time.Time{})))
 	return nil
 }
 
@@ -92,7 +92,7 @@ func (e *Engine) DeleteHosted(ctx context.Context, id store.ID) error {
 	if err := e.store.Delete(ctx, id); err != nil {
 		return err
 	}
-	e.indexed("delete", id, e.index.Delete(id.Repo, id.Upstream, id.Key))
+	e.HostedIndexFailed("delete", id, e.index.Delete(id.Repo, id.Upstream, id.Key))
 	return nil
 }
 
@@ -128,8 +128,35 @@ func (e *Engine) UpdateHosted(ctx context.Context, id store.ID, edit func(m *sto
 	if err := e.store.PutMeta(ctx, id, m); err != nil {
 		return err
 	}
-	e.indexed("upsert", id, e.index.Upsert(index.RowFromMeta(m, time.Time{})))
+	e.HostedIndexFailed("upsert", id, e.index.Upsert(index.RowFromMeta(m, time.Time{})))
 	return nil
+}
+
+// staleMarker is an index that can be told that a write to it failed
+// (*index.Late, *index.Index).
+type staleMarker interface{ MarkStale() error }
+
+var _ staleMarker = (*index.Late)(nil) // the index of a running server
+
+// HostedIndexFailed handles the outcome of an index write about a hosted
+// object: a row, a row's removal, a tombstone. The write follows the
+// sidecar or the record, which is the truth, so the operation stands; but
+// the checks that refuse a publish from the index (the identity of a file,
+// the state of its release: Plan Q rulings Q28, Q31) would pass on what it
+// failed to say. So a failure is logged and counted, and the index marked
+// stale (Plan Q ruling Q41): not ready, which those checks wait for, until
+// the rebuild restores it. A nil err is nothing.
+func (e *Engine) HostedIndexFailed(op string, id store.ID, err error) {
+	if err == nil {
+		return
+	}
+	e.indexed(op, id, err)
+	if m, ok := e.index.(staleMarker); ok {
+		if merr := m.MarkStale(); merr != nil {
+			e.log.Error("the index could not be marked for a rebuild after a failed write; it is not ready until the process stops",
+				"op", op, "id", id.String(), "err", merr)
+		}
+	}
 }
 
 // DeleteHostedIfGone removes the sidecar and the index row of a hosted

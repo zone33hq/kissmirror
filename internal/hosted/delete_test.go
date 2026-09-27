@@ -421,3 +421,55 @@ func TestDeleteOfAnUnreadableSidecarIsUnreadable(t *testing.T) {
 		t.Error("a refused delete left a tombstone")
 	}
 }
+
+// A unit is deleted whole (Plan Q ruling Q33): every file of a release,
+// each audited as a delete before it goes and tombstoned, under one lock;
+// a hold on any file keeps them all, a read_only repo refuses, both
+// audited; a unit not there is ErrNotFound.
+func TestDeleteUnit(t *testing.T) {
+	g := pypiRig(t)
+	g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+	g.mustPublishPyPI("demo", "demo-1.0.0-py3-none-any.whl", "1.0.0")
+	g.mustPublishPyPI("demo", "demo-2.0.tar.gz", "2.0")
+	if err := g.svc.Hold(ctx, admin, g.repo, "demo==2", "legal"); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+
+	n, err := g.svc.DeleteUnit(ctx, admin, g.repo, "demo==1.0")
+	if err != nil || n != 2 {
+		t.Fatalf("delete demo==1: %d %v", n, err)
+	}
+	for _, key := range []string{"files/demo/demo-1.0.tar.gz", "files/demo/demo-1.0.0-py3-none-any.whl"} {
+		if _, ok := g.held(key); ok {
+			t.Errorf("%s is still there", key)
+		}
+		if ok, err := g.svc.Tombstoned(ctx, "tools", key); !ok || err != nil {
+			t.Errorf("%s has no tombstone: %v", key, err)
+		}
+	}
+	calls := g.audit.recorded()
+	if len(calls) != 2 || calls[0].action != audit.ActionDelete || calls[0].result != audit.ResultOK || calls[1].action != audit.ActionDelete ||
+		calls[0].detail["reason"] != store.TombstoneDelete {
+		t.Fatalf("audit %+v", calls)
+	}
+
+	g.audit.reset()
+	n, err = g.svc.DeleteUnit(ctx, admin, g.repo, "demo==2")
+	wantErr(t, err, ErrHeld)
+	if _, ok := g.held("files/demo/demo-2.0.tar.gz"); !ok || n != 0 {
+		t.Fatal("a held release was deleted")
+	}
+	if calls := g.audit.recorded(); len(calls) != 1 || calls[0].result != audit.ResultRefused || calls[0].key != "demo==2.0" || calls[0].detail["reason"] != "held" {
+		t.Fatalf("audit %+v", calls)
+	}
+	_, err = g.svc.DeleteUnit(ctx, admin, g.repo, "demo==3")
+	wantErr(t, err, ErrNotFound)
+
+	frozen := pypiRig(t, func(r *config.Repo) { r.ReadOnly = true })
+	_, err = frozen.svc.DeleteUnit(ctx, admin, frozen.repo, "demo==1")
+	wantErr(t, err, ErrReadOnly)
+	if calls := frozen.audit.recorded(); len(calls) != 1 || calls[0].result != audit.ResultRefused || calls[0].detail["reason"] != "read_only" {
+		t.Fatalf("audit %+v", calls)
+	}
+}

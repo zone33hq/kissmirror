@@ -90,17 +90,20 @@ func (g *generations) bump(repo, pkg string) {
 // the repo as a whole when project is "" (Plan Q ruling Q12). Every publish,
 // delete, retention delete, hold, release, yank and unyank of the project
 // bumps both, under the project's package lock and after the change, as do
-// reconcile's removals. A page cached under the generation it read before
-// the rows it was rendered from is current while the generation is the
-// same. The values are opaque: equal means unchanged.
+// reconcile's removals; every index rebuild that finishes moves them all,
+// since it can add rows of any project (Plan Q ruling Q35). A page cached
+// under the generation it read before the rows it was rendered from is
+// current while the generation is the same. The values are opaque: equal
+// means unchanged. Each part only grows, so their sum never comes back.
 func (s *Service) Generation(repo, project string) uint64 {
+	g := s.gens.epoch + s.d.Index.Builds()
 	if project == "" {
 		if c := s.gens.repos[repo]; c != nil {
-			return s.gens.epoch + c.Load()
+			return g + c.Load()
 		}
-		return s.gens.epoch
+		return g
 	}
-	return s.gens.epoch + s.gens.buckets[genBucket(repo, project)].Load()
+	return g + s.gens.buckets[genBucket(repo, project)].Load()
 }
 
 // Rows returns the index rows of the files of one project of a hosted pypi

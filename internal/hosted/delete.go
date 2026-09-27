@@ -139,9 +139,10 @@ func (s *Service) deleteLocked(ctx context.Context, c authz.Caller, repo *config
 	if err := s.d.Store.PutRecord(cctx, t.RecordKey(), doc); err != nil {
 		return failed(fmt.Errorf("hosted: tombstone of %s: %w", id, err))
 	}
-	if err := s.d.Index.PutTombstone(index.TombstoneFromRecord(&t)); err != nil {
-		s.log.Warn("index write failed", "op", "put tombstone", "id", id.String(), "err", err)
-	}
+	// A tombstone the index does not have lets a respelling of the file
+	// through: the index is then stale until it is rebuilt (Plan Q ruling
+	// Q41).
+	s.d.Engine.HostedIndexFailed("put tombstone", id, s.d.Index.PutTombstone(index.TombstoneFromRecord(&t)))
 	if err := s.d.Engine.DeleteHosted(cctx, id); err != nil {
 		return failed(fmt.Errorf("hosted: delete %s: %w", id, err))
 	}
@@ -197,4 +198,52 @@ func packageOf(m *store.Meta) string {
 		return ""
 	}
 	return m.Record.Package
+}
+
+// DeleteUnit deletes every object of a unit of a hosted repo and leaves a
+// tombstone for each (Plan Q ruling Q33): `kissmirror pypi delete`, a whole
+// release. It is Delete for a unit, under the unit's package lock taken
+// once (Plan Q ruling Q4): every object is looked at before the first goes,
+// and a hold on any, or a tombstone that could not be written, refuses the
+// whole unit, audited as a refused delete of the unit. Each object then
+// gets its own delete record, written before it goes (fail closed per key);
+// a failure stops the unit there, and is returned with the count of what
+// went. A read_only repo is ErrReadOnly, audited as refused.
+func (s *Service) DeleteUnit(ctx context.Context, c authz.Caller, repo *config.Repo, unit string) (int, error) {
+	if err := s.hostedRepo(repo); err != nil {
+		return 0, err
+	}
+	if repo.ReadOnly {
+		s.auditRefused(ctx, c, audit.ActionDelete, repo.Name, unit, map[string]any{"reason": "read_only"})
+		return 0, ErrReadOnly
+	}
+	unlock, lu, err := s.lockUnit(ctx, repo, unit)
+	if err != nil {
+		if errors.Is(err, ErrUnreadable) {
+			s.auditRefused(ctx, c, audit.ActionDelete, repo.Name, unit, map[string]any{"reason": "unreadable"})
+		}
+		return 0, err
+	}
+	defer unlock()
+	for _, o := range lu.objects {
+		if r := o.Meta.Record; r != nil && r.Hold != nil {
+			s.auditRefused(ctx, c, audit.ActionDelete, repo.Name, lu.Name, map[string]any{
+				"reason": "held", "hold_reason": r.Hold.Reason, "key": o.ID.Key})
+			return 0, &HeldError{Key: lu.Name, Reason: r.Hold.Reason}
+		}
+		if err := s.tombstoneRoom(ctx, repo.Name, o.ID.Key); err != nil {
+			if errors.Is(err, ErrTombstoneConflict) {
+				s.auditRefused(ctx, c, audit.ActionDelete, repo.Name, lu.Name, map[string]any{"reason": "tombstone conflict", "key": o.ID.Key})
+			}
+			return 0, err
+		}
+	}
+	n := 0
+	for _, o := range lu.objects {
+		if err := s.deleteLocked(ctx, c, repo, o, audit.ActionDelete, store.TombstoneDelete); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
 }
