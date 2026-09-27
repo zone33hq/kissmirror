@@ -25,6 +25,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/dashboard"
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/format/apt"
+	"github.com/jonhicks/kissmirror/internal/format/maven"
 	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/limiter"
 	"github.com/jonhicks/kissmirror/internal/mcp"
@@ -334,6 +335,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	warnPlainHTTP(cfg, len(az.Snapshot().Tokens()) > 0, len(az.Snapshot().Users()) > 0, log)
 	warnNPMWithoutServices(cfg, log, events)
 	warnAPTWithoutCompanions(cfg, log, events)
+	warnMavenGroupNames(cfg, log, events)
 	if hooks.ready != nil {
 		hooks.ready(srv.Addr(), srv.AdminAddr())
 	}
@@ -437,6 +439,18 @@ func warnAPTWithoutCompanions(cfg *config.Config, log *slog.Logger, events *metr
 		msg := "the " + u.Repo + " repo is listed without " + u.Companion + ": its guide sends " + u.Carries + " straight to the upstream"
 		log.Warn(msg, "repo", u.Repo)
 		events.Add(metrics.Event{Level: "warn", Repo: u.Repo, Message: msg})
+	}
+}
+
+// warnMavenGroupNames logs one warning line and records one event for each
+// names entry of a maven upstream written as a groupId:artifactId (maven
+// spec §5.3): pins on a maven repo match paths, so the entry pins nothing,
+// which the operator learns at start rather than from a build that never
+// reaches the company repository. `kissmirror config check` says the same.
+func warnMavenGroupNames(cfg *config.Config, log *slog.Logger, events *metrics.Events) {
+	for _, w := range maven.NameWarnings(cfg) {
+		log.Warn(w.Message, "repo", w.Repo)
+		events.Add(metrics.Event{Level: "warn", Repo: w.Repo, Message: w.Message})
 	}
 }
 
