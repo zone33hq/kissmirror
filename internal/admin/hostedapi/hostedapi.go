@@ -1,10 +1,12 @@
 // Package hostedapi is the operators' side of hosted repositories (hosted
-// spec §7.1, §9.3 to §9.5, §11): retention plans and runs, holds and
-// releases, tombstone removals, reconcile and accept-missing. Ops checks the
-// admin right through authz and calls the hosted service and the workers,
-// which audit what they change; Handler serves Ops on the admin socket for
-// `kissmirror retention`, `hold`, `release`, `tombstone` and `admin
-// reconcile`, and the admin UI calls Ops with the session's caller.
+// spec §7.1, §8.2, §9.3 to §9.5, §11): retention plans and runs, holds and
+// releases, yanks and unyanks, deletes of a pypi release, tombstone
+// removals, reconcile and accept-missing. Ops checks the admin right
+// through authz and calls the hosted service and the workers, which audit
+// what they change; Handler serves Ops on the admin socket for `kissmirror
+// retention`, `hold`, `release`, `pypi yank`, `unyank` and `delete`,
+// `tombstone` and `admin reconcile`, and the admin UI calls Ops with the
+// session's caller.
 //
 // It is a package of its own because it needs authz, the hosted service and
 // the workers together, which neither package admin (imported by authz) nor
@@ -16,11 +18,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/jonhicks/kissmirror/internal/admin"
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/format/pypi"
 	"github.com/jonhicks/kissmirror/internal/hosted"
 	"github.com/jonhicks/kissmirror/internal/workers"
 )
@@ -35,6 +39,9 @@ const (
 	PathRelease         = "/hosted/release"
 	PathTombstoneRemove = "/hosted/tombstone/remove"
 	PathReconcile       = "/reconcile"
+	PathYank            = "/hosted/pypi/yank"
+	PathUnyank          = "/hosted/pypi/unyank"
+	PathPyPIDelete      = "/hosted/pypi/delete"
 )
 
 // Workers is what Ops needs of the workers: a retention pass of one repo and
@@ -103,10 +110,15 @@ func (o *Ops) Run(ctx context.Context, c authz.Caller, repo string, confirm bool
 	return o.Workers.RunRetention(ctx, c, repo, confirm)
 }
 
-// Hold exempts a unit from retention (hosted spec §9.5).
+// Hold exempts a unit from retention (hosted spec §9.5). A unit of a pypi
+// repo is named "<project>==<version>" and may be written as a person types
+// it: the project and the version are normalised first.
 func (o *Ops) Hold(ctx context.Context, c authz.Caller, repo, unit, reason string) error {
 	r, err := o.repo(ctx, c, audit.ActionHold, repo)
 	if err != nil {
+		return err
+	}
+	if unit, err = unitName(r, unit); err != nil {
 		return err
 	}
 	return o.Hosted.Hold(ctx, c, r, unit, reason)
@@ -118,7 +130,115 @@ func (o *Ops) Release(ctx context.Context, c authz.Caller, repo, unit string) er
 	if err != nil {
 		return err
 	}
+	if unit, err = unitName(r, unit); err != nil {
+		return err
+	}
 	return o.Hosted.Release(ctx, c, r, unit)
+}
+
+// Yank marks every file of a version of a hosted pypi repo yanked (hosted
+// spec §8.2, PEP 592, Plan Q ruling Q13): pip and uv skip it unless it is
+// pinned with ==. reason is optional, one line. It returns the unit's name,
+// "<project>==<version>" normalised, which the answer names.
+func (o *Ops) Yank(ctx context.Context, c authz.Caller, repo, project, version, reason string) (string, error) {
+	r, err := o.repo(ctx, c, audit.ActionYank, repo)
+	if err != nil {
+		return "", err
+	}
+	unit, err := pypiUnit(project, version)
+	if err != nil {
+		return "", err
+	}
+	return unit, o.Hosted.Yank(ctx, c, r, unit, reason)
+}
+
+// Unyank clears the yank of a version of a hosted pypi repo.
+func (o *Ops) Unyank(ctx context.Context, c authz.Caller, repo, project, version string) (string, error) {
+	r, err := o.repo(ctx, c, audit.ActionUnyank, repo)
+	if err != nil {
+		return "", err
+	}
+	unit, err := pypiUnit(project, version)
+	if err != nil {
+		return "", err
+	}
+	return unit, o.Hosted.Unyank(ctx, c, r, unit)
+}
+
+// DeleteRelease deletes every file of a release of a hosted pypi repo, and
+// leaves their tombstones, so that no name of them is published again
+// (hosted spec §9.3, Plan Q ruling Q33): `kissmirror pypi delete`, the
+// operator's delete of a whole release, which a client deletes a file at a
+// time. The admin right is checked as for every operation here; the hosted
+// service audits the delete of each file. It returns the release's unit and
+// how many files went.
+func (o *Ops) DeleteRelease(ctx context.Context, c authz.Caller, repo, project, version string) (DeleteResult, error) {
+	res := DeleteResult{Repo: repo}
+	r, err := o.repo(ctx, c, audit.ActionDelete, repo)
+	if err != nil {
+		return res, err
+	}
+	if r.Format != config.FormatPyPI {
+		return res, fmt.Errorf("%w: only the releases of a pypi repo are deleted whole, and %s is a %s repo", admin.ErrInvalid, repo, r.Format)
+	}
+	if res.Unit, err = pypiUnit(project, version); err != nil {
+		return res, err
+	}
+	res.Files, err = o.Hosted.DeleteUnit(ctx, c, r, res.Unit)
+	return res, err
+}
+
+// maxProject bounds a project name as a request gives it: a project is part
+// of every file name of its distributions, which the pypi format bounds.
+const maxProject = pypi.MaxFilename
+
+// pypiUnit is the unit of a PyPI version as the hosted service names it
+// (Plan Q rulings Q5, Q29, Q37): the project PEP 503 normalised, the
+// version its release key (PEP 440 normalised, trailing ".0" segments
+// dropped down to two), so that `yank libs Demo_Pkg 1.0.0.post0` finds the
+// unit the plan lists as demo-pkg==1.0.post0. A project that is not a PEP
+// 508 name or a version that is not a PEP 440 one is a request to correct.
+func pypiUnit(project, version string) (string, error) {
+	project = strings.TrimSpace(project)
+	if !validProject(project) {
+		return "", fmt.Errorf("%w: %q is not a project name (letters, digits, '.', '_' and '-', a letter or a digit at each end, at most %d bytes)",
+			admin.ErrInvalid, project, maxProject)
+	}
+	v, err := pypi.NormalizeVersion(version)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s", admin.ErrInvalid, strings.TrimPrefix(err.Error(), "pypi: "))
+	}
+	return hosted.PyPIUnit(pypi.Normalize(project), v), nil
+}
+
+// validProject reports whether s is a project name by PEP 508: ASCII
+// letters, digits, '.', '_' and '-', beginning and ending with a letter or a
+// digit.
+func validProject(s string) bool {
+	if s == "" || len(s) > maxProject {
+		return false
+	}
+	alnum := func(c byte) bool { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' }
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !alnum(c) && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return alnum(s[0]) && alnum(s[len(s)-1])
+}
+
+// unitName is the unit name a hold or a release gives, normalised for a
+// pypi repo, whose units are "<project>==<version>"; a raw repo's unit, a
+// path, is its own name.
+func unitName(r *config.Repo, unit string) (string, error) {
+	if r.Format != config.FormatPyPI {
+		return unit, nil
+	}
+	project, version, ok := strings.Cut(unit, "==")
+	if !ok {
+		return "", fmt.Errorf("%w: %q is not a unit of a pypi repo, which is named <project>==<version>", admin.ErrInvalid, unit)
+	}
+	return pypiUnit(project, version)
 }
 
 // RemoveTombstone frees a deleted key for reuse (hosted spec §9.3).
@@ -150,8 +270,19 @@ func (o *Ops) AcceptMissing(ctx context.Context, c authz.Caller, repo string) (h
 
 // Status is the HTTP status of an error of Ops, for the API and the admin
 // UI: a refusal 403, a request to correct 400, nothing there 404, a unit not
-// held, one whose sidecar cannot be read or a reconcile pass already running 409, and 503 when the audit log cannot be written (nothing was
-// changed) or the index is being built.
+// held, one not yanked, one whose sidecar cannot be read, one whose package
+// or files changed while its lock was taken, a delete of a held release or
+// of one whose tombstone could not be written, a yank of a read_only repo or a
+// reconcile pass already running 409, a release of more than 10,000 files,
+// which no unit operation reads whole, 507, and 503 when the audit log
+// cannot be written (nothing was changed) or the index is being built
+// (Plan Q review M3). What is left, hosted.ErrInternal among it, is 500.
+//
+// A read_only repo's refusal is 409 here, where a client's upload gets 405
+// (hosted spec §7.2): the admin socket's request is a POST it takes, so a
+// 405 would say the method is wrong (admin.Guard's answer to a GET) when
+// the request only conflicts with the repo's state, as an unyank of a
+// version that is not yanked does.
 func Status(err error) int {
 	switch {
 	case errors.Is(err, authz.ErrForbidden):
@@ -160,8 +291,12 @@ func Status(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, hosted.ErrNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, hosted.ErrNotHeld), errors.Is(err, workers.ErrReconcileRunning), errors.Is(err, hosted.ErrUnreadable):
+	case errors.Is(err, hosted.ErrNotHeld), errors.Is(err, workers.ErrReconcileRunning), errors.Is(err, hosted.ErrUnreadable),
+		errors.Is(err, hosted.ErrNotYanked), errors.Is(err, hosted.ErrReadOnly), errors.Is(err, hosted.ErrChanged),
+		errors.Is(err, hosted.ErrHeld), errors.Is(err, hosted.ErrTombstoneConflict):
 		return http.StatusConflict
+	case errors.Is(err, hosted.ErrTooManyFiles):
+		return http.StatusInsufficientStorage
 	case errors.Is(err, hosted.ErrUnaudited), errors.Is(err, authz.ErrAuditUnavailable),
 		errors.Is(err, hosted.ErrIndexNotReady), errors.Is(err, workers.ErrIndexNotReady):
 		return http.StatusServiceUnavailable
@@ -181,6 +316,37 @@ type HoldRequest struct {
 	Repo   string `json:"repo"`
 	Unit   string `json:"unit"`
 	Reason string `json:"reason,omitempty"`
+}
+
+// YankRequest yanks (Reason optional) or unyanks a version of a project of a
+// hosted pypi repo; the answer is a UnitResult.
+type YankRequest struct {
+	Repo    string `json:"repo"`
+	Project string `json:"project"`
+	Version string `json:"version"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// DeleteRequest deletes a release of a project of a hosted pypi repo; the
+// answer is a DeleteResult.
+type DeleteRequest struct {
+	Repo    string `json:"repo"`
+	Project string `json:"project"`
+	Version string `json:"version"`
+}
+
+// DeleteResult names the release a delete removed, normalised, and how many
+// files went (some, when it failed half way: the error says why).
+type DeleteResult struct {
+	Repo  string `json:"repo"`
+	Unit  string `json:"unit"`
+	Files int    `json:"files"`
+}
+
+// UnitResult names the unit a yank or an unyank changed, normalised.
+type UnitResult struct {
+	Repo string `json:"repo"`
+	Unit string `json:"unit"`
 }
 
 // TombstoneRequest names the tombstone of a key.
@@ -235,6 +401,27 @@ func Handler(o *Ops, cfg *config.Config) http.Handler {
 			answer(w, req, o.Release(r.Context(), caller(r), req.Repo, req.Unit))
 		}
 	})
+	route(PathYank, func(w http.ResponseWriter, r *http.Request) {
+		var req YankRequest
+		if admin.Decode(w, r, &req) {
+			unit, err := o.Yank(r.Context(), caller(r), req.Repo, req.Project, req.Version, req.Reason)
+			answer(w, UnitResult{Repo: req.Repo, Unit: unit}, err)
+		}
+	})
+	route(PathUnyank, func(w http.ResponseWriter, r *http.Request) {
+		var req YankRequest
+		if admin.Decode(w, r, &req) {
+			unit, err := o.Unyank(r.Context(), caller(r), req.Repo, req.Project, req.Version)
+			answer(w, UnitResult{Repo: req.Repo, Unit: unit}, err)
+		}
+	})
+	route(PathPyPIDelete, func(w http.ResponseWriter, r *http.Request) {
+		var req DeleteRequest
+		if admin.Decode(w, r, &req) {
+			res, err := o.DeleteRelease(r.Context(), caller(r), req.Repo, req.Project, req.Version)
+			answer(w, res, err)
+		}
+	})
 	route(PathTombstoneRemove, func(w http.ResponseWriter, r *http.Request) {
 		var req TombstoneRequest
 		if admin.Decode(w, r, &req) {
@@ -259,7 +446,8 @@ func Handler(o *Ops, cfg *config.Config) http.Handler {
 
 // Paths are the paths Handler serves, for the socket's router.
 func Paths() []string {
-	return []string{PathRetentionPlan, PathRetentionRun, PathHold, PathRelease, PathTombstoneRemove, PathReconcile}
+	return []string{PathRetentionPlan, PathRetentionRun, PathHold, PathRelease, PathTombstoneRemove, PathReconcile,
+		PathYank, PathUnyank, PathPyPIDelete}
 }
 
 func caller(r *http.Request) authz.Caller {

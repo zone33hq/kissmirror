@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,10 @@ import (
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/jonhicks/kissmirror/internal/authz"
+	cfgpkg "github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/hosted"
 	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
@@ -210,6 +215,149 @@ repos:
 	// went) its removals (review M8).
 	want := "hold ok|release ok|retention.delete ok|retention.pass ok|tombstone.remove ok|reconcile.accept_missing ok|reconcile.accept_missing ok"
 	if strings.Join(got, "|") != want {
+		t.Errorf("audit %q, want %q", strings.Join(got, "|"), want)
+	}
+}
+
+// The usage of `pypi` is one reviewable file.
+func TestPyPICommandUsage(t *testing.T) {
+	code, out, errs := runCLI("pypi")
+	if code != 2 || out != "" {
+		t.Errorf("pypi: code %d, stdout %q", code, out)
+	}
+	golden(t, "pypi-usage.golden", errs+"\n")
+	for _, args := range [][]string{
+		{"pypi", "yank", "libs", "demo"}, {"pypi", "yank", "libs", "demo", "1.0", "extra"}, {"pypi", "nope", "libs", "demo", "1.0"},
+		{"pypi", "unyank", "libs", "demo", "1.0", "--reason", "x"}, {"pypi", "yank", "--nope", "libs", "demo", "1.0"},
+		{"pypi", "delete", "libs", "demo", "1.0", "--reason", "x"}, {"pypi", "delete", "libs", "demo"},
+	} {
+		if code, _, _ := runCLI(args...); code != 2 {
+			t.Errorf("%v: code %d, want 2", args, code)
+		}
+	}
+}
+
+// Yank and unyank against a running instance, as root through the socket
+// (hosted spec §8.2, Plan Q ruling Q13): the version as a person types it
+// names the unit the plan lists, which the plan then shows yanked; a hold
+// and a release name it the same way; an unyank of a version not yanked, a
+// version not there and a repo that is not a hosted pypi one are refused.
+// Every change is in the audit log. The files are published through the
+// hosted service itself: the upload is the pypi format's, tested with it.
+func TestPyPICommandsAgainstARunningInstance(t *testing.T) {
+	data := t.TempDir()
+	config := fmt.Sprintf(`listen: "127.0.0.1:0"
+admin_listen: "127.0.0.1:0"
+data: %q
+shutdown_drain: 0s
+repos:
+  libs:
+    type: hosted
+    format: pypi
+  files:
+    type: hosted
+    format: raw
+`, data)
+	var svc *hosted.Service
+	var libs *cfgpkg.Repo
+	in := startServeHooks(t, data, config, serveHooks{hosted: func(s *hosted.Service, cfg *cfgpkg.Config) { svc, libs = s, cfg.Repo("libs") }})
+	ci := authz.Caller{Principal: auth.Principal{Name: "ci-build", Kind: auth.KindServiceAccount}, Via: audit.ViaAPI, IP: "127.0.0.1"}
+	for _, f := range []struct{ file, version string }{
+		{"demo_pkg-1.0-py3-none-any.whl", "1.0"}, {"demo_pkg-1.0.tar.gz", "1.0"}, {"demo_pkg-2.0.tar.gz", "2.0"},
+	} {
+		key := "files/demo-pkg/" + f.file
+		body := "bytes of " + f.file
+		// A pypi publish reads the release's files from the index (Plan Q
+		// rulings Q28, Q31), which the instance builds as it starts.
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			_, err := svc.Publish(context.Background(), hosted.Upload{Repo: libs, Key: key, Package: hosted.PackageOf(libs, key),
+				Name: "demo-pkg", Version: f.version, Body: strings.NewReader(body), Length: int64(len(body)), Caller: ci, Kind: store.KindFile})
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, hosted.ErrIndexNotReady) || time.Now().After(deadline) {
+				t.Fatalf("publish %s: %v", f.file, err)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+
+	var plan string
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		code, out, errs := authRun(in, "retention", "plan", "libs")
+		if code == 0 {
+			plan = out
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("retention plan: %d %s%s", code, out, errs)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(plan, "demo-pkg==1.0 ") || !strings.Contains(plan, "demo-pkg==2.0 ") || !strings.Contains(plan, "2 units, ") {
+		t.Errorf("the plan:\n%s", plan)
+	}
+
+	code, out, errs := authRun(in, "pypi", "yank", "libs", "Demo_Pkg", "v1.0", "--reason", "CVE-2026-1234: use 2.0")
+	if code != 0 || out != "" || errs != "demo-pkg==1.0 in libs is yanked: pip and uv skip it unless it is pinned with ==\n" {
+		t.Fatalf("yank: %d %q %q", code, out, errs)
+	}
+	if _, out, _ := authRun(in, "retention", "plan", "libs", "--json"); strings.Count(out, `"state": "yanked"`) != 1 {
+		t.Errorf("the plan does not show one unit yanked:\n%s", out)
+	}
+	if code, _, errs := authRun(in, "hold", "libs", "DEMO.pkg==2.0", "--reason", "release candidate"); code != 0 ||
+		errs != "DEMO.pkg==2.0 in libs is held: retention keeps it until it is released\n" {
+		t.Errorf("hold: %d %q", code, errs)
+	}
+	if _, out, _ := authRun(in, "retention", "plan", "libs"); !strings.Contains(out, "kept: hold: release candidate") {
+		t.Errorf("the plan does not show the hold:\n%s", out)
+	}
+	if code, _, errs := authRun(in, "release", "libs", "demo-pkg==2.0"); code != 0 {
+		t.Errorf("release: %d %s", code, errs)
+	}
+	code, out, errs = authRun(in, "pypi", "unyank", "libs", "demo-pkg", "1.0")
+	if code != 0 || out != "" || errs != "demo-pkg==1.0 in libs is no longer yanked\n" {
+		t.Fatalf("unyank: %d %q %q", code, out, errs)
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"pypi", "unyank", "libs", "demo-pkg", "1.0"}, "kissmirror: admin: hosted: the unit is not yanked: demo-pkg==1.0\n"},
+		{[]string{"pypi", "yank", "libs", "demo-pkg", "3.0"}, "kissmirror: admin: hosted: not found: demo-pkg==3.0\n"},
+		{[]string{"pypi", "yank", "libs", "demo-pkg", "not-a-version"}, "not a valid PEP 440 version"},
+		{[]string{"pypi", "yank", "files", "demo-pkg", "1.0"}, "only the versions of a pypi repo are yanked"},
+		{[]string{"pypi", "yank", "nope", "demo-pkg", "1.0"}, "not a hosted repo"},
+		{[]string{"pypi", "delete", "files", "demo-pkg", "1.0"}, "only the releases of a pypi repo are deleted whole"},
+		{[]string{"pypi", "delete", "libs", "demo-pkg", "3.0"}, "kissmirror: admin: hosted: not found: demo-pkg==3.0\n"},
+	} {
+		if code, _, errs := authRun(in, c.args...); code != 1 || !strings.Contains(errs, c.want) {
+			t.Errorf("%v: %d %q, want %q", c.args, code, errs, c.want)
+		}
+	}
+	// A release deleted whole (Plan Q ruling Q33): both its files.
+	code, out, errs = authRun(in, "pypi", "delete", "libs", "Demo.Pkg", "1.0.0")
+	if code != 0 || out != "" || errs != "demo-pkg==1.0 in libs is deleted (2 files): its file names are never published again\n" {
+		t.Fatalf("delete: %d %q %q", code, out, errs)
+	}
+	if _, out, _ := authRun(in, "retention", "plan", "libs"); strings.Contains(out, "demo-pkg==1.0 ") || !strings.Contains(out, "1 unit, ") {
+		t.Errorf("the plan after the delete:\n%s", out)
+	}
+	in.stop()
+
+	var got []string
+	for _, r := range auditOf(t, data) {
+		switch r.Action {
+		case audit.ActionYank, audit.ActionUnyank, audit.ActionHold, audit.ActionRelease, audit.ActionDelete:
+			if r.Actor != "root" || r.Target != "repo:libs" {
+				t.Errorf("record %+v", r)
+			}
+			got = append(got, r.Action+" "+r.Result)
+		}
+	}
+	if want := "yank ok|hold ok|release ok|unyank ok|delete ok|delete ok"; strings.Join(got, "|") != want {
 		t.Errorf("audit %q, want %q", strings.Join(got, "|"), want)
 	}
 }

@@ -12,7 +12,8 @@ import (
 )
 
 // The commands of hosted repos' operators (hosted spec §9.3 to §9.5):
-// `retention plan` and `run`, `hold`, `release` and `tombstone rm`. Like the
+// `retention plan` and `run`, `hold`, `release` and `tombstone rm` (and, in
+// pypi_cmd.go, `pypi yank` and `unyank`). Like the
 // identity commands they are clients of the admin socket, which acts as root;
 // the running instance's hosted service does the work and audits it.
 
@@ -36,15 +37,20 @@ Flags:
 
 const holdUsage = `Usage: kissmirror hold <repo> <unit> --reason text
 
-Exempts a unit from every retention rule until it is released. A raw repo's
-unit is a file, named by its path.
+Exempts a unit from every retention rule until it is released. A unit is
+named as ` + "`kissmirror retention plan`" + ` lists it:
+  a raw repo's unit is a file, named by its path          dist/tool-1.2.tgz
+  a pypi repo's unit is a release with all its files,     demo-pkg==1.0
+  named <project>==<version> (normalised: Demo_Pkg==v1.0.0 names it too)
 
 Flags:
   --reason text    why, one line; required` + socketFlags
 
 const releaseUsage = `Usage: kissmirror release <repo> <unit>
 
-Lifts a unit's hold: retention applies to it again.` + socketFlags
+Lifts a unit's hold: retention applies to it again. The unit is named as for
+hold: a raw repo's file by its path, a pypi repo's release as
+<project>==<version>.` + socketFlags
 
 const tombstoneUsage = `Usage: kissmirror tombstone rm <repo> <key>
 

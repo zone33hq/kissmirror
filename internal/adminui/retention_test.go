@@ -12,6 +12,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/hosted"
+	"github.com/jonhicks/kissmirror/internal/store"
 )
 
 // fakeHosted is the hosted operations over one plan; it records the calls,
@@ -21,6 +22,8 @@ type fakeHosted struct {
 	cfg   *config.Config
 	plan  hosted.RetentionPlan
 	calls []string
+	// pypi is the plan of the repo "pypi", when a test makes it hosted.
+	pypi *hosted.RetentionPlan
 }
 
 func (f *fakeHosted) Repos() []*config.Repo {
@@ -46,10 +49,13 @@ func (f *fakeHosted) recorded() []string {
 }
 
 func (f *fakeHosted) Plan(_ context.Context, _ authz.Caller, repo string) (hosted.RetentionPlan, error) {
-	if repo != "tools" {
-		return hosted.RetentionPlan{}, fmt.Errorf("%w: %q", hosted.ErrInvalid, repo)
+	switch {
+	case repo == "tools":
+		return f.plan, nil
+	case repo == "pypi" && f.pypi != nil:
+		return *f.pypi, nil
 	}
-	return f.plan, nil
+	return hosted.RetentionPlan{}, fmt.Errorf("%w: %q", hosted.ErrInvalid, repo)
 }
 
 func (f *fakeHosted) Run(_ context.Context, c authz.Caller, repo string, confirm bool) (hosted.RetentionReport, error) {
@@ -71,6 +77,22 @@ func (f *fakeHosted) Release(_ context.Context, c authz.Caller, repo, unit strin
 	}
 	f.note(c, "release %s %s", repo, unit)
 	return nil
+}
+
+func (f *fakeHosted) Yank(_ context.Context, c authz.Caller, repo, project, version, reason string) (string, error) {
+	if version == "9.9" {
+		return "", fmt.Errorf("%w: %s==%s", hosted.ErrNotFound, project, version)
+	}
+	f.note(c, "yank %s %s %s %s", repo, project, version, reason)
+	return project + "==" + version, nil
+}
+
+func (f *fakeHosted) Unyank(_ context.Context, c authz.Caller, repo, project, version string) (string, error) {
+	if version == "2.0" {
+		return "", fmt.Errorf("%w: %s==%s", hosted.ErrNotYanked, project, version)
+	}
+	f.note(c, "unyank %s %s %s", repo, project, version)
+	return project + "==" + version, nil
 }
 
 // retentionRig is the rig with tools hosted and a plan of three units: one
@@ -197,4 +219,103 @@ func TestRetentionPagesAreAdminOnly(t *testing.T) {
 		t.Error("the link without a hosted repo")
 	}
 	wantPage(t, g.get(pathRetention, s), http.StatusNotFound)
+}
+
+// pypiRetentionRig is the rig with the repo "pypi" hosted too and a plan of
+// two versions of a project, 1.0 yanked; frozen makes the repo read_only.
+func pypiRetentionRig(t *testing.T, frozen bool) (*rig, *fakeHosted) {
+	t.Helper()
+	fh := &fakeHosted{pypi: &hosted.RetentionPlan{Repo: "pypi", At: testTime, Total: 2, Bytes: 2000, MaxFraction: 0.5, Frozen: frozen,
+		Units: []hosted.Decision{
+			{Unit: hosted.Unit{Name: "demo-pkg==1.0", Match: "1.0", Group: "demo-pkg", Size: 1000, Time: testTime.AddDate(0, 0, -3),
+				State: store.StateYanked}, Reason: "kept: no rule matches"},
+			{Unit: hosted.Unit{Name: "demo-pkg==2.0", Match: "2.0", Group: "demo-pkg", Size: 1000, Time: testTime.AddDate(0, 0, -1)},
+				Reason: "kept: no rule matches"},
+		}}}
+	g := newRig(t, hostedTools, func(d *Deps) {
+		d.Config.Repos[0].Type = config.TypeHosted
+		d.Config.Repos[0].ReadOnly = frozen
+		fh.cfg = d.Config
+		d.Hosted = fh
+	})
+	return g, fh
+}
+
+// A pypi repo's page has a yank column: Unyank for the yanked version, a
+// Yank form with an optional reason for the other, each with the session's
+// form token; both go to the hosted operations as the session's principal,
+// and their refusals come back with their statuses (hosted spec §8.2, Plan Q
+// ruling Q13). A raw repo's page has no such column.
+func TestRetentionPageYanksPyPIVersions(t *testing.T) {
+	g, fh := pypiRetentionRig(t, false)
+	s, token := g.signIn()
+	body := wantPage(t, g.get(pathRetention+"/pypi", s), http.StatusOK)
+	for _, want := range []string{
+		"<th>yank</th>", `name="do" value="unyank"`, `name="do" value="yank"`, `name="project" value="demo-pkg"`,
+		`name="version" value="1.0"`, `name="version" value="2.0"`, `placeholder="why (optional)"`, `name="csrf" value="` + token + `"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the pypi page has no %q:\n%s", want, body)
+		}
+	}
+	// One unyank form (1.0) and one yank form (2.0).
+	if strings.Count(body, `value="unyank"`) != 1 || strings.Count(body, `value="yank"`) != 1 {
+		t.Errorf("the forms:\n%s", body)
+	}
+
+	w := g.post(pathRetention+"/pypi", s, form(token, "do", "yank", "project", "demo-pkg", "version", "2.0", "reason", "CVE-2026-1234"))
+	wantRedirect(t, w, pathRetention+"/pypi?done=yanked")
+	w = g.post(pathRetention+"/pypi", s, form(token, "do", "unyank", "project", "demo-pkg", "version", "1.0"))
+	wantRedirect(t, w, pathRetention+"/pypi?done=unyanked")
+	if body := wantPage(t, g.get(pathRetention+"/pypi?done=yanked", s), http.StatusOK); !strings.Contains(body, "The version is yanked") {
+		t.Error("no notice after a yank")
+	}
+	if body := wantPage(t, g.get(pathRetention+"/pypi?done=unyanked", s), http.StatusOK); !strings.Contains(body, "The yank is cleared") {
+		t.Error("no notice after an unyank")
+	}
+	want := []string{"root yank pypi demo-pkg 2.0 CVE-2026-1234", "root unyank pypi demo-pkg 1.0"}
+	if got := fh.recorded(); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("calls %q, want %q", got, want)
+	}
+
+	// An unyank of a version not yanked, a yank of a version not there.
+	if body := wantPage(t, g.post(pathRetention+"/pypi", s, form(token, "do", "unyank", "project", "demo-pkg", "version", "2.0")), http.StatusConflict); !strings.Contains(body, "The unit is not yanked") {
+		t.Errorf("unyank of a version not yanked:\n%s", body)
+	}
+	wantPage(t, g.post(pathRetention+"/pypi", s, form(token, "do", "yank", "project", "demo-pkg", "version", "9.9")), http.StatusNotFound)
+	// A form without the session's token changes nothing.
+	n := len(fh.recorded())
+	wantPage(t, g.post(pathRetention+"/pypi", s, form("wrong", "do", "yank", "project", "demo-pkg", "version", "2.0")), http.StatusForbidden)
+	if len(fh.recorded()) != n {
+		t.Error("a forged yank ran")
+	}
+
+	// The raw repo's page has no yank column.
+	if body := wantPage(t, g.get(pathRetention+"/tools", s), http.StatusOK); strings.Contains(body, "<th>yank</th>") || strings.Contains(body, `value="yank"`) {
+		t.Errorf("the raw page has a yank column:\n%s", body)
+	}
+}
+
+// A read_only pypi repo's page shows which version is yanked, with no yank
+// or unyank form: the repo's writes are frozen, a yank's with them.
+func TestRetentionPageOfAFrozenPyPIRepo(t *testing.T) {
+	g, _ := pypiRetentionRig(t, true)
+	s, _ := g.signIn()
+	body := wantPage(t, g.get(pathRetention+"/pypi", s), http.StatusOK)
+	if !strings.Contains(body, "<th>yank</th>") || !strings.Contains(body, "<td>yanked") || strings.Contains(body, `value="yank"`) || strings.Contains(body, `value="unyank"`) {
+		t.Errorf("the frozen page:\n%s", body)
+	}
+}
+
+// A reader is refused a yank as every other change of these pages.
+func TestRetentionYankIsAdminOnly(t *testing.T) {
+	g, fh := pypiRetentionRig(t, false)
+	g.group("readers", false, map[string]auth.Level{"pypi": auth.Delete})
+	pw := g.user("bob", "readers")
+	s, token := g.signInAs("bob", pw)
+	wantPage(t, g.post(pathRetention+"/pypi", s, form(token, "do", "yank", "project", "demo-pkg", "version", "2.0")), http.StatusForbidden)
+	wantPage(t, g.post(pathRetention+"/pypi", s, form(token, "do", "unyank", "project", "demo-pkg", "version", "1.0")), http.StatusForbidden)
+	if len(fh.recorded()) != 0 {
+		t.Error("a reader reached the operations")
+	}
 }

@@ -80,6 +80,10 @@ type serveHooks struct {
 	// so that a test can raise an event no request can provoke (an audit
 	// log that fails) and read it back through /, /_status and /_mcp.
 	events func(*metrics.Events)
+	// hosted, when set, is handed the hosted service and the configuration
+	// before anything is served, so that a test can publish into a repo
+	// without driving its format's upload over HTTP.
+	hosted func(*hosted.Service, *config.Config)
 }
 
 func runServe(args []string, stdout, stderr io.Writer) int {
@@ -198,6 +202,10 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	})
 	if err != nil {
 		return err
+	}
+
+	if hooks.hosted != nil {
+		hooks.hosted(hostedSvc, cfg)
 	}
 
 	formats := newFormats(format.Deps{Engine: eng, Index: ix, Logger: log, Events: events, Now: time.Now, Trusted: cfg.TrustsProxy, Config: cfg,

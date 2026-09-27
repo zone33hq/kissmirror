@@ -1,0 +1,22 @@
+Usage: kissmirror pypi <command> <repo> <project> <version> [flags]
+
+Commands:
+  yank <repo> <project> <version>     mark every file of the version yanked (PEP 592): pip
+                                      and uv skip it unless it is pinned with ==, so that
+                                      lockfiles keep working
+  unyank <repo> <project> <version>   clear the yank
+  delete <repo> <project> <version>   delete every file of the release; their tombstones
+                                      stand, so that no name of them is published again
+                                      (kissmirror tombstone rm frees one)
+
+The project and the version are normalised (PEP 503, PEP 440, trailing .0
+segments dropped down to two, as 1, 1.0 and 1.0.0 are one release): Demo_Pkg
+v1.0.0 names the unit demo-pkg==1.0 that `kissmirror retention plan` lists.
+
+Flags:
+  --reason text    why, one line, shown to pip and uv; optional (yank)
+
+Flags of every command:
+  --admin URL     the instance's admin listener (default: admin_listen from the configuration)
+  --config file   the configuration file to read admin_listen from
+

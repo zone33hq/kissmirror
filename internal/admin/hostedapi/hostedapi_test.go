@@ -83,6 +83,8 @@ func newRig(t *testing.T) *rig {
 			{Name: "files", Type: config.TypeHosted, Format: config.FormatRaw, MaxUpload: 1 << 20, RetentionMaxFraction: 0.5,
 				Retention: []config.RetentionRule{{Match: &config.Pattern{Source: "ci/.*", RE: regexp.MustCompile(`^(?:ci/.*)$`)}, KeepDays: 10}}},
 			{Name: "pypi", Format: config.FormatPyPI},
+			{Name: "libs", Type: config.TypeHosted, Format: config.FormatPyPI, MaxUpload: 1 << 20, RetentionMaxFraction: 0.5},
+			{Name: "frozen", Type: config.TypeHosted, Format: config.FormatPyPI, MaxUpload: 1 << 20, RetentionMaxFraction: 0.5, ReadOnly: true},
 		},
 	}
 	authStore, err := auth.OpenFileStore(filepath.Join(data, "auth"), time.Now)
@@ -147,6 +149,29 @@ func (g *rig) publish(key string, daysOld int) {
 	if err := g.ix.Upsert(index.RowFromMeta(m, m.Record.PublishedAt)); err != nil {
 		g.t.Fatal(err)
 	}
+}
+
+// publishPyPI stores a file of a version of a project of the hosted pypi
+// repo "libs", as the pypi format writes it: the key files/<project>/<file>,
+// the project its package, the normalised version its version.
+func (g *rig) publishPyPI(project, file, version string) {
+	g.t.Helper()
+	repo := g.ops.Config.Repo("libs")
+	key := "files/" + project + "/" + file
+	if _, err := g.svc.Publish(ctx, hosted.Upload{Repo: repo, Key: key, Package: hosted.PackageOf(repo, key), Name: project, Version: version,
+		Body: strings.NewReader("bytes of " + file), Length: int64(len("bytes of " + file)), Caller: ci, Kind: store.KindFile}); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// state is the record's state of a file of libs, and its reason.
+func (g *rig) state(key string) (string, string) {
+	g.t.Helper()
+	m, err := g.st.Stat(ctx, store.ID{Repo: "libs", Upstream: store.HostedUpstream, Key: key})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return m.Record.State, m.Record.StateReason
 }
 
 func (g *rig) post(path string, body, out any) error {
@@ -244,6 +269,9 @@ func TestOpsNeedTheAdminRight(t *testing.T) {
 	checks["hold"] = g.ops.Hold(ctx, alice, "files", "ci/a", "x")
 	checks["release"] = g.ops.Release(ctx, alice, "files", "ci/a")
 	checks["tombstone"] = g.ops.RemoveTombstone(ctx, alice, "files", "ci/a")
+	g.publishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+	_, checks["yank"] = g.ops.Yank(ctx, alice, "libs", "demo", "1.0", "x")
+	_, checks["unyank"] = g.ops.Unyank(ctx, alice, "libs", "demo", "1.0")
 	_, checks["reconcile"] = g.ops.Reconcile(ctx, alice)
 	_, checks["accept"] = g.ops.AcceptMissing(ctx, alice, "files")
 	for op, err := range checks {
@@ -268,7 +296,10 @@ func TestOpsNeedTheAdminRight(t *testing.T) {
 			refused = append(refused, r.Action+" "+r.Result)
 		}
 	}
-	want := "retention.pass refused|hold refused|release refused|tombstone.remove refused|reconcile.accept_missing refused"
+	if st, _ := g.state("files/demo/demo-1.0.tar.gz"); st != "" {
+		t.Errorf("a refused yank yanked: %q", st)
+	}
+	want := "retention.pass refused|hold refused|release refused|tombstone.remove refused|yank refused|unyank refused|reconcile.accept_missing refused"
 	if strings.Join(refused, "|") != want {
 		t.Errorf("audit %q, want %q", strings.Join(refused, "|"), want)
 	}
@@ -287,5 +318,184 @@ func TestStatusOfTheRefusedPasses(t *testing.T) {
 	// re-review N4).
 	if got := Status(&hosted.UnreadableError{Key: "d/f"}); got != http.StatusConflict {
 		t.Errorf("an unreadable sidecar: %d", got)
+	}
+}
+
+// A yank and an unyank through the socket, as root: the project and the
+// version as a person types them are normalised to the unit the plan lists,
+// every file of the version is yanked with the reason, the answer names the
+// unit, and a hold and a release take the same spelling; each refusal has
+// its status (hosted spec §8.2, Plan Q rulings Q5, Q13).
+func TestYankEndpoints(t *testing.T) {
+	g := newRig(t)
+	g.publishPyPI("demo-pkg", "demo_pkg-1.0-py3-none-any.whl", "1.0")
+	g.publishPyPI("demo-pkg", "demo_pkg-1.0.tar.gz", "1.0")
+	g.publishPyPI("demo-pkg", "demo_pkg-2.0.tar.gz", "2.0")
+
+	// 1.0.0-0 is 1.0.0.post0, the release demo-pkg==1.0.post0, which was never
+	// published.
+	if err := g.post(PathYank, YankRequest{Repo: "libs", Project: "Demo_Pkg", Version: "1.0.0-0"}, nil); status(err) != http.StatusNotFound ||
+		!strings.Contains(err.Error(), "demo-pkg==1.0.post0") {
+		t.Fatalf("yank of a version not there: %v", err)
+	}
+	var res UnitResult
+	if err := g.post(PathYank, YankRequest{Repo: "libs", Project: "Demo_Pkg", Version: "1.0", Reason: "CVE-2026-1234"}, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res != (UnitResult{Repo: "libs", Unit: "demo-pkg==1.0"}) {
+		t.Errorf("answer %+v", res)
+	}
+	for _, f := range []string{"demo_pkg-1.0-py3-none-any.whl", "demo_pkg-1.0.tar.gz"} {
+		if st, why := g.state("files/demo-pkg/" + f); st != store.StateYanked || why != "CVE-2026-1234" {
+			t.Errorf("%s: %q %q", f, st, why)
+		}
+	}
+	if st, _ := g.state("files/demo-pkg/demo_pkg-2.0.tar.gz"); st != "" {
+		t.Error("2.0 was yanked too")
+	}
+	units, err := g.svc.Units(ctx, g.ops.Config.Repo("libs"))
+	if err != nil || len(units) != 2 || units[0].State != store.StateYanked || units[1].State != "" {
+		t.Fatalf("units %+v %v", units, err)
+	}
+
+	// A hold and a release name the unit as a person types it.
+	if err := g.post(PathHold, HoldRequest{Repo: "libs", Unit: "DEMO.pkg==v2.0", Reason: "release candidate"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.post(PathRelease, HoldRequest{Repo: "libs", Unit: "demo-pkg==2.0"}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	res = UnitResult{}
+	if err := g.post(PathUnyank, YankRequest{Repo: "libs", Project: "demo.pkg", Version: "1.0"}, &res); err != nil || res.Unit != "demo-pkg==1.0" {
+		t.Fatalf("unyank %+v %v", res, err)
+	}
+	if st, why := g.state("files/demo-pkg/demo_pkg-1.0.tar.gz"); st != "" || why != "" {
+		t.Errorf("after the unyank: %q %q", st, why)
+	}
+
+	for _, c := range []struct {
+		path string
+		body any
+		want int
+	}{
+		{PathUnyank, YankRequest{Repo: "libs", Project: "demo-pkg", Version: "1.0"}, http.StatusConflict},
+		{PathYank, YankRequest{Repo: "libs", Project: "demo-pkg", Version: "3.0"}, http.StatusNotFound},
+		{PathYank, YankRequest{Repo: "libs", Project: "nothing", Version: "1.0"}, http.StatusNotFound},
+		{PathYank, YankRequest{Repo: "libs", Project: "demo-pkg", Version: "not a version"}, http.StatusBadRequest},
+		{PathYank, YankRequest{Repo: "libs", Project: "demo/pkg", Version: "1.0"}, http.StatusBadRequest},
+		{PathYank, YankRequest{Repo: "libs", Project: "-demo", Version: "1.0"}, http.StatusBadRequest},
+		{PathYank, YankRequest{Repo: "libs", Project: "", Version: "1.0"}, http.StatusBadRequest},
+		{PathYank, YankRequest{Repo: "libs", Project: strings.Repeat("a", maxProject+1), Version: "1.0"}, http.StatusBadRequest},
+		{PathYank, YankRequest{Repo: "libs", Project: "demo-pkg", Version: "2.0", Reason: "two\nlines"}, http.StatusBadRequest},
+		{PathYank, YankRequest{Repo: "files", Project: "demo-pkg", Version: "1.0"}, http.StatusBadRequest},
+		{PathYank, YankRequest{Repo: "pypi", Project: "demo-pkg", Version: "1.0"}, http.StatusBadRequest},
+		{PathYank, YankRequest{Repo: "frozen", Project: "demo-pkg", Version: "1.0"}, http.StatusConflict},
+		{PathUnyank, YankRequest{Repo: "frozen", Project: "demo-pkg", Version: "1.0"}, http.StatusConflict},
+		{PathHold, HoldRequest{Repo: "libs", Unit: "demo-pkg", Reason: "x"}, http.StatusBadRequest},
+		{PathHold, HoldRequest{Repo: "libs", Unit: "demo-pkg==x y", Reason: "x"}, http.StatusBadRequest},
+		{PathRelease, HoldRequest{Repo: "libs", Unit: "demo-pkg==2.0"}, http.StatusConflict},
+	} {
+		if err := g.post(c.path, c.body, nil); status(err) != c.want {
+			t.Errorf("%s %+v: %v, want %d", c.path, c.body, err, c.want)
+		}
+	}
+	if st, _ := g.state("files/demo-pkg/demo_pkg-2.0.tar.gz"); st != "" {
+		t.Error("a refused yank yanked")
+	}
+
+	// Each change is audited as root, under the unit's normalised name; the
+	// read_only repo's refusals are audited too.
+	records, _, err := audit.ReadDir(ctx, filepath.Join(g.data, "audit"), audit.Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(records)
+	var got []string
+	for _, r := range records {
+		if r.Action == audit.ActionYank || r.Action == audit.ActionUnyank {
+			got = append(got, r.Action+" "+r.Target+" "+r.Result)
+		}
+	}
+	want := "yank repo:libs ok|unyank repo:libs ok|yank repo:frozen refused|unyank repo:frozen refused"
+	if strings.Join(got, "|") != want {
+		t.Errorf("audit %q, want %q", strings.Join(got, "|"), want)
+	}
+}
+
+// The statuses of a yank's refusals: an unyank of a version not yanked and a
+// yank of a read_only repo are conflicts with the repo's state.
+func TestStatusOfTheYankRefusals(t *testing.T) {
+	for err, want := range map[error]int{
+		fmt.Errorf("x: %w", hosted.ErrNotYanked): http.StatusConflict,
+		hosted.ErrReadOnly:                       http.StatusConflict,
+		fmt.Errorf("x: %w", hosted.ErrNotFound):  http.StatusNotFound,
+		fmt.Errorf("x: %w", hosted.ErrInvalid):   http.StatusBadRequest,
+		fmt.Errorf("x: %w", hosted.ErrUnaudited): http.StatusServiceUnavailable,
+		// A release too large for a unit operation, and one whose package
+		// changed twice while its lock was taken (Plan Q review M3).
+		fmt.Errorf("x: %w", hosted.ErrTooManyFiles): http.StatusInsufficientStorage,
+		fmt.Errorf("x: %w", hosted.ErrChanged):      http.StatusConflict,
+		fmt.Errorf("x: %w", hosted.ErrInternal):     http.StatusInternalServerError,
+	} {
+		if got := Status(err); got != want {
+			t.Errorf("%v: %d, want %d", err, got, want)
+		}
+	}
+}
+
+// A release is deleted whole through the socket, as root (Plan Q ruling
+// Q33): the project and the version as a person types them name the
+// release, every file of it goes, each audited as a delete, and the answer
+// says how many; a held release is 409, a read_only repo's 409, a raw repo
+// 400, a release not there 404.
+func TestPyPIDeleteEndpoint(t *testing.T) {
+	g := newRig(t)
+	g.publishPyPI("demo-pkg", "demo_pkg-1.0.tar.gz", "1.0")
+	g.publishPyPI("demo-pkg", "demo_pkg-1.0.0-py3-none-any.whl", "1.0.0")
+	g.publishPyPI("demo-pkg", "demo_pkg-2.0.tar.gz", "2.0")
+	if err := g.post(PathHold, HoldRequest{Repo: "libs", Unit: "demo-pkg==2.0", Reason: "legal"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var res DeleteResult
+	if err := g.post(PathPyPIDelete, DeleteRequest{Repo: "libs", Project: "Demo_Pkg", Version: "v1.0"}, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res != (DeleteResult{Repo: "libs", Unit: "demo-pkg==1.0", Files: 2}) {
+		t.Errorf("answer %+v", res)
+	}
+	for _, f := range []string{"demo_pkg-1.0.tar.gz", "demo_pkg-1.0.0-py3-none-any.whl"} {
+		if _, err := g.st.Stat(ctx, store.ID{Repo: "libs", Upstream: store.HostedUpstream, Key: "files/demo-pkg/" + f}); err == nil {
+			t.Errorf("%s is still there", f)
+		}
+	}
+	for _, c := range []struct {
+		body DeleteRequest
+		want int
+	}{
+		{DeleteRequest{Repo: "libs", Project: "demo-pkg", Version: "2.0"}, http.StatusConflict},
+		{DeleteRequest{Repo: "libs", Project: "demo-pkg", Version: "1.0"}, http.StatusNotFound},
+		{DeleteRequest{Repo: "libs", Project: "demo-pkg", Version: "not a version"}, http.StatusBadRequest},
+		{DeleteRequest{Repo: "files", Project: "demo-pkg", Version: "1.0"}, http.StatusBadRequest},
+		{DeleteRequest{Repo: "frozen", Project: "demo-pkg", Version: "1.0"}, http.StatusConflict},
+	} {
+		if err := g.post(PathPyPIDelete, c.body, nil); status(err) != c.want {
+			t.Errorf("%+v: %v, want %d", c.body, err, c.want)
+		}
+	}
+	records, _, err := audit.ReadDir(ctx, filepath.Join(g.data, "audit"), audit.Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(records)
+	var got []string
+	for _, r := range records {
+		if r.Action == audit.ActionDelete {
+			got = append(got, r.Target+" "+r.Result)
+		}
+	}
+	want := "repo:libs ok|repo:libs ok|repo:libs refused|repo:frozen refused"
+	if strings.Join(got, "|") != want {
+		t.Errorf("audit %q, want %q", strings.Join(got, "|"), want)
 	}
 }

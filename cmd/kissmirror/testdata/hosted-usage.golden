@@ -15,8 +15,11 @@ Flags of every command:
 
 Usage: kissmirror hold <repo> <unit> --reason text
 
-Exempts a unit from every retention rule until it is released. A raw repo's
-unit is a file, named by its path.
+Exempts a unit from every retention rule until it is released. A unit is
+named as `kissmirror retention plan` lists it:
+  a raw repo's unit is a file, named by its path          dist/tool-1.2.tgz
+  a pypi repo's unit is a release with all its files,     demo-pkg==1.0
+  named <project>==<version> (normalised: Demo_Pkg==v1.0.0 names it too)
 
 Flags:
   --reason text    why, one line; required
@@ -27,7 +30,9 @@ Flags of every command:
 
 Usage: kissmirror release <repo> <unit>
 
-Lifts a unit's hold: retention applies to it again.
+Lifts a unit's hold: retention applies to it again. The unit is named as for
+hold: a raw repo's file by its path, a pypi repo's release as
+<project>==<version>.
 
 Flags of every command:
   --admin URL     the instance's admin listener (default: admin_listen from the configuration)

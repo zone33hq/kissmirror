@@ -14,12 +14,15 @@ import (
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/dashboard"
 	"github.com/jonhicks/kissmirror/internal/hosted"
+	"github.com/jonhicks/kissmirror/internal/store"
 )
 
 // The retention pages (hosted spec §9.4, §9.5): the hosted repos with what
 // their next pass deletes, and one repo's plan, unit by unit, with a hold or
-// a release per unit and "run now". Admin only (§7.1); the operations are
-// hostedapi.Ops', which check the right again and audit what they change.
+// a release per unit and "run now", and for a pypi repo a yank or an unyank
+// per version (§8.2, Plan Q ruling Q13). Admin only (§7.1); the operations
+// are hostedapi.Ops', which check the right again and audit what they
+// change.
 
 // pathRetention lists the hosted repos; pathRetention/<repo> is one repo's
 // plan.
@@ -33,6 +36,8 @@ type Hosted interface {
 	Run(ctx context.Context, c authz.Caller, repo string, confirm bool) (hosted.RetentionReport, error)
 	Hold(ctx context.Context, c authz.Caller, repo, unit, reason string) error
 	Release(ctx context.Context, c authz.Caller, repo, unit string) error
+	Yank(ctx context.Context, c authz.Caller, repo, project, version, reason string) (string, error)
+	Unyank(ctx context.Context, c authz.Caller, repo, project, version string) (string, error)
 }
 
 var _ Hosted = (*hostedapi.Ops)(nil)
@@ -44,6 +49,8 @@ const maxUnitRows = 500
 func init() {
 	notices["held"] = "The unit is held: retention keeps it until it is released."
 	notices["released"] = "The hold is lifted: retention applies to the unit again."
+	notices["yanked"] = "The version is yanked: pip and uv skip it unless it is pinned with ==."
+	notices["unyanked"] = "The yank is cleared: pip and uv pick the version again."
 }
 
 // hostedRepos reports whether the retention pages have anything to show.
@@ -81,16 +88,19 @@ func (u *UI) retention(w http.ResponseWriter, r *http.Request, v *visit) {
 	u.render(w, http.StatusOK, "retention", view{Title: "Retention", Nav: "retention", who: v, Page: p})
 }
 
-// unitRow is one unit of a repo's page.
+// unitRow is one unit of a repo's page. Project and Version are a PyPI
+// unit's (its Group and Match), which its yank and unyank forms post.
 type unitRow struct {
 	Name, Size, Age, LastUse, Reason, Held string
-	Delete                                 bool
+	Project, Version                       string
+	Delete, Yanked                         bool
 }
 
 // unitTable is one table of a repo's page, with what its forms need.
 type unitTable struct {
 	Rows         []unitRow
 	CSRF, Action string
+	PyPI, Frozen bool
 }
 
 type retentionRepoPage struct {
@@ -99,12 +109,13 @@ type retentionRepoPage struct {
 	Rules                 []string
 	MaxFraction           string
 	Total, Deletes        string
-	Stopped, Frozen       bool
+	Stopped, Frozen, PyPI bool
 	Deleted, Kept         []unitRow
 	MoreDeleted, MoreKept int
 }
 
-// retentionRepo is one repo's plan, and its forms: hold, release, run.
+// retentionRepo is one repo's plan, and its forms: hold, release, run, and
+// a pypi repo's yank and unyank.
 func (u *UI) retentionRepo(w http.ResponseWriter, r *http.Request, v *visit) {
 	name := strings.TrimPrefix(r.URL.Path, pathRetention+"/")
 	back := pathRetention + "/" + url.PathEscape(name)
@@ -128,6 +139,20 @@ func (u *UI) retentionRepo(w http.ResponseWriter, r *http.Request, v *visit) {
 				return
 			}
 			done(w, r, back, "released")
+			return
+		case "yank":
+			if _, err := u.d.Hosted.Yank(r.Context(), v.caller, name, r.PostForm.Get("project"), r.PostForm.Get("version"), r.PostForm.Get("reason")); err != nil {
+				u.retentionFailed(w, v, err, back)
+				return
+			}
+			done(w, r, back, "yanked")
+			return
+		case "unyank":
+			if _, err := u.d.Hosted.Unyank(r.Context(), v.caller, name, r.PostForm.Get("project"), r.PostForm.Get("version")); err != nil {
+				u.retentionFailed(w, v, err, back)
+				return
+			}
+			done(w, r, back, "unyanked")
 			return
 		case "run-ask":
 			u.retentionConfirm(w, r, v, name, back)
@@ -170,6 +195,7 @@ func (u *UI) retentionPage(w http.ResponseWriter, r *http.Request, v *visit, nam
 		Total:       fmt.Sprintf("%s, %s", plural(plan.Total, "unit"), dashboard.HumanBytes(plan.Bytes)),
 		Deletes:     fmt.Sprintf("%s, %s", plural(plan.Deletes, "unit"), dashboard.HumanBytes(plan.DeleteBytes))}
 	if repo := u.d.Config.Repo(name); repo != nil {
+		p.PyPI = repo.Format == config.FormatPyPI
 		for i, rule := range repo.Retention {
 			p.Rules = append(p.Rules, fmt.Sprintf("%d. %s", i+1, ruleText(rule)))
 		}
@@ -177,6 +203,9 @@ func (u *UI) retentionPage(w http.ResponseWriter, r *http.Request, v *visit, nam
 	for _, d := range plan.Units {
 		row := unitRow{Name: d.Name, Size: dashboard.HumanBytes(d.Size), Age: ageText(d.Time, plan.At), LastUse: "never",
 			Reason: d.Reason, Delete: d.Delete}
+		if p.PyPI {
+			row.Project, row.Version, row.Yanked = d.Group, d.Match, d.State == store.StateYanked
+		}
 		if !d.LastUse.IsZero() {
 			row.LastUse = ageText(d.LastUse, plan.At) + " ago"
 		}
@@ -224,7 +253,8 @@ func (u *UI) retentionFailed(w http.ResponseWriter, v *visit, err error, back st
 	}
 	status := hostedapi.Status(err)
 	heading := map[int]string{http.StatusBadRequest: "Invalid request", http.StatusNotFound: "Not found",
-		http.StatusConflict: "Nothing to do", http.StatusServiceUnavailable: "Unavailable"}[status]
+		http.StatusConflict: "Nothing to do", http.StatusServiceUnavailable: "Unavailable",
+		http.StatusInsufficientStorage: "Too many files"}[status]
 	if heading == "" {
 		heading = "The request failed"
 		u.log.Error("adminui: a hosted operation failed", "err", err)

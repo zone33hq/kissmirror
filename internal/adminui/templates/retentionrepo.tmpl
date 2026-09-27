@@ -20,12 +20,12 @@
 </section>
 <section class="panel">
 <h3>deleted by the next pass</h3>
-{{if .Deleted}}{{template "unitrows" (unitTable .Deleted .CSRF .Action)}}{{if .MoreDeleted}}<p class="muted">and {{.MoreDeleted}} more: kissmirror retention plan {{.Repo}} lists every unit.</p>{{end}}
+{{if .Deleted}}{{template "unitrows" (unitTable .Deleted .CSRF .Action .PyPI .Frozen)}}{{if .MoreDeleted}}<p class="muted">and {{.MoreDeleted}} more: kissmirror retention plan {{.Repo}} lists every unit.</p>{{end}}
 {{else}}<p class="muted">Nothing.</p>{{end}}
 </section>
 <section class="panel">
 <h3>kept</h3>
-{{if .Kept}}{{template "unitrows" (unitTable .Kept .CSRF .Action)}}{{if .MoreKept}}<p class="muted">and {{.MoreKept}} more: kissmirror retention plan {{.Repo}} lists every unit.</p>{{end}}
+{{if .Kept}}{{template "unitrows" (unitTable .Kept .CSRF .Action .PyPI .Frozen)}}{{if .MoreKept}}<p class="muted">and {{.MoreKept}} more: kissmirror retention plan {{.Repo}} lists every unit.</p>{{end}}
 {{else}}<p class="muted">Nothing.</p>{{end}}
 </section>
 {{end}}{{end}}
@@ -33,10 +33,13 @@
 {{define "unitrows"}}
 <div class="scroll">
 <table>
-  <tr><th>unit</th><th>size</th><th>age</th><th>last use</th><th>why</th><th>hold</th></tr>
+  <tr><th>unit</th><th>size</th><th>age</th><th>last use</th><th>why</th><th>hold</th>{{if .PyPI}}<th>yank</th>{{end}}</tr>
   {{range .Rows}}<tr><td class="key">{{.Name}}</td><td>{{.Size}}</td><td>{{.Age}}</td><td>{{.LastUse}}</td><td>{{.Reason}}</td>
   <td>{{if .Held}}<form method="post" action="{{$.Action}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="do" value="release"><input type="hidden" name="unit" value="{{.Name}}"><button type="submit">Release</button></form>
-  {{else}}<form method="post" action="{{$.Action}}" class="filters"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="do" value="hold"><input type="hidden" name="unit" value="{{.Name}}"><input type="text" name="reason" placeholder="why" maxlength="1000" required><button type="submit">Hold</button></form>{{end}}</td></tr>
+  {{else}}<form method="post" action="{{$.Action}}" class="filters"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="do" value="hold"><input type="hidden" name="unit" value="{{.Name}}"><input type="text" name="reason" placeholder="why" maxlength="1000" required><button type="submit">Hold</button></form>{{end}}</td>{{if $.PyPI}}
+  <td>{{if $.Frozen}}{{if .Yanked}}yanked{{end}}
+  {{else if .Yanked}}<form method="post" action="{{$.Action}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="do" value="unyank"><input type="hidden" name="project" value="{{.Project}}"><input type="hidden" name="version" value="{{.Version}}"><span class="muted">yanked</span> <button type="submit">Unyank</button></form>
+  {{else}}<form method="post" action="{{$.Action}}" class="filters"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="do" value="yank"><input type="hidden" name="project" value="{{.Project}}"><input type="hidden" name="version" value="{{.Version}}"><input type="text" name="reason" placeholder="why (optional)" maxlength="1000"><button type="submit" class="danger">Yank</button></form>{{end}}</td>{{end}}</tr>
   {{end}}
 </table>
 </div>
