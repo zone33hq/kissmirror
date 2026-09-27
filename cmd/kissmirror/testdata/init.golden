@@ -31,3 +31,17 @@ repos:
   # alpine:           # Alpine Linux, every branch (v3.x, edge) and section (main, community, testing)
   # wolfi:            # Wolfi, Chainguard's rolling apk distribution; point apk at /wolfi
   # chainguard:       # Chainguard's public apk repository, what wolfi-base installs from; point apk at /chainguard
+  # rpm
+  # rocky:            # Rocky Linux; point dnf at /rocky/$releasever/<BaseOS, AppStream, CRB, extras>/$basearch/os/
+  # almalinux:        # AlmaLinux; point dnf at /almalinux/$releasever/<BaseOS, AppStream, CRB, extras>/$basearch/os/
+  # centos-stream:    # CentOS Stream; point dnf at /centos-stream/<9 or 10>-stream/<BaseOS, AppStream, CRB>/$basearch/os/
+  # fedora:           # Fedora; point dnf at /fedora/releases/$releasever/Everything/$basearch/os/ and /fedora/updates/$releasever/Everything/$basearch/
+  # epel:             # EPEL (Extra Packages for Enterprise Linux); point dnf at /epel/$releasever/Everything/$basearch/
+  # oracle:           # Oracle Linux; point dnf at /oracle/OL<major>/<repository>/$basearch/
+  # ubi:              # Red Hat Universal Base Image; point dnf at /ubi/ubi<major>/<major>/$basearch/<baseos, appstream, codeready-builder>/os/
+  # amazonlinux:      # Amazon Linux 2023; point dnf at /amazonlinux/al2023/core/guids/<hash>/$basearch/, which mirror.list names
+  # docker-ce-rpm:    # Docker Engine for RPM systems; point dnf at /docker-ce-rpm/<centos, rhel or fedora>/$releasever/$basearch/stable/
+  # microsoft-rpm:    # Microsoft packages for RPM systems; point dnf at /microsoft-rpm/<distro>/<version>/prod/
+  # postgresql-rpm:   # PostgreSQL (PGDG) for RPM systems; point dnf at /postgresql-rpm/<major>/redhat/rhel-$releasever-$basearch/
+  # nodesource-rpm:   # NodeSource for RPM systems; point dnf at /nodesource-rpm/pub_<major>.x/nodistro/nodejs/$basearch/
+  # hashicorp:        # HashiCorp's RPM repository; point dnf at /hashicorp/RHEL/$releasever/$basearch/stable/

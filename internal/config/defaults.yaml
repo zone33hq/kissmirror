@@ -132,6 +132,64 @@ presets:
     url: https://apk.cgr.dev/chainguard/
     ttl: 5m
     file_hosts: [9236a389bd48b984df91adc1bc924620.r2.cloudflarestorage.com]
+  # RPM repositories (rpm spec §5.1). ttl is the freshness of repomd.xml and
+  # of the files beside the repositories; every index file repomd.xml names
+  # and every package file are immutable, and verified through the repomd.xml
+  # and primary.xml the mirror served. Every host was checked on 2026-09-26:
+  # none redirects package downloads, so none has file_hosts. Where an apt
+  # preset has the host's name, the rpm one takes a suffix.
+  dl.rockylinux.org:
+    format: rpm
+    url: https://dl.rockylinux.org/pub/rocky/
+    ttl: 5m
+  repo.almalinux.org:
+    format: rpm
+    url: https://repo.almalinux.org/almalinux/
+    ttl: 5m
+  mirror.stream.centos.org:
+    format: rpm
+    url: https://mirror.stream.centos.org/
+    ttl: 5m
+  dl.fedoraproject.org:
+    format: rpm
+    url: https://dl.fedoraproject.org/pub/fedora/linux/
+    ttl: 5m
+  dl.fedoraproject.org-epel:
+    format: rpm
+    url: https://dl.fedoraproject.org/pub/epel/
+    ttl: 5m
+  yum.oracle.com:
+    format: rpm
+    url: https://yum.oracle.com/repo/OracleLinux/
+    ttl: 5m
+  cdn-ubi.redhat.com:
+    format: rpm
+    url: https://cdn-ubi.redhat.com/content/public/ubi/dist/
+    ttl: 5m
+  cdn.amazonlinux.com:
+    format: rpm
+    url: https://cdn.amazonlinux.com/
+    ttl: 5m
+  download.docker.com-rpm:
+    format: rpm
+    url: https://download.docker.com/linux/
+    ttl: 5m
+  packages.microsoft.com-rpm:
+    format: rpm
+    url: https://packages.microsoft.com/
+    ttl: 5m
+  download.postgresql.org:
+    format: rpm
+    url: https://download.postgresql.org/pub/repos/yum/
+    ttl: 5m
+  rpm.nodesource.com:
+    format: rpm
+    url: https://rpm.nodesource.com/
+    ttl: 5m
+  rpm.releases.hashicorp.com:
+    format: rpm
+    url: https://rpm.releases.hashicorp.com/
+    ttl: 5m
 
 # The built-in repo catalogue (defaults first-run spec §2.2): the tested
 # definition of each built-in repo. A catalogue entry exists on an instance
@@ -258,6 +316,74 @@ catalogue:
     note: Chainguard's public apk repository, what wolfi-base installs from; point apk at /chainguard
     upstreams:
       - preset: apk.cgr.dev
+  # RPM repositories (rpm spec §5.1): one repo per upstream, since a
+  # repomd.xml and its signature cannot be merged. The note says the path a
+  # client's baseurl= names below <mirror>/<repo>.
+  rocky:
+    format: rpm
+    note: Rocky Linux; point dnf at /rocky/$releasever/<BaseOS, AppStream, CRB, extras>/$basearch/os/
+    upstreams:
+      - preset: dl.rockylinux.org
+  almalinux:
+    format: rpm
+    note: AlmaLinux; point dnf at /almalinux/$releasever/<BaseOS, AppStream, CRB, extras>/$basearch/os/
+    upstreams:
+      - preset: repo.almalinux.org
+  centos-stream:
+    format: rpm
+    note: CentOS Stream; point dnf at /centos-stream/<9 or 10>-stream/<BaseOS, AppStream, CRB>/$basearch/os/
+    upstreams:
+      - preset: mirror.stream.centos.org
+  fedora:
+    format: rpm
+    note: Fedora; point dnf at /fedora/releases/$releasever/Everything/$basearch/os/ and /fedora/updates/$releasever/Everything/$basearch/
+    upstreams:
+      - preset: dl.fedoraproject.org
+  epel:
+    format: rpm
+    note: EPEL (Extra Packages for Enterprise Linux); point dnf at /epel/$releasever/Everything/$basearch/
+    upstreams:
+      - preset: dl.fedoraproject.org-epel
+  oracle:
+    format: rpm
+    note: Oracle Linux; point dnf at /oracle/OL<major>/<repository>/$basearch/
+    upstreams:
+      - preset: yum.oracle.com
+  ubi:
+    format: rpm
+    note: Red Hat Universal Base Image; point dnf at /ubi/ubi<major>/<major>/$basearch/<baseos, appstream, codeready-builder>/os/
+    upstreams:
+      - preset: cdn-ubi.redhat.com
+  amazonlinux:
+    format: rpm
+    note: Amazon Linux 2023; point dnf at /amazonlinux/al2023/core/guids/<hash>/$basearch/, which mirror.list names
+    upstreams:
+      - preset: cdn.amazonlinux.com
+  docker-ce-rpm:
+    format: rpm
+    note: Docker Engine for RPM systems; point dnf at /docker-ce-rpm/<centos, rhel or fedora>/$releasever/$basearch/stable/
+    upstreams:
+      - preset: download.docker.com-rpm
+  microsoft-rpm:
+    format: rpm
+    note: Microsoft packages for RPM systems; point dnf at /microsoft-rpm/<distro>/<version>/prod/
+    upstreams:
+      - preset: packages.microsoft.com-rpm
+  postgresql-rpm:
+    format: rpm
+    note: PostgreSQL (PGDG) for RPM systems; point dnf at /postgresql-rpm/<major>/redhat/rhel-$releasever-$basearch/
+    upstreams:
+      - preset: download.postgresql.org
+  nodesource-rpm:
+    format: rpm
+    note: NodeSource for RPM systems; point dnf at /nodesource-rpm/pub_<major>.x/nodistro/nodejs/$basearch/
+    upstreams:
+      - preset: rpm.nodesource.com
+  hashicorp:
+    format: rpm
+    note: HashiCorp's RPM repository; point dnf at /hashicorp/RHEL/$releasever/$basearch/stable/
+    upstreams:
+      - preset: rpm.releases.hashicorp.com
 
 # The repos of an instance with no configuration file, or with a file that
 # has no repos: of its own: a working demo. A user's repos: replaces this map
@@ -298,4 +424,14 @@ auth:
 # all: every file it lists is proxied, not cached, with a warning event,
 # until index_cache is raised past it or the index shrinks.
 apk:
+  index_cache: 64MiB
+
+# The memory kept for the repomd.xml and primary.xml tables a lookup has
+# parsed (rpm spec §4.4, §5.2), counted as the bytes of their paths and
+# checksums: Fedora's primary index of about 75 000 packages costs about
+# 15 MB. The process takes two to three times that. A primary index larger
+# than the whole of it is not a lookup source at all: every file it lists is
+# proxied, not cached, with a warning event, until index_cache is raised
+# past it.
+rpm:
   index_cache: 64MiB

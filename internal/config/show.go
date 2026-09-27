@@ -28,6 +28,8 @@ type showDoc struct {
 	APT APT `yaml:"apt"`
 	// APK is written always, for the same reason (apk spec §5.2).
 	APK APK `yaml:"apk"`
+	// RPM is written always, for the same reason (rpm spec §5.2).
+	RPM RPM `yaml:"rpm"`
 	// OCI is written even when its default is empty, so that a reload of
 	// Show's own output never falls back to the built-in docker repo.
 	OCI OCI `yaml:"oci"`
@@ -75,6 +77,7 @@ func (c *Config) Show(w io.Writer) error {
 		Log:            c.Log, Egress: c.Egress, Cleanup: c.Cleanup, OCI: c.OCI, AdminUI: c.AdminUI, Repos: repos,
 		APT: c.APT, Auth: c.Auth,
 		APK: c.APK,
+		RPM: c.RPM,
 	}
 	enc := yaml.NewEncoder(w)
 	enc.SetIndent(2)

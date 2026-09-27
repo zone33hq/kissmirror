@@ -43,6 +43,9 @@ var defaultTTL = map[string]TTL{
 	// apk revalidates its APKINDEX files and the files beside the
 	// repositories; package files are immutable (apk spec §5.2).
 	FormatAPK: {D: 5 * time.Minute},
+	// rpm revalidates its repomd.xml files and the files beside the
+	// repositories; index and package files are immutable (rpm spec §5.2).
+	FormatRPM: {D: 5 * time.Minute},
 }
 
 // resolve validates the decoded file and builds the Config.
@@ -114,6 +117,9 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 		return nil, err
 	}
 	if cfg.APK, err = resolveAPK(raw.APK); err != nil {
+		return nil, err
+	}
+	if cfg.RPM, err = resolveRPM(raw.RPM); err != nil {
 		return nil, err
 	}
 
@@ -266,8 +272,8 @@ func resolveProxyAuth(proxy string, ra *rawAuth, getenv func(string) (string, bo
 
 func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Repo, error) {
 	where := "repos." + name
-	if !slices.Contains([]string{FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK}, rr.Format) {
-		return nil, fmt.Errorf("%s: format must be %q, %q, %q, %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, rr.Format)
+	if !slices.Contains([]string{FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM}, rr.Format) {
+		return nil, fmt.Errorf("%s: format must be %q, %q, %q, %q, %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, rr.Format)
 	}
 	if len(rr.Upstreams) == 0 {
 		return nil, fmt.Errorf("%s: at least one upstream is required", where)
@@ -386,9 +392,10 @@ func resolveUpstream(where string, ru *rawUpstream, format string, presets map[s
 	// §5.2); a private apt archive may send its package files from another
 	// host too (apt spec §5.2), and apk.cgr.dev sends its package files
 	// from Cloudflare R2 (apk spec §5.1). The egress fence needs the list for
-	// all.
-	if len(u.FileHosts) > 0 && format != FormatPyPI && format != FormatNPM && format != FormatAPT && format != FormatAPK {
-		return nil, fmt.Errorf("%s: file_hosts only applies to pypi, npm, apt and apk repos", where)
+	// all. A company RPM repository may send its package files from another
+	// host as well (rpm spec §5.2).
+	if len(u.FileHosts) > 0 && format != FormatPyPI && format != FormatNPM && format != FormatAPT && format != FormatAPK && format != FormatRPM {
+		return nil, fmt.Errorf("%s: file_hosts only applies to pypi, npm, apt, apk and rpm repos", where)
 	}
 	// Only true is refused elsewhere: Show writes library_prefix and
 	// blob_hosts for oci upstreams alone, services for npm upstreams alone,
