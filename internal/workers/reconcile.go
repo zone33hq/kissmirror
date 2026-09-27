@@ -579,16 +579,20 @@ func (w *Workers) reportLoss(rep ReconcileReport) {
 			parts = append(parts, fmt.Sprintf("%s, kept and not served", count(l.noSidecar, "published hosted object has lost its sidecar", "published hosted objects have lost their sidecar")))
 		}
 		// accept-missing removes what is gone; a sidecar-less original is
-		// not gone, and only a restore of its sidecar brings it back.
+		// not gone, and only a restore of its sidecar brings it back. The
+		// gauge counts the missing objects only, so it is not named for the
+		// sidecar-less ones, which the log names (Plan P final review F3).
+		see := "see the log and kissmirror_hosted_missing_objects"
 		advice := fmt.Sprintf("restore from a backup, or accept the loss with kissmirror admin reconcile --accept-missing %s", repo)
 		if l.missing+l.unreadable+l.dangling == 0 {
-			advice = "restore the sidecars from a backup, then run kissmirror index restamp if the copy lost its times"
+			see = "the log names their keys"
+			advice = "restore their sidecars from a backup, then run kissmirror index restamp if the copy lost its times"
 		} else if l.noSidecar > 0 {
-			advice = fmt.Sprintf("restore from a backup (then kissmirror index restamp if the copy lost its times), or accept the loss with kissmirror admin reconcile --accept-missing %s", repo)
+			advice = fmt.Sprintf("restore from a backup (a lost sidecar too, then kissmirror index restamp if the copy lost its times), "+
+				"or accept the loss of what is missing with kissmirror admin reconcile --accept-missing %s", repo)
 		}
 		w.deps.Events.Add(metrics.Event{Time: w.clock.Now(), Level: "warn", Repo: repo, Message: fmt.Sprintf(
-			"%s: %s; see the log and kissmirror_hosted_missing_objects, %s",
-			repo, strings.Join(parts, "; "), advice)})
+			"%s: %s; %s, %s", repo, strings.Join(parts, "; "), see, advice)})
 	}
 }
 

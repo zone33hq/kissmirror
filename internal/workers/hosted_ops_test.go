@@ -640,7 +640,9 @@ func TestReconcileKeepsAPublishedHostedObjectThatLostItsSidecar(t *testing.T) {
 			continue
 		}
 		n++
-		want := "releases: 3 published hosted objects have lost their sidecar, kept and not served; see the log and kissmirror_hosted_missing_objects, restore the sidecars from a backup, then run kissmirror index restamp if the copy lost its times"
+		// The gauge reads 0 for them: the event does not point at it (Plan
+		// P final review F3).
+		want := "releases: 3 published hosted objects have lost their sidecar, kept and not served; the log names their keys, restore their sidecars from a backup, then run kissmirror index restamp if the copy lost its times"
 		if e.Message != want || e.Level != "warn" {
 			t.Errorf("event %+v", e)
 		}
