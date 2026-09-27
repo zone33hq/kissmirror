@@ -380,6 +380,21 @@ func TestHostedReadOnly(t *testing.T) {
 	}
 	resp, body := g.do(http.MethodGet, "/tools/a.txt", nil)
 	g.wantStatus(resp, body, http.StatusOK)
+	// No credentials: 401 first, which auth's records cover, not a publish.
+	resp, body = g.put("/tools/a.txt", "b", "X-Test-Caller", "anonymous")
+	g.wantStatus(resp, body, http.StatusUnauthorized)
+	// The PUT and the DELETE of a caller admission let through are
+	// refused writes, audited and counted (Plan P final review, ruling
+	// R-T8 reversed); the POST is no write.
+	want := []string{"publish ok a.txt", "publish refused a.txt", "delete refused a.txt"}
+	if got := g.audit.recorded(); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("audit\n got %q\nwant %q", got, want)
+	}
+	var b bytes.Buffer
+	g.reg.WriteText(&b)
+	if line := `kissmirror_hosted_uploads_total{repo="tools",result="refused"} 1`; !strings.Contains(b.String(), line) {
+		t.Errorf("missing %s", line)
+	}
 }
 
 func TestHostedMethodsAndPaths(t *testing.T) {

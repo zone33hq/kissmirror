@@ -3055,6 +3055,9 @@ rows:
     assert:
       stdout_contains: [KM-SNIPPET-FAILS-405, KM-PUT-405, KM-DELETE-405, KM-READS-404, KM-OK]
       stdout_absent: [KM-ACCEPTED]
+      audit:
+        - {action: publish, repo: tools-ro, key: "{{.Family}}/a.bin", result: refused}
+        - {action: delete, repo: tools-ro, key: "{{.Family}}/a.bin", result: refused}
 
   - id: hosted-max-upload
     title: "max_upload 1KiB: 1024 bytes are published, 1025 declared are 413 before the body, a chunked body is cut at 413"

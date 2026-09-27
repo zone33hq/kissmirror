@@ -18,7 +18,7 @@ import (
 // audited as `delete`, or store.TombstoneRetention for retention, audited as
 // `retention.delete` (one record per key; a unit of several keys gets one
 // per key). A delete of a read-only repo is ErrReadOnly, retention's too:
-// read_only freezes the repo (review I6). Nothing deletes a held object
+// read_only freezes the repo (review I6); a client's is audited as refused. Nothing deletes a held object
 // (a *HeldError, which is ErrHeld): a hold that the delete level could
 // bypass would not be a hold (Plan P ruling R28). A client's refused delete
 // is audited as `delete` refused; retention skips the unit.
@@ -47,11 +47,6 @@ func (s *Service) delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 	if err != nil {
 		return err
 	}
-	// A read-only repo is frozen: a client's delete and retention's alike
-	// (review I6).
-	if repo.ReadOnly {
-		return ErrReadOnly
-	}
 	action := audit.ActionDelete
 	switch reason {
 	case store.TombstoneDelete:
@@ -59,6 +54,16 @@ func (s *Service) delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 		action = audit.ActionRetentionDelete
 	default:
 		return fmt.Errorf("hosted: delete reason %q (delete or retention)", reason)
+	}
+	// A read-only repo is frozen: a client's delete and retention's alike
+	// (review I6). A client's is audited as refused, since its caller passed
+	// admission holding delete (Plan P final review, ruling R-T8 reversed);
+	// retention skips the repo, as for a hold.
+	if repo.ReadOnly {
+		if reason == store.TombstoneDelete {
+			s.auditRefused(ctx, c, action, repo.Name, key, map[string]any{"reason": "read_only"})
+		}
+		return ErrReadOnly
 	}
 
 	// The package is the record's, read once to know which lock to take and

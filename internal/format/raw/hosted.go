@@ -115,14 +115,12 @@ func (h *hostedHandler) serve(w http.ResponseWriter, r *http.Request) cache.Outc
 		}
 		return cache.Fail(w, http.StatusNotFound, cache.NotFound, "", "not found")
 	case http.MethodPut:
-		if h.repo.ReadOnly {
-			return h.refuseMethod(w, h.allow())
-		}
+		// A read-only repo's 405 comes from the hosted package, which
+		// audits it (Plan P final review, ruling R-T8 reversed): a caller
+		// without credentials is still refused first, with 401, which
+		// auth's own records cover.
 		return h.put(w, r, p)
 	case http.MethodDelete:
-		if h.repo.ReadOnly {
-			return h.refuseMethod(w, h.allow())
-		}
 		return h.delete(w, r, p)
 	}
 	return h.refuseMethod(w, h.allow())

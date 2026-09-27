@@ -124,15 +124,26 @@ func TestDeleteRules(t *testing.T) {
 		t.Errorf("bad key: %v", err)
 	}
 	g.repo.ReadOnly = true
+	before := len(g.audit.recorded())
 	wantErr(t, g.svc.Delete(ctx, ci, g.repo, "a.txt", store.TombstoneDelete), ErrReadOnly)
-	// read_only freezes retention too (review I6).
+	// A client's delete of a read-only repo is audited as refused (Plan P
+	// final review, ruling R-T8 reversed).
+	calls := g.audit.recorded()
+	if len(calls) != before+1 || calls[before].action != audit.ActionDelete || calls[before].result != audit.ResultRefused ||
+		calls[before].detail["reason"] != "read_only" {
+		t.Errorf("records %+v", calls[before:])
+	}
+	// read_only freezes retention too (review I6), which skips it unaudited.
 	wantErr(t, g.svc.Delete(ctx, ci, g.repo, "a.txt", store.TombstoneRetention), ErrReadOnly)
+	if n := len(g.audit.recorded()); n != before+1 {
+		t.Errorf("retention's skip of a read-only repo was audited: %+v", g.audit.recorded()[before:])
+	}
 	g.repo.ReadOnly = false
 	// A retention delete's record is retention.delete.
 	if err := g.svc.Delete(ctx, ci, g.repo, "a.txt", store.TombstoneRetention); err != nil {
 		t.Fatal(err)
 	}
-	calls := g.audit.recorded()
+	calls = g.audit.recorded()
 	if last := calls[len(calls)-1]; last.action != audit.ActionRetentionDelete || last.detail["reason"] != store.TombstoneRetention {
 		t.Errorf("record %+v", last)
 	}

@@ -182,6 +182,16 @@ func TestPublishRefusesAReadOnlyRepoAndBadKeys(t *testing.T) {
 	u.Body = failingReader{t}
 	_, err := g.svc.Publish(ctx, u)
 	wantErr(t, err, ErrReadOnly)
+	// Refused, audited and counted, before a byte is read (Plan P final
+	// review, ruling R-T8 reversed).
+	calls := g.audit.recorded()
+	if len(calls) != 1 || calls[0].action != audit.ActionPublish || calls[0].result != audit.ResultRefused ||
+		calls[0].key != "a.txt" || calls[0].detail["reason"] != "read_only" {
+		t.Errorf("records %+v", calls)
+	}
+	if v := metricValue(g, `kissmirror_hosted_uploads_total{repo="tools",result="refused"}`); v != "1" {
+		t.Errorf("refused uploads %q", v)
+	}
 
 	g = newRig(t)
 	for _, key := range []string{"", "a//b", "../a", "a/./b", "a\x00b", strings.Repeat("k", 251), strings.Repeat("a/", 1100) + "b"} {
@@ -798,4 +808,20 @@ func TestABusyCleanupDoesNotTakeTheSlot(t *testing.T) {
 	if _, err := g.publish("z", "tiny"); !errors.Is(err, ErrNoSpace) || g.cleanups != 2 {
 		t.Errorf("within the minute of a cleanup that ran: %v, %d cleanups", err, g.cleanups)
 	}
+}
+
+// metricValue is the value of one series of the rig's registry, by the line
+// the text format writes for it, "" when there is none.
+func metricValue(g *rig, series string) string {
+	g.t.Helper()
+	var b strings.Builder
+	if err := g.reg.WriteText(&b); err != nil {
+		g.t.Fatal(err)
+	}
+	for _, l := range strings.Split(b.String(), "\n") {
+		if name, value, ok := strings.Cut(l, " "); ok && name == series {
+			return value
+		}
+	}
+	return ""
 }

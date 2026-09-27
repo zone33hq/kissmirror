@@ -83,9 +83,6 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	if err != nil {
 		return nil, err
 	}
-	if u.Repo.ReadOnly {
-		return nil, ErrReadOnly
-	}
 	limit := int64(u.Repo.MaxUpload)
 	if limit <= 0 {
 		limit = math.MaxInt64 - 1
@@ -101,6 +98,13 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	}
 	refuse := func(result, reason string, err error, detail map[string]any) (*store.Meta, error) {
 		return refuseAs(audit.ActionPublish, result, reason, err, detail)
+	}
+	// A read-only repo is frozen (hosted spec §4). The caller passed
+	// admission, holding write: the refusal is audited and counted like
+	// every other, before a byte is read (Plan P final review, ruling R-T8
+	// reversed).
+	if u.Repo.ReadOnly {
+		return refuse(resultRefused, "read_only", ErrReadOnly, nil)
 	}
 	if u.Length > limit {
 		return refuse(resultTooLarge, "too large", ErrTooLarge, map[string]any{"size": u.Length, "max_upload": limit})
