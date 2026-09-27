@@ -1,0 +1,78 @@
+{{define "purpose"}}
+Use a company Maven repository (a hosted Nexus or Artifactory repository) through this instance: as the first upstream of {{.Central}}, pinned to the company's groups, so that Maven and Gradle need nothing more than their usual settings; or as a repo of its own{{if .PrivateOwn}}, {{.Private}}{{end}}, which builds name as a repository.
+{{end}}
+
+{{define "snippet:settings.private.xml"}}
+<!-- ~/.m2/settings.xml for a company repository served by the repo
+     {{.Private}} of its own{{if not .PrivateOwn}} (rename it to the repo listed under repos:){{end}}.
+     The profile adds it to every build; the server entry is its token,
+     read from KISSMIRROR_TOKEN when Maven runs, and sent only when the
+     mirror asks for one. -->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+  <servers>
+    <server>
+      <id>kissmirror-{{.Private}}</id>
+      <username>token</username>
+      <password>${env.KISSMIRROR_TOKEN}</password>
+    </server>
+  </servers>
+  <mirrors>
+{{- template "mirrors" .}}
+  </mirrors>
+  <profiles>
+    <profile>
+      <id>kissmirror-{{.Private}}</id>
+      <repositories>
+        <repository>
+          <id>kissmirror-{{.Private}}</id>
+          <url>{{.PrivateURL}}</url>
+          <releases><enabled>true</enabled></releases>
+          <snapshots><enabled>true</enabled></snapshots>
+        </repository>
+      </repositories>
+    </profile>
+  </profiles>
+  <activeProfiles>
+    <activeProfile>kissmirror-{{.Private}}</activeProfile>
+  </activeProfiles>
+</settings>
+{{end}}
+
+{{define "snippet:repos.private.yaml"}}
+# kissmirror.yaml. The company repository as the first upstream of
+# {{.Central}}, pinned to its groups by path: a com/acme artifact is asked
+# of the company repository only, even while it is down, so a public
+# artifact of the same name can never take its place (dependency
+# confusion), and nothing else is ever asked of it.
+repos:
+  {{.Central}}:
+    upstreams:
+      - name: company
+        url: https://nexus.corp/repository/releases/
+        auth: { username: ci, password_file: /etc/kissmirror/maven-password }
+        names: ["com/acme/*"]
+      - preset: repo1.maven.org
+  # Or a repo of its own, which settings.private.xml adds to every build.
+  # Snapshots are served too: timestamped ones are verified and kept, plain
+  # -SNAPSHOT files are revalidated every ttl.
+  {{.Private}}:
+    format: maven
+    upstreams:
+      - name: company
+        url: https://nexus.corp/repository/maven-snapshots/
+        auth: { username: ci, password_file: /etc/kissmirror/maven-password }
+        ttl: 1m
+{{end}}
+
+{{define "check"}}
+`curl -sI {{.CentralURL}}com/acme/<artifact>/<version>/<artifact>-<version>.pom` answers from the company repository, and the dashboard at {{.Host}}/ shows the company upstream in the {{.Central}} row; the request log names no com/acme path for Maven Central.
+{{end}}
+
+{{define "pitfalls"}}
+A group the company repository publishes is pinned by its path (`com/acme/*`), not by its groupId: pins of a maven repo match the path below the repo, and so does the deny list, which matches `groupId:artifactId` too (`org.example:bad-lib`).
+Maven 4 asks a repository for its .meta/prefixes.txt, and then only for the paths that file lists: Maven Central's does not list com/acme. So a repo with more than one upstream, or with a pin, answers 404 for that file, which turns Maven 4's filter off for it, and a repo with one upstream and no pin serves that upstream's own.
+A company repository that publishes no checksum files has its artifacts stored unverified, with an event on the dashboard: Nexus and Artifactory publish .sha1 beside every file.
+{{template "pitfalls:common" .}}
+{{end}}

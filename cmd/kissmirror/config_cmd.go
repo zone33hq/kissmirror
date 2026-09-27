@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/format/maven"
 )
 
 func init() {
@@ -40,6 +41,11 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	}
+	// Warnings go to stderr and leave the check passing, as serve's start
+	// logs them and starts.
+	for _, w := range maven.NameWarnings(cfg) {
+		fmt.Fprintln(stderr, "kissmirror: warning:", w.Message)
 	}
 	names := make([]string, 0, len(cfg.Repos))
 	for _, r := range cfg.Repos {

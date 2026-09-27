@@ -1,0 +1,61 @@
+{{define "purpose"}}
+Build a Maven or Gradle project in a Dockerfile through this instance, with no file added to the build context and nothing of the mirror left in the image.
+{{end}}
+
+{{define "snippet:dockerfile.maven"}}
+# Builds through KissMirror by default; from the upstreams with:
+#   docker build --build-arg MAVEN_MIRROR= .
+FROM maven:3.9-eclipse-temurin-21
+ARG MAVEN_MIRROR={{.Host}}
+WORKDIR /src
+COPY . .
+# The settings file lives for this step alone, outside the build context:
+# the image does not carry it, and it holds no credential.
+RUN <<EOF
+set -e
+settings="$(mktemp)"
+if [ -n "$MAVEN_MIRROR" ]; then
+cat > "$settings" <<XML
+{{template "settings" .ForBuild}}
+XML
+else
+echo '<settings/>' > "$settings"
+fi
+mvn -B -s "$settings" package
+rm -f "$settings"
+EOF
+{{end}}
+
+{{define "snippet:dockerfile.gradle"}}
+# Builds through KissMirror by default; from the upstreams with:
+#   docker build --build-arg MAVEN_MIRROR= .
+FROM gradle:jdk21
+ARG MAVEN_MIRROR={{.Host}}
+WORKDIR /src
+COPY . .
+# The init script lives for this step alone, outside the build context: the
+# image does not carry it, and it holds no credential.
+RUN <<EOF
+set -e
+dir="$(mktemp -d)"
+if [ -n "$MAVEN_MIRROR" ]; then
+cat > "$dir/kissmirror.init.gradle.kts" <<KTS
+{{template "init" .ForBuild}}
+KTS
+set -- --init-script "$dir/kissmirror.init.gradle.kts"
+fi
+gradle --no-daemon "$@" build
+rm -rf "$dir"
+EOF
+{{end}}
+
+{{define "check"}}
+Build twice with `docker build --no-cache .`: the dashboard at {{.Host}}/ counts misses for the first build and hits for the second, and the second fetches nothing from the upstreams.
+{{end}}
+
+{{define "pitfalls"}}
+The mirror is a build argument whose default is the mirror: a CI job builds through it with no flag, and `--build-arg MAVEN_MIRROR=` builds from the upstreams where the mirror cannot be reached.
+The heredocs need BuildKit, the builder of Docker 23 and later, whose own Dockerfile syntax has them: no `# syntax=` line is needed, and none is written, since it would pull the frontend image from Docker Hub on every build.
+A project with its own Maven or Gradle wrapper runs ./mvnw or ./gradlew in place of mvn or gradle: the wrapper's download of Maven or Gradle itself is not a Maven repository request and does not go through the mirror.
+{{template "pitfalls:common" .}}
+{{end}}

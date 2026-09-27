@@ -1,0 +1,28 @@
+{{define "purpose"}}
+Leave Nexus without changing a URL: the aliases keep /repository/<name>/ working, so settings files, init scripts and CI variables that name the Nexus paths go on as they are.
+{{end}}
+
+{{define "snippet:aliases.yaml"}}
+# kissmirror.yaml: the Nexus paths, as aliases of the repos that now serve
+# them. maven-public, Nexus's group, merged Central with the company's
+# repositories; the mirror merges nothing, so it becomes an alias of
+# {{.Central}}, whose pinned first upstream is the company repository (the
+# private guide). Point clients at {{.Host}} in place of the Nexus host.
+repos:
+  {{.Central}}:
+    aliases: [/repository/maven-central, /repository/maven-public]
+{{- if .PrivateOwn}}
+  {{.Private}}:
+    aliases: [/repository/{{.Private}}]
+{{- end}}
+{{end}}
+
+{{define "check"}}
+`curl -sI {{.Host}}/repository/maven-central/org/apache/commons/commons-lang3/maven-metadata.xml` answers with an `X-KissMirror-Cache` header, as {{.CentralURL}}org/apache/commons/commons-lang3/maven-metadata.xml does.
+{{end}}
+
+{{define "pitfalls"}}
+An alias is a second path to the same repo: its objects are stored once, and the dashboard counts them in the repo's row.
+Nexus's hosted repositories (maven-releases, maven-snapshots) are hosted, not proxied: until the hosted step, they stay on Nexus and are served here as a company upstream (the private guide).
+{{template "pitfalls:common" .}}
+{{end}}

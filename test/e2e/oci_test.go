@@ -71,6 +71,8 @@ func (in *instance) countsFor(r *Row) snapshotter {
 		return in.apk
 	case "rpm":
 		return in.rpm
+	case "maven":
+		return in.maven
 	}
 	return in.fixtureFor(r)
 }

@@ -623,3 +623,44 @@ func TestPageAfterClose(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// Open streams a page: a held one from the store, whatever its size, with
+// the check Body makes, and one an upstream has just sent from its bytes.
+func TestPageOpen(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	up := g.ups["up"]
+	up.serve("/simple/requests/", "version one")
+	q := pageRequest(g, "requests")
+	read := func(p *Page) (string, error) {
+		t.Helper()
+		rc, err := p.Open()
+		if err != nil {
+			return "", err
+		}
+		defer rc.Close()
+		b, err := io.ReadAll(rc)
+		return string(b), err
+	}
+	fresh, err := g.eng.Page(ctx, q, nil)
+	if err != nil || fresh.Result != Miss {
+		t.Fatalf("%+v, %v", fresh, err)
+	}
+	if got, err := read(fresh); err != nil || got != "version one" {
+		t.Errorf("a page just sent opened as %q, %v", got, err)
+	}
+	held, err := g.eng.Page(ctx, q, nil)
+	if err != nil || held.Result != Hit {
+		t.Fatalf("%+v, %v", held, err)
+	}
+	if got, err := read(held); err != nil || got != "version one" {
+		t.Errorf("a held page opened as %q, %v", got, err)
+	}
+	up.serve("/simple/requests/", "version two")
+	g.advance(2 * time.Hour)
+	if _, err := g.eng.Page(ctx, q, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(held); !errors.Is(err, ErrReplaced) {
+		t.Errorf("an older page opened with %v, where the copy it describes is gone", err)
+	}
+}

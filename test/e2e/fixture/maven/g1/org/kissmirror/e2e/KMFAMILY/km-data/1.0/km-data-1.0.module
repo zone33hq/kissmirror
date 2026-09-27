@@ -1,0 +1,32 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "org.kissmirror.e2e.KMFAMILY",
+    "module": "km-data",
+    "version": "1.0",
+    "attributes": { "org.gradle.status": "release" }
+  },
+  "createdBy": { "gradle": { "version": "8.14.5" } },
+  "variants": [
+    {
+      "name": "apiElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-api"
+      },
+      "files": [ { "name": "km-data-1.0.jar", "url": "km-data-1.0.jar", "size": 234, "sha512": "06efb7dddbed1f776a4cbc0712c968494f87553f9f528a1b08eb80f9caad60d8d8d7fb96a5f278318068fa2b1dc4fb62dcb57447bbf895e576d57b86c3baf096", "sha256": "3870da11e46b856cd0b833112863a5e44e76e8b693e6e63b2f9fe6ba93ce5352", "sha1": "6eeed78f9053f0a8457e5d783b42001973f2a560", "md5": "65b8be5615740bb8337465e40c16c227" } ]
+    },
+    {
+      "name": "runtimeElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [ { "name": "km-data-1.0.jar", "url": "km-data-1.0.jar", "size": 234, "sha512": "06efb7dddbed1f776a4cbc0712c968494f87553f9f528a1b08eb80f9caad60d8d8d7fb96a5f278318068fa2b1dc4fb62dcb57447bbf895e576d57b86c3baf096", "sha256": "3870da11e46b856cd0b833112863a5e44e76e8b693e6e63b2f9fe6ba93ce5352", "sha1": "6eeed78f9053f0a8457e5d783b42001973f2a560", "md5": "65b8be5615740bb8337465e40c16c227" } ]
+    }
+  ]
+}

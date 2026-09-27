@@ -139,23 +139,27 @@ func (e *Engine) heldMeta(ctx context.Context, id store.ID) *store.Meta {
 // rendered pages usually needs no more than Meta.FetchedAt.
 func (e *Engine) heldPage(id store.ID, up *config.Upstream, m *store.Meta, res Result, asked bool) *Page {
 	e.stamps.Record(id, e.now()) // a served object, whichever way it is served (spec §6.7)
-	return &Page{Meta: m, Upstream: up, Result: res, Asked: asked, read: func() ([]byte, error) {
+	// open checks the file against the sidecar of the moment, enforcing that
+	// bytes are never served under the wrong Meta: the sidecar it returns is
+	// what says whether the bytes are still the ones Meta describes.
+	open := func() (io.ReadCloser, error) {
 		obj, cur, err := e.store.Open(e.ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		// Open checks the file against the sidecar of the moment, not against
-		// the one this page carries, so the sidecar it returns is what says
-		// whether the bytes are still the ones Meta describes. Two routes lead
-		// here: any lookup that got a 200 in between replaced the copy, and a
-		// follower of a flight is never re-checked after it, so its Meta can
-		// already be a version behind. Either way the caller gets ErrReplaced
-		// and looks the page up again, rather than bytes under the wrong Meta.
 		if !sameCopy(cur, m) {
 			obj.Close()
 			return nil, ErrReplaced
 		}
-		defer obj.Close()
-		return io.ReadAll(io.LimitReader(obj, upstream.MaxPage))
-	}}
+		return obj, nil
+	}
+	p := &Page{Meta: m, Upstream: up, Result: res, Asked: asked, read: func() ([]byte, error) {
+		rc, err := open()
+		if err != nil {
+			return nil, err
+		}
+		defer rc.Close()
+		return io.ReadAll(io.LimitReader(rc, upstream.MaxPage))
+	}, open: open}
+	return p
 }

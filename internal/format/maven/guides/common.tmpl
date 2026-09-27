@@ -1,0 +1,136 @@
+{{/*
+Blocks shared by every environment: the settings file and the init script,
+which the Dockerfile guide writes in a RUN step too (so they hold no dollar
+sign, backquote or backslash of their own: the shell of that step expands
+the build argument in their URLs and must find nothing else to expand), and
+the pitfalls of maven spec §7, one line each.
+*/}}
+
+{{define "mirrors"}}
+{{- if .CentralHas}}
+    <!-- Maven Central: the repository id every build has. -->
+    <mirror>
+      <id>kissmirror-{{.Central}}</id>
+      <mirrorOf>central</mirrorOf>
+      <url>{{.CentralURL}}</url>
+    </mirror>
+{{- else}}
+    <!-- {{.CentralNote}} -->
+{{- end}}
+{{- if .GoogleHas}}
+    <!-- Google's Maven repository, for the builds that declare it with the id google. -->
+    <mirror>
+      <id>kissmirror-{{.Google}}</id>
+      <mirrorOf>google</mirrorOf>
+      <url>{{.GoogleURL}}</url>
+    </mirror>
+{{- else}}
+    <!-- {{.GoogleNote}} -->
+{{- end}}
+{{- if .Insecure}}
+    <!-- This instance is plain http, which Maven 3.8.1 and later refuse
+         for any repository unless this entry, under the id of Maven's own
+         blocker, lifts the refusal. -->
+    <mirror>
+      <id>maven-default-http-blocker</id>
+      <mirrorOf>external:dummy:*</mirrorOf>
+      <url>http://0.0.0.0/</url>
+      <blocked>false</blocked>
+    </mirror>
+{{- end}}
+{{- end}}
+
+{{define "settings" -}}
+<!-- ~/.m2/settings.xml: Maven fetches through KissMirror. Each repository id
+     is routed to its own repo; any other id (a company repository) is left
+     alone. -->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+  <mirrors>
+{{- template "mirrors" .}}
+  </mirrors>
+</settings>
+{{- end}}
+
+{{define "init" -}}
+// kissmirror.init.gradle.kts: every Gradle build of this user fetches
+// through KissMirror, with its build files unchanged. A repository whose URL
+// is one of these is rewritten to the mirror; any other (a company
+// repository) is left alone. pluginManagement needs Gradle 8 or later.
+val kissmirror = mapOf(
+{{- if .CentralHas}}
+    "https://repo.maven.apache.org/maven2" to "{{.CentralURL}}",
+    "https://repo1.maven.org/maven2" to "{{.CentralURL}}",
+{{- else}}
+    // {{.CentralNote}}
+{{- end}}
+{{- if .GoogleHas}}
+    "https://dl.google.com/dl/android/maven2" to "{{.GoogleURL}}",
+    "https://maven.google.com" to "{{.GoogleURL}}",
+{{- else}}
+    // {{.GoogleNote}}
+{{- end}}
+{{- if .PluginsHas}}
+    "https://plugins.gradle.org/m2" to "{{.PluginsURL}}",
+{{- else}}
+    // {{.PluginsNote}}
+{{- end}}
+)
+
+fun RepositoryHandler.kissmirror() {
+    all {
+        if (this is MavenArtifactRepository) {
+            kissmirror[url.toString().trimEnd('/')]?.let { to ->
+                url = uri(to)
+                isAllowInsecureProtocol = url.scheme == "http"
+            }
+        }
+    }
+}
+
+beforeSettings {
+    pluginManagement.repositories {
+        // Every plugin repository the settings file declares is rewritten
+        // as it is added, before its plugins {} block resolves anything.
+        kissmirror()
+        // A build that names no plugin repository uses the Plugin Portal:
+        // the mirror's stands in for it, and gives way to the first
+        // repository the build names, so that the build's order is kept.
+        kissmirror["https://plugins.gradle.org/m2"]?.let { portal ->
+            val implicit = maven {
+                name = "kissmirrorGradlePlugins"
+                url = uri(portal)
+                isAllowInsecureProtocol = url.scheme == "http"
+            }
+            whenObjectAdded { if (this != implicit) remove(implicit) }
+        }
+    }
+}
+
+settingsEvaluated {
+    pluginManagement.repositories.kissmirror()
+    dependencyResolutionManagement.repositories.kissmirror()
+}
+
+allprojects {
+    buildscript.repositories.kissmirror()
+    repositories.kissmirror()
+}
+{{- end}}
+
+{{define "pitfall:http"}}
+{{- if .Insecure}}This instance is addressed over plain http: the settings file lifts Maven's block on http repositories (the maven-default-http-blocker entry), and the init script sets isAllowInsecureProtocol on the repositories it rewrites. Neither is needed over https.
+{{- else}}This instance is addressed over https, which Maven, Gradle and sbt reach with the JDK's certificates; with a private certificate authority, import its certificate into the JDK's truststore first.
+{{- end}}
+{{- end}}
+
+{{define "pitfalls:common"}}
+maven-metadata.xml may lag the upstream by up to its ttl (10 minutes): a version published in that window is fetched when asked for by exact version; only LATEST, RELEASE and version ranges see it late.
+Name the repository ids a mirror stands for: `<mirrorOf>*</mirrorOf>` would send a company repository to the mirror too, where it is not.
+The Gradle init script sets pluginManagement, which needs Gradle 8 or later.
+Gradle's own cache (~/.gradle/caches) and `--offline` are separate from the mirror, as Maven's ~/.m2/repository is: a build that finds a file there does not ask the mirror.
+Credentials stay out of Dockerfiles: the Dockerfile guide builds with the mirror as a build argument and no credential; a token goes in a BuildKit secret, never in an ARG.
+When the instance asks for a token, add `<server><id>kissmirror-<repo></id><username>token</username><password>${env.KISSMIRROR_TOKEN}</password></server>` to the settings file for each mirror id, or `credentials { username = "token"; password = System.getenv("KISSMIRROR_TOKEN") }` to a Gradle repository; Maven sends it when the mirror asks.
+{{template "pitfall:http" .}}
+{{end}}

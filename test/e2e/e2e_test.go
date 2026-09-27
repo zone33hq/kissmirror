@@ -28,6 +28,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/format/apk"
 	"github.com/jonhicks/kissmirror/internal/format/apt"
+	"github.com/jonhicks/kissmirror/internal/format/maven"
 	"github.com/jonhicks/kissmirror/internal/format/npm"
 	"github.com/jonhicks/kissmirror/internal/format/oci"
 	"github.com/jonhicks/kissmirror/internal/format/pypi"
@@ -114,6 +115,12 @@ func referenceRegistry() (*guides.Registry, map[string]*config.Repo) {
 		"rpm": {Name: "rocky", Format: "rpm", Upstreams: []*config.Upstream{
 			{Name: "dl.rockylinux.org", Preset: "dl.rockylinux.org", URL: "https://dl.rockylinux.org/pub/rocky/"},
 		}},
+		// maven-central as the matrix has it: the company repository
+		// pinned first, Central's preset second (maven spec §5.3).
+		"maven": {Name: "maven-central", Format: "maven", Upstreams: []*config.Upstream{
+			{Name: "company", Names: []string{"com/acme/*"}},
+			{Name: "repo1.maven.org", Preset: "repo1.maven.org", URL: "https://repo1.maven.org/maven2/"},
+		}},
 	}
 }
 
@@ -140,6 +147,9 @@ func newGuides() *guides.Registry {
 	}
 	for _, tpl := range rpm.Templates() {
 		reg.Add("rpm", tpl)
+	}
+	for _, tpl := range maven.Templates() {
+		reg.Add("maven", tpl)
 	}
 	return reg
 }
@@ -219,6 +229,7 @@ func TestE2E(t *testing.T) {
 	assertNPMPinsHeld(t, in)
 	assertAPKTamper(t, in)
 	assertRPMTamper(t, in)
+	assertMavenChecks(t, in)
 	in.assertCredentialsKept(t)
 }
 
@@ -293,6 +304,9 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 		if i == 1 && r.RPMGeneration != "" {
 			in.rpmPush(t, r)
 		}
+		if i == 1 && r.MavenGeneration != "" {
+			in.mavenPush(t, r)
+		}
 		before := u.Snapshot()
 		out, code := dockerEnv(t, fmt.Sprintf("%s#%d", r.ID, i+1), script, in.tokenEnv(r), in.runArgs(r)...)
 		assertOutput(t, r, v, out, code, i+1)
@@ -317,6 +331,8 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 		assertAPK(t, r, first, last, total)
 	case "rpm":
 		assertRPM(t, r, first, last, total)
+	case "maven":
+		assertMaven(t, r, first, last, total)
 	default:
 		assertFixture(t, r, v, first, last, total)
 	}
@@ -382,6 +398,12 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 	for name, body := range r.Build.Context {
 		files[name] = render(t, r.ID+".context."+name, body, v)
 	}
+	if r.Format == "maven" {
+		// The row's project is the context, as a team's repository is.
+		for name, body := range mavenProjectFiles(t, r, v) {
+			files[name] = body
+		}
+	}
 	dir := t.TempDir()
 	body := insertAfterFrom(t, dockerfile.Body, render(t, r.ID+".after_from", r.Build.AfterFrom, v))
 	writeContext(t, dir, body, files)
@@ -434,6 +456,9 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 		return
 	case "rpm":
 		assertRPM(t, r, first, last, total)
+		return
+	case "maven":
+		assertMaven(t, r, first, last, total)
 		return
 	}
 	assertFixture(t, r, v, first, last, total)

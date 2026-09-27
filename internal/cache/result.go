@@ -1,7 +1,9 @@
 package cache
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -77,6 +79,10 @@ type Page struct {
 	read func() ([]byte, error) // nil when the bytes are already here
 	body []byte
 	err  error
+
+	// open streams a page the store holds (Open); nil when the bytes are
+	// already here.
+	open func() (io.ReadCloser, error)
 }
 
 // Body returns the bytes of the page. A page that the store holds is read on
@@ -102,6 +108,26 @@ func (p *Page) Body() ([]byte, error) {
 		}
 	})
 	return p.body, p.err
+}
+
+// Open returns the bytes of the page as a stream, for a caller that reads
+// them once and keeps nothing (maven spec §4.2, a checksum computed over the
+// page): a page the store holds is read from the store as it is there,
+// whatever its size, rather than into memory up to upstream.MaxPage, and a
+// page an upstream has just sent is read from the bytes already here. The
+// caller closes it. A copy that went away since the lookup gives
+// ErrReplaced, as Body does. On a held page, Open reopens the store on
+// every call and may return ErrReplaced even when Body already returned the
+// older bytes.
+func (p *Page) Open() (io.ReadCloser, error) {
+	if p.open != nil {
+		return p.open()
+	}
+	b, err := p.Body()
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(b)), nil
 }
 
 // counts turns an outcome into the tallies of spec §9.1. Bytes count as

@@ -10,9 +10,11 @@
 
 **Spec:** `docs/superpowers/specs/2026-09-26-kissmirror-maven-design.md`, with its §12 (the amendments made by the drafting, the integration against real clients and the review, authoritative where the sections above it differ). It extends the step-1 spec, the OCI spec (aliases, the Nexus drop-in), the defaults spec (the catalogue), and follows the npm spec's shape (revalidated documents, immutable verified files).
 
-**Base and landing:** drafted against `c85a259` (main with Plan K, auth) in parallel with Plan N (RPM), then rebased onto Plan N's final draft and verified again task by task on it: **execute this plan after Plan N has landed**. Its shared files (the format list and `file_hosts` message in `resolve.go`, `defaults.yaml`, the goldens, the e2e harness, `matrix.yaml`, the Makefile) carry both formats, rpm first.
+**Base and landing:** drafted against `c85a259` (main with Plan K, auth) in parallel with Plan N (RPM), then rebased onto Plan N's final draft, and re-verified task by task on `main` at `175f238` once Plan N had merged (its `matrix.yaml` block is `main`'s, with the Plan N final review's Fedora rows, plus the maven rows): **execute this plan on main with Plan N**. Its shared files (the format list and `file_hosts` message in `resolve.go`, `defaults.yaml`, the goldens, the e2e harness, `matrix.yaml`, the Makefile) carry both formats, rpm first.
 
 **How this plan was made:** as Plans B to N: the code was written and tested first in a scratch copy, by two drafting agents in parallel (the format and its configuration, run against the real upstreams with real Maven 3.9 and 4, Gradle 8 and 9, sbt and Docker builds; the fixture, the harness, the matrix rows and the live case), merged, integrated by a third against the real clients of the matrix, reviewed whole by Opus with probes (a Critical path to an unverified store through the 404 memory, Maven 4's prefix filter bypassing a pinned company group, Gradle settings plugins bypassing the mirror, all reproduced with real clients and fixed with tests and rows that fail without the fix), re-reviewed on the fixes and fixed once more, rebased onto Plan N, verified task by task on a clean copy of Plan N's draft (each task's tests fail before its code and pass after; the end state equals the draft), race-run on macOS and on Linux as root and as uid 1000, and only then assembled: every code block below is a tested file, byte for byte, and the fixture repository is one base64 block of the tested files.
+
+**How it was executed:** subagent-driven on the branch `worktree-plan-o-maven` from `main` at `175f238` (Plan N merged): Haiku implementers transcribed each task byte for byte, Opus (Tasks 1, 4) and Sonnet (Tasks 2, 3, 5) reviewers gated each task, and an Opus final review probed the branch with the race detector, fuzzing, the live case and the real binary. Task 1's review wrote the engine's same-copy check once (the stored page's read is built on its stream); the final review reproduced a race in which a nearly full disk let a tampered artifact be stored without a hash (286 of 3000 with two upstreams), now closed: a checksum file that cannot be kept means "checksum unavailable" and the artifact is proxied, never stored (0 of 3000). This document was re-assembled from the branch afterwards, so its blocks are the executed code, verified again task by task.
 
 ## Global Constraints
 
@@ -76,7 +78,9 @@ internal/format/maven/handler_test.go                    Task 4
 internal/format/maven/sendfile_test.go                   Task 4
 internal/format/maven/names_test.go                      Task 4
 internal/format/maven/fuzz_test.go                       Task 4
+internal/format/maven/lowdisk_test.go                    Task 4
 cmd/kissmirror/maven_cmd_test.go                         Task 4
+cmd/kissmirror/serve_maven_test.go                       Task 4
 internal/format/maven/layout.go                          Task 4
 internal/format/maven/checksum.go                        Task 4
 internal/format/maven/absent.go                          Task 4
@@ -946,28 +950,10 @@ func (e *Engine) heldMeta(ctx context.Context, id store.ID) *store.Meta {
 // rendered pages usually needs no more than Meta.FetchedAt.
 func (e *Engine) heldPage(id store.ID, up *config.Upstream, m *store.Meta, res Result, asked bool) *Page {
 	e.stamps.Record(id, e.now()) // a served object, whichever way it is served (spec §6.7)
-	p := &Page{Meta: m, Upstream: up, Result: res, Asked: asked, read: func() ([]byte, error) {
-		obj, cur, err := e.store.Open(e.ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		// Open checks the file against the sidecar of the moment, not against
-		// the one this page carries, so the sidecar it returns is what says
-		// whether the bytes are still the ones Meta describes. Two routes lead
-		// here: any lookup that got a 200 in between replaced the copy, and a
-		// follower of a flight is never re-checked after it, so its Meta can
-		// already be a version behind. Either way the caller gets ErrReplaced
-		// and looks the page up again, rather than bytes under the wrong Meta.
-		if !sameCopy(cur, m) {
-			obj.Close()
-			return nil, ErrReplaced
-		}
-		defer obj.Close()
-		return io.ReadAll(io.LimitReader(obj, upstream.MaxPage))
-	}}
-	// Open streams the same copy, with the same check, and no bound: the
-	// caller reads what the store holds as a client of the object would.
-	p.open = func() (io.ReadCloser, error) {
+	// open checks the file against the sidecar of the moment, enforcing that
+	// bytes are never served under the wrong Meta: the sidecar it returns is
+	// what says whether the bytes are still the ones Meta describes.
+	open := func() (io.ReadCloser, error) {
 		obj, cur, err := e.store.Open(e.ctx, id)
 		if err != nil {
 			return nil, err
@@ -978,6 +964,14 @@ func (e *Engine) heldPage(id store.ID, up *config.Upstream, m *store.Meta, res R
 		}
 		return obj, nil
 	}
+	p := &Page{Meta: m, Upstream: up, Result: res, Asked: asked, read: func() ([]byte, error) {
+		rc, err := open()
+		if err != nil {
+			return nil, err
+		}
+		defer rc.Close()
+		return io.ReadAll(io.LimitReader(rc, upstream.MaxPage))
+	}, open: open}
 	return p
 }
 ```
@@ -1103,7 +1097,9 @@ func (p *Page) Body() ([]byte, error) {
 // whatever its size, rather than into memory up to upstream.MaxPage, and a
 // page an upstream has just sent is read from the bytes already here. The
 // caller closes it. A copy that went away since the lookup gives
-// ErrReplaced, as Body does.
+// ErrReplaced, as Body does. On a held page, Open reopens the store on
+// every call and may return ErrReplaced even when Body already returned the
+// older bytes.
 func (p *Page) Open() (io.ReadCloser, error) {
 	if p.open != nil {
 		return p.open()
@@ -5567,7 +5563,9 @@ The format itself (maven spec §4, §5.3, §6, §12). `layout.go` parses a path 
 - Test: `internal/format/maven/sendfile_test.go`
 - Test: `internal/format/maven/names_test.go`
 - Test: `internal/format/maven/fuzz_test.go`
+- Test: `internal/format/maven/lowdisk_test.go`
 - Test: `cmd/kissmirror/maven_cmd_test.go`
+- Test: `cmd/kissmirror/serve_maven_test.go`
 
 **Interfaces:**
 - Consumes: Task 1 (`Page.Open`), Task 2 (`FormatMaven`), Task 3 (`Templates`); the engine's `Page`, `ServeRevalidated`, `ServeFile`, `ServePassthrough`, `OpenFile`, `Held`, `Candidates`, `Record`, `Fail`; `metrics.Events`.
@@ -7305,6 +7303,78 @@ func FuzzMavenChecksum(f *testing.F) {
 }
 ```
 
+Create `internal/format/maven/lowdisk_test.go`:
+
+```go
+package maven
+
+import (
+	"fmt"
+	"net/http"
+	"testing"
+
+	"github.com/jonhicks/kissmirror/internal/cache"
+)
+
+// A checksum file that cannot be kept on a nearly full disk is not "no
+// checksum": the artifact is proxied, unverified and never stored (maven
+// spec §12), and no "no checksum" event is raised, even when the disk
+// recovers between the anchor and the fill. The hook clears the low-disk
+// flag right after the anchor is looked for, the window in which the
+// review's probe stored tampered artifacts with no hash.
+func TestLowDiskAnchorNeverStoresUnverified(t *testing.T) {
+	for _, ups := range [][]string{{"up"}, {"a", "b"}} {
+		t.Run(fmt.Sprint(len(ups)), func(t *testing.T) {
+			g := newRig(t, rigOptions{upstreams: ups})
+			testHookAnchored = func() { g.eng.SetLowDisk(false) }
+			t.Cleanup(func() { testHookAnchored = nil })
+			for _, u := range ups {
+				g.up(u).publish(lang3Jar, jarBody, "sha256")
+				g.up(u).put(lang3Jar, "evil bytes")
+			}
+			g.eng.SetLowDisk(true)
+			resp, body := g.get(lang3Jar)
+			if resp.StatusCode != http.StatusOK || body != "evil bytes" || resp.Header.Get(cache.CacheHeader) != string(cache.Passthrough) {
+				t.Errorf("on a nearly full disk: %d %q %s %q, want the upstream's bytes proxied",
+					resp.StatusCode, body, cache.CacheHeader, resp.Header.Get(cache.CacheHeader))
+			}
+			for _, u := range ups {
+				if g.held(u, lang3Jar) {
+					t.Errorf("the tampered artifact was stored under %s (verified %q)", u, g.meta(u, lang3Jar).Verified)
+				}
+			}
+			if evs := g.eventsWith("no checksum"); len(evs) != 0 {
+				t.Errorf("events %q, want no no-checksum event", evs)
+			}
+			// Once the disk has room, the artifact is verified and refused.
+			if !g.refused(lang3Jar) {
+				t.Error("the tampered artifact was served whole with room on disk")
+			}
+			for _, u := range ups {
+				if g.held(u, lang3Jar) {
+					t.Errorf("the tampered artifact was stored under %s after the disk recovered", u)
+				}
+			}
+		})
+	}
+}
+
+// A checksum file asked for on a nearly full disk, on a repo with several
+// upstreams and the artifact held by none, comes from the upstream that
+// would serve the artifact, proxied (maven spec §12), not a 502.
+func TestLowDiskChecksumOfSeveralUpstreams(t *testing.T) {
+	g := newRig(t, rigOptions{upstreams: []string{"a", "b"}})
+	g.up("a").publish(lang3Jar, jarBody, "sha1")
+	g.up("b").publish(lang3Jar, "b bytes", "sha1")
+	g.eng.SetLowDisk(true)
+	defer g.eng.SetLowDisk(false)
+	g.want(lang3Jar+".sha1", http.StatusOK, sha1Of(jarBody), cache.Passthrough)
+	if g.held("a", lang3Jar+".sha1") || g.held("a", lang3Jar) {
+		t.Error("a file was stored on a nearly full disk")
+	}
+}
+```
+
 Create `cmd/kissmirror/maven_cmd_test.go`:
 
 ```go
@@ -7437,6 +7507,60 @@ func mustRead(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+```
+
+Create `cmd/kissmirror/serve_maven_test.go`:
+
+```go
+package main
+
+import (
+	"crypto/sha1"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+// A maven repo is served by the binary (maven spec §4): an artifact comes
+// through it verified against the checksum file its upstream publishes
+// beside it (§4.3), and the repo is listed at /_status with its format, as
+// every other format's repo is (maven spec §9 acceptance 7; the dashboard
+// has nothing format-specific, so this pins that maven is wired into serve
+// like the others).
+func TestServeMaven(t *testing.T) {
+	const pom = "<project><artifactId>lib</artifactId></project>"
+	sum := sha1.Sum([]byte(pom))
+	up := upstreamServing(t, map[string]string{
+		"/org/acme/lib/1.0/lib-1.0.pom":      pom,
+		"/org/acme/lib/1.0/lib-1.0.pom.sha1": hex.EncodeToString(sum[:]),
+	})
+	data := t.TempDir()
+	body := fmt.Sprintf(`listen: "127.0.0.1:0"
+admin_listen: "127.0.0.1:0"
+data: %q
+shutdown_drain: 0s
+repos:
+  corp:
+    format: maven
+    upstreams:
+      - name: corp
+        url: %q
+`, data, up.URL+"/")
+	in := startServeConfig(t, data, body)
+
+	if resp, respBody := in.get("/corp/org/acme/lib/1.0/lib-1.0.pom"); resp.StatusCode != http.StatusOK || respBody != pom {
+		t.Errorf("the pom through the mirror: %d %q", resp.StatusCode, respBody)
+	}
+	if resp, respBody := in.get("/_status"); resp.StatusCode != http.StatusOK ||
+		!strings.Contains(respBody, `"name":"corp"`) || !strings.Contains(respBody, `"format":"maven"`) {
+		t.Errorf("/_status does not list the maven repo: %d\n%s", resp.StatusCode, respBody)
+	}
+	if code := in.stop(); code != 0 {
+		t.Fatalf("exit code %d: %s", code, in.log.String())
+	}
 }
 ```
 
@@ -8125,6 +8249,18 @@ const (
 // Maven repositories are the hosted step.
 const readOnly = "this mirror is read-only; publishing is not available"
 
+// testHookAnchored is called when anchor returns: for testing only, nil in
+// production. A test clears the low-disk flag there, between the anchor and
+// the fill (maven spec §12).
+var testHookAnchored func()
+
+// errChecksumUnavailable is what anchor gives when a checksum file cannot
+// be kept because the disk is nearly full: the upstream may well publish
+// one, so it is not "no checksum". The artifact is then proxied, unverified
+// and never stored (maven spec §12), since the low-disk flag can clear
+// before a fill starts, and a fill with no hash would store it unchecked.
+var errChecksumUnavailable = errors.New("maven: checksum file not kept on a nearly full disk")
+
 type repoHandler struct {
 	f    *Format
 	repo *config.Repo
@@ -8375,13 +8511,30 @@ func (h *repoHandler) serveArtifact(w http.ResponseWriter, r *http.Request, l lo
 	}
 	up, hash, err := h.artifactUpstream(r.Context(), l)
 	switch {
+	case errors.Is(err, errChecksumUnavailable):
+		h.passthrough(w, r, l, up)
 	case err != nil:
 		h.resolveError(w, r, err, up.Name, start)
 	case up == nil:
 		h.fail(w, r, http.StatusNotFound, cache.NotFound, "not found upstream", start)
 	default:
-		h.serveVerified(w, r, l, up, hash)
+		h.serveVerified(w, r, l, up, hash, start)
 	}
+}
+
+// passthrough proxies an artifact from one upstream without storing it
+// (maven spec §12): its checksum file could not be kept on a nearly full
+// disk, so nothing can verify a fill, and the client's own check of the
+// upstream's checksum file is the only one. The engine is handed the repo
+// with that upstream alone, so that the bytes come from the upstream whose
+// checksum file the client checks them against (§4.3).
+func (h *repoHandler) passthrough(w http.ResponseWriter, r *http.Request, l location, up *config.Upstream) {
+	one := *h.repo
+	one.Upstreams = []*config.Upstream{up}
+	q := h.rawRequest(l)
+	q.Repo = &one
+	out := h.f.deps.Engine.ServePassthrough(w, r, q)
+	h.noteOutcome(up, l.path, out)
 }
 
 // artifactUpstream is the candidate that serves an artifact, and the
@@ -8436,9 +8589,23 @@ func (h *repoHandler) artifactUpstream(ctx context.Context, l location) (*config
 
 // serveVerified serves an artifact of an upstream through the engine, which
 // answers and counts the request. On a miss the hash is the one given, or,
-// when none is, the one the checksum file gives (anchor). An artifact
-// stored without one raises the event of §4.3.
-func (h *repoHandler) serveVerified(w http.ResponseWriter, r *http.Request, l location, up *config.Upstream, given *string) {
+// when none is, the one the checksum file gives (anchor), learned before
+// the engine is asked: a checksum file that cannot be kept on a nearly full
+// disk proxies the artifact instead (passthrough, §12). An artifact stored
+// without a checksum raises the event of §4.3.
+func (h *repoHandler) serveVerified(w http.ResponseWriter, r *http.Request, l location, up *config.Upstream, given *string, start time.Time) {
+	if given == nil && !h.held(r.Context(), up, l.path) {
+		hash, err := h.anchor(r.Context(), up, l)
+		switch {
+		case errors.Is(err, errChecksumUnavailable):
+			h.passthrough(w, r, l, up)
+			return
+		case err != nil:
+			h.resolveError(w, r, err, up.Name, start)
+			return
+		}
+		given = &hash
+	}
 	unverified := false
 	q := h.fileRequest(up, l.path, l.packageName(), octetStream, "")
 	q.Resolve = func(ctx context.Context) (string, string, error) {
@@ -8446,6 +8613,10 @@ func (h *repoHandler) serveVerified(w http.ResponseWriter, r *http.Request, l lo
 		if given != nil {
 			hash = *given
 		} else {
+			// The artifact was held when serveVerified looked and has gone
+			// since (a cleanup): the anchor is learned here. A checksum
+			// file that cannot be kept then fails the request (502) rather
+			// than let a fill store the artifact unchecked (§12).
 			var err error
 			if hash, err = h.anchor(ctx, up, l); err != nil {
 				return "", "", err
@@ -8474,7 +8645,8 @@ func (h *repoHandler) noChecksum(up *config.Upstream, l location) {
 // file through the engine, from the store when held, otherwise fetched once
 // and stored, so that the client's own check later sees the same file. It
 // is "<algo>:<hex>" for the fill, or "" when the upstream publishes neither
-// file or only ones that do not read.
+// file or only ones that do not read; errChecksumUnavailable when a file
+// could not be kept on a nearly full disk, which is not "neither" (§12).
 //
 // A file the upstream answered 404 for within its not_found_ttl (absent.go),
 // and that the store does not hold since, is skipped, which saves Central's
@@ -8483,6 +8655,9 @@ func (h *repoHandler) noChecksum(up *config.Upstream, l location) {
 // skipped are asked again, since any client can have asked for the
 // checksum of a version before it was published.
 func (h *repoHandler) anchor(ctx context.Context, up *config.Upstream, l location) (string, error) {
+	if testHookAnchored != nil {
+		defer testHookAnchored()
+	}
 	var skipped []anchorAlgo
 	for _, a := range anchorAlgos {
 		key := l.path + "." + a.algo
@@ -8503,7 +8678,8 @@ func (h *repoHandler) anchor(ctx context.Context, up *config.Upstream, l locatio
 }
 
 // anchorSum obtains one checksum file of an artifact for anchor: "<algo>:<hex>",
-// or "" when the upstream has no such file or one that does not read.
+// or "" when the upstream has no such file or one that does not read, or
+// errChecksumUnavailable when it cannot be kept on a nearly full disk.
 func (h *repoHandler) anchorSum(ctx context.Context, up *config.Upstream, l location, a anchorAlgo) (string, error) {
 	key := l.path + "." + a.algo
 	obj, _, err := h.f.deps.Engine.OpenFile(ctx, h.fileRequest(up, key, l.packageName(), textType, ""))
@@ -8513,11 +8689,14 @@ func (h *repoHandler) anchorSum(ctx context.Context, up *config.Upstream, l loca
 		return "", nil
 	case errors.Is(err, cache.ErrUnavailable):
 		// A nearly full disk keeps nothing: the artifact is proxied too,
-		// and a proxied file is checked by its client alone (step-1 spec
-		// §10). Any other reason not to keep a checksum file must not let
-		// the artifact be stored unchecked.
+		// never stored, and a proxied file is checked by its client alone
+		// (step-1 spec §10, maven spec §12). The flag can clear before the
+		// fill starts, so this is a distinct answer and not "no checksum",
+		// which would let the fill store the artifact with no hash. Any
+		// other reason not to keep a checksum file must not let the
+		// artifact be stored unchecked either.
 		if h.f.deps.Engine.Status().LowDisk {
-			return "", nil
+			return "", errChecksumUnavailable
 		}
 		return "", err
 	case err != nil:
@@ -8585,6 +8764,12 @@ func (h *repoHandler) serveChecksum(w http.ResponseWriter, r *http.Request, l lo
 		return
 	}
 	up, _, err := h.artifactUpstream(r.Context(), art)
+	if errors.Is(err, errChecksumUnavailable) {
+		// The upstream is known, only its checksum file could not be kept
+		// on a nearly full disk: the file is served from it, proxied while
+		// the disk is full, as the artifact is (§12).
+		err = nil
+	}
 	switch {
 	case err != nil:
 		h.resolveError(w, r, err, up.Name, start)
@@ -9365,7 +9550,7 @@ Expected: `gofmt` prints nothing, `vet` is silent, PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add cmd/kissmirror/config_cmd.go cmd/kissmirror/formats.go cmd/kissmirror/maven_cmd_test.go cmd/kissmirror/serve_cmd.go internal/format/maven/absent.go internal/format/maven/absent_test.go internal/format/maven/checksum.go internal/format/maven/checksum_test.go internal/format/maven/events.go internal/format/maven/fuzz_test.go internal/format/maven/handler.go internal/format/maven/handler_test.go internal/format/maven/harness_test.go internal/format/maven/layout.go internal/format/maven/layout_test.go internal/format/maven/maven.go internal/format/maven/names_test.go internal/format/maven/package.go internal/format/maven/sendfile_test.go
+git add cmd/kissmirror/config_cmd.go cmd/kissmirror/formats.go cmd/kissmirror/maven_cmd_test.go cmd/kissmirror/serve_cmd.go cmd/kissmirror/serve_maven_test.go internal/format/maven/absent.go internal/format/maven/absent_test.go internal/format/maven/checksum.go internal/format/maven/checksum_test.go internal/format/maven/events.go internal/format/maven/fuzz_test.go internal/format/maven/handler.go internal/format/maven/handler_test.go internal/format/maven/harness_test.go internal/format/maven/layout.go internal/format/maven/layout_test.go internal/format/maven/lowdisk_test.go internal/format/maven/maven.go internal/format/maven/names_test.go internal/format/maven/package.go internal/format/maven/sendfile_test.go
 git commit -m "feat(maven): the format: metadata revalidated with computed checksums, artifacts verified against their upstream's checksum file, a bounded 404 memory, pins by group path, Maven 4 prefixes; registered, with names warnings (maven spec §4, §6, §12)"
 ```
 
@@ -17336,6 +17521,11 @@ rows:
     runs: 2
     setup: |
       rpm --import {{.RPMKeyFile}}
+      # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+      # guide (spec §7, §12): disabled here, in the row, not in the guide
+      # under test, so this row needs no egress to Fedora's infrastructure
+      # (step-1 spec §2, §11, final review I1).
+      dnf config-manager setopt fedora-cisco-openh264.enabled=0
     script: |
       sh -e snippets/repos.fedora
       dnf -y install km-hello
@@ -17344,8 +17534,6 @@ rows:
       grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
     assert:
       stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
-      # fedora-cisco-openh264's metalink stays (the guide leaves it on
-      # codecs.fedoraproject.org): only Fedora's own repositories' must go.
       stdout_absent: ["metalink?repo=fedora-$releasever", "metalink?repo=fedora-43&", "metalink?repo=fedora-debug-", "metalink?repo=fedora-source-", "metalink?repo=updates-", "GPG check FAILED", "Curl error"]
       fixture:
         rpm_packages_min: 2
@@ -17369,6 +17557,11 @@ rows:
     runs: 2
     setup: |
       rpm --import {{.RPMKeyFile}}
+      # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+      # guide (spec §7, §12): disabled here, in the row, not in the guide
+      # under test, so this row needs no egress to Fedora's infrastructure
+      # (step-1 spec §2, §11, final review I1).
+      dnf config-manager setopt fedora-cisco-openh264.enabled=0
     script: |
       sh -e snippets/repos.fedora
       dnf -y install km-hello
@@ -17377,8 +17570,6 @@ rows:
       grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
     assert:
       stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
-      # fedora-cisco-openh264's metalink stays (the guide leaves it on
-      # codecs.fedoraproject.org): only Fedora's own repositories' must go.
       stdout_absent: ["metalink?repo=fedora-$releasever", "metalink?repo=fedora-44&", "metalink?repo=fedora-debug-", "metalink?repo=fedora-source-", "metalink?repo=updates-", "GPG check FAILED", "Curl error"]
       fixture:
         rpm_packages_min: 2
@@ -17682,6 +17873,11 @@ rows:
       after_from: |
         COPY RPM-GPG-KEY-kissmirror-test {{.RPMKeyFile}}
         RUN rpm --import {{.RPMKeyFile}}
+        # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+        # guide (spec §7, §12): disabled here, before the snippet's own RUN,
+        # not in the guide under test, so this build needs no egress to
+        # Fedora's infrastructure (step-1 spec §2, §11, final review I1).
+        RUN dnf config-manager setopt fedora-cisco-openh264.enabled=0
       run_after: |
         km-hello
         if grep -rqsF "{{.HostPort}}" /etc/yum.repos.d /etc/dnf /usr/share/dnf5/repos.d /var/cache/dnf /var/cache/libdnf5; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
@@ -18050,6 +18246,13 @@ rows:
     runs: 2
     setup: |
       rpm --import {{.RPMKeyFile}}
+      # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+      # guide (spec §7, §12): disabled here, in the row, not in the guide
+      # under test, so this row needs no egress to Fedora's infrastructure
+      # (step-1 spec §2, §11, final review I1). config-manager writes an
+      # override that applies regardless of where the repository file
+      # itself lives, so it works before the guide's own copy step too.
+      dnf config-manager setopt fedora-cisco-openh264.enabled=0
     script: |
       sh -e snippets/repos.fedora
       dnf -y install km-hello
@@ -20661,4 +20864,5 @@ git commit -m "test(maven): the fixture repository in four layouts and its serve
 | Lane A | a stricter listing rule for directory names the layout does not fit; the other class limited to root files and dot directories; a bounded 404 memory; a `.sha256` that does not read falls back to `.sha1`; aliases with a leading slash; the http-blocker line for plain-http instances |
 | Integration | `.meta/prefixes.txt` checksums computed (Maven 4 otherwise warns); `names` entries that are not paths warned about; the live probe sends a User-Agent (Central answers 429 to Go's default) |
 | Review | the 404 memory never decides an artifact goes unverified; `.meta/prefixes.txt` 404 on a repo with several upstreams or a pin (Maven 4's filter); settings plugins through the mirror (`beforeSettings`); checksum files from the artifact's upstream; listing pins with a trailing `/`; computed checksums streamed through `Page.Open`, stopped when the client leaves, 502 past 64 MiB; a missing checksum beside a held artifact remembered; `.sha256` asked first even of Central (one extra request per new artifact, kept for the stronger hash) |
+| Execution | Task 1: the same-copy check lives once, in `open`, and `read` is built on it; final review: `errChecksumUnavailable` on a nearly full disk proxies the artifact (never stored, no "no checksum" event), `lowdisk_test.go` makes the race deterministic through a hook, `serve_maven_test.go` checks `/_status`; deferred: a held checksum served from an upstream other than the one that would fill its artifact (the client's own check fails; rare), the 404 memory shared across repos, plain-snapshot checksums revalidated on their own |
 | Rebase | rebased onto Plan N: the shared lines list rpm then maven |

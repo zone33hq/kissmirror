@@ -1,0 +1,106 @@
+{{define "purpose"}}
+Point Gradle 8 and 9 at this instance: an init script rewrites mavenCentral(), google() and the Plugin Portal to the mirror in every build, so build files stay as they are; or the repositories in settings.gradle.kts, for a team that keeps them in the project.
+{{end}}
+
+{{define "snippet:init.gradle.kts"}}
+{{template "init" .}}
+{{end}}
+
+{{define "snippet:settings.gradle.kts"}}
+// settings.gradle.kts, at the top: this build's repositories, through
+// KissMirror. dependencyResolutionManagement applies to the projects that
+// declare no repositories of their own.
+pluginManagement {
+    repositories {
+{{- if .PluginsHas}}
+        maven {
+            url = uri("{{.PluginsURL}}")
+{{- if .Insecure}}
+            isAllowInsecureProtocol = true
+{{- end}}
+        }
+{{- else}}
+        // {{.PluginsNote}}
+        gradlePluginPortal()
+{{- end}}
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+{{- if .CentralHas}}
+        maven {
+            url = uri("{{.CentralURL}}")
+{{- if .Insecure}}
+            isAllowInsecureProtocol = true
+{{- end}}
+        }
+{{- else}}
+        // {{.CentralNote}}
+        mavenCentral()
+{{- end}}
+{{- if .GoogleHas}}
+        maven {
+            url = uri("{{.GoogleURL}}")
+{{- if .Insecure}}
+            isAllowInsecureProtocol = true
+{{- end}}
+        }
+{{- else}}
+        // {{.GoogleNote}}
+        google()
+{{- end}}
+    }
+}
+{{end}}
+
+{{define "snippet:gradle.check"}}
+# Resolves one dependency and one plugin in an empty project, and prints the
+# repository the dependency came from. grep exits 1 when it is not the
+# mirror: under sh -e that stops the script, and that is the check failing.
+# A Gradle that fails prints its log before the script stops.
+{{- if .CentralNote}}
+# {{.CentralNote}}
+{{- end}}
+{{- if .PluginsNote}}
+# {{.PluginsNote}}
+{{- end}}
+dir="$(mktemp -d)"
+cd "$dir"
+echo 'rootProject.name = "kissmirror-check"' > settings.gradle.kts
+cat > build.gradle.kts <<'EOF'
+plugins {
+    java
+    id("com.github.ben-manes.versions") version "0.51.0"
+}
+repositories { mavenCentral() }
+dependencies { implementation("org.apache.commons:commons-lang3:3.17.0") }
+tasks.register("kissmirrorCheck") {
+    val urls = repositories.filterIsInstance<MavenArtifactRepository>().map { it.url.toString() }
+    val files = configurations.named("runtimeClasspath")
+    doLast {
+        urls.forEach { println("repository " + it) }
+        files.get().forEach { println("resolved " + it.name) }
+    }
+}
+EOF
+gradle --no-daemon -q kissmirrorCheck > check.log || { cat check.log; exit 1; }
+cat check.log
+grep -qxF 'resolved commons-lang3-3.17.0.jar' check.log
+grep -xF 'repository {{.CentralURL}}' check.log
+cd - > /dev/null
+rm -rf "$dir"
+{{end}}
+
+{{define "check"}}
+{{- if .CentralHas}}
+`gradle --info build | grep Downloading` names {{.CentralURL}}…{{if .PluginsHas}} and {{.PluginsURL}}…{{end}} for each file Gradle fetches. Build on two machines: the dashboard at {{.Host}}/ counts misses for the first and hits for the second.
+{{- else}}
+Until {{.Central}} is listed under `repos:`, `gradle --info build | grep Downloading` names repo.maven.apache.org.
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+The init script rewrites repositories by URL: a build that names Central, Google or the Plugin Portal by another URL (a trailing path, another host) keeps it, and so does one that declares a company repository.
+A settings.gradle.kts whose dependencyResolutionManagement sets `repositoriesMode` to FAIL_ON_PROJECT_REPOS refuses the repositories a project declares; the init script only rewrites them, so it works either way.
+{{template "pitfalls:common" .}}
+{{end}}

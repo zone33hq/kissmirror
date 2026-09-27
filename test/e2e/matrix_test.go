@@ -141,6 +141,13 @@ type Row struct {
 	// row, whose epel-release comes from Rocky Linux's extras). snippet_repos
 	// names the one a snippet is rendered for.
 	RPMRepos map[string]string `yaml:"rpm_repos"`
+	// MavenGeneration moves the row's family on the maven fixture to that
+	// generation after the first run: a new version published (maven spec
+	// §8.2, the maven-push row). MavenProject is what the row's project
+	// resolves and prints (maven_test.go); a maven row's Repo is the repo
+	// its snippets are rendered for, maven-central by default.
+	MavenGeneration string        `yaml:"maven_generation"`
+	MavenProject    *MavenProject `yaml:"maven_project"`
 
 	// Family is the fixture project family this row installs; it defaults to
 	// the row's id, so that rows can run in parallel and still assert what
@@ -324,6 +331,11 @@ type Fixture struct {
 	// rpm_repomd_min, rpm_repomd_last, rpm_index_repeats_max,
 	// rpm_signatures_min and rpm_others_min.
 	fixture.RPMExpect `yaml:",inline"`
+
+	// The maven rows' keys, counted over the row's family on the maven
+	// fixture: maven_artifacts_min, maven_artifacts_last,
+	// maven_artifact_repeats_max and maven_metadata_min.
+	fixture.MavenExpect `yaml:",inline"`
 }
 
 func loadMatrix(path string) (*Matrix, error) {
@@ -442,6 +454,12 @@ func (r *Row) normalise() error {
 	}
 	if r.Format == "rpm" {
 		return r.normaliseRPM()
+	}
+	if r.Format != "maven" && (r.MavenGeneration != "" || r.MavenProject != nil) {
+		return fmt.Errorf("maven_generation and maven_project are for maven rows")
+	}
+	if r.Format == "maven" {
+		return r.normaliseMaven()
 	}
 	if r.Format != "oci" {
 		if r.Repo != "" || r.Registry != "" || len(r.SnippetRepos) > 0 || r.MoveTag != nil {
