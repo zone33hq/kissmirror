@@ -195,7 +195,7 @@ What a rule applies to depends on the format:
 
 - The **first rule that matches** a unit decides; a unit that no rule matches is kept. A rule without `match` matches every unit; an `untagged_days` rule matches only OCI manifests with no tag.
 - Within its rule, a unit is **kept** if it is younger than `keep_days` (since publish, or since the tag was set), or among the `keep_last` most recent, or, past both, **used** within `keep_if_used_days`.
-- **Used** reuses the access stamps (core §9.2): a download for raw, PyPI and npm; a manifest `GET` or `HEAD` by tag or digest for OCI (a `docker pull` of an image already present sends only a `HEAD`). Layer downloads do not count.
+- **Used** reuses the access stamps (core §9.2): a download for raw, PyPI and npm; a manifest `GET` or `HEAD` by tag or digest for OCI (a `docker pull` of an image already present sends only a `HEAD`). Layer downloads do not count. A publish is not a use, nor is a hold, a release or a change of state: a unit nobody downloaded is "never used".
 
 ### 9.2 Never deleted by retention
 
@@ -245,7 +245,7 @@ Retention writes tombstones like a manual delete. PyPI file names and npm versio
 
 - **Rebuild** reads `meta/`, with the hosted sidecars' records, and `records/`. Access stamps are set to now (core §9.3), which can only delay a `keep_if_used_days` deletion.
 - **Reconcile**, for hosted repos, is stricter than for proxy repos, because their objects are originals:
-  - an object without a sidecar, older than the grace period, is removed: an upload that crashed before its answer;
+  - an object without a sidecar, older than the grace period, is removed only when the index has no row for it **and** it is newer than the index's last build: an upload that crashed before its answer. With a row, or older than the index (a rebuild cannot index an object whose sidecar is gone), it may be a published original: a tombstone naming its sha256, not older than its publish, finishes the delete a crash cut short; otherwise its bytes are kept and reported (`hosted_no_sidecar`), not served, until its sidecar is restored from a backup or an operator removes it by hand, accepting the loss;
   - a sidecar whose object is gone, or a tag or dist-tag pointing to nothing, is **data loss**: an event per key and a metric, never a silent removal. `kissmirror admin reconcile --accept-missing <repo>` (`admin`, audited) removes such rows and pointers.
 
 ## 12. Testing and acceptance
@@ -291,14 +291,15 @@ Plan P was drafted code first (five lanes, an integration pass, a whole-draft re
 
 **Store and index**
 - The sidecar's version stays 1; the data directory's format is 4. Putting the marker back to 3 after something was published lets an older binary treat hosted sidecars as unreadable and remove them: the upgrade notes say a rollback is safe only before the first publish.
-- A hosted commit renames the object first, then writes its sidecar (the reverse of a proxy fill), and a hosted delete removes the sidecar first: a crash leaves an object without a sidecar, which reconcile removes after the grace as an unanswered upload, never a false data loss. An overwrite never inherits the old stamp (its time moves on when size and time would match), so the old sidecar can never describe new bytes.
+- A hosted commit renames the object first, then writes its sidecar (the reverse of a proxy fill), and a hosted delete removes the sidecar first: a crash leaves an object without a sidecar, which reconcile removes after the grace as an unanswered upload (when the index has no row for it and it is newer than the index), never a false data loss. An overwrite never inherits the old stamp (its time moves on when size and time would match), so the old sidecar can never describe new bytes.
 - Publish and tag times are stored to the nanosecond, so that `keep_last` ranks files a CI job publishes within one second.
 - `max_size` and `min_free` measure and evict proxy objects only; hosted bytes have their own gauge, `kissmirror_hosted_bytes{repo}`.
 
 **Uploads**
 - A raw file is its own package: the package lock is the key, and `keep_last` still groups by directory.
 - An upload asks for room before it is read: its declared length, or nothing for a body of unknown length, which a full disk then stops with ENOSPC (507). The check never waits for a cleanup pass already running (it answers 507 after at most 5 s), a cleanup refused as busy does not use up its once-a-minute turn, and a client that goes away while it waits is not recorded as "no space" (the request log shows 499).
-- Every refused publish is audited (`publish` refused, with the reason), not only the 507.
+- Every refused publish or delete by a caller that passed admission is audited (`publish` or `delete` refused, with the reason), not only the 507: a `read_only` repo's 405 and a declared oversize 413 included, and counted in `kissmirror_hosted_uploads_total` (`refused`, `too_large`). A 401 (no credentials) is recorded by the auth audit, not as a publish.
+- A DELETE of a key whose sidecar cannot be read answers 409, like a PUT, a hold and a release of it, audited `delete` refused with reason `unreadable`; retention skips such a unit.
 - An identical retry answers as the public registries do and counts as `published` in the client request metrics, `identical` in `kissmirror_hosted_uploads_total`.
 - A hold blocks every delete and every overwrite (409 "held (<reason>): release it first").
 - An object whose bytes do not match its sidecar (an interrupted write): an overwrite repo replaces it (audited with `undescribed: true`), any other repo answers 409 naming `kissmirror index restamp`; a DELETE removes the pair, audited with `undescribed: true`. `index restamp` and `index verify` hash hosted objects and never bless other bytes.
@@ -317,10 +318,12 @@ Plan P was drafted code first (five lanes, an integration pass, a whole-draft re
 - A pass deletes a key only if its sha256 and publish time still match the plan; otherwise it is skipped as "changed since the plan". Undescribed objects are skipped with the restamp reason.
 - A `read_only` repo is frozen: its plan keeps everything, `retention run` answers 400, and the nightly pass notes "skipped: read_only".
 - The plan is built in memory (paging is for later), not in batches of 500.
+- A publish is not a use: `keep_if_used_days` and the plan's "used N days ago" count downloads only. A published row starts "never used"; a hold, a release or a change of state leaves its last use as it was. A rebuild still sets the stamps to now (§11), which can only delay a deletion.
 
 **Reconcile**
 - Data loss raises one event per repo per pass with the count, a log line per key, and `kissmirror_hosted_missing_objects{repo}`. A sidecar that cannot be read is counted once, as unreadable, not also as missing.
 - A tombstone with the same sha256, newer than the sidecar's publish time, finishes a delete that a crash cut short, instead of counting a loss. Presence is judged by the object's own file, so present bytes are never removed, whatever their sidecar says.
+- A hosted object without a sidecar is removed only when the index has no row for it **and** it is newer than the index (the index records when its last finished rebuild started): an upload never answered. With a row, a tombstone of its sha256 not older than its publish finishes the delete; without a row and older than the index, a tombstone naming the hash of its bytes, not older than the file, does the same. Otherwise the bytes are kept and reported (`hosted_no_sidecar` in the report, the repo's event, a log line per key), not served, until restored from a backup or removed by hand. The removal of an unanswered upload takes the key's package lock, then its object lock, and looks again at the sidecar and the file's time under both. `--accept-missing` names in its planned record the held keys whose hold goes with their sidecar. Loss events of a repo that has left the configuration are shown to admins only.
 - `--accept-missing` writes two records (the candidates, fail closed, then the keys removed), and writes no tombstone. One reconcile pass runs at a time; another answers 409.
 
 **Operations and guides**
