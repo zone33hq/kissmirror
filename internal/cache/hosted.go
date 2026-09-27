@@ -185,6 +185,38 @@ func (e *Engine) DeleteHostedWithoutSidecar(ctx context.Context, id store.ID) (b
 	return true, nil
 }
 
+// RemoveHostedOrphan removes a hosted object that has no sidecar and that
+// reconcile reported (o, from Store.Orphans), and reports whether it did:
+// an upload that was never answered, or the bytes of a delete a crash cut
+// short (Plan P final review I2). Only hosted.Service calls it, under the
+// key's package lock; the object's lock is taken here, and under it the
+// sidecar is looked at again: one that is there, readable or not, keeps
+// the bytes, since a commit has described them in the meantime. The store
+// refuses a file whose modification time is no longer o's
+// (store.ErrOrphanChanged): new bytes at the old path. A store that cannot
+// read a sidecar alone keeps everything.
+func (e *Engine) RemoveHostedOrphan(ctx context.Context, o store.Orphan) (bool, error) {
+	if !o.Hosted || !o.ID.Hosted() || o.Reason != store.ReasonNoSidecar {
+		return false, fmt.Errorf("%w: %s", ErrNotHosted, o.Path)
+	}
+	defer e.keys.Lock(o.ID)()
+	r, ok := e.store.(sidecarReader)
+	if !ok {
+		return false, nil
+	}
+	switch _, err := r.Sidecar(ctx, o.ID); {
+	case err == nil, errors.Is(err, store.ErrUnreadable):
+		return false, nil
+	case errors.Is(err, store.ErrNotFound):
+	default:
+		return false, err
+	}
+	if err := e.store.RemoveOrphan(ctx, o); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // sidecarReader is a store that can read a sidecar whether its object is
 // there or not: *store.FS.
 type sidecarReader interface {

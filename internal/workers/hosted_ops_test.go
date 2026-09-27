@@ -190,7 +190,8 @@ func TestReconcileNeverRemovesAHostedObjectWithItsSidecar(t *testing.T) {
 	unreadable := g.stray("meta", "releases/_hosted/broken.tgz.json", "{not json", 2*store.OrphanGrace)
 	crashed := g.stray("objects", "releases/_hosted/crashed.tgz", "bytes", 2*store.OrphanGrace)
 	young := g.stray("objects", "releases/_hosted/young.tgz", "bytes", time.Minute)
-	g.deps.Hosted = danglingStub{repo: "releases", pointers: []index.Pointer{{Repo: "releases", Kind: store.RecordTags, Scope: "app", Name: "v1", Target: "sha256:gone"}}}
+	svc, _ := g.withHosted()
+	g.deps.Hosted = danglingStub{Hosted: svc, repo: "releases", pointers: []index.Pointer{{Repo: "releases", Kind: store.RecordTags, Scope: "app", Name: "v1", Target: "sha256:gone"}}}
 	w := g.start()
 
 	rep, err := w.RunReconcile(ctx)
@@ -270,18 +271,15 @@ func exists(path string) bool {
 }
 
 // danglingStub is a hosted service whose one repo has the given dangling
-// pointers.
+// pointers; everything else is the real service's.
 type danglingStub struct {
+	Hosted
 	repo     string
 	pointers []index.Pointer
 }
 
 func (d danglingStub) Run(context.Context, authz.Caller, *config.Repo, bool) (hosted.RetentionReport, error) {
 	return hosted.RetentionReport{}, nil
-}
-
-func (d danglingStub) FinishDeleted(context.Context, store.ID, string, time.Time) (bool, error) {
-	return false, nil
 }
 
 func (d danglingStub) DanglingPointers(_ context.Context, repo *config.Repo) ([]index.Pointer, error) {
@@ -738,6 +736,7 @@ func TestReconcileWalksOnWhenTheIndexCannotGiveAHostedRow(t *testing.T) {
 	unanswered := g.stray("objects", "releases/_hosted/z/unanswered.tgz", "bytes", 2*store.OrphanGrace)
 	// Phase 1 walks complete objects only: phase 3's lookup is the first.
 	g.ix.setGetErr(lost.Key, errors.New("index: disk I/O error"))
+	g.withHosted()
 	w := g.start()
 
 	rep, err := w.RunReconcile(ctx)
@@ -766,5 +765,46 @@ func TestReconcileWalksOnWhenTheIndexCannotGiveAHostedRow(t *testing.T) {
 	}
 	if !exists(object) {
 		t.Error("the bytes of a hosted object whose row could not be read went")
+	}
+}
+
+// Reconcile removes an unanswered hosted upload through the hosted service,
+// under the key's package lock (Plan P final review I2): while a publish of
+// the key holds that lock, the pass waits, and the bytes stay; once it is
+// free, the upload goes.
+func TestReconcileRemovesAnUnansweredUploadUnderItsPackageLock(t *testing.T) {
+	g := newHostedRig(t)
+	g.index(base)
+	unanswered := g.stray("objects", "releases/_hosted/a/unanswered.tgz", "bytes", 2*store.OrphanGrace)
+	g.withHosted()
+	w := g.start()
+
+	unlock := g.eng.Engine.(*cache.Engine).PackageLock("releases", "a/unanswered.tgz")
+	type result struct {
+		rep ReconcileReport
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		rep, err := w.RunReconcile(ctx)
+		done <- result{rep, err}
+	}()
+	select {
+	case r := <-done:
+		unlock()
+		t.Fatalf("reconcile did not wait for the package lock: %+v %v", r.rep, r.err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if !exists(unanswered) {
+		unlock()
+		t.Fatal("the upload went while its package lock was held")
+	}
+	unlock()
+	r := <-done
+	if r.err != nil || r.rep.Orphans != 1 || r.rep.Errors != 0 {
+		t.Fatalf("report %+v %v", r.rep, r.err)
+	}
+	if exists(unanswered) {
+		t.Error("the unanswered upload is still there")
 	}
 }

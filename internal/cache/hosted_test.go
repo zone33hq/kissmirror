@@ -426,3 +426,66 @@ func TestDeleteHostedWithoutSidecarNeedsTheSidecarGone(t *testing.T) {
 		t.Errorf("proxy ID: %v", err)
 	}
 }
+
+// RemoveHostedOrphan removes the bytes of a hosted object only while its
+// sidecar is gone and the file is the one reported (Plan P final review
+// I2): a sidecar that came back, readable or not, keeps them, and so does a
+// file written again since.
+func TestRemoveHostedOrphanNeedsTheSidecarGoneAndTheSameFile(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	root := g.st.Root()
+	orphan := func(id store.ID) store.Orphan {
+		path := filepath.Join(root, "objects", id.Repo, id.Upstream, filepath.FromSlash(id.Key))
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return store.Orphan{Path: path, Reason: store.ReasonNoSidecar, ModTime: fi.ModTime(), Hosted: true, ID: id}
+	}
+	sidecar := func(id store.ID) string {
+		return filepath.Join(root, "meta", id.Repo, id.Upstream, filepath.FromSlash(id.Key)) + ".json"
+	}
+	healthy, garbled, changed, bare := hostedID("d/healthy.txt"), hostedID("d/garbled.txt"), hostedID("d/changed.txt"), hostedID("d/bare.txt")
+	for _, id := range []store.ID{healthy, garbled, changed, bare} {
+		if err := g.eng.CommitStaged(ctx, id, g.staged(id.Key), hostedMeta(g, id.Key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(sidecar(garbled), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []store.ID{changed, bare} {
+		if err := os.Remove(sidecar(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []store.ID{healthy, garbled} {
+		if gone, err := g.eng.RemoveHostedOrphan(ctx, orphan(id)); gone || err != nil {
+			t.Errorf("%s: removed %v, %v", id.Key, gone, err)
+		}
+	}
+	o := orphan(changed)
+	later := o.ModTime.Add(time.Minute)
+	if err := os.Chtimes(o.Path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if gone, err := g.eng.RemoveHostedOrphan(ctx, o); gone || !errors.Is(err, store.ErrOrphanChanged) {
+		t.Errorf("a file written again: removed %v, %v", gone, err)
+	}
+	o = orphan(bare)
+	if gone, err := g.eng.RemoveHostedOrphan(ctx, o); !gone || err != nil {
+		t.Fatalf("bare: removed %v, %v", gone, err)
+	}
+	if _, err := os.Stat(o.Path); !os.IsNotExist(err) {
+		t.Errorf("the bytes of the object without a sidecar: %v", err)
+	}
+	for _, id := range []store.ID{healthy, garbled, changed} {
+		if _, err := os.Stat(orphan(id).Path); err != nil {
+			t.Errorf("%s: the bytes went: %v", id.Key, err)
+		}
+	}
+	proxy := store.Orphan{Path: filepath.Join(root, "objects", "raw", "up", "a.txt"), Reason: store.ReasonNoSidecar}
+	if _, err := g.eng.RemoveHostedOrphan(ctx, proxy); !errors.Is(err, ErrNotHosted) {
+		t.Errorf("a proxy orphan: %v", err)
+	}
+}

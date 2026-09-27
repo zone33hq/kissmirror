@@ -94,11 +94,7 @@ func (s *Service) FinishDeleted(ctx context.Context, id store.ID, rowSHA string,
 	if !id.Hosted() {
 		return false, nil
 	}
-	pkg := id.Key
-	if repo := s.d.Config.Repo(id.Repo); repo != nil {
-		pkg = PackageOf(repo, id.Key)
-	}
-	defer s.d.Engine.PackageLock(id.Repo, pkg)()
+	defer s.d.Engine.PackageLock(id.Repo, s.packageOfKey(id))()
 	doc, err := s.d.Store.GetRecord(ctx, store.TombstoneKey(id.Repo, id.Key))
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -150,6 +146,33 @@ func (s *Service) FinishDeleted(ctx context.Context, id store.ID, rowSHA string,
 	s.log.Info("reconcile finished a delete a crash cut short: the tombstone names these bytes",
 		"repo", id.Repo, "key", id.Key, "sha256", sha)
 	return true, nil
+}
+
+// RemoveUnanswered removes a hosted object without a sidecar that reconcile
+// judged an upload never answered (hosted spec §11), and reports whether it
+// did. It takes the key's package lock, then, inside
+// Engine.RemoveHostedOrphan, the object's lock, the order of every write
+// (Plan P final review I2): a publish of the key holds the package lock
+// from its checks to its commit, so the bytes cannot be replaced and
+// described between the look and the removal. Under both locks the sidecar
+// must still be absent and the file's time still o's; a file written again
+// since is store.ErrOrphanChanged, and is left alone.
+func (s *Service) RemoveUnanswered(ctx context.Context, o store.Orphan) (bool, error) {
+	if !o.Hosted || !o.ID.Hosted() {
+		return false, nil
+	}
+	defer s.d.Engine.PackageLock(o.ID.Repo, s.packageOfKey(o.ID))()
+	return s.d.Engine.RemoveHostedOrphan(ctx, o)
+}
+
+// packageOfKey is the package lock's name of a hosted key: PackageOf for a
+// configured repo, the key itself for a repo that has left the
+// configuration, as for raw (FinishDeleted does the same).
+func (s *Service) packageOfKey(id store.ID) string {
+	if repo := s.d.Config.Repo(id.Repo); repo != nil {
+		return PackageOf(repo, id.Key)
+	}
+	return id.Key
 }
 
 // AcceptReport is what AcceptMissing removed.

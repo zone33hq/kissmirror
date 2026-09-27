@@ -2,6 +2,8 @@ package hosted
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -289,5 +291,88 @@ func TestFinishDeletedNeedsATombstoneAsLateAsThePublish(t *testing.T) {
 		if err != nil || !done {
 			t.Fatalf("sidecar %v: a delete cut short: FinishDeleted %v, %v", sidecar, done, err)
 		}
+	}
+}
+
+// strayObject writes bytes at a key's object path with no sidecar, aged past
+// the grace period, and returns the orphan reconcile would report for it.
+func (g *rig) strayObject(key, body string) store.Orphan {
+	g.t.Helper()
+	path := g.objectPath(key)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		g.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		g.t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * store.OrphanGrace).Truncate(time.Second)
+	if err := os.Chtimes(path, old, old); err != nil {
+		g.t.Fatal(err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return store.Orphan{Path: path, Reason: store.ReasonNoSidecar, ModTime: fi.ModTime(), Hosted: true, ID: g.id(key)}
+}
+
+// RemoveUnanswered takes the key's package lock before it looks (Plan P
+// final review I2): while a publish of the key holds it, the removal waits,
+// and a publish that commits in the meantime keeps its bytes. Once the lock
+// is free, an object still without its sidecar goes.
+func TestRemoveUnansweredWaitsForThePackageLock(t *testing.T) {
+	g := newRig(t)
+	o := g.strayObject("d/f.txt", "stray")
+
+	unlock := g.eng.PackageLock("tools", PackageOf(g.repo, "d/f.txt"))
+	type result struct {
+		gone bool
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		gone, err := g.svc.RemoveUnanswered(ctx, o)
+		done <- result{gone, err}
+	}()
+	select {
+	case r := <-done:
+		unlock()
+		t.Fatalf("the removal did not wait for the package lock: %+v", r)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if _, err := os.Stat(o.Path); err != nil {
+		t.Fatalf("the bytes went while the package lock was held: %v", err)
+	}
+	// The publish that holds the lock commits its bytes and its sidecar.
+	tmp, err := g.st.TempFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tmp.WriteString("published"); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("published"))
+	m := &store.Meta{Kind: store.KindRaw, Size: 9, SHA256: hex.EncodeToString(sum[:]),
+		FetchedAt: g.clock.now(), Record: &store.Record{Package: "d/f.txt", PublishedAt: g.clock.now(), PublishedBy: publisher(ci)}}
+	if err := g.eng.CommitStaged(ctx, g.id("d/f.txt"), tmp, m); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	r := <-done
+	if r.gone || (r.err != nil && !errors.Is(r.err, store.ErrOrphanChanged)) {
+		t.Fatalf("after a publish under the lock: removed %v, %v", r.gone, r.err)
+	}
+	if body, ok := g.held("d/f.txt"); !ok || body != "published" {
+		t.Fatalf("the published object: %q %v", body, ok)
+	}
+
+	// Without a publish, the unanswered upload goes once the lock is free.
+	o = g.strayObject("d/g.txt", "stray")
+	gone, err := g.svc.RemoveUnanswered(ctx, o)
+	if err != nil || !gone {
+		t.Fatalf("an unanswered upload: removed %v, %v", gone, err)
+	}
+	if _, err := os.Stat(o.Path); !os.IsNotExist(err) {
+		t.Errorf("the unanswered upload is still there: %v", err)
 	}
 }

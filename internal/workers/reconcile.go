@@ -369,7 +369,7 @@ func (w *Workers) hostedWithoutSidecar(ctx context.Context, o store.Orphan, rep 
 			"repo", o.ID.Repo, "key", o.ID.Key, "err", err)
 		return
 	case !ok:
-		w.removeOrphan(ctx, o, rep)
+		w.removeUnanswered(ctx, o, rep)
 		return
 	}
 	if w.finishedDelete(ctx, o.ID, row.SHA256, row.PublishedAt, rep) {
@@ -380,6 +380,31 @@ func (w *Workers) hostedWithoutSidecar(ctx context.Context, o store.Orphan, rep 
 	w.log.Error("a published hosted object has lost its sidecar: its bytes and its row are kept, and it is not served; "+
 		"restore its sidecar from a backup, then run kissmirror index restamp if the copy lost its times",
 		"repo", o.ID.Repo, "key", o.ID.Key, "sha256", row.SHA256, "path", o.Path)
+}
+
+// removeUnanswered removes a hosted object without a sidecar and without a
+// row, an upload that was never answered, through the hosted service, which
+// takes the key's package lock and then its object's lock (Plan P final
+// review I2): the store's own removal checks the file's time, but a publish
+// of the key could otherwise land between that check and the removal.
+// Without the hosted service nothing is removed: the file is counted as
+// skipped, and the next pass looks again.
+func (w *Workers) removeUnanswered(ctx context.Context, o store.Orphan, rep *ReconcileReport) {
+	if w.deps.Hosted == nil {
+		rep.Skipped++
+		return
+	}
+	switch gone, err := w.deps.Hosted.RemoveUnanswered(ctx, o); {
+	case errors.Is(err, store.ErrOrphanChanged):
+		rep.Skipped++
+	case err != nil:
+		rep.Errors++
+		w.log.Warn("reconcile could not remove an unanswered hosted upload", "repo", o.ID.Repo, "key", o.ID.Key, "err", err)
+	case gone:
+		rep.Orphans++
+	default:
+		rep.Skipped++
+	}
 }
 
 // hasObject reports whether the bytes of a hosted object are at their path,

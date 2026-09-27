@@ -121,6 +121,11 @@ type Hosted interface {
 	// publish (re-review N3). It reports whether it did, which is then no
 	// data loss.
 	FinishDeleted(ctx context.Context, id store.ID, rowSHA string, rowPublishedAt time.Time) (bool, error)
+	// RemoveUnanswered removes a hosted object without a sidecar judged an
+	// upload never answered, under its package lock, then its object's
+	// (Plan P final review I2): a publish of the key never lands between
+	// the look and the removal.
+	RemoveUnanswered(ctx context.Context, o store.Orphan) (bool, error)
 }
 
 // Engine is what the workers need of the cache engine: the batch of access
