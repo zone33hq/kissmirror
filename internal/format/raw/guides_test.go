@@ -1,6 +1,7 @@
 package raw
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -14,12 +15,13 @@ var wantSnippets = map[string][]string{
 	"curl":       {"curl", "curl.token"},
 	"wget":       {"wget", "wget.token"},
 	"dockerfile": {"dockerfile.download", "dockerfile.download.token"},
+	"upload":     {"upload.token", "delete.token"},
 }
 
 // tokenSecrets is how many times each "with a token" snippet holds the
 // secret (auth spec §11): once in a command a person runs, never in a
 // Dockerfile, which takes it as a BuildKit secret.
-var tokenSecrets = map[string]int{"curl.token": 1, "wget.token": 1}
+var tokenSecrets = map[string]int{"curl.token": 1, "wget.token": 1, "upload.token": 1, "delete.token": 1}
 
 func testData(insecure, pinned bool) guides.Data {
 	host := "https://mirror.example"
@@ -128,6 +130,9 @@ func TestVariantsAddPitfalls(t *testing.T) {
 // user is most likely to be surprised by.
 func TestGuidesDocumentTheLimits(t *testing.T) {
 	for _, tmpl := range Templates() {
+		if _, hosted := tmpl.(guides.RepoScoped); hosted {
+			continue // the limits are a proxy repo's; hostedGuideRules has the upload guide's
+		}
 		g, err := tmpl.Render(testData(false, false))
 		if err != nil {
 			t.Fatal(err)
@@ -147,8 +152,11 @@ func TestRegistryServesEverySnippet(t *testing.T) {
 	for _, tmpl := range Templates() {
 		reg.Add(config.FormatRaw, tmpl)
 	}
-	d := testData(false, false)
 	for env, ids := range wantSnippets {
+		d := testData(false, false)
+		if env == "upload" {
+			d = hostedData(config.Size(0), false, false)
+		}
 		for _, id := range ids {
 			s, err := reg.Snippet(env, id, d)
 			if err != nil {
@@ -159,7 +167,7 @@ func TestRegistryServesEverySnippet(t *testing.T) {
 			}
 		}
 	}
-	if _, err := reg.Snippet("curl", "nope", d); err == nil {
+	if _, err := reg.Snippet("curl", "nope", testData(false, false)); err == nil {
 		t.Error("an unknown identifier must be an error")
 	}
 	if got := len(reg.Envs(config.FormatRaw)); got != len(wantSnippets) {
@@ -240,5 +248,90 @@ func TestTokenVariants(t *testing.T) {
 	}
 	if strings.Contains(all["dockerfile.download.token"], "ARG KISSMIRROR_TOKEN") {
 		t.Error("the Dockerfile takes the token as a build argument")
+	}
+}
+
+// hostedData is a hosted raw repo's guide data: tools with max_upload,
+// overwrite and read_only as given.
+func hostedData(max config.Size, overwrite, readOnly bool) guides.Data {
+	repo := &config.Repo{Name: "tools", Format: config.FormatRaw, Type: config.TypeHosted,
+		MaxUpload: max, Overwrite: overwrite, ReadOnly: readOnly}
+	return guides.DataForHost("https://mirror.example", repo, "")
+}
+
+// The upload guide is a hosted repo's (Plan P ruling R18): a proxy repo
+// has the three download guides, a hosted one those and the upload guide,
+// and the registry refuses to render it for a proxy repo.
+func TestTheUploadGuideIsForHostedReposOnly(t *testing.T) {
+	reg := guides.New()
+	for _, tmpl := range Templates() {
+		reg.Add(config.FormatRaw, tmpl)
+	}
+	if got := strings.Join(reg.RepoEnvs(testData(false, false).Repo), ","); got != "curl,wget,dockerfile" {
+		t.Errorf("a proxy repo's guides: %s", got)
+	}
+	if got := strings.Join(reg.RepoEnvs(hostedData(0, false, false).Repo), ","); got != "curl,wget,dockerfile,upload" {
+		t.Errorf("a hosted repo's guides: %s", got)
+	}
+	if _, err := reg.Snippet("upload", "upload.token", testData(false, false)); !errors.Is(err, guides.ErrNotForRepo) {
+		t.Errorf("the upload guide of a proxy repo: %v", err)
+	}
+}
+
+// The upload guide says what the repo's configuration makes of a second
+// upload and of a delete (hosted spec §8.1, §9.3): 409 and a tombstone that
+// blocks the path, or a replacement and a tombstone that does not; read_only
+// and max_upload when they are set.
+func TestHostedGuideRules(t *testing.T) {
+	render := func(d guides.Data) (text string, snips map[string]string) {
+		t.Helper()
+		reg := guides.New()
+		for _, tmpl := range Templates() {
+			reg.Add(config.FormatRaw, tmpl)
+		}
+		g, err := reg.Render(config.FormatRaw, "upload", d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snips = map[string]string{}
+		for _, s := range g.Snippets {
+			snips[s.ID] = s.Body
+		}
+		return g.Purpose + "\n" + g.Check + "\n" + strings.Join(g.Pitfalls, "\n"), snips
+	}
+	text, snips := render(hostedData(config.Size(1<<10), false, false))
+	for _, want := range []string{"answer 409", "answer 200", "1KiB (max_upload)", "413", "/_guides/hosted", "ETag", "write needed", "--repos"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("immutable: no %q in:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "405") {
+		t.Errorf("a writable repo is said to answer 405:\n%s", text)
+	}
+	for _, want := range []string{`-T "$FILE" "https://mirror.example/tools/$DEST"`, "--retry 3", `DEST="${DEST:-` + ExamplePath + `}"`} {
+		if !strings.Contains(snips["upload.token"], want) {
+			t.Errorf("upload.token lacks %q:\n%s", want, snips["upload.token"])
+		}
+	}
+	for _, want := range []string{"-X DELETE", "never be published again", "kissmirror tombstone rm tools"} {
+		if !strings.Contains(snips["delete.token"], want) {
+			t.Errorf("delete.token lacks %q:\n%s", want, snips["delete.token"])
+		}
+	}
+	if !strings.Contains(text, `-H "Accept: application/json" https://mirror.example/tools/example/1.0/`) {
+		t.Errorf("the check is not the JSON listing of the example's directory:\n%s", text)
+	}
+
+	text, snips = render(hostedData(0, true, true))
+	for _, want := range []string{"overwrite: true", "405", "read_only"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("overwrite, read-only: no %q in:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "answer 409") || strings.Contains(text, "max_upload") {
+		t.Errorf("overwrite, no max_upload: %s", text)
+	}
+	if !strings.Contains(snips["delete.token"], "can be published again") || strings.Contains(snips["delete.token"], "tombstone rm") {
+		t.Errorf("delete.token under overwrite:\n%s", snips["delete.token"])
 	}
 }

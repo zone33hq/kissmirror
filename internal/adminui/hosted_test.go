@@ -123,3 +123,18 @@ func TestHostedRepoIsNotReadThroughAnonymous(t *testing.T) {
 		t.Errorf("the account page's row for tools:\n%s", body)
 	}
 }
+
+// The guides page links the Hosted guide once a repo is hosted, and not
+// before (Plan P ruling R27).
+func TestGuidesPageLinksTheHostedGuide(t *testing.T) {
+	g := newRig(t)
+	s, _ := g.signIn()
+	if body := wantPage(t, g.get("/_admin/guides", s), http.StatusOK); strings.Contains(body, `href="/_guides/hosted"`) {
+		t.Error("the guides page links the Hosted guide while no repo is hosted")
+	}
+	g = newRig(t, hostedTools)
+	s, _ = g.signIn()
+	if body := wantPage(t, g.get("/_admin/guides", s), http.StatusOK); !strings.Contains(body, `href="/_guides/hosted"`) {
+		t.Errorf("the guides page does not link the Hosted guide:\n%s", body)
+	}
+}

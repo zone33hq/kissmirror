@@ -247,7 +247,7 @@ func (t *tools) guide(_ context.Context, in GuideIn) (GuideOut, error) {
 		return GuideOut{}, fmt.Errorf("the guides are %w", errUnavailable)
 	}
 	out := GuideOut{Repo: repo.Name, Format: repo.Format}
-	envs := t.d.Guides.Envs(repo.Format)
+	envs := t.d.Guides.RepoEnvs(repo)
 	if in.Env == "" {
 		out.Envs = envs
 		return out, nil

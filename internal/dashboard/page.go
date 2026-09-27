@@ -427,7 +427,9 @@ func guideFor(d Deps, repo, host string) (*pageGuide, []pageLink) {
 	if cfgRepo == nil {
 		return nil, nil
 	}
-	envs := d.Guides.Envs(cfgRepo.Format)
+	// Only the guides that apply to this repo: a hosted raw repo's upload
+	// guide is not a proxy repo's (Plan P rulings R18, R27).
+	envs := d.Guides.RepoEnvs(cfgRepo)
 	links := make([]pageLink, 0, len(envs))
 	for _, env := range envs {
 		links = append(links, pageLink{Env: env, Title: env, URL: guides.Path + repo + "/" + env})

@@ -1,0 +1,85 @@
+{{define "purpose"}}
+A hosted repo holds what your teams publish to it: nothing upstream holds another copy, so what it stores is an original. Give each pipeline a service account and a token that reaches only the repos it publishes to, lay repos out by lifecycle so that each has one retention, preview what retention will delete before it does, and back the data directory up: until an S3 store holds hosted repos, the backup is the only other copy.
+{{end}}
+
+{{define "snippet:hosted.token"}}
+# A service account for the pipeline, in a group with write on the repo it
+# publishes to, and a token that reaches that repo only: a leaked token then
+# writes nowhere else, whatever the account may later be given.
+kissmirror sa create ci-tools --description "the tools pipeline"
+kissmirror group create tools-publishers --description "publish to tools"
+kissmirror group grant tools-publishers tools write
+kissmirror sa groups ci-tools tools-publishers
+# The secret alone is printed, once: put it in the CI's secret store as
+# KISSMIRROR_TOKEN.
+kissmirror token create ci-tools --name "tools pipeline" --repos tools --expires 90d
+{{end}}
+
+{{define "snippet:hosted.layout"}}
+# kissmirror.yaml: one repo per lifecycle, each with its own retention. CI
+# builds live 15 days, snapshots 90 unless still downloaded, releases for
+# ever and are never overwritten. A token scoped with --repos to tools-ci
+# cannot touch a release.
+repos:
+  tools-ci:
+    type: hosted
+    format: raw
+    retention:
+      - keep_days: 15
+  tools-snapshots:
+    type: hosted
+    format: raw
+    retention:
+      # A pattern matches the whole path; keep_last counts per directory.
+      - match: 'nightly/.*'
+        keep_last: 10
+      - keep_days: 90
+        keep_if_used_days: 30
+  tools:
+    type: hosted
+    format: raw
+{{end}}
+
+{{define "snippet:hosted.retention"}}
+# What the next pass would delete, with the rule, and why every other file
+# is kept: the dry run changes nothing.
+kissmirror retention plan tools-ci
+# The pass runs nightly with the cleanup (cleanup.at); an admin can run one
+# now. A pass that would delete more than retention_max_fraction of a repo
+# (and more than ten files) deletes nothing and waits for --confirm.
+kissmirror retention run tools-ci
+{{end}}
+
+{{define "snippet:hosted.backup"}}
+# The data directory with auth/ and audit/, but not tmp/ (uploads in flight)
+# nor the index, which is rebuilt from the store at start. -a keeps the
+# modification times, which every object is served by.
+DATA="${DATA:-/var/lib/kissmirror}"
+BACKUP="${BACKUP:-/backup/kissmirror}"
+rsync -a --delete --exclude=/tmp/ --exclude='/index.sqlite*' --exclude=/.lock "$DATA/" "$BACKUP/"
+{{end}}
+
+{{define "snippet:hosted.restore"}}
+# With the instance stopped: copy back, then set every object's modification
+# time from its sidecar, for a copy that lost it. Start the instance: it
+# rebuilds the index, tombstones included.
+DATA="${DATA:-/var/lib/kissmirror}"
+BACKUP="${BACKUP:-/backup/kissmirror}"
+rsync -a "$BACKUP/" "$DATA/"
+kissmirror index restamp --data "$DATA"
+{{end}}
+
+{{define "check"}}
+`kissmirror audit --action publish` lists who published what, newest first, with the token each upload used; `curl -fsS -H "Authorization: Bearer $KISSMIRROR_TOKEN" -H "Accept: application/json" {{.Host}}/tools/` lists what a hosted raw repo holds, with each file's size, sha256 and publish time.
+{{end}}
+
+{{define "pitfalls"}}
+A copy made while the instance runs is whole file by file, but not as a set: an upload that lands during the copy can have its object copied without its sidecar (the restored instance removes it after an hour, as an upload never answered), and an overwrite can leave its new bytes under the old sidecar (kissmirror index restamp reports them and never serves them). A snapshot of the volume (LVM, ZFS, a cloud disk) is consistent as a whole; restic and borg work too. Whatever makes the copy must keep modification times to the nanosecond (rsync -a, tar --format=posix, cp -a): kissmirror index restamp repairs one that did not.
+Once a hosted repo is configured, /_metrics answers only a token of an account that reads every repo, hosted ones included: the anonymous group's "*" never reaches a hosted repo, and a token made with --repos never opens /_metrics. Give Prometheus a service account in a group granted "*" read, as the Tokens guide shows.
+A hosted repo is readable by anonymous only when the anonymous group names it in its grants: its "*" does not reach it.
+A deleted path leaves a tombstone. Under overwrite: false the path can never be published again, as on the public registries; kissmirror tombstone rm (admin) serves the rare legitimate reuse.
+A file an admin holds (kissmirror hold) is kept by retention and cannot be deleted or overwritten, whatever the level of whoever asks: a DELETE, or a PUT of other bytes in a repo with overwrite: true, answers 409 with the hold's reason until kissmirror release lifts it.
+read_only freezes a hosted repo: uploads and deletes answer 405, and retention keeps every file (kissmirror retention plan says so, and kissmirror retention run is refused) until read_only is removed. It is how a release repo is frozen for an audit.
+Hosted repos are never cleaned up by max_size, min_free or unused_days: only a delete or retention removes a file. With the disk full, uploads answer 507 and reads go on.
+{{if eq .Scheme "http"}}This instance is reached over plain HTTP: every upload sends its token in clear to {{.HostPort}}.{{end}}
+{{end}}

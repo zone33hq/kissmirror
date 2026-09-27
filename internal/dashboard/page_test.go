@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/cache"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/guides"
 )
 
 func render(t *testing.T, d Deps, header ...string) *httptest.ResponseRecorder {
@@ -321,5 +323,29 @@ func TestPageShowsThePullBudget(t *testing.T) {
 	want := "docker.io: pull budget 94 of 100, seen " + seen.UTC().Format(time.RFC3339)
 	if strings.Count(body, "pull budget") != 1 || !strings.Contains(body, want) {
 		t.Errorf("the page does not say %q once:\n%s", want, body)
+	}
+}
+
+// hostedOnlyTemplate is a guide scoped to hosted repos, as raw's upload
+// guide is (Plan P ruling R18).
+type hostedOnlyTemplate struct{ fakeTemplate }
+
+func (hostedOnlyTemplate) ForRepo(r *config.Repo) bool { return r.Hosted() }
+
+// A repo's card offers the guides that apply to it (Plan P ruling R27): a
+// proxy raw repo neither links nor renders the upload guide of hosted ones,
+// even when the format registers it first.
+func TestPageOffersOnlyTheGuidesOfTheRepo(t *testing.T) {
+	deps, _ := testDeps(t)
+	reg := guides.New()
+	reg.Add(config.FormatRaw, hostedOnlyTemplate{fakeTemplate{env: "upload", title: "upload"}})
+	reg.Add(config.FormatRaw, fakeTemplate{env: "curl", title: "curl"})
+	deps.Guides = reg
+	body := render(t, deps).Body.String()
+	if strings.Contains(body, "/_guides/tools/upload") {
+		t.Error("the proxy repo's card links the upload guide of hosted repos")
+	}
+	if !strings.Contains(body, "/_guides/tools/curl") || !strings.Contains(body, "Point curl at this instance.") {
+		t.Errorf("the proxy repo's card does not show its curl guide:\n%s", body)
 	}
 }

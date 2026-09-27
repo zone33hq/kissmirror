@@ -288,7 +288,10 @@ func (u *UI) config(w http.ResponseWriter, r *http.Request, v *visit) {
 type guidesPage struct {
 	Host  string
 	Index string
-	Repos []guideRepo
+	// Hosted links the Hosted guide (tokens scoped to a repo, retention,
+	// backups), "" while no repo is hosted (Plan P ruling R27).
+	Hosted string
+	Repos  []guideRepo
 }
 
 type guideRepo struct {
@@ -302,6 +305,14 @@ type guideLink struct{ Title, URL string }
 // /_guides/ (§5); this page only lists them, for the repos the visit reads.
 func (u *UI) guides(w http.ResponseWriter, r *http.Request, v *visit) {
 	p := guidesPage{Host: guides.HostFrom(r, u.d.Trusted), Index: guides.Path}
+	if u.d.Config != nil {
+		for _, repo := range u.d.Config.Repos {
+			if repo.Hosted() {
+				p.Hosted = guides.HostedPath
+				break
+			}
+		}
+	}
 	if u.d.Guides != nil && u.d.Config != nil {
 		for _, e := range u.d.Guides.List(u.d.Config) {
 			if !v.reads(e.Repo) {

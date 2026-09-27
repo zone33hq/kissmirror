@@ -37,8 +37,12 @@ var tokensTmpl string
 // what it renders is a file or a command that is copied as it stands.
 var tokensTemplate = template.Must(template.New("tokens").Parse(tokensTmpl))
 
+// pageSnippet declares one snippet of an instance guide page (the Tokens
+// and Hosted guides): its template block is "snippet:<id>".
+type pageSnippet struct{ id, title, lang string }
+
 // tokensSnippets are the Tokens guide's snippets, in the order shown.
-var tokensSnippets = []struct{ id, title, lang string }{
+var tokensSnippets = []pageSnippet{
 	{"tokens.pattern", "The token pattern, for a secret scanner", "text"},
 	{"gitleaks.toml", "A gitleaks rule", "toml"},
 	{"prometheus.token", "Prometheus: the token file", "bash"},
@@ -46,8 +50,8 @@ var tokensSnippets = []struct{ id, title, lang string }{
 	{"mcp.claude", "An MCP client: Claude Code", "bash"},
 }
 
-// tokensView is what the Tokens guide's template sees.
-type tokensView struct {
+// pageView is what an instance guide page's template sees.
+type pageView struct {
 	Host     string // scheme://host[:port]
 	HostPort string // host[:port]
 	Scheme   string // http or https
@@ -55,22 +59,32 @@ type tokensView struct {
 	Pattern  string
 }
 
-// TokensGuide is the guide every token needs, whatever the repo (auth spec
-// §11): the pattern for secret scanners, which token CI should use, and the
-// two clients of the instance itself that take one, Prometheus and an MCP
-// client. d.Repo is not read.
-func TokensGuide(d Data) (Guide, error) {
+func pageViewFor(d Data) pageView {
 	host := strings.TrimSuffix(d.Host, "/")
 	scheme, hostPort, ok := strings.Cut(host, "://")
 	if !ok {
 		scheme, hostPort = "https", host
 	}
-	v := tokensView{Host: host, HostPort: hostPort, Scheme: scheme, Token: d.Secret(), Pattern: TokenPattern}
-	g := Guide{Env: "tokens", Title: "Tokens"}
+	return pageView{Host: host, HostPort: hostPort, Scheme: scheme, Token: d.Secret(), Pattern: TokenPattern}
+}
+
+// TokensGuide is the guide every token needs, whatever the repo (auth spec
+// §11): the pattern for secret scanners, which token CI should use, and the
+// two clients of the instance itself that take one, Prometheus and an MCP
+// client. d.Repo is not read.
+func TokensGuide(d Data) (Guide, error) {
+	return pageGuide(tokensTemplate, "tokens", "Tokens", tokensSnippets, pageViewFor(d))
+}
+
+// pageGuide renders an instance guide page from its template's blocks:
+// "purpose", "check", "pitfalls" (one per line) and "snippet:<id>" for each
+// snippet.
+func pageGuide(t *template.Template, env, title string, snippets []pageSnippet, v pageView) (Guide, error) {
+	g := Guide{Env: env, Title: title}
 	block := func(name string) (string, error) {
 		var b strings.Builder
-		if err := tokensTemplate.ExecuteTemplate(&b, name, v); err != nil {
-			return "", fmt.Errorf("guides: tokens: %s: %w", name, err)
+		if err := t.ExecuteTemplate(&b, name, v); err != nil {
+			return "", fmt.Errorf("guides: %s: %s: %w", env, name, err)
 		}
 		return strings.Trim(b.String(), "\n"), nil
 	}
@@ -90,7 +104,7 @@ func TokensGuide(d Data) (Guide, error) {
 			g.Pitfalls = append(g.Pitfalls, line)
 		}
 	}
-	for _, s := range tokensSnippets {
+	for _, s := range snippets {
 		body, err := block("snippet:" + s.id)
 		if err != nil {
 			return Guide{}, err

@@ -1,7 +1,8 @@
 {{define "content"}}{{with .Page}}
 <h1>Guides</h1>
 <p class="muted">The integration guides are public at <a href="{{.Index}}">{{.Index}}</a>, written for {{.Host}}, the address this page was reached at.</p>
-{{range .Repos}}
+{{if .Hosted}}<p>Publishing to the hosted repos, retention and backups: <a href="{{.Hosted}}">the Hosted guide</a>.</p>
+{{end}}{{range .Repos}}
 <section class="panel" id="repo-{{.Name}}">
 <div class="repo-head"><h2>{{.Name}}</h2><span class="badge">{{.Format}}</span><a href="/_admin/objects?repo={{.Name}}">objects</a></div>
 <div class="links">{{range .Links}}<a href="{{.URL}}">{{.Title}}</a>{{end}}</div>

@@ -1,0 +1,53 @@
+{{/* The upload guide of a hosted raw repo (hosted spec §8.1, §10; Plan P
+ruling R18): publish with curl -T, retry safely, delete, list. Downloading
+from a hosted repo is the curl, wget and Dockerfile guides, unchanged. */}}
+
+{{define "purpose" -}}
+Publish files to {{.Repo.Name}}, a hosted repo: what you upload is kept on this instance and served to everyone who may read the repo, and every publish and delete is in the audit log with the token that made it. A token with write on {{.Repo.Name}} publishes; deleting needs the delete level.
+{{- end}}
+
+{{define "upload.token" -}}
+# The token from KISSMIRROR_TOKEN, or pasted here: one with write on
+# {{.Repo.Name}}, best a token that reaches this repo only
+# (kissmirror token create <account> --repos {{.Repo.Name}}).
+KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Secret}}}"
+# The file to publish and its path in the repo: a CI job sets both.
+FILE="${FILE:-example-1.0.tar.gz}"
+DEST="${DEST:-{{.Path}}}"
+# -T sends the file with PUT, -f fails the job on an error status, and
+# --retry sends it again after a network error or a 503: a retry is safe,
+# since the same bytes again answer 200 and change nothing.
+curl -fsS --retry 3 -u "token:$KISSMIRROR_TOKEN" -T "$FILE" "{{.Host}}/{{.Repo.Name}}/$DEST"
+{{- end}}
+
+{{define "delete.token" -}}
+# A delete needs the delete level on {{.Repo.Name}}, and leaves a tombstone:
+{{- if .Repo.Overwrite}}
+# this repo allows overwriting, so the path can be published again.
+{{- else}}
+# the path can never be published again in this repo, unless an admin
+# removes the tombstone (kissmirror tombstone rm {{.Repo.Name}} <path>).
+{{- end}}
+KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Secret}}}"
+DEST="${DEST:-{{.Path}}}"
+curl -fsS -u "token:$KISSMIRROR_TOKEN" -X DELETE "{{.Host}}/{{.Repo.Name}}/$DEST"
+{{- end}}
+
+{{define "check" -}}
+# A directory's listing as JSON: each file with its size, its sha256 and when
+# it was published. Without the Accept header it is an HTML page.
+curl -fsS -u "token:$KISSMIRROR_TOKEN" -H "Accept: application/json" {{.Host}}/{{.Repo.Name}}/{{.Dir}}/
+{{- end}}
+
+{{define "pitfalls" -}}
+{{if .Repo.Overwrite}}This repo replaces a file published again with other bytes (overwrite: true): the old bytes are gone, and the audit log records both sha256.{{else}}A path is published once: the same bytes again answer 200 and change nothing, which is what makes a retried job safe, and other bytes answer 409. Publish a new version under a new path.{{end}}
+{{if .Repo.ReadOnly}}This repo is read-only: uploads and deletes answer 405, and retention deletes nothing, until an operator removes read_only from its configuration.{{end}}
+{{if .Repo.MaxUpload}}A file larger than {{.Repo.MaxUpload}} (max_upload) is refused with 413: before its body is read when curl declares its length, as -T does, and as soon as it goes past otherwise.{{end}}
+A disk without room answers 507: before the body is sent when curl declares its length (-T with a file), and as soon as the disk fills otherwise (-T - reading a pipe, a chunked body). Either way nothing is stored, and the job can retry later.
+Give the path in full: when the URL ends in "/", curl -T appends the local file name to it, which is rarely the path you meant.
+A 401 means no token, or one that is unknown, expired or revoked; the anonymous group never writes. A 403 names the level that is missing ("write needed", "delete needed") or, for a token made with --repos, the repos it reaches.
+A file an admin holds cannot be deleted{{if .Repo.Overwrite}} nor overwritten{{end}}: the {{if .Repo.Overwrite}}PUT of other bytes or the {{end}}DELETE answers 409 with the hold's reason until it is released.
+The answer's ETag is the sha256 of what is stored: compare it with your file's to know that the upload is whole.
+What is published here is an original: no upstream holds another copy. Back up the data directory as /_guides/hosted says.
+{{template "token" .}}
+{{- end}}

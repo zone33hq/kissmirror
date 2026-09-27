@@ -31,6 +31,8 @@ const contentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; sc
 type indexPage struct {
 	Repos     []indexRepo
 	TokensURL string
+	// HostedURL links the Hosted guide, "" while no repo is hosted.
+	HostedURL string
 }
 
 type indexRepo struct {
@@ -97,6 +99,14 @@ func Handler(reg *Registry, cfg *config.Config, access Access) http.Handler {
 				return
 			}
 			render(w, "guide", guidePage{IndexURL: Path, Guide: g})
+		case Path+rest == HostedPath:
+			// Like the Tokens guide: one segment, public, no repo's.
+			g, err := HostedGuide(Data{Host: HostFrom(r, trusted)})
+			if err != nil {
+				notFound(w)
+				return
+			}
+			render(w, "guide", guidePage{IndexURL: Path, Guide: g})
 		default:
 			repoName, env, found := strings.Cut(rest, "/")
 			repo := cfg.Repo(repoName)
@@ -126,6 +136,12 @@ func Handler(reg *Registry, cfg *config.Config, access Access) http.Handler {
 // read, in the order of Registry.List.
 func buildIndex(reg *Registry, cfg *config.Config, readable func(repo string) bool) indexPage {
 	page := indexPage{TokensURL: TokensPath}
+	for _, repo := range cfg.Repos {
+		if repo.Hosted() {
+			page.HostedURL = HostedPath
+			break
+		}
+	}
 	for _, e := range reg.List(cfg) {
 		if !readable(e.Repo) {
 			continue

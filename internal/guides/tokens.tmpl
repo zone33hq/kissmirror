@@ -1,5 +1,5 @@
 {{define "purpose"}}
-A token is how a client that is not a person reaches a closed repo: every "with a token" snippet of the other guides carries one, as the password of Basic authentication or as a Bearer token. Give each CI pipeline, or each group of runners, a service account of its own and one token per pipeline, in a group that reads what it needs; never a person's token in CI, which stops working when that person leaves and whose rights are theirs, not the job's. A read-only token caps whatever its owner may do at reading.
+A token is how a client that is not a person reaches a closed repo: every "with a token" snippet of the other guides carries one, as the password of Basic authentication or as a Bearer token. Give each CI pipeline, or each group of runners, a service account of its own and one token per pipeline, in a group that reads what it needs; never a person's token in CI, which stops working when that person leaves and whose rights are theirs, not the job's. A read-only token caps whatever its owner may do at reading, and a token made with --repos reaches only the repos it names (`kissmirror token create ci-tools --name "tools pipeline" --repos tools`): its owner's rights on those, nothing on the others, and never the admin right. Scope every token that publishes to a hosted repo.
 {{end}}
 
 {{define "snippet:tokens.pattern"}}
@@ -20,6 +20,9 @@ keywords = ["km_"]
 
 {{define "snippet:prometheus.token"}}
 # As root, on the Prometheus host: the token in a file only Prometheus reads.
+# It is the token of an account that reads every repo (a group granted "*"
+# read), and not one made with --repos: once a hosted repo is configured,
+# /_metrics answers no other.
 KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Token}}}"
 install -d -m 0750 /etc/prometheus
 printf '%s\n' "$KISSMIRROR_TOKEN" > /etc/prometheus/kissmirror-token
@@ -59,4 +62,5 @@ A client that still sends an old password, the one it sent to Nexus for instance
 A token travels in clear over plain HTTP. Put TLS on the listener, or in front of it, before closing the anonymous group.
 {{if eq .Scheme "http"}}This instance is reached over plain HTTP: Prometheus sends the token in clear to {{.HostPort}}.{{end}}
 MCP answers only with a token, as a Bearer header: it has no anonymous access and no OAuth sign-in.
+/_metrics answers whoever reads every repo. Once a hosted repo is configured, the anonymous group no longer does, since its "*" never reaches a hosted repo: Prometheus needs a token of an account granted "*" read, hosted repos included, and a token made with --repos never opens /_metrics.
 {{end}}

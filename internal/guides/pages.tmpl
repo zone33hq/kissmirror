@@ -41,6 +41,8 @@ footer { margin-top: 3rem; border-top: 1px solid var(--line); padding-top: 1rem;
 instance's own address, so it can be copied as it is.</p>
 <p>A closed repo needs a token: the <a href="{{.TokensURL}}">Tokens</a> guide says which one to use where, and every guide below
 has its snippets "with a token".</p>
+{{if .HostedURL}}<p>Publishing to a hosted repo: the <a href="{{.HostedURL}}">Hosted repos</a> guide covers tokens scoped to a repo,
+the layout of repos by lifecycle, retention and backups.</p>{{end}}
 {{if not .Repos}}<p>No repository is enabled on this instance.</p>{{end}}
 {{range .Repos}}
 <section class="repo">

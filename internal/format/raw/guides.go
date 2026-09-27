@@ -3,9 +3,11 @@ package raw
 import (
 	"embed"
 	"fmt"
+	"path"
 	"strings"
 	"text/template"
 
+	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/guides"
 )
 
@@ -20,7 +22,9 @@ var files embed.FS
 
 // Templates are the raw guides of spec §11.7: curl, wget and a download step
 // in a Dockerfile, each with its snippet "with a token" for a closed repo
-// (auth spec §11).
+// (auth spec §11), and the upload guide of a hosted repo (hosted spec §8.1,
+// Plan P ruling R18), whose snippets all carry a token since the anonymous
+// group never writes.
 func Templates() []guides.Template {
 	return []guides.Template{
 		newGuide("curl", "curl", snippet{"curl", "Download a file", "bash"},
@@ -29,8 +33,18 @@ func Templates() []guides.Template {
 			snippet{"wget.token", "With a token: download a file", "bash"}),
 		newGuide("dockerfile", "Dockerfile download step", snippet{"dockerfile.download", "Download in a build stage", "dockerfile"},
 			snippet{"dockerfile.download.token", "With a token: download in a build stage, with a BuildKit secret", "dockerfile"}),
+		hostedOnly{newGuide("upload", "Upload with curl", snippet{"upload.token", "With a token: publish a file", "bash"},
+			snippet{"delete.token", "With a token: delete a file", "bash"})},
 	}
 }
+
+// hostedOnly is a guide of hosted raw repos only (guides.RepoScoped): a
+// proxy repo takes no upload, and its guides must not say otherwise.
+// Downloading from a hosted repo is the same command as from a proxy one, so
+// the other guides stay every raw repo's.
+type hostedOnly struct{ *guide }
+
+func (hostedOnly) ForRepo(r *config.Repo) bool { return r.Hosted() }
 
 // snippet declares one unit of a guide. Its identifier is also the name of
 // the template block that renders it.
@@ -59,11 +73,13 @@ func (g *guide) Title() string { return g.title }
 
 // data is what the templates see: the instance, whose fields and methods
 // are promoted ({{.Host}}, {{.Repo.Name}}, {{.Insecure}}, {{.Secret}}: the
-// token or its placeholder), and the example path. Tok says that a template
-// shared by a guide's two variants is rendering the one with a token.
+// token or its placeholder), the example path and its directory. Tok says
+// that a template shared by a guide's two variants is rendering the one with
+// a token.
 type data struct {
 	guides.Data
 	Path string
+	Dir  string
 	Tok  bool
 }
 
@@ -76,7 +92,7 @@ func (d data) WithToken() data {
 
 // Render fills the guide for one instance.
 func (g *guide) Render(d guides.Data) (guides.Guide, error) {
-	td := data{Data: d, Path: ExamplePath}
+	td := data{Data: d, Path: ExamplePath, Dir: path.Dir(ExamplePath)}
 	out := guides.Guide{}
 	var err error
 	if out.Purpose, err = g.block("purpose", td); err != nil {

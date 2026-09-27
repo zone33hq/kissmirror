@@ -6,6 +6,7 @@
 package guides
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -70,6 +71,24 @@ type Template interface {
 	Render(d Data) (Guide, error)
 }
 
+// RepoScoped is what a template implements when it applies to some repos of
+// its format only: raw's upload guide is for hosted raw repos (Plan P ruling
+// R18). A template without it applies to every repo of its format.
+type RepoScoped interface {
+	ForRepo(r *config.Repo) bool
+}
+
+// ErrNotForRepo is Render's answer for a scoped template and a repo it does
+// not accept: the guide does not exist for that repo.
+var ErrNotForRepo = errors.New("guides: that guide is not for this repo")
+
+// applies reports whether t is a guide of repo; a nil repo (a guide rendered
+// without one) is accepted, as every repo was before scoping.
+func applies(t Template, repo *config.Repo) bool {
+	s, ok := t.(RepoScoped)
+	return !ok || repo == nil || s.ForRepo(repo)
+}
+
 // Entry is one line of the guides index.
 type Entry struct {
 	Repo, Format, Env, Title string
@@ -96,7 +115,9 @@ func (r *Registry) Add(format string, t Template) {
 	r.byFmt[format] = append(r.byFmt[format], t)
 }
 
-// Envs lists the environments of a format, in registration order.
+// Envs lists the environments of a format, in registration order, scoped
+// ones included: what the client matrix walks. What one repo offers is
+// RepoEnvs.
 func (r *Registry) Envs(format string) []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -107,12 +128,30 @@ func (r *Registry) Envs(format string) []string {
 	return out
 }
 
-// Render renders the guide of one environment of a format.
+// RepoEnvs lists the environments of a repo, in registration order: those
+// of its format that apply to it.
+func (r *Registry) RepoEnvs(repo *config.Repo) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]string, 0, len(r.byFmt[repo.Format]))
+	for _, t := range r.byFmt[repo.Format] {
+		if applies(t, repo) {
+			out = append(out, t.Env())
+		}
+	}
+	return out
+}
+
+// Render renders the guide of one environment of a format for d.Repo. A
+// scoped template that does not apply to d.Repo is ErrNotForRepo.
 func (r *Registry) Render(format, env string, d Data) (Guide, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, t := range r.byFmt[format] {
 		if t.Env() == env {
+			if !applies(t, d.Repo) {
+				return Guide{}, fmt.Errorf("%w: %s/%s, %s", ErrNotForRepo, format, env, d.Repo.Name)
+			}
 			g, err := t.Render(d)
 			if err != nil {
 				return Guide{}, fmt.Errorf("guides: %s/%s: %w", format, env, err)
@@ -142,14 +181,17 @@ func (r *Registry) Snippet(env, id string, d Data) (Snippet, error) {
 	return Snippet{}, fmt.Errorf("guides: %s/%s has no snippet %q", d.Repo.Format, env, id)
 }
 
-// List is the guides index: every environment of every enabled repo, by repo
-// name then registration order.
+// List is the guides index: every environment of every enabled repo that
+// applies to it, by repo name then registration order.
 func (r *Registry) List(cfg *config.Config) []Entry {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []Entry
 	for _, repo := range cfg.Repos {
 		for _, t := range r.byFmt[repo.Format] {
+			if !applies(t, repo) {
+				continue
+			}
 			out = append(out, Entry{Repo: repo.Name, Format: repo.Format, Env: t.Env(), Title: t.Title()})
 		}
 	}
