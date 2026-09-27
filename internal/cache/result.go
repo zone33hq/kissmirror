@@ -116,7 +116,9 @@ func (p *Page) Body() ([]byte, error) {
 // whatever its size, rather than into memory up to upstream.MaxPage, and a
 // page an upstream has just sent is read from the bytes already here. The
 // caller closes it. A copy that went away since the lookup gives
-// ErrReplaced, as Body does.
+// ErrReplaced, as Body does. On a held page, Open reopens the store on
+// every call and may return ErrReplaced even when Body already returned the
+// older bytes.
 func (p *Page) Open() (io.ReadCloser, error) {
 	if p.open != nil {
 		return p.open()
