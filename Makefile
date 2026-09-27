@@ -33,6 +33,10 @@ FUZZ_TARGETS += ./internal/format/rpm:FuzzRPMRepomd ./internal/format/rpm:FuzzRP
 FUZZ_TARGETS += ./internal/format/maven:FuzzMavenPath ./internal/format/maven:FuzzMavenChecksum
 FUZZ_TARGETS += ./internal/config:FuzzRetentionRules
 FUZZ_TARGETS += ./internal/format/raw:FuzzHostedRequest
+FUZZ_TARGETS += ./internal/format/pypi:FuzzUploadForm
+FUZZ_TARGETS += ./internal/format/pypi:FuzzDistFilename
+FUZZ_TARGETS += ./internal/format/pypi:FuzzPEP440
+FUZZ_TARGETS += ./internal/format/pypi:FuzzWheelMetadata
 fuzz:
 	@for t in $(FUZZ_TARGETS); do \
 		pkg=$${t%%:*}; name=$${t##*:}; \
