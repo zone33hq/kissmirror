@@ -36,7 +36,7 @@ repos:
     type: hosted
     format: pypi               # raw | pypi | npm | oci
     read_only: false           # a frozen repo: writes refused, reads unaffected
-    max_upload: 1GB            # per file or blob
+    max_upload: 1GiB           # per file or blob
     retention: [ … ]           # §9; absent keeps everything for ever
     retention_max_fraction: 0.5
   tools:
@@ -272,9 +272,58 @@ Retention writes tombstones like a manual delete. PyPI file names and npm versio
 
 ## 13. Plans
 
-One spec, four plans, each mergeable and useful on its own:
+One spec, four plans, each mergeable and useful on its own. The letters N and O went to the RPM and Maven plans, drafted at the same time, so the hosted plans are P to S:
 
-- **Plan N, hosted core and raw:** configuration, `_hosted` and `records/`, format 4, the upload path, the package lock, the token scope, audit actions, retention with holds, dry run and safety valve, tombstones, disk behaviour, rebuild and reconcile, the raw format, the backup guide.
-- **Plan O, PyPI:** upload, checks, rendering with PEP 658 metadata, yank, the guides.
-- **Plan P, npm:** publish, dist-tags, deprecate, unpublish, whoami, rendering, the guides.
-- **Plan Q, OCI:** uploads and sessions, mounts, manifests, immutable tags, referrers, deletes, listings, the conformance suite, the BuildKit cache guide.
+- **Plan P, hosted core and raw:** configuration, `_hosted` and `records/`, format 4, the upload path, the package lock, the token scope, audit actions, retention with holds, dry run and safety valve, tombstones, disk behaviour, rebuild and reconcile, the raw format, the backup guide.
+- **Plan Q, PyPI:** upload, checks, rendering with PEP 658 metadata, yank, the guides.
+- **Plan R, npm:** publish, dist-tags, deprecate, unpublish, whoami, rendering, the guides.
+- **Plan S, OCI:** uploads and sessions, mounts, manifests, immutable tags, referrers, deletes, listings, the conformance suite, the BuildKit cache guide.
+
+## 14. Amendments from the drafting of Plan P
+
+Plan P was drafted code first (five lanes, an integration pass, a whole-draft review, two fix rounds and a re-review). What the drafting settled that the sections above left open, or changed:
+
+**Configuration**
+- Until its plan lands, a hosted pypi, npm or oci repo is refused ("repos.X.type: hosted <format> repos arrive with a later version"); Plan P accepts hosted raw only. `type: group` is refused as a later step.
+- Every key only a hosted repo has (`read_only`, `max_upload`, `overwrite`, `immutable_tags`, `retention`, `retention_max_fraction`) is refused on a proxy repo, and `upstreams`, `unused_days` and `deny` are refused on a hosted repo, each with its own message. `immutable_tags: true` is the pattern `.*`.
+- Sizes use binary units (`1GiB`), as everywhere in the configuration.
+- `untagged_days` is at least 1 and stands alone in its rule; any other rule keeps something (a `keep_*` above zero).
+
+**Store and index**
+- The sidecar's version stays 1; the data directory's format is 4. Putting the marker back to 3 after something was published lets an older binary treat hosted sidecars as unreadable and remove them: the upgrade notes say a rollback is safe only before the first publish.
+- A hosted commit renames the object first, then writes its sidecar (the reverse of a proxy fill), and a hosted delete removes the sidecar first: a crash leaves an object without a sidecar, which reconcile removes after the grace as an unanswered upload, never a false data loss. An overwrite never inherits the old stamp (its time moves on when size and time would match), so the old sidecar can never describe new bytes.
+- Publish and tag times are stored to the nanosecond, so that `keep_last` ranks files a CI job publishes within one second.
+- `max_size` and `min_free` measure and evict proxy objects only; hosted bytes have their own gauge, `kissmirror_hosted_bytes{repo}`.
+
+**Uploads**
+- A raw file is its own package: the package lock is the key, and `keep_last` still groups by directory.
+- An upload asks for room before it is read: its declared length, or nothing for a body of unknown length, which a full disk then stops with ENOSPC (507). The check never waits for a cleanup pass already running (it answers 507 after at most 5 s), a cleanup refused as busy does not use up its once-a-minute turn, and a client that goes away while it waits is not recorded as "no space" (the request log shows 499).
+- Every refused publish is audited (`publish` refused, with the reason), not only the 507.
+- An identical retry answers as the public registries do and counts as `published` in the client request metrics, `identical` in `kissmirror_hosted_uploads_total`.
+- A hold blocks every delete and every overwrite (409 "held (<reason>): release it first").
+- An object whose bytes do not match its sidecar (an interrupted write): an overwrite repo replaces it (audited with `undescribed: true`), any other repo answers 409 naming `kissmirror index restamp`; a DELETE removes the pair, audited with `undescribed: true`. `index restamp` and `index verify` hash hosted objects and never bless other bytes.
+- An original whose bytes are lost: the same bytes are a restore (audited `publish` with `restore: true`, the original record kept); other bytes answer 409 unless the repo allows overwriting (then `overwrite` with `lost: true`). A sidecar that cannot be read (undecodable, or naming another object) blocks every upload of its key, overwrite included: 409 "restore it from a backup, or ask an admin", audited `publish` refused with reason `unreadable`; a hold or release of such a key answers 409 too, while holds and releases of an undescribed object work.
+- A publish or delete whose tombstone could not be written (a path conflict in `records/`) answers 409.
+- A GET of a hosted raw file carries `Content-Security-Policy: default-src 'none'; sandbox` and `nosniff`: an uploaded HTML file must not run as the instance's origin.
+
+**Permissions**
+- A token with `repos` never carries the admin right, and never opens `/_metrics`.
+- Once a hosted repo is configured, `/_metrics` needs a token with read on every repo, hosted ones included (decided by the user, 2026-09-27): Prometheus uses a service account in a group granted `*: read`. Anonymous search becomes the filtered, bounded one, and leftover rows of a removed hosted repo are never shown to anonymous.
+- Purge and invalidate refuse a hosted repo; `retention plan` needs admin.
+
+**Retention**
+- Retention is generic over units that each format supplies; a rule with `match` never matches an untagged unit; a protected unit takes no `keep_last` place; ties rank by name; a repo without rules has no pass and no audit record.
+- It runs in the nightly pass only; by hand it is `retention run` (the plan, a confirmation, the admin as actor). `admin cleanup` is cleanup only.
+- A pass deletes a key only if its sha256 and publish time still match the plan; otherwise it is skipped as "changed since the plan". Undescribed objects are skipped with the restamp reason.
+- A `read_only` repo is frozen: its plan keeps everything, `retention run` answers 400, and the nightly pass notes "skipped: read_only".
+- The plan is built in memory (paging is for later), not in batches of 500.
+
+**Reconcile**
+- Data loss raises one event per repo per pass with the count, a log line per key, and `kissmirror_hosted_missing_objects{repo}`. A sidecar that cannot be read is counted once, as unreadable, not also as missing.
+- A tombstone with the same sha256, newer than the sidecar's publish time, finishes a delete that a crash cut short, instead of counting a loss. Presence is judged by the object's own file, so present bytes are never removed, whatever their sidecar says.
+- `--accept-missing` writes two records (the candidates, fail closed, then the keys removed), and writes no tombstone. One reconcile pass runs at a time; another answers 409.
+
+**Operations and guides**
+- The admin operations are served by a dedicated admin API package; a run an admin asks for is audited as that admin, nightly passes as the system.
+- The disk's early warning (free space within a tenth above `min_free` while hosted bytes exceed proxy bytes) has hysteresis and is shown to admins only.
+- Guides may be scoped to the repos they fit; the raw `upload` guide shows only for hosted raw repos. The backup text is the instance guide page `/_guides/hosted`, with the lifecycle layout, retention and the metrics token.
