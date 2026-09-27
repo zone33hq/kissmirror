@@ -808,3 +808,90 @@ func TestReconcileRemovesAnUnansweredUploadUnderItsPackageLock(t *testing.T) {
 		t.Error("the unanswered upload is still there")
 	}
 }
+
+// age sets a file's modification time to now less d.
+func age(t *testing.T, path string, d time.Duration) {
+	t.Helper()
+	when := time.Now().Add(-d)
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// After a rebuild, a published hosted object that lost its sidecar before
+// the rebuild has no row either (a rebuild indexes described objects only),
+// and it is not an unanswered upload for that (Plan P final review I1):
+// bytes older than the index's build are kept and reported, unless their
+// tombstone names their sha256 and is no older than them, which finishes
+// the delete a crash cut short. Bytes newer than the build, with neither
+// sidecar nor row, are an upload never answered, and go.
+func TestReconcileKeepsAHostedObjectWithoutSidecarAfterARebuild(t *testing.T) {
+	g := newHostedRig(t)
+	published := g.putHosted("releases", "a/published.tgz", 10)
+	deleted := g.putHosted("releases", "a/deleted.tgz", 10)
+	republished := g.putHosted("releases", "a/republished.tgz", 10)
+	g.index(base)
+	shas := map[store.ID]string{}
+	objects := map[store.ID]string{}
+	for _, id := range []store.ID{published, deleted, republished} {
+		row, _ := g.row(id)
+		shas[id] = row.SHA256
+		objects[id] = g.dropSidecar(id)
+		age(t, objects[id], 5*store.OrphanGrace)
+		// The index is lost and rebuilt: the row goes with it.
+		if err := g.ix.Delete(id.Repo, id.Upstream, id.Key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The delete of one was cut short after its sidecar; the tombstone of
+	// the other is older than its bytes, the same bytes published again.
+	g.putTombstone(deleted, shas[deleted], time.Now())
+	g.putTombstone(republished, shas[republished], time.Now().Add(-6*store.OrphanGrace))
+	young := g.stray("objects", "releases/_hosted/b/unanswered.tgz", "bytes", 2*store.OrphanGrace)
+	// The rebuild of a fresh index, started now: everything above is older.
+	if _, err := g.ix.Rebuild(ctx, g.fs, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	g.withHosted()
+	w := g.start()
+
+	rep, err := w.RunReconcile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.HostedNoSidecar != 3 || rep.FinishedDeletes != 1 || rep.Orphans != 0 || rep.Missing != 0 || rep.Errors != 0 {
+		t.Fatalf("report %+v", rep)
+	}
+	for _, id := range []store.ID{published, republished} {
+		if !exists(objects[id]) {
+			t.Errorf("%s: the bytes of a published original went after a rebuild", id.Key)
+		}
+	}
+	if !exists(young) {
+		t.Error("bytes older than the index's build went as an unanswered upload")
+	}
+	if exists(objects[deleted]) {
+		t.Error("the bytes of a delete whose tombstone names them are still there")
+	}
+	if _, err := g.fs.GetRecord(ctx, store.TombstoneKey(deleted.Repo, deleted.Key)); err != nil {
+		t.Errorf("the tombstone went: %v", err)
+	}
+
+	// An index built before the upload: the same file is an upload that
+	// was never answered, and goes; the older originals stay.
+	if _, err := g.ix.Rebuild(ctx, g.fs, time.Now().Add(-3*store.OrphanGrace)); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = w.RunReconcile(ctx)
+	if err != nil || rep.Orphans != 1 || rep.HostedNoSidecar != 2 {
+		t.Fatalf("second pass %+v %v", rep, err)
+	}
+	if exists(young) {
+		t.Error("an upload newer than the index, with neither sidecar nor row, is still there")
+	}
+	for _, id := range []store.ID{published, republished} {
+		if !exists(objects[id]) {
+			t.Errorf("%s: the second pass removed the bytes", id.Key)
+		}
+	}
+}

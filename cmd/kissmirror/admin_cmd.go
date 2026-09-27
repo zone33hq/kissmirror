@@ -413,6 +413,12 @@ func adminReconcile(ctx context.Context, c *admin.Client, out io.Writer, acceptM
 	if r.FinishedDeletes > 0 {
 		fmt.Fprintf(out, "finished %d hosted deletes a crash had cut short (their tombstones name the bytes that went)\n", r.FinishedDeletes)
 	}
+	if r.HostedNoSidecar > 0 {
+		// Not a loss: the bytes are there, kept and not served, and only
+		// their sidecar brings them back (Plan P final review I1).
+		fmt.Fprintf(out, "kept %d hosted objects that lost their sidecar, not served: the log names them; "+
+			"restore their sidecars from a backup, then run kissmirror index restamp if the copy lost its times\n", r.HostedNoSidecar)
+	}
 	if r.Missing+r.HostedUnreadable+r.Dangling == 0 {
 		return nil
 	}

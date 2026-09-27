@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -380,6 +383,39 @@ func (s *FS) HasObject(ctx context.Context, id ID) (bool, error) {
 		return false, nil
 	}
 	return false, failed("stat", id, err)
+}
+
+// HashObject returns the sha256 and the modification time of the file at
+// the object path of id, whatever its sidecar says or whether there is one,
+// ErrNotFound when there is none. It is what reconcile hashes a hosted
+// object without a sidecar and without a row by, to tell the bytes of a
+// delete a crash cut short, which its tombstone names, from an original
+// (Plan P final review I1). The time is the open file's, read before the
+// bytes.
+func (s *FS) HashObject(ctx context.Context, id ID) (string, time.Time, error) {
+	if err := id.Validate(); err != nil {
+		return "", time.Time{}, err
+	}
+	f, err := os.Open(s.objectPath(id))
+	if err != nil {
+		if absent(err) {
+			return "", time.Time{}, ErrNotFound
+		}
+		return "", time.Time{}, failed("open", id, err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", time.Time{}, failed("stat", id, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return "", time.Time{}, ErrNotFound
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", time.Time{}, failed("read", id, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), fi.ModTime(), nil
 }
 
 // checkObject returns nil when the object m names is described by m. It

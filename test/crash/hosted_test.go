@@ -18,6 +18,7 @@ import (
 
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
 
@@ -256,13 +257,16 @@ func TestAKillInsideTheCommitIsAnUnansweredUpload(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The abandoned upload is older than the grace of reconcile (core §9.3).
+	// The abandoned upload is older than the grace of reconcile (core §9.3),
+	// and newer than the index, which knew the store before it arrived: an
+	// index built three hours ago, without the rows the kill never wrote.
+	// Bytes older than the index would be kept (Plan P final review I1).
 	abandonedObject, _, _ := hostedPaths(in.data, "tools", abandoned)
 	past := time.Now().Add(-2 * store.OrphanGrace)
 	if err := os.Chtimes(abandonedObject, past, past); err != nil {
 		t.Fatal(err)
 	}
-	removeIndex(t, in.data)
+	rebuildIndexAt(t, in.data, time.Now().Add(-3*store.OrphanGrace), "tools", retried, abandoned)
 
 	in.start()
 	for _, key := range []string{retried, abandoned} {
@@ -442,6 +446,91 @@ func TestHostedBackupAndRestore(t *testing.T) {
 	defer resp.Body.Close()
 	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil || len(list.Entries) != 1 || list.Entries[0].Name != "tool-1.0.tar.gz" {
 		t.Errorf("the rebuilt listing: %+v, %v", list, err)
+	}
+}
+
+// rebuildIndexAt stands for an index built at the given time, while the
+// instance is stopped: the rows of the keys go, as if never written, and a
+// rebuild of the store records that time as its build (index.BuiltAt).
+func rebuildIndexAt(t *testing.T, data string, at time.Time, repo string, keys ...string) {
+	t.Helper()
+	st, err := store.OpenFS(data, store.FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ix, err := index.Open(filepath.Join(data, index.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+	for _, key := range keys {
+		if err := ix.Delete(repo, store.HostedUpstream, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ix.Rebuild(context.Background(), st, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAPublishedObjectThatLostItsSidecarSurvivesARebuild is a published
+// original whose sidecar is lost, then the index too: the rebuild at the
+// next start cannot index it, and it has neither sidecar nor row, the shape
+// of an unanswered upload. It is older than the index, so reconcile keeps
+// its bytes and reports it, and a copy of the sidecar from a backup brings
+// it back (Plan P final review I1).
+func TestAPublishedObjectThatLostItsSidecarSurvivesARebuild(t *testing.T) {
+	in, token := newHostedInstance(t)
+	const key = "releases/app-4.0.bin"
+	body := fillBytes('p', 64<<10)
+	in.expect(http.StatusCreated, http.MethodPut, "/tools/"+key, token, body)
+	in.stop()
+
+	object, sidecar, _ := hostedPaths(in.data, "tools", key)
+	backup := filepath.Join(t.TempDir(), "sidecar.json")
+	copyFile(t, sidecar, backup)
+	stamp, err := os.Stat(object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(sidecar); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-2 * store.OrphanGrace)
+	if err := os.Chtimes(object, past, past); err != nil {
+		t.Fatal(err)
+	}
+	removeIndex(t, in.data)
+
+	in.start()
+	out := in.cli("admin", "reconcile")
+	if !strings.Contains(out, "kept 1 hosted objects that lost their sidecar") {
+		t.Errorf("reconcile does not report the object that lost its sidecar:\n%s", out)
+	}
+	if strings.Contains(out, "hosted data loss") {
+		t.Errorf("reconcile reports present bytes as data loss:\n%s", out)
+	}
+	if !exists(t, object) {
+		t.Fatalf("reconcile removed a published original after a rebuild:\n%s", out)
+	}
+	in.cli("admin", "reconcile") // a second pass keeps it too
+	if !exists(t, object) {
+		t.Fatal("the second pass removed it")
+	}
+
+	// The pair restored from a backup that kept its times (rsync -a): the
+	// sidecar, and the object's time back at its stamp.
+	in.stop()
+	if err := os.Rename(backup, sidecar); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(object, stamp.ModTime(), stamp.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	in.start()
+	if got := in.expect(http.StatusOK, http.MethodGet, "/tools/"+key, token, nil); got != string(body) {
+		t.Errorf("the restored object serves %d bytes, want %d", len(got), len(body))
 	}
 }
 

@@ -101,3 +101,41 @@ func TestRebuildCancelled(t *testing.T) {
 		t.Error("a cancelled rebuild must leave the index not ready")
 	}
 }
+
+// A finished rebuild records when it started, to the nanosecond, and the
+// record survives a reopen; a cancelled one leaves the last finished one's
+// (Plan P final review I1). A new index has none: reconcile then keeps
+// what it cannot judge.
+func TestRebuildRecordsItsBuildTime(t *testing.T) {
+	st := newStore(t)
+	path := filepath.Join(t.TempDir(), FileName)
+	ix, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at, err := ix.BuiltAt(); err != nil || !at.IsZero() {
+		t.Fatalf("a new index: BuiltAt %v, %v", at, err)
+	}
+	built := t0.Add(1234567 * time.Nanosecond)
+	if _, err := ix.Rebuild(context.Background(), st, built); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	putObject(t, st, store.ID{Repo: "tools", Upstream: "up", Key: "f"}, store.KindRaw, "", "abc")
+	if _, err := ix.Rebuild(cancelled, st, built.Add(time.Hour)); err == nil {
+		t.Fatal("a cancelled rebuild: want an error")
+	}
+	if at, err := ix.BuiltAt(); err != nil || !at.Equal(built) {
+		t.Fatalf("BuiltAt %v, %v, want %v", at, err, built)
+	}
+	ix.Close()
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if at, err := again.BuiltAt(); err != nil || !at.Equal(built) {
+		t.Fatalf("after a reopen: BuiltAt %v, %v", at, err)
+	}
+}

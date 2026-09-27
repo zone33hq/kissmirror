@@ -269,6 +269,15 @@ func (l *Late) SetReconciledAt(at time.Time) error {
 	return nil
 }
 
+// BuiltAt is Index.BuiltAt, the zero time without an index: reconcile, which
+// needs a ready index anyway, then keeps what it cannot judge.
+func (l *Late) BuiltAt() (time.Time, error) {
+	if ix := l.get(); ix != nil {
+		return ix.BuiltAt()
+	}
+	return time.Time{}, nil
+}
+
 func (l *Late) Ready() bool {
 	ix := l.get()
 	return ix != nil && ix.Ready()

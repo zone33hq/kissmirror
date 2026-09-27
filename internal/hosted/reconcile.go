@@ -165,6 +165,64 @@ func (s *Service) RemoveUnanswered(ctx context.Context, o store.Orphan) (bool, e
 	return s.d.Engine.RemoveHostedOrphan(ctx, o)
 }
 
+// FinishDeletedWithoutRow finishes a delete a crash cut short after the
+// sidecar went, when the index has no row to say what the bytes were (Plan P
+// final review I1): an index rebuilt since writes no row for an object
+// without a sidecar. Under the key's package lock the tombstone is read,
+// the sidecar must still be absent, and the bytes are hashed: only when the
+// tombstone names that sha256, and is no older than the file's time (the
+// publish's stamp), do they go, under the object's lock
+// (Engine.RemoveHostedOrphan), and it reports true. Anything else keeps
+// them, since present bytes are never removed whatever their sidecar says
+// (hosted spec §14): no tombstone, another sha256, a tombstone older than
+// the bytes (the same bytes published again), or a file written again
+// since o was reported.
+func (s *Service) FinishDeletedWithoutRow(ctx context.Context, o store.Orphan) (bool, error) {
+	if !o.Hosted || !o.ID.Hosted() || o.Reason != store.ReasonNoSidecar {
+		return false, nil
+	}
+	id := o.ID
+	defer s.d.Engine.PackageLock(id.Repo, s.packageOfKey(id))()
+	doc, err := s.d.Store.GetRecord(ctx, store.TombstoneKey(id.Repo, id.Key))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("hosted: tombstone of %s: %w", id, err)
+	}
+	t, err := store.DecodeTombstone(doc)
+	if err != nil {
+		return false, nil // not a tombstone this version can vouch for
+	}
+	switch _, err := s.d.Store.Sidecar(ctx, id); {
+	case errors.Is(err, store.ErrNotFound):
+	case err == nil, errors.Is(err, store.ErrUnreadable):
+		return false, nil // described again: no longer this pass's to judge
+	default:
+		return false, fmt.Errorf("hosted: %w", err)
+	}
+	sha, mod, err := s.d.Store.HashObject(ctx, id)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("hosted: %w", err)
+	}
+	if !mod.Equal(o.ModTime) || sha != t.SHA256 || t.DeletedAt.Before(mod) {
+		return false, nil
+	}
+	gone, err := s.d.Engine.RemoveHostedOrphan(ctx, o)
+	if errors.Is(err, store.ErrOrphanChanged) {
+		return false, nil
+	}
+	if err != nil || !gone {
+		return false, err
+	}
+	s.log.Info("reconcile finished a delete a crash cut short after the sidecar went: the tombstone names the bytes",
+		"repo", id.Repo, "key", id.Key, "sha256", sha)
+	return true, nil
+}
+
 // packageOfKey is the package lock's name of a hosted key: PackageOf for a
 // configured repo, the key itself for a repo that has left the
 // configuration, as for raw (FinishDeleted does the same).

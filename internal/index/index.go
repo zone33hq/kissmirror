@@ -48,6 +48,14 @@ const (
 	// instance restarted every week for updates would otherwise never
 	// reconcile.
 	reconciledName = "reconciled_at"
+	// builtName is the row of the schema table that holds when the last
+	// rebuild that finished started, in Unix nanoseconds (Plan P final
+	// review I1). A hosted object without a sidecar and without a row is an
+	// upload that was never answered only if it arrived after the index
+	// knew the store: older bytes may be a published original whose row a
+	// rebuild could not write, its sidecar being gone already. The row goes
+	// with the index; a fresh index gets the time of its own first rebuild.
+	builtName = "built_at"
 	// walLimit caps the WAL file. SQLite never shrinks one without it, and
 	// a long cursor whose callback writes can grow it without end.
 	walLimit = 64 << 20
@@ -317,6 +325,32 @@ func (ix *Index) SetReconciledAt(at time.Time) error {
 		return fmt.Errorf("index: %w", err)
 	}
 	return nil
+}
+
+// BuiltAt returns when the last finished rebuild started (the time Rebuild
+// was given), or the zero time when no rebuild of this version ever
+// finished here: reconcile then keeps every hosted object without a sidecar
+// and without a row, since it cannot tell an unanswered upload from an
+// original the index never knew (Plan P final review I1).
+func (ix *Index) BuiltAt() (time.Time, error) {
+	var at int64
+	err := ix.r.QueryRow(`SELECT version FROM schema WHERE name = ?`, builtName).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("index: %w", err)
+	}
+	return time.Unix(0, at).UTC(), nil
+}
+
+// setBuiltAt records when a rebuild that finished started.
+func setBuiltAt(e interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}, at time.Time) error {
+	_, err := e.Exec(`INSERT INTO schema (name, version) VALUES (?, ?)
+		ON CONFLICT (name) DO UPDATE SET version = excluded.version`, builtName, at.UnixNano())
+	return err
 }
 
 // ensureTable keeps the table when it exists at the wanted version, and

@@ -18,6 +18,10 @@ var rebuildBatch = 1000
 // the store keeps records (store.Records, which *store.FS is). It marks the
 // index ready, in the database, and returns the number of objects indexed.
 //
+// now is also recorded as the build time (BuiltAt): a caller passes the time
+// the rebuild starts, so that every object older than it that has a sidecar
+// has a row once it finishes (Plan P final review I1).
+//
 // Rebuild never deletes. Serving continues during a rebuild, and a commit
 // that upserts the same row at the same time is harmless. A delete or a
 // purge during a rebuild is not: the walk may have read the sidecar just
@@ -56,7 +60,12 @@ func (ix *Index) Rebuild(ctx context.Context, st store.Store, now time.Time) (in
 	if err != nil {
 		return n, fmt.Errorf("index: rebuild: %w", err)
 	}
-	// Completion is written only here, at the successful end.
+	// Completion is written only here, at the successful end, the build
+	// time first: a complete flag beside an older build time would let
+	// reconcile take an original for an unanswered upload.
+	if err := setBuiltAt(ix.w, now); err != nil {
+		return n, fmt.Errorf("index: rebuild: %w", err)
+	}
 	if err := setComplete(ix.w, 1); err != nil {
 		return n, fmt.Errorf("index: rebuild: %w", err)
 	}

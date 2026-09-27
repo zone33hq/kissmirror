@@ -69,11 +69,13 @@ type ReconcileReport struct {
 	// crash had cut it short: what was left of them went, and none is a
 	// loss (review M2).
 	FinishedDeletes int `json:"finished_deletes,omitempty"`
-	// HostedNoSidecar is the hosted objects whose bytes and index row are
-	// there and whose sidecar is not, older than the grace period, with no
-	// tombstone that names the row's bytes (Plan P Task 9 review I1): the
-	// row proves the upload was answered, so the bytes are an original,
-	// kept and not served until the sidecar is restored from a backup.
+	// HostedNoSidecar is the hosted objects whose bytes are there and whose
+	// sidecar is not, older than the grace period, with no tombstone that
+	// names their bytes, and either an index row, which proves the upload
+	// was answered (Plan P Task 9 review I1), or bytes older than the
+	// index's build, which may be an original a rebuild could not index
+	// (final review I1): kept and not served until the sidecar is restored
+	// from a backup.
 	HostedNoSidecar int `json:"hosted_no_sidecar"`
 
 	// loss is the counts per repo the events are raised from.
@@ -126,13 +128,13 @@ func (r *ReconcileReport) noteMissing(repo string) {
 // raised as one event per repo per pass with the gauge
 // kissmirror_hosted_missing_objects (Plan P ruling R10), and neither is
 // removed. An unreadable hosted sidecar is reported and kept too. Only a
-// hosted object without a sidecar, older than the grace period, and without
-// an index row, is removed: an upload that never committed (Plan P ruling
-// R24 writes the row after the sidecar). With a row, its bytes are an
-// original: they go only as the end of a delete a crash cut short, its
-// tombstone naming the row's sha256, and are otherwise kept and reported
-// (Plan P Task 9 review I1). A fourth phase reports the tags and dist-tags
-// whose target is gone.
+// hosted object without a sidecar, older than the grace period, without an
+// index row, and newer than the index's build is removed: an upload that
+// never committed (Plan P ruling R24 writes the row after the sidecar,
+// final review I1). Otherwise its bytes may be an original: they go only
+// as the end of a delete a crash cut short, its tombstone naming their
+// sha256, and are otherwise kept and reported (Plan P Task 9 review I1). A
+// fourth phase reports the tags and dist-tags whose target is gone.
 //
 // It runs weekly and paces itself, so it is not a rebuild: a rebuild is what
 // fills an index that describes nothing, and this pass refuses to run before
@@ -353,13 +355,12 @@ func (w *Workers) removeOrphan(ctx context.Context, o store.Orphan, rep *Reconci
 
 // hostedWithoutSidecar judges a hosted object whose bytes are there and
 // whose sidecar is not, older than the grace period (Plan P Task 9 review
-// I1). Without an index row it is an upload that was never answered (the
-// row is written after the sidecar, Plan P ruling R24), and it goes. With a
-// row it was published: a delete that removed the sidecar and stopped there
-// is finished when its tombstone names the row's sha256 and is no older than
-// the publish; anything else keeps the bytes and the row, reported, since
-// present bytes are never removed whatever their sidecar says (hosted spec
-// §14).
+// I1). With an index row it was published: a delete that removed the
+// sidecar and stopped there is finished when its tombstone names the row's
+// sha256 and is no older than the publish; anything else keeps the bytes
+// and the row, reported, since present bytes are never removed whatever
+// their sidecar says (hosted spec §14). Without a row, hostedWithoutRow
+// judges it.
 func (w *Workers) hostedWithoutSidecar(ctx context.Context, o store.Orphan, rep *ReconcileReport) {
 	row, ok, err := w.deps.Index.Get(o.ID.Repo, o.ID.Upstream, o.ID.Key)
 	switch {
@@ -369,17 +370,61 @@ func (w *Workers) hostedWithoutSidecar(ctx context.Context, o store.Orphan, rep 
 			"repo", o.ID.Repo, "key", o.ID.Key, "err", err)
 		return
 	case !ok:
-		w.removeUnanswered(ctx, o, rep)
+		w.hostedWithoutRow(ctx, o, rep)
 		return
 	}
 	if w.finishedDelete(ctx, o.ID, row.SHA256, row.PublishedAt, rep) {
 		return
 	}
+	w.keepWithoutSidecar(o, row.SHA256, rep)
+}
+
+// hostedWithoutRow judges a hosted object that has neither sidecar nor index
+// row (Plan P final review I1). A row is written after the sidecar (Plan P
+// ruling R24), so bytes that arrived after the index was built, newer than
+// Index.BuiltAt, are an upload that was never answered, and they go. Older
+// bytes may be a published original whose sidecar was lost before a
+// rebuild, which could then write no row for it: they go only as the end
+// of a delete a crash cut short, its tombstone naming their sha256, and are
+// otherwise kept and reported. A build time the index cannot give, or does
+// not have, keeps them too.
+func (w *Workers) hostedWithoutRow(ctx context.Context, o store.Orphan, rep *ReconcileReport) {
+	built, err := w.deps.Index.BuiltAt()
+	if err != nil {
+		rep.Errors++
+		w.log.Warn("reconcile could not read when the index was built; a hosted object without a sidecar is kept",
+			"repo", o.ID.Repo, "key", o.ID.Key, "err", err)
+		return
+	}
+	if !built.IsZero() && o.ModTime.After(built) {
+		w.removeUnanswered(ctx, o, rep)
+		return
+	}
+	if w.deps.Hosted != nil {
+		done, err := w.deps.Hosted.FinishDeletedWithoutRow(ctx, o)
+		switch {
+		case err != nil:
+			rep.Errors++
+			w.log.Warn("reconcile could not look at the tombstone of a hosted object without a sidecar; it is kept",
+				"repo", o.ID.Repo, "key", o.ID.Key, "err", err)
+			return
+		case done:
+			rep.FinishedDeletes++
+			return
+		}
+	}
+	w.keepWithoutSidecar(o, "", rep)
+}
+
+// keepWithoutSidecar counts and logs a hosted object whose sidecar is gone
+// and whose bytes are kept (Plan P Task 9 review I1, final review I1): sha
+// is its row's, "" when it has none.
+func (w *Workers) keepWithoutSidecar(o store.Orphan, sha string, rep *ReconcileReport) {
 	rep.HostedNoSidecar++
 	rep.lost(o.ID.Repo).noSidecar++
-	w.log.Error("a published hosted object has lost its sidecar: its bytes and its row are kept, and it is not served; "+
+	w.log.Error("a published hosted object has lost its sidecar: its bytes are kept, and it is not served; "+
 		"restore its sidecar from a backup, then run kissmirror index restamp if the copy lost its times",
-		"repo", o.ID.Repo, "key", o.ID.Key, "sha256", row.SHA256, "path", o.Path)
+		"repo", o.ID.Repo, "key", o.ID.Key, "sha256", sha, "path", o.Path)
 }
 
 // removeUnanswered removes a hosted object without a sidecar and without a

@@ -78,6 +78,10 @@ type Index interface {
 	// schedule, so that an instance restarted every week still reconciles.
 	ReconciledAt() (time.Time, error)
 	SetReconciledAt(at time.Time) error
+	// BuiltAt is when the last finished rebuild started, zero when unknown:
+	// reconcile removes a hosted object without a sidecar and without a row
+	// only when it is newer than that (Plan P final review I1).
+	BuiltAt() (time.Time, error)
 
 	ApplyAccess(batch []index.Access) error
 	AddStats(hour int64, deltas map[string]index.Counters) error
@@ -126,6 +130,10 @@ type Hosted interface {
 	// (Plan P final review I2): a publish of the key never lands between
 	// the look and the removal.
 	RemoveUnanswered(ctx context.Context, o store.Orphan) (bool, error)
+	// FinishDeletedWithoutRow finishes the delete of a hosted object that
+	// has neither sidecar nor row when its tombstone names its bytes'
+	// sha256 (Plan P final review I1), and reports whether it did.
+	FinishDeletedWithoutRow(ctx context.Context, o store.Orphan) (bool, error)
 }
 
 // Engine is what the workers need of the cache engine: the batch of access

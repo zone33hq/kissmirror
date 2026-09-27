@@ -136,6 +136,11 @@ type Store interface {
 	// its sidecar says: what accept-missing takes for lost is only what is
 	// not there (Plan P re-review N2).
 	HasObject(ctx context.Context, id store.ID) (bool, error)
+	// HashObject returns the sha256 and the time of the file at an ID's
+	// object path, whatever its sidecar says: reconcile finishes the delete
+	// of bytes that have neither sidecar nor row only when the tombstone
+	// names them (Plan P final review I1).
+	HashObject(ctx context.Context, id store.ID) (string, time.Time, error)
 }
 
 // Deps is what the service is built from. Events, Metrics, Logger, Now and
