@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-09-26-kissmirror-maven-design.md`, with its §12 (the amendments made by the drafting, the integration against real clients and the review, authoritative where the sections above it differ). It extends the step-1 spec, the OCI spec (aliases, the Nexus drop-in), the defaults spec (the catalogue), and follows the npm spec's shape (revalidated documents, immutable verified files).
 
-**Base and landing:** drafted against `c85a259` (main with Plan K, auth) in parallel with Plan N (RPM), then rebased onto Plan N's final draft and verified again task by task on it: **execute this plan after Plan N has landed**. Its shared files (the format list and `file_hosts` message in `resolve.go`, `defaults.yaml`, the goldens, the e2e harness, `matrix.yaml`, the Makefile) carry both formats, rpm first.
+**Base and landing:** drafted against `c85a259` (main with Plan K, auth) in parallel with Plan N (RPM), then rebased onto Plan N's final draft, and re-verified task by task on `main` at `175f238` once Plan N had merged (its `matrix.yaml` block is `main`'s, with the Plan N final review's Fedora rows, plus the maven rows): **execute this plan on main with Plan N**. Its shared files (the format list and `file_hosts` message in `resolve.go`, `defaults.yaml`, the goldens, the e2e harness, `matrix.yaml`, the Makefile) carry both formats, rpm first.
 
 **How this plan was made:** as Plans B to N: the code was written and tested first in a scratch copy, by two drafting agents in parallel (the format and its configuration, run against the real upstreams with real Maven 3.9 and 4, Gradle 8 and 9, sbt and Docker builds; the fixture, the harness, the matrix rows and the live case), merged, integrated by a third against the real clients of the matrix, reviewed whole by Opus with probes (a Critical path to an unverified store through the 404 memory, Maven 4's prefix filter bypassing a pinned company group, Gradle settings plugins bypassing the mirror, all reproduced with real clients and fixed with tests and rows that fail without the fix), re-reviewed on the fixes and fixed once more, rebased onto Plan N, verified task by task on a clean copy of Plan N's draft (each task's tests fail before its code and pass after; the end state equals the draft), race-run on macOS and on Linux as root and as uid 1000, and only then assembled: every code block below is a tested file, byte for byte, and the fixture repository is one base64 block of the tested files.
 
@@ -17336,6 +17336,11 @@ rows:
     runs: 2
     setup: |
       rpm --import {{.RPMKeyFile}}
+      # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+      # guide (spec §7, §12): disabled here, in the row, not in the guide
+      # under test, so this row needs no egress to Fedora's infrastructure
+      # (step-1 spec §2, §11, final review I1).
+      dnf config-manager setopt fedora-cisco-openh264.enabled=0
     script: |
       sh -e snippets/repos.fedora
       dnf -y install km-hello
@@ -17344,8 +17349,6 @@ rows:
       grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
     assert:
       stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
-      # fedora-cisco-openh264's metalink stays (the guide leaves it on
-      # codecs.fedoraproject.org): only Fedora's own repositories' must go.
       stdout_absent: ["metalink?repo=fedora-$releasever", "metalink?repo=fedora-43&", "metalink?repo=fedora-debug-", "metalink?repo=fedora-source-", "metalink?repo=updates-", "GPG check FAILED", "Curl error"]
       fixture:
         rpm_packages_min: 2
@@ -17369,6 +17372,11 @@ rows:
     runs: 2
     setup: |
       rpm --import {{.RPMKeyFile}}
+      # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+      # guide (spec §7, §12): disabled here, in the row, not in the guide
+      # under test, so this row needs no egress to Fedora's infrastructure
+      # (step-1 spec §2, §11, final review I1).
+      dnf config-manager setopt fedora-cisco-openh264.enabled=0
     script: |
       sh -e snippets/repos.fedora
       dnf -y install km-hello
@@ -17377,8 +17385,6 @@ rows:
       grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
     assert:
       stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
-      # fedora-cisco-openh264's metalink stays (the guide leaves it on
-      # codecs.fedoraproject.org): only Fedora's own repositories' must go.
       stdout_absent: ["metalink?repo=fedora-$releasever", "metalink?repo=fedora-44&", "metalink?repo=fedora-debug-", "metalink?repo=fedora-source-", "metalink?repo=updates-", "GPG check FAILED", "Curl error"]
       fixture:
         rpm_packages_min: 2
@@ -17682,6 +17688,11 @@ rows:
       after_from: |
         COPY RPM-GPG-KEY-kissmirror-test {{.RPMKeyFile}}
         RUN rpm --import {{.RPMKeyFile}}
+        # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+        # guide (spec §7, §12): disabled here, before the snippet's own RUN,
+        # not in the guide under test, so this build needs no egress to
+        # Fedora's infrastructure (step-1 spec §2, §11, final review I1).
+        RUN dnf config-manager setopt fedora-cisco-openh264.enabled=0
       run_after: |
         km-hello
         if grep -rqsF "{{.HostPort}}" /etc/yum.repos.d /etc/dnf /usr/share/dnf5/repos.d /var/cache/dnf /var/cache/libdnf5; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
@@ -18050,6 +18061,13 @@ rows:
     runs: 2
     setup: |
       rpm --import {{.RPMKeyFile}}
+      # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+      # guide (spec §7, §12): disabled here, in the row, not in the guide
+      # under test, so this row needs no egress to Fedora's infrastructure
+      # (step-1 spec §2, §11, final review I1). config-manager writes an
+      # override that applies regardless of where the repository file
+      # itself lives, so it works before the guide's own copy step too.
+      dnf config-manager setopt fedora-cisco-openh264.enabled=0
     script: |
       sh -e snippets/repos.fedora
       dnf -y install km-hello
