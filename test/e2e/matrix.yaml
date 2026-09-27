@@ -4676,3 +4676,460 @@ rows:
         rpm_repomd_min: 1
         rpm_repomd_last: 0
         rpm_index_repeats_max: 1
+
+  # ---------------------------------------------------------------- maven (maven spec §8.2)
+  #
+  # The maven rows resolve from the repository tree of
+  # test/e2e/fixture/maven/ (gen.sh) through the catalogue's repos, which
+  # every row shares, since the guides route Maven's and Gradle's repository
+  # ids to them by name: maven-central (the company repository first, pinned
+  # to com/acme/*, then Central's layout, ttl 0s), google and gradle-plugins,
+  # plus company, the company repository as a repo of its own. A row's
+  # artifacts are under groups that end in its family (.MavenGroup,
+  # .MavenGoogleGroup, .MavenCompanyGroup), so rows running at the same time
+  # still fetch, and count, paths of their own; the fixture's plugins and the
+  # stand-ins the checks fetch are shared.
+  #
+  # The harness writes each row's project in .MavenProject (a build row's
+  # context holds it): a POM of packaging pom that binds the fixture's own
+  # Maven plugin to package, which compiles and runs the main class with the
+  # JDK alone, so that `mvn package` needs no plugin of Maven Central's; and
+  # a Gradle build that applies the fixture's Gradle plugin through
+  # pluginManagement and whose `build` runs the main class and the plugin's
+  # task. The main class prints one line per artifact (KM-MAVEN-OK km-hello
+  # 1.0, KM-MAVEN-OK km-data 1.0, ...), the plugin KM-GRADLE-PLUGIN-OK. The
+  # rows then run the guide's snippets verbatim: settings.xml in ~/.m2, the
+  # init script in ~/.gradle/init.d, the checks as shell. Every row runs
+  # twice, in two containers (a build row builds twice with --no-cache): the
+  # second must fetch no artifact of the row's family from the fixture.
+  # repo.maven.apache.org or plugins.gradle.org in the output is a client
+  # that went around the mirror.
+  #
+  # Template values of the maven rows, besides .Host, .HostPort and .Work:
+  #   .Mirror .MavenGroup .MavenGoogleGroup .MavenCompanyGroup .MavenProject
+  # The digests were taken on 2026-09-26, the same way as above; Maven 3.9
+  # on JDK 17 and Gradle 8 on JDK 17 are the images gen.sh runs in. No row
+  # needs the network.
+
+  - id: maven-39-jdk17
+    title: "Maven 3.9.16 on JDK 17 — the settings.xml mirrors, mvn package and the guide's check"
+    image: maven
+    tag: 3.9.16-eclipse-temurin-17
+    digest: sha256:f1ab639371711ac150c8e344bff7d39d8161c17a531b5dd653d3fa03af554807
+    format: maven
+    guide: maven
+    snippets: [settings.xml, maven.check]
+    place:
+      settings.xml: /root/.m2/settings.xml
+    runs: 2
+    script: &maven-script |
+      cd {{.MavenProject}}
+      mvn -B package
+      cd {{.Work}}
+      sh -e snippets/maven.check
+    assert: &maven-assert
+      stdout_contains: ["KM-MAVEN-OK km-hello 1.0", "KM-MAVEN-OK km-data 1.0", "BUILD SUCCESS"]
+      stdout_absent: ["[ERROR]", "BUILD FAILURE", "KM-MISSING", "Checksum validation failed", "repo.maven.apache.org"]
+      fixture:
+        maven_artifacts_min: 4
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  - id: maven-39-jdk21
+    title: "Maven 3.9.16 on JDK 21 — the settings.xml mirrors, mvn package and the guide's check"
+    image: maven
+    tag: 3.9.16-eclipse-temurin-21
+    digest: sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+    tier: quick
+    format: maven
+    guide: maven
+    snippets: [settings.xml, maven.check]
+    place:
+      settings.xml: /root/.m2/settings.xml
+    runs: 2
+    script: *maven-script
+    assert: *maven-assert
+
+  - id: maven-4
+    title: "Maven 4.0.0-rc-5 on JDK 21 — the same settings.xml, and the check's plugin resolved through the group metadata"
+    image: maven
+    tag: 4.0.0-rc-5-eclipse-temurin-21
+    digest: sha256:f37de24d5ee90469bca59ef4b8f35bbc0df5e751e0d850bb375e327d747d5072
+    format: maven
+    guide: maven
+    snippets: [settings.xml, maven.check]
+    place:
+      settings.xml: /root/.m2/settings.xml
+    runs: 2
+    script: *maven-script
+    assert: *maven-assert
+
+  - id: gradle-8-jdk17
+    title: "Gradle 8.14.5 on JDK 17 — the init script, a plugins {} block through gradle-plugins, and the guide's check"
+    image: gradle
+    tag: 8.14.5-jdk17
+    digest: sha256:2f244ddbe9757a6468dc35b42bd2ce0fd8e235ed9dfb96c13058436881f4f2e9
+    format: maven
+    guide: gradle
+    snippets: [init.gradle.kts, gradle.check]
+    place:
+      init.gradle.kts: /root/.gradle/init.d/kissmirror.init.gradle.kts
+    runs: 2
+    script: &gradle-script |
+      cd {{.MavenProject}}
+      gradle -q --no-daemon build
+      cd {{.Work}}
+      sh -e snippets/gradle.check
+    assert: &gradle-assert
+      stdout_contains: ["KM-MAVEN-OK km-hello 1.0", "KM-MAVEN-OK km-data 1.0", "KM-GRADLE-PLUGIN-OK app"]
+      stdout_absent: ["FAILURE", "KM-MISSING", "repo.maven.apache.org", "plugins.gradle.org"]
+      fixture:
+        # km-hello's jar and POM, km-data's jar, POM and Gradle module file.
+        maven_artifacts_min: 5
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  - id: gradle-9-jdk21
+    title: "Gradle 9.8.0 on JDK 21 — the init script, a plugins {} block through gradle-plugins, and the guide's check"
+    image: gradle
+    tag: 9.8.0-jdk21
+    digest: sha256:3bad8c6f194befc7a1a9d4a6452aed83bdbb5a6d6f6752e5b0acbfeec52961b9
+    tier: quick
+    format: maven
+    guide: gradle
+    snippets: [init.gradle.kts, gradle.check]
+    place:
+      init.gradle.kts: /root/.gradle/init.d/kissmirror.init.gradle.kts
+    runs: 2
+    script: *gradle-script
+    assert: *gradle-assert
+
+  # The settings.gradle.kts form, for teams that keep the configuration in
+  # the repository: the snippet is the project's settings file, with the
+  # project's name after it, and the build declares no repository of its
+  # own.
+  - id: gradle-settings
+    title: "Gradle 9.8.0 — the guide's settings.gradle.kts in the project, no init script"
+    image: gradle
+    tag: 9.8.0-jdk21
+    digest: sha256:3bad8c6f194befc7a1a9d4a6452aed83bdbb5a6d6f6752e5b0acbfeec52961b9
+    format: maven
+    guide: gradle
+    snippets: [settings.gradle.kts]
+    maven_project:
+      gradle_repositories: []
+    runs: 2
+    script: |
+      cd {{.MavenProject}}
+      { cat {{.Work}}/snippets/settings.gradle.kts; echo 'rootProject.name = "app"'; } > settings.gradle.kts
+      gradle -q --no-daemon build
+    assert: *gradle-assert
+
+  # A settings plugin, as `gradle init` writes one into settings.gradle.kts
+  # (the fixture's stand-in for foojay-resolver-convention 1.0.0): Gradle
+  # resolves it while the settings script runs, before settingsEvaluated,
+  # so the init script must have routed the Plugin Portal to the mirror in
+  # beforeSettings. The stand-in prints a line the real plugin never would.
+  - id: gradle-settings-plugin
+    title: "Gradle 9.8.0 — a settings plugins {} block as gradle init writes it, through gradle-plugins with the init script"
+    image: gradle
+    tag: 9.8.0-jdk21
+    digest: sha256:3bad8c6f194befc7a1a9d4a6452aed83bdbb5a6d6f6752e5b0acbfeec52961b9
+    format: maven
+    guide: gradle
+    snippets: [init.gradle.kts]
+    place:
+      init.gradle.kts: /root/.gradle/init.d/kissmirror.init.gradle.kts
+    runs: 2
+    script: |
+      cd {{.MavenProject}}
+      cat > settings.gradle.kts <<'KM_SETTINGS'
+      plugins {
+          // Apply the foojay-resolver plugin to allow automatic download of JDKs
+          id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
+      }
+      rootProject.name = "app"
+      KM_SETTINGS
+      gradle -q --no-daemon build
+    assert:
+      stdout_contains: ["KM-SETTINGS-PLUGIN-OK", "KM-MAVEN-OK km-hello 1.0", "KM-MAVEN-OK km-data 1.0", "KM-GRADLE-PLUGIN-OK app"]
+      stdout_absent: ["FAILURE", "KM-MISSING", "repo.maven.apache.org", "plugins.gradle.org"]
+      fixture:
+        maven_artifacts_min: 5
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  - id: maven-google
+    title: "Gradle 9.8.0 — a plain build resolving an androidx-style artifact through google(), no Android SDK"
+    image: gradle
+    tag: 9.8.0-jdk21
+    digest: sha256:3bad8c6f194befc7a1a9d4a6452aed83bdbb5a6d6f6752e5b0acbfeec52961b9
+    format: maven
+    repo: google
+    guide: gradle
+    snippets: [init.gradle.kts]
+    place:
+      init.gradle.kts: /root/.gradle/init.d/kissmirror.init.gradle.kts
+    maven_project:
+      dependencies: ["{{.MavenGoogleGroup}}:km-core:1.0"]
+      print: [core]
+      gradle_repositories: ["google()"]
+      no_plugin: true
+    runs: 2
+    script: |
+      cd {{.MavenProject}}
+      gradle -q --no-daemon build
+    assert:
+      stdout_contains: ["KM-GOOGLE-OK km-core 1.0"]
+      stdout_absent: ["FAILURE", "KM-MISSING", "dl.google.com", "maven.google.com"]
+      fixture:
+        maven_artifacts_min: 2
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  - id: maven-dockerfile
+    title: "docker build with the Maven Dockerfile guide, twice with --no-cache (acceptance criterion 5)"
+    kind: build
+    image: maven
+    tag: 3.9-eclipse-temurin-21
+    digest: sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+    format: maven
+    guide: dockerfile
+    snippets: [dockerfile.maven]
+    runs: 2
+    bases:
+      - ref: maven:3.9-eclipse-temurin-21 # 2026-09-26
+        digest: sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+    build:
+      dockerfile: dockerfile.maven
+    assert:
+      stdout_contains: ["KM-MAVEN-OK km-hello 1.0", "KM-MAVEN-OK km-data 1.0", "BUILD SUCCESS"]
+      stdout_absent: ["[ERROR]", "BUILD FAILURE", "KM-MISSING", "repo.maven.apache.org"]
+      fixture:
+        maven_artifacts_min: 4
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  - id: gradle-dockerfile
+    title: "docker build with the Gradle Dockerfile guide, twice with --no-cache"
+    kind: build
+    image: gradle
+    tag: jdk21
+    digest: sha256:3bad8c6f194befc7a1a9d4a6452aed83bdbb5a6d6f6752e5b0acbfeec52961b9
+    format: maven
+    guide: dockerfile
+    snippets: [dockerfile.gradle]
+    runs: 2
+    bases:
+      - ref: gradle:jdk21 # 2026-09-26, Gradle 9.8.0
+        digest: sha256:3bad8c6f194befc7a1a9d4a6452aed83bdbb5a6d6f6752e5b0acbfeec52961b9
+    build:
+      dockerfile: dockerfile.gradle
+    assert:
+      stdout_contains: ["KM-MAVEN-OK km-hello 1.0", "KM-MAVEN-OK km-data 1.0", "KM-GRADLE-PLUGIN-OK"]
+      stdout_absent: ["FAILURE", "KM-MISSING", "repo.maven.apache.org", "plugins.gradle.org"]
+      fixture:
+        maven_artifacts_min: 5
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  # A version published between two builds (acceptance criterion 3): the
+  # project asks for km-hello [1.0,), which Maven resolves through
+  # maven-metadata.xml. The fixture moves to g2 after the first container,
+  # adding 1.1; Central's upstream has a ttl of 0s, so the second container's
+  # metadata is revalidated and names 1.1, and the third fetches nothing new.
+  - id: maven-push
+    title: "a version published between two builds (Central's ttl 0s): the new version resolved through maven-metadata.xml"
+    image: maven
+    tag: 3.9.16-eclipse-temurin-21
+    digest: sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+    format: maven
+    guide: maven
+    snippets: [settings.xml]
+    place:
+      settings.xml: /root/.m2/settings.xml
+    maven_generation: g2
+    maven_project:
+      dependencies: ["{{.MavenGroup}}:km-hello:[1.0,)"]
+    runs: 3
+    script: |
+      cd {{.MavenProject}}
+      mvn -B package
+    assert:
+      stdout_contains: ["KM-MAVEN-OK km-data 1.0", "BUILD SUCCESS"]
+      last_stdout_contains: ["KM-MAVEN-OK km-hello 1.1"]
+      stdout_absent: ["[ERROR]", "BUILD FAILURE", "KM-MISSING", "repo.maven.apache.org"]
+      fixture:
+        maven_artifacts_min: 4
+        # The third container's build: 1.1 was stored by the second.
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+        maven_metadata_min: 2
+
+  # The company repository as maven-central's first upstream, pinned to
+  # com/acme/* (acceptance criterion 4): the build asks maven-central for a
+  # com/acme artifact and a public one, and the harness checks afterwards
+  # that Central's layout was never asked for a com/acme path
+  # (assertMavenChecks). The private guide's configuration lines are
+  # printed, as a reader copies them.
+  - id: maven-private
+    title: "a com/acme artifact through maven-central's pinned company upstream, and a public one through Central"
+    image: maven
+    tag: 3.9.16-eclipse-temurin-21
+    digest: sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+    format: maven
+    guide: maven
+    snippets: [settings.xml, private/repos.private.yaml]
+    place:
+      settings.xml: /root/.m2/settings.xml
+    maven_project:
+      dependencies: ["{{.MavenGroup}}:km-hello:1.0", "{{.MavenCompanyGroup}}:km-private:1.0"]
+      print: [hello, data, private]
+    runs: 2
+    script: |
+      grep -F "com/acme" snippets/repos.private.yaml && echo KM-PIN-DOCUMENTED
+      cd {{.MavenProject}}
+      mvn -B package
+    assert:
+      stdout_contains: ["KM-PIN-DOCUMENTED", "KM-MAVEN-OK km-hello 1.0", "KM-ACME-OK km-private 1.0", "BUILD SUCCESS"]
+      stdout_absent: ["[ERROR]", "BUILD FAILURE", "KM-MISSING", "repo.maven.apache.org"]
+      fixture:
+        maven_artifacts_min: 6
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  # The same through Maven 4, which reads a repository's
+  # .meta/prefixes.txt and asks it for no path outside the prefixes listed
+  # there. The fixture's Central layout serves one without com/, as Central
+  # does: maven-central, with two upstreams and a pin, answers 404 for it
+  # (spec §4.2), so Maven 4 asks the repo for the com/acme artifact.
+  - id: maven-4-private
+    title: "Maven 4.0.0-rc-5 — a com/acme artifact through maven-central's pinned company upstream, past Central's prefixes.txt"
+    image: maven
+    tag: 4.0.0-rc-5-eclipse-temurin-21
+    digest: sha256:f37de24d5ee90469bca59ef4b8f35bbc0df5e751e0d850bb375e327d747d5072
+    format: maven
+    guide: maven
+    snippets: [settings.xml]
+    place:
+      settings.xml: /root/.m2/settings.xml
+    maven_project:
+      dependencies: ["{{.MavenGroup}}:km-hello:1.0", "{{.MavenCompanyGroup}}:km-private:1.0"]
+      print: [hello, data, private]
+    runs: 2
+    script: |
+      cd {{.MavenProject}}
+      mvn -B package
+    assert:
+      stdout_contains: ["KM-MAVEN-OK km-hello 1.0", "KM-ACME-OK km-private 1.0", "BUILD SUCCESS"]
+      stdout_absent: ["[ERROR]", "BUILD FAILURE", "KM-MISSING", "repo.maven.apache.org", "NOT allowed"]
+      fixture:
+        maven_artifacts_min: 6
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  # The company repository as a repo of its own (spec §5.3), with a
+  # timestamped snapshot: the private guide's settings file adds the repo to
+  # every build, snapshots enabled, beside the mirrors of the maven guide's.
+  # The snapshot's maven-metadata.xml is revalidated on every build (the
+  # repo's ttl is 0s); its timestamped jar is stored once.
+  - id: maven-snapshot
+    title: "a timestamped snapshot through the company repo, with the private guide's settings.xml"
+    image: maven
+    tag: 3.9.16-eclipse-temurin-21
+    digest: sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+    format: maven
+    repo: company
+    guide: private
+    snippets: [settings.private.xml]
+    place:
+      settings.private.xml: /root/.m2/settings.xml
+    maven_project:
+      dependencies: ["{{.MavenCompanyGroup}}:km-snap:1.0-SNAPSHOT"]
+      print: [snap]
+    runs: 2
+    script: |
+      cd {{.MavenProject}}
+      mvn -B package
+    assert:
+      stdout_contains: ["KM-SNAPSHOT-OK km-snap 1.0-SNAPSHOT", "BUILD SUCCESS"]
+      stdout_absent: ["[ERROR]", "BUILD FAILURE", "KM-MISSING", "repo.maven.apache.org"]
+      fixture:
+        maven_artifacts_min: 2
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+        maven_metadata_min: 2
+
+  # A machine configured for Nexus keeps its settings.xml (spec §5.3): the
+  # mirror answers /repository/maven-central/ through maven-central's
+  # alias, which the nexus guide's lines configure.
+  - id: maven-nexus-alias
+    title: "Maven through the Nexus-shaped URL /repository/maven-central/: an existing settings.xml, unchanged"
+    image: maven
+    tag: 3.9.16-eclipse-temurin-21
+    digest: sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+    format: maven
+    guide: nexus
+    snippets: [aliases.yaml]
+    runs: 2
+    setup: |
+      mkdir -p /root/.m2
+      cat > /root/.m2/settings.xml <<'KM_SETTINGS'
+      <settings>
+        <mirrors>
+          <mirror>
+            <id>nexus</id>
+            <mirrorOf>*</mirrorOf>
+            <url>{{.Host}}/repository/maven-central/</url>
+          </mirror>
+        </mirrors>
+      </settings>
+      KM_SETTINGS
+    script: |
+      grep -F "repository/maven-central" snippets/aliases.yaml && echo KM-ALIAS-DOCUMENTED
+      cd {{.MavenProject}}
+      mvn -B package
+    assert:
+      stdout_contains: ["KM-ALIAS-DOCUMENTED", "KM-MAVEN-OK km-hello 1.0", "{{.Host}}/repository/maven-central/", "BUILD SUCCESS"]
+      stdout_absent: ["[ERROR]", "BUILD FAILURE", "KM-MISSING", "repo.maven.apache.org"]
+      fixture:
+        maven_artifacts_min: 4
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  # sbt, nightly and never blocking (`tier: edge`). The row runs as the
+  # image's default user, root, whose $HOME is /home/sbtuser, where the
+  # guide writes ~/.sbt/repositories, while Java's user.home, where sbt
+  # looks for it, is /root: the guide's -Dsbt.repository.config is what
+  # makes sbt read the file, and this row is what shows it does.
+  # With sbt.override.build.repos, sbt resolves Scala and its own build
+  # through that file too, and the offline fixture does not carry them: a
+  # line naming Maven Central directly follows the guide's lines, after
+  # them, so that the row's own artifacts still come from the mirror.
+  - id: sbt
+    title: "sbt 1.13.0 on JDK 21 — the guide's repositories file with sbt.override.build.repos"
+    image: sbtscala/scala-sbt
+    tag: eclipse-temurin-21.0.12_8_1.13.0_3.3.8
+    digest: sha256:0d5a1d7020da2cfac0b714c54fc6725e2296bdaddea135a1c165d44f8754e2e4
+    tier: edge
+    network: "sbt resolves Scala and its own build from Maven Central, which the fixture does not carry"
+    format: maven
+    guide: sbt
+    snippets: [repositories]
+    runs: 2
+    script: |
+      . ./snippets/repositories
+      echo "  scala-direct: https://repo1.maven.org/maven2/" >> ~/.sbt/repositories
+      cd {{.MavenProject}}
+      cat > build.sbt <<'KM_SBT'
+      scalaVersion := "3.3.8"
+      libraryDependencies += "{{.MavenGroup}}" % "km-hello" % "1.0"
+      KM_SBT
+      sbt -batch "run hello data"
+    assert:
+      stdout_contains: ["KM-MAVEN-OK km-hello 1.0", "KM-MAVEN-OK km-data 1.0"]
+      stdout_absent: ["[error]", "KM-MISSING"]
+      fixture:
+        maven_artifacts_min: 4
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
