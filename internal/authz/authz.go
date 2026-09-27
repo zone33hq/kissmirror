@@ -287,6 +287,13 @@ func (s *Service) Hosted(repo string) bool {
 	return r != nil && r.Hosted()
 }
 
+// Configured reports whether repo is in the configuration: the events and
+// rows of a repo that has left it are an admin's to see, not a viewer's
+// that reads it through anonymous's '*' (Plan P final review M5).
+func (s *Service) Configured(repo string) bool {
+	return s.cfg.Repo(repo) != nil
+}
+
 // MethodLevel is the level a request of that method needs on a repo (Plan
 // P ruling R7, hosted spec §7.1): on a hosted repo, PUT, POST and PATCH
 // write, DELETE deletes, and anything else reads; on a proxy repo every

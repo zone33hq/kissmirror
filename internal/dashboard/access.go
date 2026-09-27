@@ -50,6 +50,13 @@ func Filter(doc StatusDoc, az *authz.Service, p auth.Principal, now time.Time) (
 		if e.Repo != "" && !readable[e.Repo] {
 			continue
 		}
+		// The loss events of a hosted repo that has left the
+		// configuration name its originals, and anonymous's '*' reads
+		// every repo it does not know as hosted (Plan P final review M5):
+		// a repo-scoped event of an unconfigured repo is an admin's only.
+		if e.Repo != "" && !rights.Admin() && !az.Configured(e.Repo) {
+			continue
+		}
 		events = append(events, e)
 	}
 	doc.Events = events

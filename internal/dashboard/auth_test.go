@@ -340,3 +340,40 @@ func TestFilterHidesLeftoverHostedBytesFromAnonymous(t *testing.T) {
 		t.Fatalf("root sees %+v", got)
 	}
 }
+
+// The events of a repo that has left the configuration, a removed hosted
+// repo's losses among them, are an admin's only (Plan P final review M5):
+// anonymous's '*' reads the repo's leftover rows, never its events. The
+// events of configured repos are unchanged.
+func TestFilterHidesTheEventsOfAnUnconfiguredRepoFromNonAdmins(t *testing.T) {
+	deps, _ := testDeps(t)
+	dir := t.TempDir()
+	st, err := auth.OpenFileStore(filepath.Join(dir, "auth"), func() time.Time { return testTime })
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := audit.Open(filepath.Join(dir, "audit"), audit.Options{Now: func() time.Time { return testTime }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { log.Close() })
+	az := authz.New(authz.Options{Store: st, Audit: log, Config: deps.Config, Now: func() time.Time { return testTime }, PasswordIterations: 1})
+	if err := az.Bootstrap(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	doc := StatusDoc{
+		Repos: []RepoDoc{{Name: "pypi", Configured: true}, {Name: "releases"}},
+		Events: []EventDoc{
+			{Repo: "releases", Level: "warn", Message: "releases: 2 hosted objects are missing from the store"},
+			{Repo: "pypi", Level: "info", Message: "pypi event"},
+		},
+	}
+	got, ok := Filter(doc, az, auth.Anonymous, testTime)
+	if !ok || len(got.Events) != 1 || got.Events[0].Repo != "pypi" {
+		t.Fatalf("anonymous sees %+v", got.Events)
+	}
+	got, _ = Filter(doc, az, auth.Root, testTime)
+	if len(got.Events) != 2 {
+		t.Fatalf("root sees %+v", got.Events)
+	}
+}
