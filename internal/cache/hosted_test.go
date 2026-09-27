@@ -377,3 +377,52 @@ func TestDeleteHostedIfGoneKeepsBytesUnderAnUnreadableSidecar(t *testing.T) {
 		t.Errorf("the sidecar: %v", err)
 	}
 }
+
+// DeleteHostedWithoutSidecar removes the bytes and the row of a hosted
+// object only while its sidecar is gone (Plan P Task 9 review I1): one with
+// its sidecar, readable or not, keeps everything.
+func TestDeleteHostedWithoutSidecarNeedsTheSidecarGone(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	healthy, garbled, bare := hostedID("dir/healthy.txt"), hostedID("dir/garbled.txt"), hostedID("dir/bare.txt")
+	for _, id := range []store.ID{healthy, garbled, bare} {
+		if err := g.eng.CommitStaged(ctx, id, g.staged(id.Key), hostedMeta(g, id.Key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := g.st.Root()
+	object := func(id store.ID) string {
+		return filepath.Join(root, "objects", id.Repo, id.Upstream, filepath.FromSlash(id.Key))
+	}
+	sidecar := func(id store.ID) string {
+		return filepath.Join(root, "meta", id.Repo, id.Upstream, filepath.FromSlash(id.Key)) + ".json"
+	}
+	if err := os.WriteFile(sidecar(garbled), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(sidecar(bare)); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []store.ID{healthy, garbled} {
+		if gone, err := g.eng.DeleteHostedWithoutSidecar(ctx, id); gone || err != nil {
+			t.Errorf("%s: removed %v, %v", id.Key, gone, err)
+		}
+		if _, err := os.Stat(object(id)); err != nil {
+			t.Errorf("%s: the bytes went: %v", id.Key, err)
+		}
+		if _, ok, _ := g.ix.Get(id.Repo, id.Upstream, id.Key); !ok {
+			t.Errorf("%s lost its row", id.Key)
+		}
+	}
+	if gone, err := g.eng.DeleteHostedWithoutSidecar(ctx, bare); !gone || err != nil {
+		t.Fatalf("bare: removed %v, %v", gone, err)
+	}
+	if _, err := os.Stat(object(bare)); !os.IsNotExist(err) {
+		t.Errorf("the bytes of the object without a sidecar: %v", err)
+	}
+	if _, ok, _ := g.ix.Get(bare.Repo, bare.Upstream, bare.Key); ok {
+		t.Error("the row of the object without a sidecar is still there")
+	}
+	if _, err := g.eng.DeleteHostedWithoutSidecar(ctx, rawID("up", "a.txt")); !errors.Is(err, ErrNotHosted) {
+		t.Errorf("proxy ID: %v", err)
+	}
+}

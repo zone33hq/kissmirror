@@ -150,6 +150,47 @@ func (e *Engine) DeleteHostedIfGone(ctx context.Context, id store.ID) (bool, err
 	return true, nil
 }
 
+// DeleteHostedWithoutSidecar removes the bytes and the index row of a hosted
+// object whose sidecar is gone, and reports whether it did: the last step of
+// an audited delete that a crash cut short after the sidecar went (a hosted
+// delete removes the sidecar first, Plan P ruling R24). Only
+// hosted.Service.FinishDeleted calls it, under the key's package lock, once
+// the key's tombstone has named its row's sha256 (Plan P Task 9 review I1):
+// present bytes are otherwise never removed, whatever their sidecar says.
+// The sidecar is looked at again under the object's lock: one that is there,
+// readable or not, keeps everything. A store that cannot read a sidecar
+// alone keeps everything too.
+func (e *Engine) DeleteHostedWithoutSidecar(ctx context.Context, id store.ID) (bool, error) {
+	if !id.Hosted() {
+		return false, fmt.Errorf("%w: %s", ErrNotHosted, id)
+	}
+	defer e.keys.Lock(id)()
+	r, ok := e.store.(sidecarReader)
+	if !ok {
+		return false, nil
+	}
+	switch _, err := r.Sidecar(ctx, id); {
+	case err == nil, errors.Is(err, store.ErrUnreadable):
+		return false, nil
+	case errors.Is(err, store.ErrNotFound):
+	default:
+		return false, err
+	}
+	if err := e.store.Delete(ctx, id); err != nil {
+		return false, err
+	}
+	if err := e.index.Delete(id.Repo, id.Upstream, id.Key); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// sidecarReader is a store that can read a sidecar whether its object is
+// there or not: *store.FS.
+type sidecarReader interface {
+	Sidecar(ctx context.Context, id store.ID) (*store.Meta, error)
+}
+
 // objectLooker is a store that can say whether an object's bytes are there
 // without its sidecar: *store.FS.
 type objectLooker interface {

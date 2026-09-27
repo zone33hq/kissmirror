@@ -76,6 +76,14 @@ func (s *Service) DanglingPointers(ctx context.Context, repo *config.Repo) ([]in
 // and it reports true. Anything else, no tombstone, another sha256, the
 // object back, a sidecar it cannot read, is left alone and reported false.
 //
+// Reconcile also calls it for a hosted object whose bytes are there and
+// whose sidecar is not, with a row (Plan P Task 9 review I1): a delete
+// removes the sidecar first, so a crash can leave the bytes and the row
+// behind the tombstone. With the tombstone naming the row's sha256, and no
+// older than its publish, the bytes and the row go too
+// (Engine.DeleteHostedWithoutSidecar); without, nothing goes, since present
+// bytes are never removed whatever their sidecar says (hosted spec §14).
+//
 // The tombstone must also be as late as the publish (Plan P re-review N3): in
 // a repo that allows overwriting, the same bytes published again after a
 // delete leave a stale tombstone behind when its removal fails, and the loss
@@ -103,16 +111,37 @@ func (s *Service) FinishDeleted(ctx context.Context, id store.ID, rowSHA string,
 		return false, nil // not a tombstone this version can vouch for
 	}
 	sha, published := rowSHA, rowPublishedAt
+	sidecarGone := false
 	switch m, err := s.d.Store.Sidecar(ctx, id); {
 	case err == nil:
 		sha, published = m.SHA256, publishedAt(m)
 	case errors.Is(err, store.ErrUnreadable):
 		return false, nil // a sidecar nobody can read vouches for nothing
-	case !errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound):
+		sidecarGone = true
+	default:
 		return false, fmt.Errorf("hosted: %w", err)
 	}
 	if sha == "" || sha != t.SHA256 || t.DeletedAt.Before(published) {
 		return false, nil
+	}
+	if sidecarGone {
+		// The delete removed the sidecar and stopped before the bytes
+		// (Plan P Task 9 review I1): the row and the tombstone agree on
+		// what was deleted, so the bytes still there are its.
+		there, err := s.d.Store.HasObject(ctx, id)
+		if err != nil {
+			return false, fmt.Errorf("hosted: %w", err)
+		}
+		if there {
+			gone, err := s.d.Engine.DeleteHostedWithoutSidecar(ctx, id)
+			if err != nil || !gone {
+				return false, err
+			}
+			s.log.Info("reconcile finished a delete a crash cut short after the sidecar went: the tombstone names the row's bytes",
+				"repo", id.Repo, "key", id.Key, "sha256", sha)
+			return true, nil
+		}
 	}
 	gone, err := s.d.Engine.DeleteHostedIfGone(ctx, id)
 	if err != nil || !gone {

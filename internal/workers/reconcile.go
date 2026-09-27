@@ -69,6 +69,12 @@ type ReconcileReport struct {
 	// crash had cut it short: what was left of them went, and none is a
 	// loss (review M2).
 	FinishedDeletes int `json:"finished_deletes,omitempty"`
+	// HostedNoSidecar is the hosted objects whose bytes and index row are
+	// there and whose sidecar is not, older than the grace period, with no
+	// tombstone that names the row's bytes (Plan P Task 9 review I1): the
+	// row proves the upload was answered, so the bytes are an original,
+	// kept and not served until the sidecar is restored from a backup.
+	HostedNoSidecar int `json:"hosted_no_sidecar"`
 
 	// loss is the counts per repo the events are raised from.
 	loss map[string]*repoLoss
@@ -76,7 +82,7 @@ type ReconcileReport struct {
 
 // repoLoss is what one pass found lost in one hosted repo.
 type repoLoss struct {
-	missing, unreadable, dangling int
+	missing, unreadable, dangling, noSidecar int
 }
 
 // lost returns the loss of a repo, creating it.
@@ -120,9 +126,13 @@ func (r *ReconcileReport) noteMissing(repo string) {
 // raised as one event per repo per pass with the gauge
 // kissmirror_hosted_missing_objects (Plan P ruling R10), and neither is
 // removed. An unreadable hosted sidecar is reported and kept too. Only a
-// hosted object without a sidecar, older than the grace period, is removed:
-// an upload that never committed. A fourth phase reports the tags and
-// dist-tags whose target is gone.
+// hosted object without a sidecar, older than the grace period, and without
+// an index row, is removed: an upload that never committed (Plan P ruling
+// R24 writes the row after the sidecar). With a row, its bytes are an
+// original: they go only as the end of a delete a crash cut short, its
+// tombstone naming the row's sha256, and are otherwise kept and reported
+// (Plan P Task 9 review I1). A fourth phase reports the tags and dist-tags
+// whose target is gone.
 //
 // It runs weekly and paces itself, so it is not a rebuild: a rebuild is what
 // fills an index that describes nothing, and this pass refuses to run before
@@ -252,7 +262,10 @@ func (w *Workers) reconcileIndex(ctx context.Context, rep *ReconcileReport) erro
 // is data loss, which is counted and logged, and the row stays, so that the
 // listing and the operator still see what was published (hosted spec §11).
 // An object that is there but does not carry its sidecar's stamp is not
-// lost: `index restamp` repairs it.
+// lost: `index restamp` repairs it. Nor is one whose bytes are there and
+// whose sidecar is not (Stat answers "not found" for it): the bytes are
+// judged at their path, and phase 3 judges the object, which it walks as
+// an object without a sidecar (Plan P Task 9 review I1).
 func (w *Workers) checkHostedRow(ctx context.Context, id store.ID, row index.Row, rep *ReconcileReport) {
 	_, err := w.deps.Store.Stat(ctx, id)
 	switch {
@@ -261,6 +274,14 @@ func (w *Workers) checkHostedRow(ctx context.Context, id store.ID, row index.Row
 		// The bytes may well be there: phase 3 reports the sidecar as
 		// unreadable, and counting it missing here too would count it twice.
 	case errors.Is(err, store.ErrNotFound):
+		switch there, err := w.hasObject(ctx, id); {
+		case err != nil:
+			rep.Errors++
+			w.log.Warn("reconcile could not look at the bytes of a hosted object", "id", id.String(), "err", err)
+			return
+		case there:
+			return
+		}
 		if w.finishedDelete(ctx, id, row.SHA256, row.PublishedAt, rep) {
 			return
 		}
@@ -281,7 +302,7 @@ func (w *Workers) checkHostedRow(ctx context.Context, id store.ID, row index.Row
 // A hosted repo's sidecar without its bytes, or one that cannot be read, is
 // reported and kept (hosted spec §11): the first is counted as missing
 // unless phase 2 already counted it by its row. A hosted object without a
-// sidecar goes like any other.
+// sidecar is judged by hostedWithoutSidecar.
 func (w *Workers) removeOrphans(ctx context.Context, rep *ReconcileReport) error {
 	notices, err := w.deps.Store.Orphans(ctx, store.OrphanGrace, func(o store.Orphan) error {
 		if err := ctx.Err(); err != nil {
@@ -289,21 +310,13 @@ func (w *Workers) removeOrphans(ctx context.Context, rep *ReconcileReport) error
 		}
 		rep.Scanned++
 		w.pace(ctx, rep.Scanned)
-		if o.Hosted && o.Reason != store.ReasonNoSidecar {
-			return w.keepHostedOrphan(ctx, o, rep)
-		}
-		switch err := w.deps.Store.RemoveOrphan(ctx, o); {
-		case errors.Is(err, store.ErrOrphanChanged):
-			rep.Skipped++
-			return nil
-		case err != nil:
-			rep.Errors++
-			w.log.Warn("reconcile could not remove an orphan", "reason", o.Reason, "err", err)
-			return nil
-		}
-		rep.Orphans++
-		if o.Reason == store.ReasonUnreadable {
-			rep.Unreadable++
+		switch {
+		case o.Hosted && o.Reason == store.ReasonNoSidecar:
+			w.hostedWithoutSidecar(ctx, o, rep)
+		case o.Hosted:
+			w.keepHostedOrphan(ctx, o, rep)
+		default:
+			w.removeOrphan(ctx, o, rep)
 		}
 		return nil
 	})
@@ -318,6 +331,68 @@ func (w *Workers) removeOrphans(ctx context.Context, rep *ReconcileReport) error
 	w.log.Warn("reconcile could not examine part of the store", "err", err)
 	w.event("warn", "reconcile could not examine part of the store")
 	return nil
+}
+
+// removeOrphan removes one orphan file, unless it changed since it was
+// reported.
+func (w *Workers) removeOrphan(ctx context.Context, o store.Orphan, rep *ReconcileReport) {
+	switch err := w.deps.Store.RemoveOrphan(ctx, o); {
+	case errors.Is(err, store.ErrOrphanChanged):
+		rep.Skipped++
+		return
+	case err != nil:
+		rep.Errors++
+		w.log.Warn("reconcile could not remove an orphan", "reason", o.Reason, "err", err)
+		return
+	}
+	rep.Orphans++
+	if o.Reason == store.ReasonUnreadable {
+		rep.Unreadable++
+	}
+}
+
+// hostedWithoutSidecar judges a hosted object whose bytes are there and
+// whose sidecar is not, older than the grace period (Plan P Task 9 review
+// I1). Without an index row it is an upload that was never answered (the
+// row is written after the sidecar, Plan P ruling R24), and it goes. With a
+// row it was published: a delete that removed the sidecar and stopped there
+// is finished when its tombstone names the row's sha256 and is no older than
+// the publish; anything else keeps the bytes and the row, reported, since
+// present bytes are never removed whatever their sidecar says (hosted spec
+// §14).
+func (w *Workers) hostedWithoutSidecar(ctx context.Context, o store.Orphan, rep *ReconcileReport) {
+	row, ok, err := w.deps.Index.Get(o.ID.Repo, o.ID.Upstream, o.ID.Key)
+	switch {
+	case err != nil:
+		rep.Errors++
+		w.log.Warn("reconcile could not look up the row of a hosted object without a sidecar; it is kept",
+			"repo", o.ID.Repo, "key", o.ID.Key, "err", err)
+		return
+	case !ok:
+		w.removeOrphan(ctx, o, rep)
+		return
+	}
+	if w.finishedDelete(ctx, o.ID, row.SHA256, row.PublishedAt, rep) {
+		return
+	}
+	rep.HostedNoSidecar++
+	rep.lost(o.ID.Repo).noSidecar++
+	w.log.Error("a published hosted object has lost its sidecar: its bytes and its row are kept, and it is not served; "+
+		"restore its sidecar from a backup, then run kissmirror index restamp if the copy lost its times",
+		"repo", o.ID.Repo, "key", o.ID.Key, "sha256", row.SHA256, "path", o.Path)
+}
+
+// hasObject reports whether the bytes of a hosted object are at their path,
+// whatever its sidecar says. A store that cannot look answers false, as
+// Stat's "not found" did.
+func (w *Workers) hasObject(ctx context.Context, id store.ID) (bool, error) {
+	l, ok := w.deps.Store.(interface {
+		HasObject(ctx context.Context, id store.ID) (bool, error)
+	})
+	if !ok {
+		return false, nil
+	}
+	return l.HasObject(ctx, id)
 }
 
 // finishedDelete asks the hosted service whether a hosted key whose bytes
@@ -340,29 +415,34 @@ func (w *Workers) finishedDelete(ctx context.Context, id store.ID, sha string, p
 }
 
 // keepHostedOrphan counts a hosted sidecar that phase 3 must not remove.
-func (w *Workers) keepHostedOrphan(ctx context.Context, o store.Orphan, rep *ReconcileReport) error {
+// A failure to read the index is counted and the walk goes on (Plan P Task
+// 9 review Minor 1): one row the index cannot give must not leave the rest
+// of the store unexamined.
+func (w *Workers) keepHostedOrphan(ctx context.Context, o store.Orphan, rep *ReconcileReport) {
 	if o.Reason == store.ReasonUnreadable {
 		rep.HostedUnreadable++
 		rep.lost(o.ID.Repo).unreadable++
 		w.log.Error("a hosted sidecar cannot be read; it is kept, and its object is not served",
 			"repo", o.ID.Repo, "key", o.ID.Key, "path", o.Path)
-		return nil
+		return
 	}
 	// The row of a lost object was counted in phase 2; a sidecar the index
 	// has no row for (a rebuild indexes complete objects only) is counted
 	// here.
 	if _, ok, err := w.deps.Index.Get(o.ID.Repo, o.ID.Upstream, o.ID.Key); err != nil {
-		return err
+		rep.Errors++
+		w.log.Warn("reconcile could not look up the row of a hosted sidecar without its object; it is kept",
+			"repo", o.ID.Repo, "key", o.ID.Key, "err", err)
+		return
 	} else if ok {
-		return nil
+		return
 	}
 	if w.finishedDelete(ctx, o.ID, "", time.Time{}, rep) {
-		return nil
+		return
 	}
 	rep.noteMissing(o.ID.Repo)
 	w.log.Error("a hosted object is missing from the store: its bytes are gone, and only a backup has them",
 		"repo", o.ID.Repo, "key", o.ID.Key)
-	return nil
 }
 
 // reconcilePointers is phase 4: the tags and dist-tags of hosted repos whose
@@ -425,9 +505,20 @@ func (w *Workers) reportLoss(rep ReconcileReport) {
 		if l.dangling > 0 {
 			parts = append(parts, fmt.Sprintf("%s to nothing", count(l.dangling, "tag or dist-tag points", "tags or dist-tags point")))
 		}
+		if l.noSidecar > 0 {
+			parts = append(parts, fmt.Sprintf("%s, kept and not served", count(l.noSidecar, "published hosted object has lost its sidecar", "published hosted objects have lost their sidecar")))
+		}
+		// accept-missing removes what is gone; a sidecar-less original is
+		// not gone, and only a restore of its sidecar brings it back.
+		advice := fmt.Sprintf("restore from a backup, or accept the loss with kissmirror admin reconcile --accept-missing %s", repo)
+		if l.missing+l.unreadable+l.dangling == 0 {
+			advice = "restore the sidecars from a backup, then run kissmirror index restamp if the copy lost its times"
+		} else if l.noSidecar > 0 {
+			advice = fmt.Sprintf("restore from a backup (then kissmirror index restamp if the copy lost its times), or accept the loss with kissmirror admin reconcile --accept-missing %s", repo)
+		}
 		w.deps.Events.Add(metrics.Event{Time: w.clock.Now(), Level: "warn", Repo: repo, Message: fmt.Sprintf(
-			"%s: %s; see the log and kissmirror_hosted_missing_objects, restore from a backup, or accept the loss with kissmirror admin reconcile --accept-missing %s",
-			repo, strings.Join(parts, "; "), repo)})
+			"%s: %s; see the log and kissmirror_hosted_missing_objects, %s",
+			repo, strings.Join(parts, "; "), advice)})
 	}
 }
 

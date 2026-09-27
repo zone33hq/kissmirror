@@ -113,6 +113,8 @@ type testIndex struct {
 	mu           sync.Mutex
 	applyErr     error
 	addStatsErr  error
+	getErr       error
+	getErrKey    string
 	fills        int
 	fillBusy     bool
 	fillEntered  chan struct{}
@@ -129,6 +131,28 @@ func (t *testIndex) ApplyAccess(batch []index.Access) error {
 		return err
 	}
 	return t.Index.ApplyAccess(batch)
+}
+
+// Get fails with getErr for getErrKey: a test sees reconcile survive an
+// index that cannot give one row.
+func (t *testIndex) Get(repo, upstream, key string) (index.Row, bool, error) {
+	t.mu.Lock()
+	var err error
+	if key == t.getErrKey {
+		err = t.getErr
+	}
+	t.mu.Unlock()
+	if err != nil {
+		return index.Row{}, false, err
+	}
+	return t.Index.Get(repo, upstream, key)
+}
+
+// setGetErr makes Get fail for key.
+func (t *testIndex) setGetErr(key string, err error) {
+	t.mu.Lock()
+	t.getErrKey, t.getErr = key, err
+	t.mu.Unlock()
 }
 
 func (t *testIndex) AddStats(hour int64, deltas map[string]index.Counters) error {
@@ -206,6 +230,16 @@ type testStore struct {
 	// reported free space, as a real filesystem does.
 	freeing bool
 	err     error
+}
+
+// HasObject and Sidecar are the real store's: reconcile and the engine look
+// at a hosted object's bytes and sidecar apart through them.
+func (s *testStore) HasObject(ctx context.Context, id store.ID) (bool, error) {
+	return s.Store.(*store.FS).HasObject(ctx, id)
+}
+
+func (s *testStore) Sidecar(ctx context.Context, id store.ID) (*store.Meta, error) {
+	return s.Store.(*store.FS).Sidecar(ctx, id)
 }
 
 func (s *testStore) DiskUsage(ctx context.Context) (store.Usage, error) {
@@ -414,7 +448,7 @@ func (g *rig) has(id store.ID) bool {
 
 func (g *rig) row(id store.ID) (index.Row, bool) {
 	g.t.Helper()
-	row, ok, err := g.ix.Get(id.Repo, id.Upstream, id.Key)
+	row, ok, err := g.ix.Index.Get(id.Repo, id.Upstream, id.Key)
 	if err != nil {
 		g.t.Fatal(err)
 	}

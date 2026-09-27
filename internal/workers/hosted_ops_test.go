@@ -3,6 +3,7 @@ package workers
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"regexp"
 	"strings"
@@ -529,5 +530,241 @@ func TestReconcileCountsAnUnreadableSidecarOnce(t *testing.T) {
 	}
 	if _, ok := g.row(id); !ok {
 		t.Error("the row of an unreadable hosted object went")
+	}
+}
+
+// lockedBuffer is a log sink the workers' goroutines can share.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// captureLogs gives the workers a logger, before they start, and returns
+// what they have logged so far.
+func (g *rig) captureLogs() func() string {
+	b := &lockedBuffer{}
+	g.deps.Logger = slog.New(slog.NewTextHandler(b, nil))
+	return b.String
+}
+
+// putTombstone writes the tombstone of a hosted key, as a delete does
+// before it removes anything.
+func (g *rig) putTombstone(id store.ID, sha string, at time.Time) {
+	g.t.Helper()
+	tb := store.Tombstone{Repo: id.Repo, Key: id.Key, DeletedAt: at, DeletedBy: store.Publisher{Actor: "ci-bot"}, SHA256: sha, Reason: store.TombstoneDelete}
+	doc, err := tb.Encode()
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	if err := g.fs.PutRecord(ctx, tb.RecordKey(), doc); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// dropSidecar removes the sidecar of a hosted object and ages its bytes
+// past the grace period, leaving the bytes and the row.
+func (g *rig) dropSidecar(id store.ID) (object string) {
+	g.t.Helper()
+	object, sidecar := g.paths(id)
+	if err := os.Remove(sidecar); err != nil {
+		g.t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * store.OrphanGrace)
+	if err := os.Chtimes(object, old, old); err != nil {
+		g.t.Fatal(err)
+	}
+	return object
+}
+
+// A published hosted object whose sidecar is gone while its bytes and its
+// row are there is an original, not an unanswered upload (Plan P Task 9
+// review I1, hosted spec §14): with no tombstone, a tombstone of other
+// bytes, or a tombstone older than its publish, reconcile keeps the bytes
+// and the row, counts it as hosted_no_sidecar, not as missing, in one event
+// for the repo, and logs the key with what repairs it. An object without a
+// sidecar and without a row, an upload never answered, still goes.
+func TestReconcileKeepsAPublishedHostedObjectThatLostItsSidecar(t *testing.T) {
+	g := newHostedRig(t)
+	noTombstone := g.putHosted("releases", "a/no-tombstone.tgz", 10)
+	otherBytes := g.putHosted("releases", "a/other-bytes.tgz", 10)
+	stale := g.putHosted("releases", "a/stale-tombstone.tgz", 10)
+	g.index(base)
+	row, _ := g.row(otherBytes)
+	g.putTombstone(otherBytes, strings.Repeat("0", 64), base)
+	row, _ = g.row(stale)
+	g.putTombstone(stale, row.SHA256, base.Add(-time.Hour))
+	kept := []store.ID{noTombstone, otherBytes, stale}
+	objects := map[store.ID]string{}
+	for _, id := range kept {
+		objects[id] = g.dropSidecar(id)
+	}
+	unanswered := g.stray("objects", "releases/_hosted/unanswered.tgz", "bytes", 2*store.OrphanGrace)
+	g.withHosted()
+	logs := g.captureLogs()
+	w := g.start()
+
+	rep, err := w.RunReconcile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.HostedNoSidecar != 3 || rep.Missing != 0 || rep.FinishedDeletes != 0 || rep.Orphans != 1 || rep.Errors != 0 {
+		t.Fatalf("report %+v", rep)
+	}
+	for _, id := range kept {
+		if !exists(objects[id]) {
+			t.Errorf("%s: the bytes of a published original went", id.Key)
+		}
+		if _, ok := g.row(id); !ok {
+			t.Errorf("%s lost its row", id.Key)
+		}
+	}
+	if exists(unanswered) {
+		t.Error("an unanswered upload, no sidecar and no row, is still there")
+	}
+	if v := g.metric(`kissmirror_hosted_missing_objects{repo="releases"}`); v != "0" {
+		t.Errorf("kissmirror_hosted_missing_objects = %q: nothing is missing", v)
+	}
+	n := 0
+	for _, e := range g.events.Recent() {
+		if e.Repo != "releases" {
+			continue
+		}
+		n++
+		want := "releases: 3 published hosted objects have lost their sidecar, kept and not served; see the log and kissmirror_hosted_missing_objects, restore the sidecars from a backup, then run kissmirror index restamp if the copy lost its times"
+		if e.Message != want || e.Level != "warn" {
+			t.Errorf("event %+v", e)
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d events for the repo, want one per pass", n)
+	}
+	for _, id := range kept {
+		if !strings.Contains(logs(), id.Key) {
+			t.Errorf("no log line names %s", id.Key)
+		}
+	}
+	if !strings.Contains(logs(), "restore its sidecar from a backup, then run kissmirror index restamp") {
+		t.Error("the log does not say what repairs a hosted object that lost its sidecar")
+	}
+
+	// A second pass keeps them again.
+	rep, err = w.RunReconcile(ctx)
+	if err != nil || rep.HostedNoSidecar != 3 || rep.Orphans != 0 {
+		t.Fatalf("second pass %+v %v", rep, err)
+	}
+	for _, id := range kept {
+		if !exists(objects[id]) {
+			t.Errorf("%s: the second pass removed the bytes", id.Key)
+		}
+	}
+}
+
+// A delete that removed the sidecar and stopped there, its bytes and its
+// row left behind its tombstone, is finished by reconcile when the tombstone
+// names the row's sha256 and is no older than the publish (Plan P Task 9
+// review I1): the bytes and the row go, the tombstone stays, and it is
+// neither a loss nor a kept object. Phase 2 does not report its present
+// bytes as gone.
+func TestReconcileFinishesADeleteCutShortAfterItsSidecar(t *testing.T) {
+	g := newHostedRig(t)
+	id := g.putHosted("releases", "a/deleted.tgz", 10)
+	g.index(base)
+	row, _ := g.row(id)
+	g.putTombstone(id, row.SHA256, base)
+	object := g.dropSidecar(id)
+	g.withHosted()
+	logs := g.captureLogs()
+	w := g.start()
+
+	rep, err := w.RunReconcile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.FinishedDeletes != 1 || rep.Missing != 0 || rep.HostedNoSidecar != 0 || rep.Errors != 0 {
+		t.Fatalf("report %+v", rep)
+	}
+	if exists(object) {
+		t.Error("the bytes of a deleted object are still there")
+	}
+	if _, ok := g.row(id); ok {
+		t.Error("the row of a deleted object is still there")
+	}
+	if _, err := g.fs.GetRecord(ctx, store.TombstoneKey(id.Repo, id.Key)); err != nil {
+		t.Errorf("the tombstone went: %v", err)
+	}
+	if strings.Contains(logs(), "its bytes are gone") {
+		t.Error("present bytes were reported as gone")
+	}
+	for _, e := range g.events.Recent() {
+		if e.Repo == "releases" {
+			t.Errorf("a finished delete raised %+v", e)
+		}
+	}
+}
+
+// An index that cannot give a row in phase 3 costs that one file: it is
+// counted as an error and kept, and the walk goes on to the rest of the
+// store (Plan P Task 9 review Minor 1), for a hosted sidecar without its
+// object and for a hosted object without its sidecar alike.
+func TestReconcileWalksOnWhenTheIndexCannotGiveAHostedRow(t *testing.T) {
+	g := newHostedRig(t)
+	lost := g.putHosted("releases", "a/lost.tgz", 10)
+	sidecarless := g.putHosted("releases", "b/sidecarless.tgz", 10)
+	g.index(base)
+	lostObject, lostSidecar := g.paths(lost)
+	if err := os.Remove(lostObject); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * store.OrphanGrace)
+	if err := os.Chtimes(lostSidecar, old, old); err != nil {
+		t.Fatal(err)
+	}
+	// Its row gone too, as after a rebuild: phase 3 asks the index for it.
+	if err := g.ix.Delete(lost.Repo, lost.Upstream, lost.Key); err != nil {
+		t.Fatal(err)
+	}
+	unanswered := g.stray("objects", "releases/_hosted/z/unanswered.tgz", "bytes", 2*store.OrphanGrace)
+	// Phase 1 walks complete objects only: phase 3's lookup is the first.
+	g.ix.setGetErr(lost.Key, errors.New("index: disk I/O error"))
+	w := g.start()
+
+	rep, err := w.RunReconcile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Errors != 1 || rep.Missing != 0 || rep.Orphans != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+	if !exists(lostSidecar) {
+		t.Error("the sidecar went")
+	}
+	if exists(unanswered) {
+		t.Error("the walk stopped: the unanswered upload after the failure is still there")
+	}
+
+	// The same for a hosted object without its sidecar: kept, counted.
+	g.ix.setGetErr(sidecarless.Key, errors.New("index: disk I/O error"))
+	object := g.dropSidecar(sidecarless)
+	rep, err = w.RunReconcile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Errors != 1 || rep.HostedNoSidecar != 0 {
+		t.Fatalf("second pass %+v", rep)
+	}
+	if !exists(object) {
+		t.Error("the bytes of a hosted object whose row could not be read went")
 	}
 }
