@@ -207,6 +207,9 @@ const (
 	SkipChanged     = "changed since the plan"
 	SkipUndescribed = "undescribed: run kissmirror index restamp"
 	SkipConflict    = "its tombstone would collide with another path's"
+	// SkipUnreadable is a unit with a sidecar that cannot be read, which no
+	// delete may take (Plan P final review M3); reconcile reports it.
+	SkipUnreadable = "unreadable sidecar: restore it from a backup"
 )
 
 // sources are the unit sources by format: raw's here, the later formats'
@@ -449,6 +452,8 @@ func (s *Service) Run(ctx context.Context, c authz.Caller, repo *config.Repo, co
 			skip = SkipUndescribed
 		case errors.Is(err, ErrTombstoneConflict):
 			skip = SkipConflict
+		case errors.Is(err, ErrUnreadable):
+			skip = SkipUnreadable
 		case errors.Is(err, ErrUnaudited):
 			rep.Failed++
 			stop = err

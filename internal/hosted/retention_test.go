@@ -609,3 +609,26 @@ func TestReadOnlyFreezesRetention(t *testing.T) {
 		t.Errorf("audit %+v", c)
 	}
 }
+
+// A unit whose sidecar cannot be read is never deleted by retention: it is
+// skipped with the reason that says what to do, and both files stay (Plan
+// P final review M3).
+func TestRunSkipsUnreadableSidecars(t *testing.T) {
+	g := retentionRig(t, config.RetentionRule{KeepDays: 1})
+	g.publishAt("a/one", 30)
+	if err := os.WriteFile(g.sidecarPath("a/one"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := g.svc.Run(ctx, system, g.repo, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deleted != 0 || rep.Failed != 0 || rep.Skipped != 1 || rep.SkipReasons[SkipUnreadable] != 1 {
+		t.Errorf("report %+v", rep)
+	}
+	for _, p := range []string{g.objectPath("a/one"), g.sidecarPath("a/one")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s went: %v", p, err)
+		}
+	}
+}

@@ -383,3 +383,41 @@ func TestDeleteOfAnUndescribedObjectSaysSo(t *testing.T) {
 		}
 	}
 }
+
+// A delete of a key whose sidecar cannot be read is an *UnreadableError,
+// like a PUT, a hold and a release of it, not ErrNotFound: something was
+// published there. A client's is audited as refused; retention's is not,
+// and skips the unit. Nothing is removed and no tombstone is written (Plan
+// P final review M3).
+func TestDeleteOfAnUnreadableSidecarIsUnreadable(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("d/f", "bytes")
+	if err := os.WriteFile(g.sidecarPath("d/f"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := len(g.audit.recorded())
+	err := g.svc.Delete(ctx, ci, g.repo, "d/f", store.TombstoneDelete)
+	var ue *UnreadableError
+	if !errors.As(err, &ue) || ue.Key != "d/f" || errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete: %v", err)
+	}
+	calls := g.audit.recorded()
+	if len(calls) != before+1 || calls[before].action != audit.ActionDelete || calls[before].result != audit.ResultRefused ||
+		calls[before].detail["reason"] != "unreadable" {
+		t.Errorf("records %+v", calls[before:])
+	}
+	if err := g.svc.Delete(ctx, ci, g.repo, "d/f", store.TombstoneRetention); !errors.As(err, &ue) {
+		t.Errorf("retention's delete: %v", err)
+	}
+	if n := len(g.audit.recorded()); n != before+1 {
+		t.Errorf("retention's refusal was audited: %+v", g.audit.recorded()[before:])
+	}
+	for _, p := range []string{g.objectPath("d/f"), g.sidecarPath("d/f")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s went: %v", p, err)
+		}
+	}
+	if ok, _ := g.svc.Tombstoned(ctx, "tools", "d/f"); ok {
+		t.Error("a refused delete left a tombstone")
+	}
+}

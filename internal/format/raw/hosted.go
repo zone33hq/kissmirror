@@ -247,6 +247,11 @@ func (h *hostedHandler) delete(w http.ResponseWriter, r *http.Request, key strin
 		return cache.Fail(w, http.StatusNotFound, cache.NotFound, "", "not found")
 	case errors.Is(err, hosted.ErrReadOnly):
 		return h.refuseMethod(w, "GET, HEAD")
+	case errors.Is(err, hosted.ErrUnreadable):
+		// The 409 of a PUT, a hold and a release of the key (Plan P final
+		// review M3), not a 404: something was published there.
+		return cache.Fail(w, http.StatusConflict, cache.Refused, "",
+			key+": its sidecar is unreadable: restore it from a backup, or ask an admin (kissmirror admin reconcile)")
 	case errors.Is(err, hosted.ErrHeld):
 		// A legal hold stands against the delete level too (Plan P ruling
 		// R28): an admin releases it first.

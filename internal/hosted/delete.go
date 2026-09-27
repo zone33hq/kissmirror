@@ -68,14 +68,24 @@ func (s *Service) delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 
 	// The package is the record's, read once to know which lock to take and
 	// again under it: what is deleted is what the lock protects.
+	// A sidecar that cannot be read says nothing of what was published
+	// there: the key is refused like a PUT, a hold or a release of it, 409
+	// with what to do, and a client's refusal is audited (Plan P final
+	// review M3).
+	refused := func(err error) error {
+		if errors.Is(err, ErrUnreadable) && reason == store.TombstoneDelete {
+			s.auditRefused(ctx, c, action, repo.Name, key, map[string]any{"reason": "unreadable"})
+		}
+		return err
+	}
 	m, _, err := s.statDescribed(ctx, id)
 	if err != nil {
-		return err
+		return refused(err)
 	}
 	defer s.d.Engine.PackageLock(repo.Name, packageOf(m))()
 	m, undescribed, err := s.statDescribed(ctx, id)
 	if err != nil {
-		return err
+		return refused(err)
 	}
 	if want != nil {
 		if m.SHA256 != want.SHA256 || !publishedAt(m).Equal(want.PublishedAt) {
@@ -147,12 +157,17 @@ func (s *Service) delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 // stat reads the sidecar of a hosted object; a key that holds nothing is
 // ErrNotFound. An object on disk that does not carry its sidecar's stamp
 // reads as not found, as it does for every reader, until `kissmirror index
-// restamp` repairs it.
+// restamp` repairs it. A sidecar that cannot be read is an
+// *UnreadableError, not "not found" (Plan P final review M3), although
+// store.ErrUnreadable wraps store.ErrNotFound: it is an original all the
+// same.
 func (s *Service) stat(ctx context.Context, id store.ID) (*store.Meta, error) {
 	m, err := s.d.Store.Stat(ctx, id)
 	switch {
 	case err == nil:
 		return m, nil
+	case errors.Is(err, store.ErrUnreadable):
+		return nil, &UnreadableError{Key: id.Key}
 	case errors.Is(err, store.ErrNotFound):
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, id.Key)
 	}

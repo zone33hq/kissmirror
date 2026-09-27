@@ -849,6 +849,21 @@ func TestHostedPutOverAnUnreadableSidecar(t *testing.T) {
 		if b, err := os.ReadFile(object); err != nil || string(b) != "v1" {
 			t.Errorf("overwrite %v: the object holds %q (%v)", overwrite, b, err)
 		}
+		// A DELETE of it answers the same 409, not 404, audited as refused,
+		// and leaves both files (Plan P final review M3).
+		resp, body = g.do(http.MethodDelete, "/tools/a/tool", nil)
+		g.wantStatus(resp, body, http.StatusConflict)
+		if !strings.Contains(body, "a/tool: its sidecar is unreadable: restore it from a backup, or ask an admin (kissmirror admin reconcile)") {
+			t.Errorf("overwrite %v: DELETE body %q", overwrite, body)
+		}
+		if calls := g.audit.recorded(); len(calls) == 0 || calls[len(calls)-1] != "delete refused a/tool" {
+			t.Errorf("overwrite %v: audit %q", overwrite, calls)
+		}
+		for _, p := range []string{object, sidecar} {
+			if _, err := os.Stat(p); err != nil {
+				t.Errorf("overwrite %v: the DELETE removed %s: %v", overwrite, p, err)
+			}
+		}
 	}
 }
 
