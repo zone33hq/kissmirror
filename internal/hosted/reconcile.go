@@ -248,8 +248,8 @@ type AcceptReport struct {
 // AcceptMissing removes what reconcile reported as lost in a hosted repo
 // (hosted spec §11): the sidecars and rows of objects whose bytes are gone,
 // and the pointers whose target is gone. It finds them first, then writes
-// reconcile.accept_missing with the counts and the candidate keys (stage
-// "planned"), fail closed: when the record cannot be written nothing is
+// reconcile.accept_missing with the counts and the candidate keys, the held
+// ones named apart (stage "planned"), fail closed: when the record cannot be written nothing is
 // removed (ErrUnaudited). Each object is looked at again under its lock
 // before it goes (Engine.DeleteHostedIfGone), so that an object restored in
 // the meantime, or a commit in progress, stays. A second record then names
@@ -265,7 +265,7 @@ func (s *Service) AcceptMissing(ctx context.Context, c authz.Caller, repo *confi
 	if !s.d.Index.Ready() {
 		return rep, ErrIndexNotReady
 	}
-	lost, err := s.lostObjects(ctx, repo.Name)
+	lost, held, err := s.lostObjects(ctx, repo.Name)
 	if err != nil {
 		return rep, err
 	}
@@ -280,6 +280,15 @@ func (s *Service) AcceptMissing(ctx context.Context, c authz.Caller, repo *confi
 	detail := map[string]any{"stage": "planned", "objects": len(lost), "pointers": len(dangling), "keys": listed}
 	if rep.Truncated {
 		detail["truncated"] = true
+	}
+	// A held object's loss is accepted like any other, and its hold goes
+	// with its sidecar: the record names those keys, so that clearing a
+	// hold is never silent (Plan P final review F5).
+	if len(held) > 0 {
+		if len(held) > maxListedKeys {
+			held, detail["held_truncated"] = held[:maxListedKeys], true
+		}
+		detail["held"] = held
 	}
 	rep.Truncated = false
 	if err := s.d.Audit.Audit(ctx, c, audit.ActionReconcileAcceptMissing, repo.Name, "", audit.ResultOK, detail); err != nil {
@@ -332,19 +341,19 @@ func (s *Service) AcceptMissing(ctx context.Context, c authz.Caller, repo *confi
 // lostObjects lists the keys of a hosted repo whose bytes are not there
 // (Store.HasObject, whatever the sidecar says): the rows the index has for
 // them, and the sidecars it has none for (a rebuild indexes complete objects
-// only).
-func (s *Service) lostObjects(ctx context.Context, repo string) ([]string, error) {
+// only). held is those of them under a hold, by their row or their
+// sidecar.
+func (s *Service) lostObjects(ctx context.Context, repo string) (out, held []string, err error) {
 	seen := map[string]bool{}
-	var out []string
 	after := ""
 	for {
 		rows, err := s.d.Index.HostedRows(repo, after, unitPage)
 		if err != nil {
-			return nil, fmt.Errorf("hosted: %w", err)
+			return nil, nil, fmt.Errorf("hosted: %w", err)
 		}
 		for _, row := range rows {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			// Only bytes that are not there are lost: an object whose
 			// sidecar cannot be read, or that does not carry its stamp, is
@@ -352,11 +361,14 @@ func (s *Service) lostObjects(ctx context.Context, repo string) ([]string, error
 			// re-review N2).
 			there, err := s.d.Store.HasObject(ctx, store.ID{Repo: repo, Upstream: store.HostedUpstream, Key: row.Key})
 			if err != nil {
-				return nil, fmt.Errorf("hosted: %w", err)
+				return nil, nil, fmt.Errorf("hosted: %w", err)
 			}
 			seen[row.Key] = true
 			if !there {
 				out = append(out, row.Key)
+				if row.Hold != "" {
+					held = append(held, row.Key)
+				}
 			}
 		}
 		if len(rows) < unitPage {
@@ -366,20 +378,23 @@ func (s *Service) lostObjects(ctx context.Context, repo string) ([]string, error
 	}
 	// The whole store is walked for the sidecars no row names: accepting a
 	// loss is rare, and the walk is what reconcile itself does.
-	_, err := s.d.Store.Orphans(ctx, 0, func(o store.Orphan) error {
+	_, err = s.d.Store.Orphans(ctx, 0, func(o store.Orphan) error {
 		if o.Hosted && o.Reason == store.ReasonNoObject && o.ID.Repo == repo && !seen[o.ID.Key] {
 			seen[o.ID.Key] = true
 			if there, err := s.d.Store.HasObject(ctx, o.ID); err != nil || there {
 				return err
 			}
 			out = append(out, o.ID.Key)
+			if m, err := s.d.Store.Sidecar(ctx, o.ID); err == nil && m.Record != nil && m.Record.Hold != nil {
+				held = append(held, o.ID.Key)
+			}
 		}
 		return nil
 	})
 	if err != nil {
 		s.log.Warn("accept missing could not examine part of the store", "repo", repo, "err", err)
 	}
-	return out, ctx.Err()
+	return out, held, ctx.Err()
 }
 
 // removeDangling removes one pointer whose target is gone, under the package

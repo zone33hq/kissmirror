@@ -376,3 +376,52 @@ func TestRemoveUnansweredWaitsForThePackageLock(t *testing.T) {
 		t.Errorf("the unanswered upload is still there: %v", err)
 	}
 }
+
+// The planned record of accept-missing names the held keys whose hold goes
+// with their sidecar, by their row or, without one, by their sidecar (Plan
+// P final review F5); a repo with no held loss has no such list.
+func TestAcceptMissingNamesTheHeldKeysItClears(t *testing.T) {
+	g := newRig(t)
+	for _, key := range []string{"a.txt", "b.txt", "c.txt"} {
+		g.mustPublish(key, key)
+	}
+	for _, key := range []string{"a.txt", "c.txt"} {
+		if err := g.svc.Hold(ctx, admin, g.repo, key, "legal"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, key := range []string{"a.txt", "b.txt", "c.txt"} {
+		if err := os.Remove(g.objectPath(key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := g.ix.Delete("tools", store.HostedUpstream, "c.txt"); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	rep, err := g.svc.AcceptMissing(ctx, admin, g.repo)
+	if err != nil || rep.Objects != 3 {
+		t.Fatalf("report %+v %v", rep, err)
+	}
+	calls := g.audit.recorded()
+	if len(calls) != 2 || calls[0].detail["stage"] != "planned" {
+		t.Fatalf("records %+v", calls)
+	}
+	held, _ := calls[0].detail["held"].([]string)
+	if !slices.Equal(held, []string{"a.txt", "c.txt"}) {
+		t.Errorf("held %#v", calls[0].detail["held"])
+	}
+
+	g = newRig(t)
+	g.mustPublish("a.txt", "a")
+	if err := os.Remove(g.objectPath("a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	if _, err := g.svc.AcceptMissing(ctx, admin, g.repo); err != nil {
+		t.Fatal(err)
+	}
+	if calls := g.audit.recorded(); len(calls) == 0 || calls[0].detail["held"] != nil {
+		t.Errorf("records %+v", calls)
+	}
+}
