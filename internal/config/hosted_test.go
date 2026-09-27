@@ -70,6 +70,41 @@ repos:
 	}
 }
 
+// A hosted pypi repo is accepted since Plan Q (ruling Q15), with the
+// defaults of hosted spec §4: max_upload 1 GiB, the safety valve at one half.
+func TestHostedPyPIRepo(t *testing.T) {
+	cfg, err := loadString(t, "data: /d\nrepos: { libs: { type: hosted, format: pypi } }\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &Repo{Name: "libs", Type: TypeHosted, Format: FormatPyPI, MaxUpload: 1 << 30, RetentionMaxFraction: 0.5}
+	if got := cfg.Repo("libs"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("libs:\n got %+v\nwant %+v", got, want)
+	}
+	text := `data: /d
+repos:
+  libs:
+    type: hosted
+    format: pypi
+    read_only: true
+    max_upload: 100MiB
+    overwrite: false
+    retention:
+      - match: '.*(a|b|rc|\.dev)\d+'
+        keep_last: 5
+      - keep_days: 730
+`
+	cfg, err = loadString(t, text, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.Repo("libs")
+	if !r.ReadOnly || r.MaxUpload != 100<<20 || r.Overwrite || len(r.Retention) != 2 ||
+		!r.Retention[0].Match.MatchString("1.0rc1") || r.Retention[0].Match.MatchString("1.0") {
+		t.Fatalf("libs: %+v", r)
+	}
+}
+
 // Each refusal of Plan P ruling R2 has its own message, which names the key.
 func TestHostedRefusals(t *testing.T) {
 	hosted := func(fields string) string {
@@ -85,6 +120,8 @@ func TestHostedRefusals(t *testing.T) {
 		{"unused_days zero", hosted("    unused_days: 0\n"), "repos.tools.unused_days: a hosted repo is never cleaned up by age"},
 		{"deny", hosted("    deny: [\"*.exe\"]\n"), "repos.tools.deny: a hosted repo has no deny list"},
 		{"listen", hosted("    listen: \":5001\"\n"), "repos.tools.listen: only an oci repo can have a listener of its own"},
+		{"overwrite on pypi", "data: /d\nrepos: { libs: { type: hosted, format: pypi, overwrite: true } }\n", "repos.libs.overwrite: only a raw repo can allow overwriting"},
+		{"untagged_days on pypi", "data: /d\nrepos: { libs: { type: hosted, format: pypi, retention: [ { untagged_days: 1 } ] } }\n", "repos.libs.retention[0].untagged_days: only an oci repo has untagged manifests"},
 		{"immutable_tags on raw", hosted("    immutable_tags: true\n"), "repos.tools.immutable_tags: only an oci repo has tags"},
 		{"max_upload zero", hosted("    max_upload: 0\n"), "repos.tools.max_upload: must be more than zero"},
 		{"max_upload bad", hosted("    max_upload: lots\n"), "invalid size"},
@@ -111,7 +148,6 @@ func TestHostedRefusals(t *testing.T) {
 		{"hosted rpm", "data: /d\nrepos: { rpms: { type: hosted, format: rpm } }\n", "repos.rpms.type: hosted repos are raw, pypi, npm or oci"},
 		{"hosted maven", "data: /d\nrepos: { jars: { type: hosted, format: maven } }\n", "repos.jars.type: hosted repos are raw, pypi, npm or oci"},
 		{"hosted unknown format", "data: /d\nrepos: { tools: { type: hosted, format: conda } }\n", "format must be"},
-		{"hosted pypi", "data: /d\nrepos: { libs: { type: hosted, format: pypi } }\n", "repos.libs.type: hosted pypi repos arrive with a later version"},
 		{"hosted npm", "data: /d\nrepos: { js: { type: hosted, format: npm } }\n", "repos.js.type: hosted npm repos arrive with a later version"},
 		{"hosted oci", "data: /d\nrepos: { apps: { type: hosted, format: oci } }\n", "repos.apps.type: hosted oci repos arrive with a later version"},
 		{"read_only on proxy", proxy("    read_only: true\n"), "repos.tools.read_only: only a hosted repo (type: hosted) has read_only"},

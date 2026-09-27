@@ -128,7 +128,7 @@ var ci = authz.Caller{Principal: auth.Principal{Name: "ci-bot", Kind: auth.KindS
 func (g *rig) publish(key string, daysOld int) {
 	g.t.Helper()
 	repo := g.ops.Config.Repo("files")
-	if _, err := g.svc.Publish(ctx, hosted.Upload{Repo: repo, Key: key, Body: strings.NewReader("bytes of " + key),
+	if _, err := g.svc.Publish(ctx, hosted.Upload{Repo: repo, Key: key, Package: hosted.PackageOf(repo, key), Body: strings.NewReader("bytes of " + key),
 		Length: int64(len("bytes of " + key)), Caller: ci, Kind: store.KindRaw}); err != nil {
 		g.t.Fatal(err)
 	}

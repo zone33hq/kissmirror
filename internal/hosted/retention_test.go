@@ -527,7 +527,7 @@ func TestRunSkipsWhatChangedSinceThePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.mustPublish("y/b", "fresh-b") // overwrite: true reuses the key
-	err = g.svc.delete(ctx, system, g.repo, "y/b", store.TombstoneRetention, &p.Units[0].Keys[0])
+	_, err = g.svc.deleteUnit(ctx, system, g.repo, p.Units[0].Unit)
 	wantErr(t, err, ErrChanged)
 	if _, ok := g.held("y/b"); !ok {
 		t.Error("the republished file was deleted by the plan of the one before")

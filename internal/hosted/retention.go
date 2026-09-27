@@ -12,6 +12,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/metrics"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
@@ -50,6 +51,10 @@ type Unit struct {
 	// Untagged is an OCI manifest with no tag, the one unit an untagged_days
 	// rule matches.
 	Untagged bool `json:"untagged,omitempty"`
+	// State is store.StateYanked when every file of a PyPI version is
+	// yanked (Plan Q ruling Q13), so that a page offers Yank or Unyank;
+	// empty otherwise.
+	State string `json:"state,omitempty"`
 }
 
 // UnitKey is one object of a unit as the plan saw it: retention deletes it
@@ -67,6 +72,12 @@ type UnitKey struct {
 // index, so the caller checks that it is ready.
 type UnitSource interface {
 	Units(ctx context.Context, repo *config.Repo) ([]Unit, error)
+	// Unit finds one unit by its name (ErrNotFound when there is none),
+	// reading no more of the index than that unit's rows: an operation on
+	// a unit reads it again under its package lock, so that a file
+	// published into it since it was listed is not left out (Plan Q ruling
+	// Q4).
+	Unit(ctx context.Context, repo *config.Repo, name string) (Unit, error)
 }
 
 // Decision is what the plan says of one unit: deleted or kept, the rule that
@@ -216,22 +227,17 @@ const (
 // added by their plans, one line each.
 func (s *Service) sources() map[string]UnitSource {
 	return map[string]UnitSource{
-		config.FormatRaw: rawUnits{s.d.Index},
+		config.FormatRaw:  rawUnits{s.d.Index},
+		config.FormatPyPI: pypiUnits{s.d.Index},
 	}
 }
 
 // Units lists a hosted repo's units, from the index (ErrIndexNotReady while
 // it is being built).
 func (s *Service) Units(ctx context.Context, repo *config.Repo) ([]Unit, error) {
-	if err := s.hostedRepo(repo); err != nil {
+	src, err := s.source(repo)
+	if err != nil {
 		return nil, err
-	}
-	if !s.d.Index.Ready() {
-		return nil, ErrIndexNotReady
-	}
-	src, ok := s.sources()[repo.Format]
-	if !ok {
-		return nil, fmt.Errorf("%w: %s", ErrNoSource, repo.Format)
 	}
 	return src.Units(ctx, repo)
 }
@@ -505,21 +511,54 @@ func (s *Service) Run(ctx context.Context, c authz.Caller, repo *config.Repo, co
 	return rep, stop
 }
 
-// deleteUnit deletes the objects of one unit and returns how many went, each
-// only if it is still what the plan saw (review I2). The first key that is
-// held, gone, changed or undescribed skips the unit; ErrUnaudited stops it.
+// deleteUnit deletes the objects of one unit, each only if it is still what
+// the plan saw (review I2), and returns how many went. The unit's package
+// lock is taken once for all of them (Plan P carry-over c, Plan Q ruling
+// Q4), and every object is looked at under it before the first goes: a hold
+// on any of them, one changed or published into the unit since the plan, an
+// undescribed object or a tombstone that could not be written skips the
+// whole unit, so that a version is never half deleted by a change of one of
+// its files. An object gone since the plan is passed over; a unit with none
+// left is ErrNotFound. Each object then gets its own retention.delete
+// record, written before it goes (fail closed per key); a failure stops the
+// unit there, and is returned with the count of what went.
 func (s *Service) deleteUnit(ctx context.Context, c authz.Caller, repo *config.Repo, u Unit) (int, error) {
-	n := 0
-	for i, k := range u.Keys {
-		err := s.delete(ctx, c, repo, k.ID.Key, store.TombstoneRetention, &k)
+	if repo.ReadOnly {
+		return 0, ErrReadOnly
+	}
+	unlock, lu, err := s.lockUnit(ctx, repo, u.Name)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	planned := map[string]UnitKey{}
+	for _, k := range u.Keys {
+		planned[k.ID.Key] = k
+	}
+	for _, o := range lu.objects {
+		want, ok := planned[o.ID.Key]
 		switch {
-		case err == nil:
-			n++
-		case i > 0 && errors.Is(err, ErrNotFound):
-			// One file of a version already gone: the rest still go.
-		default:
+		case !ok:
+			// Published into the unit since the plan: the unit is not
+			// the one the plan decided.
+			return 0, fmt.Errorf("%w: %s", ErrChanged, o.ID.Key)
+		case o.Meta.SHA256 != want.SHA256 || !publishedAt(o.Meta).Equal(want.PublishedAt):
+			return 0, fmt.Errorf("%w: %s", ErrChanged, o.ID.Key)
+		case o.Undescribed:
+			return 0, fmt.Errorf("%w: %s", ErrUndescribed, o.ID.Key)
+		case o.Meta.Record != nil && o.Meta.Record.Hold != nil:
+			return 0, &HeldError{Key: o.ID.Key, Reason: o.Meta.Record.Hold.Reason}
+		}
+		if err := s.tombstoneRoom(ctx, repo.Name, o.ID.Key); err != nil {
+			return 0, err
+		}
+	}
+	n := 0
+	for _, o := range lu.objects {
+		if err := s.deleteLocked(ctx, c, repo, o, audit.ActionRetentionDelete, store.TombstoneRetention); err != nil {
 			return n, err
 		}
+		n++
 	}
 	return n, nil
 }
@@ -527,6 +566,37 @@ func (s *Service) deleteUnit(ctx context.Context, c authz.Caller, repo *config.R
 // rawUnits is raw's unit source (hosted spec §9.1): a unit is a file, matched
 // by its path, kept_last per directory.
 type rawUnits struct{ ix Index }
+
+// Unit is the file of that path.
+func (r rawUnits) Unit(ctx context.Context, repo *config.Repo, name string) (Unit, error) {
+	row, ok, err := r.ix.Get(repo.Name, store.HostedUpstream, name)
+	switch {
+	case err != nil:
+		return Unit{}, fmt.Errorf("hosted: %w", err)
+	case !ok:
+		return Unit{}, fmt.Errorf("%w: %s", ErrNotFound, name)
+	}
+	return rawUnit(repo.Name, row), nil
+}
+
+// rawUnit is the unit of one file.
+func rawUnit(repo string, row index.Row) Unit {
+	at := row.PublishedAt
+	if at.IsZero() {
+		at = row.FetchedAt
+	}
+	dir := path.Dir(row.Key)
+	if dir == "." {
+		dir = ""
+	}
+	u := Unit{Name: row.Key, Match: row.Key, Group: dir, Time: at, LastUse: row.LastAccess, Size: row.Size, State: row.State,
+		Keys: []UnitKey{{ID: store.ID{Repo: repo, Upstream: store.HostedUpstream, Key: row.Key},
+			SHA256: row.SHA256, PublishedAt: row.PublishedAt}}}
+	if row.Hold != "" {
+		u.Protected = "hold: " + row.Hold
+	}
+	return u
+}
 
 func (r rawUnits) Units(ctx context.Context, repo *config.Repo) ([]Unit, error) {
 	var out []Unit
@@ -540,21 +610,7 @@ func (r rawUnits) Units(ctx context.Context, repo *config.Repo) ([]Unit, error) 
 			return nil, fmt.Errorf("hosted: %w", err)
 		}
 		for _, row := range rows {
-			at := row.PublishedAt
-			if at.IsZero() {
-				at = row.FetchedAt
-			}
-			dir := path.Dir(row.Key)
-			if dir == "." {
-				dir = ""
-			}
-			u := Unit{Name: row.Key, Match: row.Key, Group: dir, Time: at, LastUse: row.LastAccess, Size: row.Size,
-				Keys: []UnitKey{{ID: store.ID{Repo: repo.Name, Upstream: store.HostedUpstream, Key: row.Key},
-					SHA256: row.SHA256, PublishedAt: row.PublishedAt}}}
-			if row.Hold != "" {
-				u.Protected = "hold: " + row.Hold
-			}
-			out = append(out, u)
+			out = append(out, rawUnit(repo.Name, row))
 		}
 		if len(rows) < unitPage {
 			return out, nil

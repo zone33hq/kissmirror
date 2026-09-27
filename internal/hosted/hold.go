@@ -25,33 +25,40 @@ const maxHoldReason = 1000
 // Hold exempts a unit of a hosted repo from every retention rule (hosted spec
 // §9.5): its hold, who set it, when and why, is written into the record of
 // each of its objects, and the plan shows it. A unit already held gets the
-// new reason. The hold record is audited first; when it cannot be written
-// nothing is held (ErrUnaudited).
+// new reason. Under the unit's package lock, taken once (Plan Q ruling Q4),
+// the hold record is audited first; when it cannot be written nothing is
+// held (ErrUnaudited).
 func (s *Service) Hold(ctx context.Context, c authz.Caller, repo *config.Repo, unit, reason string) error {
 	reason = strings.TrimSpace(reason)
-	switch {
-	case reason == "":
+	if reason == "" {
 		return fmt.Errorf("%w: a hold needs a reason", ErrInvalid)
-	case len(reason) > maxHoldReason || !utf8.ValidString(reason) || strings.IndexFunc(reason, unprintable) >= 0:
-		return fmt.Errorf("%w: a hold's reason is one line of at most %d bytes, without control characters", ErrInvalid, maxHoldReason)
 	}
-	u, err := s.unit(ctx, repo, unit)
+	if err := checkReason("a hold's reason", reason); err != nil {
+		return err
+	}
+	// A sidecar that cannot be read cannot carry a hold: lockUnit refuses
+	// the unit before the record (re-review N4).
+	unlock, lu, err := s.lockUnit(ctx, repo, unit)
 	if err != nil {
 		return err
 	}
-	// A sidecar that cannot be read cannot carry a hold: the refusal comes
-	// before the record (re-review N4).
-	for _, k := range u.Keys {
-		if _, err := s.statRecord(ctx, k.ID); errors.Is(err, ErrUnreadable) {
-			return err
-		}
-	}
-	detail := map[string]any{"reason": reason, "objects": len(u.Keys)}
-	if err := s.d.Audit.Audit(ctx, c, audit.ActionHold, repo.Name, u.Name, audit.ResultOK, detail); err != nil {
+	defer unlock()
+	detail := map[string]any{"reason": reason, "objects": len(lu.objects)}
+	if err := s.d.Audit.Audit(ctx, c, audit.ActionHold, repo.Name, lu.Name, audit.ResultOK, detail); err != nil {
 		return fmt.Errorf("%w: %w", ErrUnaudited, err)
 	}
 	h := &store.Hold{By: c.Principal.Name, At: s.now().UTC(), Reason: reason}
-	return s.setHold(ctx, c, repo, u, audit.ActionHold, h)
+	return s.editUnitLocked(ctx, c, repo, lu, audit.ActionHold, func(r *store.Record) { r.Hold = h })
+}
+
+// checkReason checks the text of a hold's or a yank's reason (Plan P final
+// review F2, Plan Q ruling Q13): one line of at most maxHoldReason bytes of
+// UTF-8, with no control character.
+func checkReason(what, reason string) error {
+	if len(reason) > maxHoldReason || !utf8.ValidString(reason) || strings.IndexFunc(reason, unprintable) >= 0 {
+		return fmt.Errorf("%w: %s is one line of at most %d bytes, without control characters", ErrInvalid, what, maxHoldReason)
+	}
+	return nil
 }
 
 // unprintable reports the characters a hold's reason may not hold (Plan P
@@ -64,114 +71,51 @@ func unprintable(r rune) bool {
 }
 
 // Release lifts a unit's hold (hosted spec §9.5); a unit none of whose
-// objects is held is ErrNotHeld. The release record is audited first, fail
-// closed.
+// objects is held is ErrNotHeld. Under the unit's package lock, the release
+// record is audited first, fail closed.
 func (s *Service) Release(ctx context.Context, c authz.Caller, repo *config.Repo, unit string) error {
-	u, err := s.unit(ctx, repo, unit)
+	unlock, lu, err := s.lockUnit(ctx, repo, unit)
 	if err != nil {
 		return err
 	}
+	defer unlock()
 	held := ""
-	for _, k := range u.Keys {
-		m, err := s.statRecord(ctx, k.ID)
-		if err != nil {
-			return err
-		}
-		if m.Record != nil && m.Record.Hold != nil {
-			held = m.Record.Hold.Reason
+	for _, o := range lu.objects {
+		if r := o.Meta.Record; r != nil && r.Hold != nil {
+			held = r.Hold.Reason
 			break
 		}
 	}
 	if held == "" {
-		return fmt.Errorf("%w: %s", ErrNotHeld, u.Name)
+		return fmt.Errorf("%w: %s", ErrNotHeld, lu.Name)
 	}
-	detail := map[string]any{"reason": held, "objects": len(u.Keys)}
-	if err := s.d.Audit.Audit(ctx, c, audit.ActionRelease, repo.Name, u.Name, audit.ResultOK, detail); err != nil {
+	detail := map[string]any{"reason": held, "objects": len(lu.objects)}
+	if err := s.d.Audit.Audit(ctx, c, audit.ActionRelease, repo.Name, lu.Name, audit.ResultOK, detail); err != nil {
 		return fmt.Errorf("%w: %w", ErrUnaudited, err)
 	}
-	return s.setHold(ctx, c, repo, u, audit.ActionRelease, nil)
+	return s.editUnitLocked(ctx, c, repo, lu, audit.ActionRelease, func(r *store.Record) { r.Hold = nil })
 }
 
-// unit finds a unit of a hosted repo by its name.
-func (s *Service) unit(ctx context.Context, repo *config.Repo, name string) (Unit, error) {
-	units, err := s.Units(ctx, repo)
-	if err != nil {
-		return Unit{}, err
-	}
-	for _, u := range units {
-		if u.Name == name {
-			return u, nil
-		}
-	}
-	return Unit{}, fmt.Errorf("%w: %s", ErrNotFound, name)
-}
-
-// setHold writes h (nil: none) into the record of every object of u, each
-// under its package lock, then its object's lock (UpdateHosted takes that
-// one inside): the order of every write of a hosted repo, so that a hold
-// never lands between a retention delete's look at the record and its
-// tombstone. The audit record is written; a failure after it is recorded,
-// failed, best effort.
-func (s *Service) setHold(ctx context.Context, c authz.Caller, repo *config.Repo, u Unit, action string, h *store.Hold) error {
+// editUnitLocked changes the record of every object of a unit whose package
+// lock the caller holds, each under its object's lock (UpdateHosted takes
+// that one inside), after the caller wrote the change's audit record. An
+// object gone since the unit was read is passed over. A failure stops the
+// unit there: it is recorded, failed, best effort, and returned; what was
+// changed before it stays, and a retry of the operation finishes it.
+func (s *Service) editUnitLocked(ctx context.Context, c authz.Caller, repo *config.Repo, lu lockedUnit, action string, edit func(r *store.Record)) error {
 	cctx := context.WithoutCancel(ctx)
-	for _, k := range u.Keys {
-		err := s.updateRecord(cctx, repo.Name, k.ID, func(r *store.Record) { r.Hold = h })
-		if err == nil || errors.Is(err, ErrNotFound) && len(u.Keys) > 1 {
+	for _, o := range lu.objects {
+		err := s.updateRecordLocked(cctx, o.ID, edit)
+		if err == nil || errors.Is(err, ErrNotFound) && len(lu.objects) > 1 {
 			continue
 		}
-		fd := map[string]any{"error": err.Error()}
-		if aerr := s.d.Audit.Audit(cctx, c, action, repo.Name, u.Name, audit.ResultFailed, fd); aerr != nil {
-			s.log.Warn("a failed hold or release could not be audited", "repo", repo.Name, "unit", u.Name, "err", aerr)
+		fd := map[string]any{"key": o.ID.Key, "error": err.Error()}
+		if aerr := s.d.Audit.Audit(cctx, c, action, repo.Name, lu.Name, audit.ResultFailed, fd); aerr != nil {
+			s.log.Warn("a failed change of a unit's records could not be audited", "repo", repo.Name, "unit", lu.Name, "action", action, "err", aerr)
 		}
 		return err
 	}
 	return nil
-}
-
-// updateRecord changes the record of one hosted object under its package
-// lock, the package being the record's own (the invariant Delete relies on
-// too).
-func (s *Service) updateRecord(ctx context.Context, repo string, id store.ID, edit func(r *store.Record)) error {
-	m, err := s.statRecord(ctx, id)
-	if err != nil {
-		return err
-	}
-	defer s.d.Engine.PackageLock(repo, packageOf(m))()
-	err = s.d.Engine.UpdateHosted(ctx, id, func(m *store.Meta) error {
-		if m.Record == nil {
-			return fmt.Errorf("hosted: %s has no record", id)
-		}
-		edit(m.Record)
-		return nil
-	})
-	switch {
-	case errors.Is(err, store.ErrUnreadable):
-		return &UnreadableError{Key: id.Key}
-	case errors.Is(err, store.ErrNotFound):
-		return fmt.Errorf("%w: %s", ErrNotFound, id.Key)
-	}
-	return err
-}
-
-// statRecord reads the sidecar of a hosted object for a change of its
-// record, a hold or a release (re-review N4). An object that does not carry
-// its sidecar's stamp is held and released like any other: the sidecar says
-// what is held, and a hold must not wait for `index restamp`. A sidecar
-// that cannot be read is an *UnreadableError, which says what to do; a key
-// that holds nothing is ErrNotFound.
-func (s *Service) statRecord(ctx context.Context, id store.ID) (*store.Meta, error) {
-	m, err := s.d.Store.Stat(ctx, id)
-	switch {
-	case err == nil:
-		return m, nil
-	case errors.Is(err, store.ErrNotDescribed) && m != nil:
-		return m, nil
-	case errors.Is(err, store.ErrUnreadable):
-		return nil, &UnreadableError{Key: id.Key}
-	case errors.Is(err, store.ErrNotFound):
-		return nil, fmt.Errorf("%w: %s", ErrNotFound, id.Key)
-	}
-	return nil, fmt.Errorf("hosted: %w", err)
 }
 
 // RemoveTombstone frees a deleted key of a hosted repo for reuse (hosted spec

@@ -23,8 +23,9 @@ var hostedFormats = []string{FormatRaw, FormatPyPI, FormatNPM, FormatOCI}
 
 // laterHosted are the hosted formats whose plan has not landed yet: config
 // refuses them, so that a file never declares a repo the server cannot
-// serve. Each later plan removes its format from this list.
-var laterHosted = []string{FormatPyPI, FormatNPM, FormatOCI}
+// serve. Each later plan removes its format from this list: Plan Q took
+// pypi off it (Plan Q ruling Q15).
+var laterHosted = []string{FormatNPM, FormatOCI}
 
 // defaultMaxUpload is max_upload when a hosted repo does not set it, per file
 // or per blob (hosted spec §4).

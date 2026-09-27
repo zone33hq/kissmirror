@@ -74,6 +74,11 @@ var (
 	// "a.json/b" (review I3): the delete could never leave its tombstone,
 	// so neither happens. It wraps store.ErrConflict: 409.
 	ErrTombstoneConflict = fmt.Errorf("%w: its tombstone would collide with the tombstone of another path", store.ErrConflict)
+	// ErrInternal is a format's mistake, never the client's: an upload
+	// whose package is not its key's (Plan Q ruling Q3), a Check that calls
+	// an upload identical when nothing described is stored (Plan P
+	// carry-over a). Nothing is changed; the formats answer 500.
+	ErrInternal = errors.New("hosted: internal error")
 )
 
 // UnreadableError is the ErrUnreadable of one key, in the words a client and
@@ -101,6 +106,8 @@ const UploadIdle = 60 * time.Second
 type Index interface {
 	Ready() bool
 	HostedRows(repo, afterKey string, limit int) ([]index.Row, error)
+	// Get is one row, for a unit source's lookup of one unit by its name.
+	Get(repo, upstream, key string) (index.Row, bool, error)
 	PutTombstone(t index.Tombstone) error
 	DeleteTombstone(repo, key string) error
 	// Pointers and DeletePointer are the tags and dist-tags reconcile
@@ -257,10 +264,19 @@ func publisher(c authz.Caller) store.Publisher {
 // package its record names. Each format has its own; a raw file is its own
 // package (review M7), so that the uploads of one directory never wait for
 // each other and only two of one path are serialised. keep_last's group of
-// raw is still the directory (rawUnits). The later formats add their case,
-// one line each (a PyPI file's project, an npm tarball's package).
+// raw is still the directory (rawUnits). A PyPI file's package is its
+// project, the segment of files/<project>/<file> as the key writes it (Plan
+// Q ruling Q3): the pypi format normalises the project before it writes the
+// key, and this reads it back unchanged. A key of no project is its own
+// package. The later formats add their case, one line each (an npm
+// tarball's package).
 func PackageOf(repo *config.Repo, key string) string {
 	switch repo.Format {
+	case config.FormatPyPI:
+		if project, ok := pypiProject(key); ok {
+			return project
+		}
+		return key
 	default: // raw
 		return key
 	}

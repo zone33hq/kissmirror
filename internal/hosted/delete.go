@@ -30,16 +30,6 @@ import (
 // finishes. The reverse would free the name of something deleted, and a
 // republish under it would pass for the original.
 func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo, key, reason string) error {
-	return s.delete(ctx, c, repo, key, reason, nil)
-}
-
-// delete is Delete of a key decided earlier when want is set: a retention
-// plan's (review I2). Under the package lock, a key that is no longer that
-// object, other bytes or the same published again, is ErrChanged, and one
-// that does not match its sidecar is ErrUndescribed (review M9): what was
-// decided about one object is never done to another, nor to bytes nobody
-// can vouch for.
-func (s *Service) delete(ctx context.Context, c authz.Caller, repo *config.Repo, key, reason string, want *UnitKey) error {
 	if err := s.hostedRepo(repo); err != nil {
 		return err
 	}
@@ -66,8 +56,6 @@ func (s *Service) delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 		return ErrReadOnly
 	}
 
-	// The package is the record's, read once to know which lock to take and
-	// again under it: what is deleted is what the lock protects.
 	// A sidecar that cannot be read says nothing of what was published
 	// there: the key is refused like a PUT, a hold or a release of it, 409
 	// with what to do, and a client's refusal is audited (Plan P final
@@ -78,27 +66,22 @@ func (s *Service) delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 		}
 		return err
 	}
-	m, _, err := s.statDescribed(ctx, id)
+	// The package is the record's, read once to know which lock to take and
+	// again under it: what is deleted is what the lock protects (Plan Q
+	// ruling Q3).
+	undescribed := false
+	unlock, m, err := s.lockRecord(repo.Name, func() (*store.Meta, error) {
+		m, und, err := s.statDescribed(ctx, id)
+		undescribed = und
+		return m, err
+	})
 	if err != nil {
 		return refused(err)
 	}
-	defer s.d.Engine.PackageLock(repo.Name, packageOf(m))()
-	m, undescribed, err := s.statDescribed(ctx, id)
-	if err != nil {
-		return refused(err)
-	}
-	if want != nil {
-		if m.SHA256 != want.SHA256 || !publishedAt(m).Equal(want.PublishedAt) {
-			return fmt.Errorf("%w: %s", ErrChanged, key)
-		}
-		if undescribed {
-			return fmt.Errorf("%w: %s", ErrUndescribed, key)
-		}
-	}
+	defer unlock()
 	// A hold exempts its unit from every retention rule (hosted spec §9.5)
-	// and from every delete (Plan P ruling R28). The plan already kept what
-	// was held when it was made; this is the hold set since, read under the
-	// lock the hold is written under.
+	// and from every delete (Plan P ruling R28), read under the lock the
+	// hold is written under.
 	if m.Record != nil && m.Record.Hold != nil {
 		held := &HeldError{Key: key, Reason: m.Record.Hold.Reason}
 		if reason == store.TombstoneDelete {
@@ -107,7 +90,6 @@ func (s *Service) delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 		}
 		return held
 	}
-
 	// A delete that could not leave its tombstone does not start: it would
 	// be audited, then fail, and a retry would fail the same (review I3).
 	if err := s.tombstoneRoom(ctx, repo.Name, key); err != nil {
@@ -116,14 +98,22 @@ func (s *Service) delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 		}
 		return err
 	}
+	return s.deleteLocked(ctx, c, repo, unitObject{ID: id, Meta: m, Undescribed: undescribed}, action, reason)
+}
+
+// deleteLocked deletes one object whose package lock the caller holds, and
+// which the caller checked (a hold, a tombstone that can be written): the
+// audit record (fail closed), the tombstone record, then the object.
+func (s *Service) deleteLocked(ctx context.Context, c authz.Caller, repo *config.Repo, o unitObject, action, reason string) error {
+	id, m := o.ID, o.Meta
 	detail := map[string]any{"sha256": m.SHA256, "size": m.Size, "reason": reason}
-	if undescribed {
+	if o.Undescribed {
 		// The sha256 and the size are the sidecar's: the bytes removed are
 		// not the ones it describes (re-review N4b), an interrupted
 		// overwrite's or a copy that lost its times.
 		detail["undescribed"] = true
 	}
-	if err := s.d.Audit.Audit(ctx, c, action, repo.Name, key, audit.ResultOK, detail); err != nil {
+	if err := s.d.Audit.Audit(ctx, c, action, repo.Name, id.Key, audit.ResultOK, detail); err != nil {
 		return fmt.Errorf("%w: %w", ErrUnaudited, err)
 	}
 	// The record is written: what it says is done even if the client has
@@ -131,13 +121,13 @@ func (s *Service) delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 	cctx := context.WithoutCancel(ctx)
 	failed := func(err error) error {
 		fd := map[string]any{"sha256": m.SHA256, "reason": reason, "error": err.Error()}
-		if aerr := s.d.Audit.Audit(cctx, c, action, repo.Name, key, audit.ResultFailed, fd); aerr != nil {
-			s.log.Warn("a failed delete could not be audited", "repo", repo.Name, "key", key, "err", aerr)
+		if aerr := s.d.Audit.Audit(cctx, c, action, repo.Name, id.Key, audit.ResultFailed, fd); aerr != nil {
+			s.log.Warn("a failed delete could not be audited", "repo", repo.Name, "key", id.Key, "err", aerr)
 		}
 		return err
 	}
 
-	t := store.Tombstone{Repo: repo.Name, Key: key, DeletedAt: s.now().UTC(), DeletedBy: publisher(c), SHA256: m.SHA256, Reason: reason}
+	t := store.Tombstone{Repo: repo.Name, Key: id.Key, DeletedAt: s.now().UTC(), DeletedBy: publisher(c), SHA256: m.SHA256, Reason: reason}
 	doc, err := t.Encode()
 	if err != nil {
 		return failed(fmt.Errorf("hosted: %w", err))

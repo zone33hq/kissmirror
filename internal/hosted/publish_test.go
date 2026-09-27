@@ -358,7 +358,7 @@ func TestPublishCheckRunsUnderThePackageLock(t *testing.T) {
 	g := newRig(t)
 	u := g.upload("dir/a.txt", "checked")
 	var sawLocked bool
-	u.Check = func(st Staged) error {
+	u.Check = func(st Staged) (Derived, error) {
 		if st.SHA256 != sum("checked") || st.Size != 7 {
 			t.Errorf("staged %+v", st)
 		}
@@ -375,7 +375,7 @@ func TestPublishCheckRunsUnderThePackageLock(t *testing.T) {
 		if len(g.audit.recorded()) != 0 {
 			t.Error("audited before the check")
 		}
-		return nil
+		return Derived{}, nil
 	}
 	if _, err := g.svc.Publish(ctx, u); err != nil {
 		t.Fatal(err)
@@ -386,14 +386,10 @@ func TestPublishCheckRunsUnderThePackageLock(t *testing.T) {
 
 	u = g.upload("dir/b.txt", "refused")
 	errBad := errors.New("raw: that is not allowed")
-	u.Check = func(Staged) error { return errBad }
+	u.Check = func(Staged) (Derived, error) { return Derived{}, errBad }
 	_, err := g.svc.Publish(ctx, u)
 	wantErr(t, err, errBad)
-	u = g.upload("dir/c.txt", "same as before")
-	u.Check = func(Staged) error { return ErrIdentical }
-	_, err = g.svc.Publish(ctx, u)
-	wantErr(t, err, ErrIdentical)
-	for _, key := range []string{"dir/b.txt", "dir/c.txt"} {
+	for _, key := range []string{"dir/b.txt"} {
 		if _, held := g.held(key); held {
 			t.Errorf("%s stored", key)
 		}
@@ -824,4 +820,151 @@ func metricValue(g *rig, series string) string {
 		}
 	}
 	return ""
+}
+
+// What a Check derives from the file goes into the sidecar's record and the
+// index row, over what the Upload said; an empty field keeps the Upload's
+// (Plan Q ruling Q2).
+func TestPublishRecordsWhatTheCheckDerived(t *testing.T) {
+	g := newRig(t)
+	u := g.upload("dir/a.whl", "wheel")
+	u.Name, u.Version = "from-the-form", "0.1"
+	u.Check = func(Staged) (Derived, error) {
+		return Derived{Name: "from-the-file", Format: json.RawMessage(`{"requires_python":">=3.9"}`)}, nil
+	}
+	m, err := g.svc.Publish(ctx, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Name != "from-the-file" || m.Record.Version != "0.1" || string(m.Record.Format) != `{"requires_python":">=3.9"}` {
+		t.Fatalf("sidecar %+v, record %+v", m, m.Record)
+	}
+	stored, err := g.st.Stat(ctx, g.id("dir/a.whl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]string
+	if err := json.Unmarshal(stored.Record.Format, &doc); err != nil || stored.Name != "from-the-file" ||
+		doc["requires_python"] != ">=3.9" {
+		t.Fatalf("stored %+v, format %s, %v", stored, stored.Record.Format, err)
+	}
+	row, ok, err := g.ix.Get("tools", store.HostedUpstream, "dir/a.whl")
+	if err != nil || !ok || row.Name != "from-the-file" || row.Version != "0.1" {
+		t.Fatalf("row %+v %v %v", row, ok, err)
+	}
+
+	u = g.upload("dir/b.whl", "wheel b")
+	u.Name, u.Version = "", ""
+	u.Check = func(Staged) (Derived, error) { return Derived{Name: "b", Version: "2.0"}, nil }
+	m, err = g.svc.Publish(ctx, u)
+	if err != nil || m.Name != "b" || m.Record.Version != "2.0" || m.Record.Format != nil {
+		t.Fatalf("%+v %v", m, err)
+	}
+	// What a check derives is held to the sidecar's bounds before the audit
+	// record: a version no sidecar can carry is refused, not audited.
+	u = g.upload("dir/c.whl", "wheel c")
+	u.Check = func(Staged) (Derived, error) { return Derived{Version: strings.Repeat("9", 300)}, nil }
+	_, err = g.svc.Publish(ctx, u)
+	if err == nil {
+		t.Fatal("a version of 300 bytes was published")
+	}
+	for _, c := range g.audit.recorded() {
+		if c.key == "dir/c.whl" && c.result == audit.ResultOK {
+			t.Errorf("audited %+v", c)
+		}
+	}
+}
+
+// A Check's ErrIdentical is honoured only over an object that is stored and
+// described (Plan P carry-over a): over a free key, a lost original or bytes
+// that do not match their sidecar nothing is stored that the upload could be
+// identical to, and answering "identical" would tell the client its file is
+// there. It is refused as the format's mistake, audited and counted.
+func TestACheckIsIdenticalOnlyToWhatIsStored(t *testing.T) {
+	identical := func(Staged) (Derived, error) { return Derived{}, ErrIdentical }
+
+	g := newRig(t, func(r *config.Repo) { r.Overwrite = true })
+	u := g.upload("free.txt", "new")
+	u.Check = identical
+	m, err := g.svc.Publish(ctx, u)
+	wantErr(t, err, ErrInternal)
+	if errors.Is(err, ErrIdentical) || m != nil {
+		t.Fatalf("free key: %+v, %v", m, err)
+	}
+	if _, held := g.held("free.txt"); held || !g.tmpIsEmpty() {
+		t.Fatal("stored, or tmp/ not empty")
+	}
+	if g.uploads(resultIdentical) != 0 || g.uploads(resultRefused) != 1 {
+		t.Errorf("identical %d, refused %d", g.uploads(resultIdentical), g.uploads(resultRefused))
+	}
+	calls := g.audit.recorded()
+	if len(calls) != 1 || calls[0].action != audit.ActionPublish || calls[0].result != audit.ResultRefused {
+		t.Fatalf("audit %+v", calls)
+	}
+
+	// Over an object that is stored and described (other bytes, so that
+	// the check runs, in a repo that allows overwriting), it is honoured:
+	// the stored sidecar, nothing written.
+	old := g.mustPublish("there.txt", "old")
+	u = g.upload("there.txt", "other")
+	u.Check = identical
+	m, err = g.svc.Publish(ctx, u)
+	wantErr(t, err, ErrIdentical)
+	if m == nil || m.SHA256 != old.SHA256 {
+		t.Fatalf("stored %+v", m)
+	}
+	if b, _ := g.held("there.txt"); b != "old" {
+		t.Fatalf("there.txt holds %q", b)
+	}
+
+	// Over bytes that do not match their sidecar.
+	g.mustPublish("undescribed.txt", "one")
+	p := filepath.Join(g.st.Root(), "objects", "tools", store.HostedUpstream, "undescribed.txt")
+	if err := os.WriteFile(p, []byte("two"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u = g.upload("undescribed.txt", "three")
+	u.Check = identical
+	_, err = g.svc.Publish(ctx, u)
+	wantErr(t, err, ErrInternal)
+	if errors.Is(err, ErrIdentical) {
+		t.Fatal("identical to an undescribed object")
+	}
+
+	// Over a lost original.
+	g.mustPublish("lost.txt", "gone")
+	if err := os.Remove(filepath.Join(g.st.Root(), "objects", "tools", store.HostedUpstream, "lost.txt")); err != nil {
+		t.Fatal(err)
+	}
+	u = g.upload("lost.txt", "other bytes")
+	u.Check = identical
+	_, err = g.svc.Publish(ctx, u)
+	wantErr(t, err, ErrInternal)
+	if errors.Is(err, ErrIdentical) {
+		t.Fatal("identical to a lost original")
+	}
+}
+
+// An upload whose package is not its key's is the format's mistake (Plan P
+// carry-over b, Plan Q ruling Q3): it would be published under a lock that no
+// delete or hold of the key takes. It is refused before a byte is read,
+// audited failed and counted.
+func TestPublishRefusesAPackageThatIsNotTheKeys(t *testing.T) {
+	g := newRig(t)
+	u := g.upload("dir/a.txt", "x")
+	u.Package = "dir"
+	u.Body = failingReader{t}
+	_, err := g.svc.Publish(ctx, u)
+	wantErr(t, err, ErrInternal)
+	if _, held := g.held("dir/a.txt"); held {
+		t.Fatal("stored")
+	}
+	calls := g.audit.recorded()
+	if len(calls) != 1 || calls[0].action != audit.ActionPublish || calls[0].result != audit.ResultFailed ||
+		calls[0].detail["reason"] != "package mismatch" {
+		t.Fatalf("audit %+v", calls)
+	}
+	if g.uploads(resultFailed) != 1 {
+		t.Errorf("failed %d", g.uploads(resultFailed))
+	}
 }

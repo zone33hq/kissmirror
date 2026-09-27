@@ -50,10 +50,22 @@ type Upload struct {
 	Overwrite bool
 	// Check runs on the staged file under the package lock, after the
 	// tombstone and existence checks and before the audit record: the
-	// format's own checks (names, digests, what the file says it is).
-	// ErrIdentical says that nothing needs writing; any other error refuses
-	// the upload and is returned as it is.
-	Check func(staged Staged) error
+	// format's own checks (names, digests, what the file says it is). What
+	// it derives from the file goes into the record (Plan Q ruling Q2).
+	// ErrIdentical says that nothing needs writing, and is honoured only
+	// over an object that is stored and described (Plan P carry-over a);
+	// any other error refuses the upload and is returned as it is.
+	Check func(staged Staged) (Derived, error)
+}
+
+// Derived is what a format's Check read from the staged file (Plan Q ruling
+// Q2): a wheel's METADATA names its project and version, and carries the
+// core metadata the record keeps. Each field that is set replaces the
+// Upload's before the sidecar is built, so that the record and the index row
+// say what the file says; an empty field leaves the Upload's.
+type Derived struct {
+	Name, Version string
+	Format        json.RawMessage
 }
 
 // Staged is an upload's file, received whole and hashed.
@@ -81,6 +93,20 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	repo := u.Repo.Name
 	id, err := hostedID(repo, u.Key)
 	if err != nil {
+		return nil, err
+	}
+	// The package lock's name is the key's package, which the record names
+	// and every later change of the key locks (Plan P carry-over b, Plan Q
+	// ruling Q3): an upload that names another would publish under a lock
+	// that a delete or a hold of the key never takes. That is the format's
+	// mistake, not the client's, and nothing is read.
+	if want := PackageOf(u.Repo, u.Key); u.Package != want {
+		s.uploads.Inc(repo, resultFailed)
+		err := fmt.Errorf("%w: the upload of %s names the package %q, and its key's is %q", ErrInternal, u.Key, u.Package, want)
+		fd := map[string]any{"reason": "package mismatch", "error": err.Error()}
+		if aerr := s.d.Audit.Audit(context.WithoutCancel(ctx), u.Caller, audit.ActionPublish, repo, u.Key, audit.ResultFailed, fd); aerr != nil {
+			s.log.Warn("a publish with the wrong package could not be audited", "repo", repo, "key", u.Key, "err", aerr)
+		}
 		return nil, err
 	}
 	limit := int64(u.Repo.MaxUpload)
@@ -249,27 +275,47 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		return refuse(resultRefused, "undescribed", fmt.Errorf("%w: %s", ErrUndescribed, u.Key),
 			map[string]any{"sha256": staged.SHA256, "old_sha256": existing.SHA256})
 	}
+	name, version, formatDoc := u.Name, u.Version, u.Format
 	if u.Check != nil {
-		if err := u.Check(staged); err != nil {
-			if errors.Is(err, ErrIdentical) && !lost {
-				s.uploads.Inc(repo, resultIdentical)
-				return existing, ErrIdentical
-			}
+		derived, err := u.Check(staged)
+		switch {
+		case errors.Is(err, ErrIdentical) && existing != nil && !undescribed && !lost:
+			s.uploads.Inc(repo, resultIdentical)
+			return existing, ErrIdentical
+		case errors.Is(err, ErrIdentical):
+			// Nothing described is stored under the key for the upload to
+			// be identical to (Plan P carry-over a): a free key, a lost
+			// original or bytes that do not match their sidecar. Answering
+			// "identical" would tell the client that its file is stored
+			// when nothing is, so the upload is refused as the format's
+			// mistake.
+			err = fmt.Errorf("%w: the check of %s called it identical to what is stored, and nothing stored is: %v", ErrInternal, u.Key, err)
+			return refuse(resultRefused, "check: identical to nothing", err, map[string]any{"sha256": staged.SHA256})
+		case err != nil:
 			return refuse(resultRefused, err.Error(), err, map[string]any{"sha256": staged.SHA256})
+		}
+		if derived.Name != "" {
+			name = derived.Name
+		}
+		if derived.Version != "" {
+			version = derived.Version
+		}
+		if len(derived.Format) > 0 {
+			formatDoc = derived.Format
 		}
 	}
 
 	now := s.now().UTC()
 	m := &store.Meta{
 		V: store.MetaVersion, Repo: repo, Upstream: store.HostedUpstream, Key: u.Key,
-		Kind: u.Kind, Name: u.Name, Size: staged.Size, SHA256: staged.SHA256,
+		Kind: u.Kind, Name: name, Size: staged.Size, SHA256: staged.SHA256,
 		ContentType: u.ContentType, FetchedAt: now,
 		// What a raw GET answers as Last-Modified, and what `curl -z`
 		// compares against.
 		LastModified: now.Format(http.TimeFormat),
 		Record: &store.Record{
-			Package: u.Package, Version: u.Version, PublishedAt: now,
-			PublishedBy: publisher(u.Caller), Format: u.Format,
+			Package: u.Package, Version: version, PublishedAt: now,
+			PublishedBy: publisher(u.Caller), Format: formatDoc,
 		},
 	}
 	if restore && existing.Record != nil {
