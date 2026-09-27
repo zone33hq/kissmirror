@@ -30,6 +30,10 @@ type rootEntry struct {
 	html, jsonBody []byte
 	htmlETag       string
 	jsonETag       string
+	// A hosted repo's listing is current while the repo's generation is
+	// gen (Plan Q ruling Q12), whatever its age: byGen says it is one.
+	gen   uint64
+	byGen bool
 }
 
 func newRootCache() *rootCache { return &rootCache{entries: map[string]*rootEntry{}} }
@@ -42,6 +46,16 @@ func (c *rootCache) get(repo string, now time.Time) *rootEntry {
 		return nil
 	}
 	return e
+}
+
+// getGen is the listing of a hosted repo rendered at generation gen, or nil.
+func (c *rootCache) getGen(repo string, gen uint64) *rootEntry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.entries[repo]; e != nil && e.byGen && e.gen == gen {
+		return e
+	}
+	return nil
 }
 
 func (c *rootCache) put(repo string, e *rootEntry) {

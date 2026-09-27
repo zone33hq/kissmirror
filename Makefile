@@ -37,6 +37,7 @@ FUZZ_TARGETS += ./internal/format/pypi:FuzzUploadForm
 FUZZ_TARGETS += ./internal/format/pypi:FuzzDistFilename
 FUZZ_TARGETS += ./internal/format/pypi:FuzzPEP440
 FUZZ_TARGETS += ./internal/format/pypi:FuzzWheelMetadata
+FUZZ_TARGETS += ./internal/format/pypi:FuzzHostedPyPIUpload
 fuzz:
 	@for t in $(FUZZ_TARGETS); do \
 		pkg=$${t%%:*}; name=$${t##*:}; \

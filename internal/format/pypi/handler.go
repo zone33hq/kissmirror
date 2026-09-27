@@ -12,6 +12,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/jonhicks/kissmirror/internal/hosted"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
 
@@ -33,7 +34,9 @@ type Format struct {
 	events Reporter   // deduplicated: one line per misconfiguration, not per request
 	pages  *pageCache // rendered pages (spec §8.3)
 	roots  *rootCache // the /simple/ listing of each repo (30 s, decision 6)
-	now    func() time.Time
+	// renders are the hosted page renders in progress (Plan Q ruling Q35).
+	renders flights
+	now     func() time.Time
 }
 
 // New builds the format. Deps.Index may be nil, and may become readable
@@ -73,8 +76,12 @@ func (f *Format) PackageName(key string) string {
 }
 
 // Handler serves one repo. The repo prefix is already stripped, so every path
-// starts at "/simple/" or "/files/".
+// starts at "/simple/" or "/files/". A hosted repo is served by the hosted
+// handler (hosted.go).
 func (f *Format) Handler(repo *config.Repo) http.Handler {
+	if repo.Hosted() {
+		return &hostedHandler{f: f, repo: repo, idle: hosted.UploadIdle}
+	}
 	return &repoHandler{f: f, repo: repo}
 }
 
@@ -204,9 +211,12 @@ func fileKeyFor(project, filename string) string { return filePrefix + project +
 func validKey(key string) bool { return store.ValidateKey(key) == nil }
 
 // etagMatches reports whether an If-None-Match header covers etag. Weak
-// validators compare equal to strong ones here: the format's ETag is derived
-// from the body, so a weak match is a match.
+// validators compare equal to strong ones here (the weak comparison of RFC
+// 9110 §8.8.3.2, which If-None-Match uses): the format's ETag is derived
+// from the body, or a hosted page's from the generation it was rendered at
+// (Plan Q ruling Q21), so a weak match is a match.
 func etagMatches(header, etag string) bool {
+	etag = strings.TrimPrefix(etag, "W/")
 	for _, part := range strings.Split(header, ",") {
 		v := strings.TrimSpace(part)
 		if v == "*" {

@@ -105,11 +105,14 @@ func rewriteFileURL(f File, upstreamName, project string) (json.RawMessage, erro
 }
 
 // jsonPage and jsonFile are the document rendered for a page that came from
-// an HTML upstream, where there is nothing to pass through.
+// an HTML upstream, where there is nothing to pass through, or from a hosted
+// repo's index rows.
 type jsonPage struct {
 	Meta  jsonMeta   `json:"meta"`
 	Name  string     `json:"name"`
 	Files []jsonFile `json:"files"`
+	// Versions is PEP 700's, for a page that knows them: a hosted one.
+	Versions []string `json:"versions,omitempty"`
 }
 
 type jsonMeta struct {
@@ -127,11 +130,22 @@ type jsonFile struct {
 	DistInfoMetadata any   `json:"dist-info-metadata,omitempty"`
 	Yanked           any   `json:"yanked,omitempty"`
 	GPGSig           *bool `json:"gpg-sig,omitempty"`
+	// PEP 700's size and upload time, for a page that knows them.
+	Size       *int64 `json:"size,omitempty"`
+	UploadTime string `json:"upload-time,omitempty"`
 }
 
+// renderJSONFromHTML renders a page that has no JSON document of its own.
+// A page with versions (a hosted page, Plan Q ruling Q20) declares API
+// version 1.1 and carries PEP 700's versions, sizes and upload times; a page
+// parsed from HTML knows none of them, and declares 1.0.
 func renderJSONFromHTML(p *Page, upstreamName string) ([]byte, error) {
 	project := Normalize(p.Name)
 	doc := jsonPage{Meta: jsonMeta{APIVersion: pageAPIVersion}, Name: project, Files: []jsonFile{}}
+	pep700 := p.Versions != nil
+	if pep700 {
+		doc.Meta.APIVersion, doc.Versions = hostedPageAPIVersion, p.Versions
+	}
 	for _, f := range p.Files {
 		jf := jsonFile{
 			Filename: f.Filename,
@@ -155,6 +169,10 @@ func renderJSONFromHTML(p *Page, upstreamName string) ([]byte, error) {
 			jf.Yanked = f.YankedReason
 		case f.Yanked:
 			jf.Yanked = true
+		}
+		if pep700 {
+			size := f.Size
+			jf.Size, jf.UploadTime = &size, f.UploadTime
 		}
 		doc.Files = append(doc.Files, jf)
 	}

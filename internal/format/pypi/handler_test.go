@@ -133,6 +133,11 @@ func TestEtagMatches(t *testing.T) {
 		{"*", `"a"`, true},
 		{`"b"`, `"a"`, false},
 		{"", `"a"`, false},
+		// A hosted page's ETag is weak (Plan Q ruling Q21): a client sends
+		// it back as it was given, or strong.
+		{`W/"g1-html"`, `W/"g1-html"`, true},
+		{`"g1-html"`, `W/"g1-html"`, true},
+		{`W/"g2-html"`, `W/"g1-html"`, false},
 	}
 	for _, c := range cases {
 		if got := etagMatches(c.header, c.etag); got != c.want {
