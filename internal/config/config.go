@@ -10,13 +10,14 @@ import (
 
 // Formats of a repo.
 const (
-	FormatPyPI = "pypi"
-	FormatRaw  = "raw"
-	FormatOCI  = "oci"
-	FormatNPM  = "npm"
-	FormatAPT  = "apt"
-	FormatAPK  = "apk"
-	FormatRPM  = "rpm"
+	FormatPyPI  = "pypi"
+	FormatRaw   = "raw"
+	FormatOCI   = "oci"
+	FormatNPM   = "npm"
+	FormatAPT   = "apt"
+	FormatAPK   = "apk"
+	FormatRPM   = "rpm"
+	FormatMaven = "maven"
 )
 
 // Config is the resolved configuration: defaults applied, presets expanded,

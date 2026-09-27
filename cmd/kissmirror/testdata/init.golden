@@ -45,3 +45,7 @@ repos:
   # postgresql-rpm:   # PostgreSQL (PGDG) for RPM systems; point dnf at /postgresql-rpm/<major>/redhat/rhel-$releasever-$basearch/
   # nodesource-rpm:   # NodeSource for RPM systems; point dnf at /nodesource-rpm/pub_<major>.x/nodistro/nodejs/$basearch/
   # hashicorp:        # HashiCorp's RPM repository; point dnf at /hashicorp/RHEL/$releasever/$basearch/stable/
+  # maven
+  # maven-central:    # Maven Central; the name Nexus uses
+  # google:           # Google's Maven repository (Android, androidx)
+  # gradle-plugins:   # the Gradle Plugin Portal; for pluginManagement

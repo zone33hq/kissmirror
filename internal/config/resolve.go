@@ -46,6 +46,10 @@ var defaultTTL = map[string]TTL{
 	// rpm revalidates its repomd.xml files and the files beside the
 	// repositories; index and package files are immutable (rpm spec §5.2).
 	FormatRPM: {D: 5 * time.Minute},
+	// maven revalidates maven-metadata.xml, plain snapshots and the files
+	// beside the repository; artifacts and their checksum files are
+	// immutable (maven spec §5.2). The 10 minutes of npm's documents.
+	FormatMaven: {D: 10 * time.Minute},
 }
 
 // resolve validates the decoded file and builds the Config.
@@ -272,8 +276,8 @@ func resolveProxyAuth(proxy string, ra *rawAuth, getenv func(string) (string, bo
 
 func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Repo, error) {
 	where := "repos." + name
-	if !slices.Contains([]string{FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM}, rr.Format) {
-		return nil, fmt.Errorf("%s: format must be %q, %q, %q, %q, %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, rr.Format)
+	if !slices.Contains([]string{FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, FormatMaven}, rr.Format) {
+		return nil, fmt.Errorf("%s: format must be %q, %q, %q, %q, %q, %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, FormatMaven, rr.Format)
 	}
 	if len(rr.Upstreams) == 0 {
 		return nil, fmt.Errorf("%s: at least one upstream is required", where)
@@ -391,11 +395,13 @@ func resolveUpstream(where string, ru *rawUpstream, format string, presets map[s
 	// and a private registry may serve them from another host (npm spec
 	// §5.2); a private apt archive may send its package files from another
 	// host too (apt spec §5.2), and apk.cgr.dev sends its package files
-	// from Cloudflare R2 (apk spec §5.1). The egress fence needs the list for
-	// all. A company RPM repository may send its package files from another
-	// host as well (rpm spec §5.2).
-	if len(u.FileHosts) > 0 && format != FormatPyPI && format != FormatNPM && format != FormatAPT && format != FormatAPK && format != FormatRPM {
-		return nil, fmt.Errorf("%s: file_hosts only applies to pypi, npm, apt, apk and rpm repos", where)
+	// from Cloudflare R2 (apk spec §5.1). A company RPM repository may send
+	// its package files from another host as well (rpm spec §5.2). The Gradle
+	// Plugin Portal answers some artifacts with a 303 to
+	// plugins-artifacts.gradle.org or to repo.maven.apache.org (maven spec
+	// §4.3, §5.1). The egress fence needs the list for all.
+	if len(u.FileHosts) > 0 && format != FormatPyPI && format != FormatNPM && format != FormatAPT && format != FormatAPK && format != FormatRPM && format != FormatMaven {
+		return nil, fmt.Errorf("%s: file_hosts only applies to pypi, npm, apt, apk, rpm and maven repos", where)
 	}
 	// Only true is refused elsewhere: Show writes library_prefix and
 	// blob_hosts for oci upstreams alone, services for npm upstreams alone,
