@@ -17,14 +17,14 @@ Around it, the token `repos` scope, hosted-aware levels (anonymous's `*` never r
 
 **Spec:** `docs/superpowers/specs/2026-09-26-kissmirror-hosted-design.md`, with its **§14**: the amendments made by the drafting, the review and the two fix rounds, which win over the sections above them. Its §13 calls this plan "Plan N": the letters N and O went to the RPM and Maven plans, so the hosted plans are **P (core and raw), Q (PyPI), R (npm), S (OCI)**. Everything the spec gives to the first hosted plan is this plan's; nothing of §8.2 to §8.4 is. It builds on the step-1 spec (the commit protocol §4.5, the index, rebuild and reconcile §9, cleanup §10) and the auth spec (levels, tokens, the `anonymous` group, the audit log, fail closed).
 
-**Base and landing:** drafted and verified on `148b50a` (main with Plans K and L merged, plus the RPM, Maven and hosted specs). Main has since merged Plan N (RPM, `175f238`), and Plan O (Maven) is planned to execute after it. Both touch files this plan gives whole: Task 1's `internal/config/config.go`, `raw.go`, `resolve.go` and `show.go`, and Task 12's `Makefile` and e2e harness. Rebase before executing (Execution notes).
+**Base and landing:** verified on `9cc5d80` (main with Plan N, RPM, and Plan O, Maven, merged, and this plan's document committed in `148eec0`). No rebase is needed on that main. The draft was written on `148b50a` and then rebased onto `9cc5d80`, keeping both sides of every conflict (Execution notes).
 
 **How this plan was made:** as Plans B to O, code first. A seam map quoted every signature the plan touches and listed sixteen places where the code contradicted the spec. A drafting brief (`planp/design.md` in the scratchpad) fixed twenty-nine rulings, R1 to R29. Five lanes followed:
 - **A** (foundation) worked alone: configuration, store, index, the cleanup rules, the hosted bytes.
 - **B** (auth) and **C** (the hosted service and the raw handler) worked in parallel against a fixed interface.
 - **D** (retention and operations) and **E** (guides, e2e rows, crash tests) came after them.
 
-An integration pass applied the rulings the lanes' findings called for (R24 to R28) and added the operations' crash tests. The whole draft was then reviewed by Opus with probes of the binary: one Critical, six Important and eleven Minor findings, all accepted. The first fix round addressed them in sixteen commits. A scoped re-review found six more (N1 to N6), and a Linux race run found two tests that could not fail as root. The second fix round fixed both. The draft (`9480e52`) was then verified task by task on a clean checkout of the base: each task's tests fail before its code and pass after, gofmt and every vet tag are clean at every step, every earlier task's packages are re-run, and the end state equals the draft byte for byte. Only then was the plan assembled: every code block below is a tested file.
+An integration pass applied the rulings the lanes' findings called for (R24 to R28) and added the operations' crash tests. The whole draft was then reviewed by Opus with probes of the binary: one Critical, six Important and eleven Minor findings, all accepted. The first fix round addressed them in sixteen commits. A scoped re-review found six more (N1 to N6), and a Linux race run found two tests that could not fail as root. The second fix round fixed both. The draft was then rebased onto `9cc5d80`, and the rebased draft (`7930336`) was verified task by task on a clean checkout of that base: each task's tests fail before its code and pass after, gofmt and every vet tag are clean at every step, every earlier task's packages are re-run, and the end state equals the draft byte for byte. Only then was the plan assembled: every code block below is a tested file.
 
 ## Global Constraints
 
@@ -305,7 +305,7 @@ Everything later reads the configuration, so it comes first (hosted spec §4, §
 - **Refused on a hosted repo**, each with a message naming the key: `upstreams`, `unused_days` and `deny`.
 - **Refused on a proxy repo**: every hosted-only key.
 - **`type: group`** is reserved for the next step.
-- **Hosted `pypi`, `npm` and `oci`** are refused until their plans land.
+- **Hosted `pypi`, `npm` and `oci`** are refused until their plans land ("arrive with a later version"). Hosted `apt`, `apk`, `rpm` and `maven` are refused as "hosted repos are raw, pypi, npm or oci".
 - **A hosted repo named like a catalogue entry** is the operator's own: it skips the catalogue's merge and is not `Builtin`, while `type` on a catalogue entry is refused.
 
 A hosted repo resolves with no upstreams and `unused_days` 0, so no cleanup rule can ever name it (Task 4 makes the rules proxy-only as well). A proxy repo keeps `Type == ""`: always ask `Repo.Hosted()`. `FuzzRetentionRules` fuzzes the rule decoder.
@@ -439,7 +439,9 @@ func TestHostedRefusals(t *testing.T) {
 		{"hosted without a format", "data: /d\nrepos: { tools: { type: hosted } }\n", "repos.tools: a hosted repo needs format (raw, pypi, npm or oci)"},
 		{"hosted apt", "data: /d\nrepos: { debs: { type: hosted, format: apt } }\n", "repos.debs.type: hosted repos are raw, pypi, npm or oci"},
 		{"hosted apk", "data: /d\nrepos: { apks: { type: hosted, format: apk } }\n", "repos.apks.type: hosted repos are raw, pypi, npm or oci"},
-		{"hosted unknown format", "data: /d\nrepos: { tools: { type: hosted, format: maven } }\n", "format must be"},
+		{"hosted rpm", "data: /d\nrepos: { rpms: { type: hosted, format: rpm } }\n", "repos.rpms.type: hosted repos are raw, pypi, npm or oci"},
+		{"hosted maven", "data: /d\nrepos: { jars: { type: hosted, format: maven } }\n", "repos.jars.type: hosted repos are raw, pypi, npm or oci"},
+		{"hosted unknown format", "data: /d\nrepos: { tools: { type: hosted, format: conda } }\n", "format must be"},
 		{"hosted pypi", "data: /d\nrepos: { libs: { type: hosted, format: pypi } }\n", "repos.libs.type: hosted pypi repos arrive with a later version"},
 		{"hosted npm", "data: /d\nrepos: { js: { type: hosted, format: npm } }\n", "repos.js.type: hosted npm repos arrive with a later version"},
 		{"hosted oci", "data: /d\nrepos: { apps: { type: hosted, format: oci } }\n", "repos.apps.type: hosted oci repos arrive with a later version"},
@@ -817,12 +819,14 @@ import (
 
 // Formats of a repo.
 const (
-	FormatPyPI = "pypi"
-	FormatRaw  = "raw"
-	FormatOCI  = "oci"
-	FormatNPM  = "npm"
-	FormatAPT  = "apt"
-	FormatAPK  = "apk"
+	FormatPyPI  = "pypi"
+	FormatRaw   = "raw"
+	FormatOCI   = "oci"
+	FormatNPM   = "npm"
+	FormatAPT   = "apt"
+	FormatAPK   = "apk"
+	FormatRPM   = "rpm"
+	FormatMaven = "maven"
 )
 
 // Config is the resolved configuration: defaults applied, presets expanded,
@@ -859,6 +863,8 @@ type Config struct {
 	Auth AuthSettings
 	// APK holds the format-wide settings of the apk spec §5.2.
 	APK APK
+	// RPM holds the format-wide settings of the rpm spec §5.2.
+	RPM RPM
 
 	// trusted is TrustedProxies parsed once, at load. It is unexported so
 	// that it can never disagree with the strings above: TrustsProxy reads
@@ -1518,6 +1524,7 @@ type rawConfig struct {
 	APT            rawAPT               `yaml:"apt"`
 	Auth           AuthSettings         `yaml:"auth"`
 	APK            rawAPK               `yaml:"apk"`
+	RPM            rawRPM               `yaml:"rpm"`
 
 	// userDefaultRepo says whether the user's own file sets
 	// oci.default_repo. The built-in value names the built-in docker repo,
@@ -1662,6 +1669,13 @@ var defaultTTL = map[string]TTL{
 	// apk revalidates its APKINDEX files and the files beside the
 	// repositories; package files are immutable (apk spec §5.2).
 	FormatAPK: {D: 5 * time.Minute},
+	// rpm revalidates its repomd.xml files and the files beside the
+	// repositories; index and package files are immutable (rpm spec §5.2).
+	FormatRPM: {D: 5 * time.Minute},
+	// maven revalidates maven-metadata.xml, plain snapshots and the files
+	// beside the repository; artifacts and their checksum files are
+	// immutable (maven spec §5.2). The 10 minutes of npm's documents.
+	FormatMaven: {D: 10 * time.Minute},
 }
 
 // resolve validates the decoded file and builds the Config.
@@ -1733,6 +1747,9 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 		return nil, err
 	}
 	if cfg.APK, err = resolveAPK(raw.APK); err != nil {
+		return nil, err
+	}
+	if cfg.RPM, err = resolveRPM(raw.RPM); err != nil {
 		return nil, err
 	}
 
@@ -1894,8 +1911,8 @@ func resolveProxyAuth(proxy string, ra *rawAuth, getenv func(string) (string, bo
 
 func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Repo, error) {
 	where := "repos." + name
-	if !slices.Contains([]string{FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK}, rr.Format) {
-		return nil, fmt.Errorf("%s: format must be %q, %q, %q, %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, rr.Format)
+	if !slices.Contains([]string{FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, FormatMaven}, rr.Format) {
+		return nil, fmt.Errorf("%s: format must be %q, %q, %q, %q, %q, %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, FormatMaven, rr.Format)
 	}
 	// A hosted repo (or a type this version refuses) is resolved on its own
 	// path: none of what follows applies to it (hosted spec §4).
@@ -2021,10 +2038,13 @@ func resolveUpstream(where string, ru *rawUpstream, format string, presets map[s
 	// and a private registry may serve them from another host (npm spec
 	// §5.2); a private apt archive may send its package files from another
 	// host too (apt spec §5.2), and apk.cgr.dev sends its package files
-	// from Cloudflare R2 (apk spec §5.1). The egress fence needs the list for
-	// all.
-	if len(u.FileHosts) > 0 && format != FormatPyPI && format != FormatNPM && format != FormatAPT && format != FormatAPK {
-		return nil, fmt.Errorf("%s: file_hosts only applies to pypi, npm, apt and apk repos", where)
+	// from Cloudflare R2 (apk spec §5.1). A company RPM repository may send
+	// its package files from another host as well (rpm spec §5.2). The Gradle
+	// Plugin Portal answers some artifacts with a 303 to
+	// plugins-artifacts.gradle.org or to repo.maven.apache.org (maven spec
+	// §4.3, §5.1). The egress fence needs the list for all.
+	if len(u.FileHosts) > 0 && format != FormatPyPI && format != FormatNPM && format != FormatAPT && format != FormatAPK && format != FormatRPM && format != FormatMaven {
+		return nil, fmt.Errorf("%s: file_hosts only applies to pypi, npm, apt, apk, rpm and maven repos", where)
 	}
 	// Only true is refused elsewhere: Show writes library_prefix and
 	// blob_hosts for oci upstreams alone, services for npm upstreams alone,
@@ -2434,6 +2454,8 @@ type showDoc struct {
 	APT APT `yaml:"apt"`
 	// APK is written always, for the same reason (apk spec §5.2).
 	APK APK `yaml:"apk"`
+	// RPM is written always, for the same reason (rpm spec §5.2).
+	RPM RPM `yaml:"rpm"`
 	// OCI is written even when its default is empty, so that a reload of
 	// Show's own output never falls back to the built-in docker repo.
 	OCI OCI `yaml:"oci"`
@@ -2491,6 +2513,7 @@ func (c *Config) Show(w io.Writer) error {
 		Log:            c.Log, Egress: c.Egress, Cleanup: c.Cleanup, OCI: c.OCI, AdminUI: c.AdminUI, Repos: repos,
 		APT: c.APT, Auth: c.Auth,
 		APK: c.APK,
+		RPM: c.RPM,
 	}
 	enc := yaml.NewEncoder(w)
 	enc.SetIndent(2)
@@ -32679,7 +32702,9 @@ Replace `internal/cache/result.go`:
 package cache
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -32764,6 +32789,10 @@ type Page struct {
 	read func() ([]byte, error) // nil when the bytes are already here
 	body []byte
 	err  error
+
+	// open streams a page the store holds (Open); nil when the bytes are
+	// already here.
+	open func() (io.ReadCloser, error)
 }
 
 // Body returns the bytes of the page. A page that the store holds is read on
@@ -32789,6 +32818,26 @@ func (p *Page) Body() ([]byte, error) {
 		}
 	})
 	return p.body, p.err
+}
+
+// Open returns the bytes of the page as a stream, for a caller that reads
+// them once and keeps nothing (maven spec §4.2, a checksum computed over the
+// page): a page the store holds is read from the store as it is there,
+// whatever its size, rather than into memory up to upstream.MaxPage, and a
+// page an upstream has just sent is read from the bytes already here. The
+// caller closes it. A copy that went away since the lookup gives
+// ErrReplaced, as Body does. On a held page, Open reopens the store on
+// every call and may return ErrReplaced even when Body already returned the
+// older bytes.
+func (p *Page) Open() (io.ReadCloser, error) {
+	if p.open != nil {
+		return p.open()
+	}
+	b, err := p.Body()
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(b)), nil
 }
 
 // counts turns an outcome into the tallies of spec §9.1. Bytes count as
@@ -41874,6 +41923,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/dashboard"
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/format/apt"
+	"github.com/jonhicks/kissmirror/internal/format/maven"
 	"github.com/jonhicks/kissmirror/internal/hosted"
 	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/limiter"
@@ -42206,6 +42256,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	warnPlainHTTP(cfg, len(az.Snapshot().Tokens()) > 0, len(az.Snapshot().Users()) > 0, log)
 	warnNPMWithoutServices(cfg, log, events)
 	warnAPTWithoutCompanions(cfg, log, events)
+	warnMavenGroupNames(cfg, log, events)
 	if hooks.ready != nil {
 		hooks.ready(srv.Addr(), srv.AdminAddr())
 	}
@@ -42309,6 +42360,18 @@ func warnAPTWithoutCompanions(cfg *config.Config, log *slog.Logger, events *metr
 		msg := "the " + u.Repo + " repo is listed without " + u.Companion + ": its guide sends " + u.Carries + " straight to the upstream"
 		log.Warn(msg, "repo", u.Repo)
 		events.Add(metrics.Event{Level: "warn", Repo: u.Repo, Message: msg})
+	}
+}
+
+// warnMavenGroupNames logs one warning line and records one event for each
+// names entry of a maven upstream written as a groupId:artifactId (maven
+// spec §5.3): pins on a maven repo match paths, so the entry pins nothing,
+// which the operator learns at start rather than from a build that never
+// reaches the company repository. `kissmirror config check` says the same.
+func warnMavenGroupNames(cfg *config.Config, log *slog.Logger, events *metrics.Events) {
+	for _, w := range maven.NameWarnings(cfg) {
+		log.Warn(w.Message, "repo", w.Repo)
+		events.Add(metrics.Event{Level: "warn", Repo: w.Repo, Message: w.Message})
 	}
 }
 
@@ -47635,6 +47698,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/dashboard"
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/format/apt"
+	"github.com/jonhicks/kissmirror/internal/format/maven"
 	"github.com/jonhicks/kissmirror/internal/hosted"
 	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/limiter"
@@ -47970,6 +48034,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	warnPlainHTTP(cfg, len(az.Snapshot().Tokens()) > 0, len(az.Snapshot().Users()) > 0, log)
 	warnNPMWithoutServices(cfg, log, events)
 	warnAPTWithoutCompanions(cfg, log, events)
+	warnMavenGroupNames(cfg, log, events)
 	if hooks.ready != nil {
 		hooks.ready(srv.Addr(), srv.AdminAddr())
 	}
@@ -48073,6 +48138,18 @@ func warnAPTWithoutCompanions(cfg *config.Config, log *slog.Logger, events *metr
 		msg := "the " + u.Repo + " repo is listed without " + u.Companion + ": its guide sends " + u.Carries + " straight to the upstream"
 		log.Warn(msg, "repo", u.Repo)
 		events.Add(metrics.Event{Level: "warn", Repo: u.Repo, Message: msg})
+	}
+}
+
+// warnMavenGroupNames logs one warning line and records one event for each
+// names entry of a maven upstream written as a groupId:artifactId (maven
+// spec §5.3): pins on a maven repo match paths, so the entry pins nothing,
+// which the operator learns at start rather than from a build that never
+// reaches the company repository. `kissmirror config check` says the same.
+func warnMavenGroupNames(cfg *config.Config, log *slog.Logger, events *metrics.Events) {
+	for _, w := range maven.NameWarnings(cfg) {
+		log.Warn(w.Message, "repo", w.Repo)
+		events.Add(metrics.Event{Level: "warn", Repo: w.Repo, Message: w.Message})
 	}
 }
 
@@ -52937,6 +53014,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/dashboard"
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/format/apt"
+	"github.com/jonhicks/kissmirror/internal/format/maven"
 	"github.com/jonhicks/kissmirror/internal/hosted"
 	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/limiter"
@@ -53279,6 +53357,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	warnPlainHTTP(cfg, len(az.Snapshot().Tokens()) > 0, len(az.Snapshot().Users()) > 0, log)
 	warnNPMWithoutServices(cfg, log, events)
 	warnAPTWithoutCompanions(cfg, log, events)
+	warnMavenGroupNames(cfg, log, events)
 	if hooks.ready != nil {
 		hooks.ready(srv.Addr(), srv.AdminAddr())
 	}
@@ -53382,6 +53461,18 @@ func warnAPTWithoutCompanions(cfg *config.Config, log *slog.Logger, events *metr
 		msg := "the " + u.Repo + " repo is listed without " + u.Companion + ": its guide sends " + u.Carries + " straight to the upstream"
 		log.Warn(msg, "repo", u.Repo)
 		events.Add(metrics.Event{Level: "warn", Repo: u.Repo, Message: msg})
+	}
+}
+
+// warnMavenGroupNames logs one warning line and records one event for each
+// names entry of a maven upstream written as a groupId:artifactId (maven
+// spec §5.3): pins on a maven repo match paths, so the entry pins nothing,
+// which the operator learns at start rather than from a build that never
+// reaches the company repository. `kissmirror config check` says the same.
+func warnMavenGroupNames(cfg *config.Config, log *slog.Logger, events *metrics.Events) {
+	for _, w := range maven.NameWarnings(cfg) {
+		log.Warn(w.Message, "repo", w.Repo)
+		events.Add(metrics.Event{Level: "warn", Repo: w.Repo, Message: w.Message})
 	}
 }
 
@@ -59974,7 +60065,7 @@ Real clients against the real binary (hosted spec §12).
 - **`/_metrics`.** The open instance scrapes it with a token of an account granted `*: read`, as the Hosted guide says.
 - **Row fields.** A raw row may name its hosted repo, `hold` sets a hold through the CLI between a row's two runs, and `audit` asserts records in the audit log.
 - **The nine rows**, each running the `upload` guide's snippets verbatim in `curlimages/curl`: `hosted-publish` (in the quick subset), `hosted-immutable`, `hosted-overwrite`, `hosted-read-only`, `hosted-max-upload`, `hosted-anonymous`, `hosted-scoped`, `hosted-hold` and `hosted-hold-overwrite`.
-- **The upgrade leg** gives the format-2 binary the configuration without the hosted repos.
+- **The upgrade leg** gives the format-2 binary the configuration without the hosted repos (and, as before, without the apk, rpm and maven repos it predates).
 
 The crash suite kills the binary:
 - during an upload body (nothing committed, the temp file cleaned at start);
@@ -61058,10 +61149,12 @@ import (
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/format/apk"
 	"github.com/jonhicks/kissmirror/internal/format/apt"
+	"github.com/jonhicks/kissmirror/internal/format/maven"
 	"github.com/jonhicks/kissmirror/internal/format/npm"
 	"github.com/jonhicks/kissmirror/internal/format/oci"
 	"github.com/jonhicks/kissmirror/internal/format/pypi"
 	"github.com/jonhicks/kissmirror/internal/format/raw"
+	"github.com/jonhicks/kissmirror/internal/format/rpm"
 	"github.com/jonhicks/kissmirror/internal/guides"
 	"github.com/jonhicks/kissmirror/test/e2e/fixture"
 )
@@ -61145,6 +61238,15 @@ func referenceRegistry() (*guides.Registry, map[string]*config.Repo) {
 		"apk": {Name: "alpine", Format: "apk", Upstreams: []*config.Upstream{
 			{Name: "dl-cdn.alpinelinux.org", Preset: "dl-cdn.alpinelinux.org", URL: "https://dl-cdn.alpinelinux.org/alpine/"},
 		}},
+		"rpm": {Name: "rocky", Format: "rpm", Upstreams: []*config.Upstream{
+			{Name: "dl.rockylinux.org", Preset: "dl.rockylinux.org", URL: "https://dl.rockylinux.org/pub/rocky/"},
+		}},
+		// maven-central as the matrix has it: the company repository
+		// pinned first, Central's preset second (maven spec §5.3).
+		"maven": {Name: "maven-central", Format: "maven", Upstreams: []*config.Upstream{
+			{Name: "company", Names: []string{"com/acme/*"}},
+			{Name: "repo1.maven.org", Preset: "repo1.maven.org", URL: "https://repo1.maven.org/maven2/"},
+		}},
 	}
 }
 
@@ -61168,6 +61270,12 @@ func newGuides() *guides.Registry {
 	}
 	for _, tpl := range apk.Templates() {
 		reg.Add("apk", tpl)
+	}
+	for _, tpl := range rpm.Templates() {
+		reg.Add("rpm", tpl)
+	}
+	for _, tpl := range maven.Templates() {
+		reg.Add("maven", tpl)
 	}
 	return reg
 }
@@ -61246,6 +61354,8 @@ func TestE2E(t *testing.T) {
 	assertPinsHeld(t, in)
 	assertNPMPinsHeld(t, in)
 	assertAPKTamper(t, in)
+	assertRPMTamper(t, in)
+	assertMavenChecks(t, in)
 	in.assertCredentialsKept(t)
 }
 
@@ -61320,6 +61430,12 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 		if i == 1 && r.APKGeneration != "" {
 			in.apkPush(t, r)
 		}
+		if i == 1 && r.RPMGeneration != "" {
+			in.rpmPush(t, r)
+		}
+		if i == 1 && r.MavenGeneration != "" {
+			in.mavenPush(t, r)
+		}
 		before := u.Snapshot()
 		out, code := dockerEnv(t, fmt.Sprintf("%s#%d", r.ID, i+1), script, in.tokenEnv(r), in.runArgs(r)...)
 		assertOutput(t, r, v, out, code, i+1)
@@ -61342,6 +61458,10 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 		assertAPT(t, r, first, last, total)
 	case "apk":
 		assertAPK(t, r, first, last, total)
+	case "rpm":
+		assertRPM(t, r, first, last, total)
+	case "maven":
+		assertMaven(t, r, first, last, total)
 	default:
 		assertFixture(t, r, v, first, last, total)
 	}
@@ -61408,6 +61528,12 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 	for name, body := range r.Build.Context {
 		files[name] = render(t, r.ID+".context."+name, body, v)
 	}
+	if r.Format == "maven" {
+		// The row's project is the context, as a team's repository is.
+		for name, body := range mavenProjectFiles(t, r, v) {
+			files[name] = body
+		}
+	}
 	dir := t.TempDir()
 	body := insertAfterFrom(t, dockerfile.Body, render(t, r.ID+".after_from", r.Build.AfterFrom, v))
 	writeContext(t, dir, body, files)
@@ -61457,6 +61583,12 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 		return
 	case "apk":
 		assertAPK(t, r, first, last, total)
+		return
+	case "rpm":
+		assertRPM(t, r, first, last, total)
+		return
+	case "maven":
+		assertMaven(t, r, first, last, total)
 		return
 	}
 	assertFixture(t, r, v, first, last, total)
@@ -61531,6 +61663,17 @@ type instance struct {
 	// and apkRows the rows it serves, each with a repo of its own.
 	apk     *fixture.APK
 	apkRows []*Row
+
+	// rpm is the signed repositories of the rpm rows, one family per row,
+	// and rpmRows the rows it serves, each with a repo of its own.
+	rpm     *fixture.RPM
+	rpmRows []*Row
+
+	// maven is the repository tree of the maven rows, which share the
+	// catalogue's maven repos, one family per row, and mavenRows the rows it
+	// serves.
+	maven     *fixture.Maven
+	mavenRows []*Row
 
 	cfg    *config.Config
 	reg    *guides.Registry
@@ -61619,6 +61762,12 @@ func start(t *testing.T, m *Matrix) *instance {
 	in.apt = fixture.StartAPT(t, fixture.APTOptions{Families: aptFamilies(in.aptRows)})
 	in.apkRows = apkRows(m)
 	in.apk = fixture.StartAPK(t, fixture.APKOptions{Families: apkFamilies(in.apkRows)})
+	in.rpmRows = rpmRows(m)
+	in.rpm = fixture.StartRPM(t, fixture.RPMOptions{Families: rpmFamilies(in.rpmRows)})
+	in.mavenRows = mavenRows(m)
+	in.maven = fixture.StartMaven(t, fixture.MavenOptions{
+		Families: mavenFamilies(in.mavenRows), Username: mavenUser, Password: mavenPassword,
+	})
 	in.reg = newGuides()
 	in.launch(t, os.Getenv(upgradeEnv) == "1")
 
@@ -61627,6 +61776,8 @@ func start(t *testing.T, m *Matrix) *instance {
 	in.closed = &instance{
 		public: in.public, internal: in.internal, npmPublic: in.npmPublic, npmInternal: in.npmInternal,
 		registries: in.registries, apt: in.apt, aptRows: in.aptRows, apk: in.apk, apkRows: in.apkRows, reg: in.reg,
+		rpm: in.rpm, rpmRows: in.rpmRows,
+		maven: in.maven, mavenRows: in.mavenRows,
 		repo: map[string]*config.Repo{}, byName: map[string]*config.Repo{},
 	}
 	in.closed.launch(t, false)
@@ -61659,6 +61810,8 @@ func (in *instance) launch(t *testing.T, upgrade bool) {
 			return registryPassword, true
 		case npmTokenEnv:
 			return npmToken, true
+		case mavenPasswordEnv:
+			return mavenPassword, true
 		}
 		return os.LookupEnv(name)
 	}})
@@ -61674,11 +61827,12 @@ func (in *instance) launch(t *testing.T, upgrade bool) {
 	}
 
 	if upgrade {
-		// The format-2 binary predates the apk format and hosted repos, and
-		// refuses a repo of either: it is given the same file without them,
-		// which this build then adds to the upgraded data directory.
+		// The format-2 binary predates the apk, rpm and maven formats and
+		// hosted repos, and refuses a repo of any: it is given the same file
+		// without the apk, rpm, maven and hosted repos, which this build then
+		// adds to the upgraded data directory.
 		oldPath := filepath.Join(dir, "kissmirror-format2.yaml")
-		old := strings.TrimSuffix(strings.TrimSuffix(in.configFile(in.data), in.hostedConfig()), in.apkConfig())
+		old := strings.TrimSuffix(strings.TrimSuffix(in.configFile(in.data), in.hostedConfig()), in.apkConfig()+in.rpmConfig()+in.mavenConfig())
 		if err := os.WriteFile(oldPath, []byte(old), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -61722,7 +61876,11 @@ func (in *instance) launch(t *testing.T, upgrade bool) {
 // Each apt row adds a repo of its own (apt_test.go), with its preset pointed
 // at the row's family on the apt fixture.
 //
-// Each apk row does the same on the apk fixture (apk_test.go).
+// Each apk row does the same on the apk fixture (apk_test.go), and each rpm
+// row on the rpm fixture (rpm_test.go).
+//
+// The maven repos follow (maven_test.go): the catalogue's three, each
+// pointed at its layout on the maven fixture, and a company repo.
 //
 // The hosted raw repos of hosted spec §8.1 follow (hosted_test.go).
 func (in *instance) configFile(data string) string {
@@ -61783,7 +61941,7 @@ repos:
           password_env: %s
 `, data, in.internal.SimpleURL(), internalUser, passwordEnv, in.public.SimpleURL(), in.public.RawURL(),
 		in.registries["1"].URL(), in.registries["2"].URL(), registryUser, registryEnv) + in.npmRepoConfig() + in.aptConfig() +
-		in.apkConfig() + in.hostedConfig()
+		in.apkConfig() + in.rpmConfig() + in.mavenConfig() + in.hostedConfig()
 }
 
 // serve runs the real binary and waits for its health endpoint. The port is
@@ -61798,6 +61956,7 @@ func (in *instance) serve(t *testing.T, cfgPath string) {
 	// are what guard the rule.
 	cmd := exec.CommandContext(ctx, bin, "serve", "--config", cfgPath, "--allow-case-insensitive-fs")
 	cmd.Env = append(os.Environ(), passwordEnv+"="+internalPassword, registryEnv+"="+registryPassword, npmTokenEnv+"="+npmToken)
+	cmd.Env = append(cmd.Env, mavenPasswordEnv+"="+mavenPassword)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -66042,6 +66201,1433 @@ rows:
     assert:
       stdout_contains: ["KM-OPEN-PULLED", "KM-PULLED", "KM-OK"]
       stdout_absent: ["KM-OPEN-NOT-PULLED", "KM-NOT-PULLED"]
+
+  # ---------------------------------------------------------------- rpm (rpm spec §8.2)
+  #
+  # The rpm rows install from the signed repositories of
+  # test/e2e/fixture/rpm/ (gen.sh): km-hello, arch-specific, which prints
+  # "KM-RPM-OK <gen> <arch> data=1.0-1" and requires km-data (noarch). Each
+  # row has a repo of its own, `repo:` (the row's id by default; the
+  # catalogue's names for one row each), whose `rpm_preset:` URL points at the
+  # row's family on the rpm fixture, which serves every preset's layout. The
+  # guides are therefore rendered for the real host, and a row keeps the
+  # image's own repository files (every enabled section: BaseOS, AppStream,
+  # extras, updates, CRB), which the guide's snippets rewrite verbatim, so the
+  # rewrite itself is under test; the sections the fixture does not install
+  # from answer with a repository with no package. A distribution row
+  # imports the fixture's key (.RPMKeyFile, which the harness writes) with
+  # rpm --import, since the image's files name the distribution's key; a
+  # third-party, EPEL or company row removes the image's repository files and
+  # imports nothing: dnf fetches the key the guide names, through the
+  # mirror. Every row runs twice, in two containers (a build row builds twice
+  # with --no-cache): the second must fetch no package file and no
+  # repomd.xml from the fixture (rpm_packages_last, rpm_repomd_last), and no
+  # index file is fetched twice (rpm_index_repeats_max: spec §4.3). The last
+  # line of a run row prints the enabled baseurl=, mirrorlist= and metalink=
+  # lines: the real host in them is a section the rewrite left upstream.
+  #
+  # Template values of the rpm rows, besides .Host, .HostPort and .Work:
+  #   .RPMKey .RPMKeyFile .Mirror
+  # The digests were taken on 2026-09-26 (fedora:43's is the one gen.sh runs
+  # in). rockylinux/rockylinux is the Rocky Enterprise Software
+  # Foundation's own image: the library image rockylinux stopped at 9.3. No
+  # row needs the network: the Fedora and EPEL images' openh264 sections
+  # name Fedora's metalink and are skip_if_unavailable.
+
+  - id: rpm-rocky9
+    title: "Rocky Linux 9 — dnf 4, through the catalogue's rocky repo"
+    image: rockylinux/rockylinux
+    tag: "9"
+    digest: sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f
+    tier: quick
+    format: rpm
+    rpm_preset: dl.rockylinux.org
+    repo: rocky
+    guide: rocky
+    snippets: [repos.rocky, dnf.check]
+    runs: 2
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+    script: |
+      sh -e snippets/repos.rocky
+      dnf -y install km-hello
+      km-hello
+      sh -e snippets/dnf.check
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["dl.rockylinux.org", "mirrors.rockylinux.org", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 3
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+
+  - id: rpm-rocky10
+    title: "Rocky Linux 10 — dnf 4.20"
+    image: rockylinux/rockylinux
+    tag: "10"
+    digest: sha256:827d37bc128288ccf160ee318bb3cb92d591164cb217e92f8bc61e3982ae1834
+    format: rpm
+    rpm_preset: dl.rockylinux.org
+    guide: rocky
+    snippets: [repos.rocky, dnf.check]
+    runs: 2
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+    script: |
+      sh -e snippets/repos.rocky
+      dnf -y install km-hello
+      km-hello
+      sh -e snippets/dnf.check
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["dl.rockylinux.org", "mirrors.rockylinux.org", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 3
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+
+  - id: rpm-almalinux9
+    title: "AlmaLinux 9 — the commented-out baseurl on repo.almalinux.org"
+    image: almalinux
+    tag: "9"
+    digest: sha256:3a3fa7f043b142bc8008c8b308d39b47d2c84008addcd52f9f9a7a82d2a90474
+    format: rpm
+    rpm_preset: repo.almalinux.org
+    repo: almalinux
+    guide: almalinux
+    snippets: [repos.almalinux, dnf.check]
+    runs: 2
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+    script: |
+      sh -e snippets/repos.almalinux
+      dnf -y install km-hello
+      km-hello
+      sh -e snippets/dnf.check
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["repo.almalinux.org", "mirrors.almalinux.org", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 3
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+
+  - id: rpm-almalinux10
+    title: "AlmaLinux 10 — CRB enabled beside BaseOS, AppStream and extras"
+    image: almalinux
+    tag: "10"
+    digest: sha256:957738702313e6ee452cdb17bc1431542c467be9a4e2f4da3b8e551b0ebb9677
+    format: rpm
+    rpm_preset: repo.almalinux.org
+    guide: almalinux
+    snippets: [repos.almalinux, dnf.check]
+    runs: 2
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+    script: |
+      sh -e snippets/repos.almalinux
+      dnf -y install km-hello
+      km-hello
+      sh -e snippets/dnf.check
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["repo.almalinux.org", "mirrors.almalinux.org", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 4
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+
+  - id: rpm-centos-stream9
+    title: "CentOS Stream 9 — metalink only, $stream in the path"
+    image: quay.io/centos/centos
+    tag: "stream9"
+    digest: sha256:0996d37c69b3a8c33042932d415ad7bf5a8122270264e835e5c0153615aef0e4
+    format: rpm
+    rpm_preset: mirror.stream.centos.org
+    repo: centos-stream
+    guide: centos-stream
+    snippets: [repos.centos-stream, dnf.check]
+    runs: 2
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+    script: |
+      sh -e snippets/repos.centos-stream
+      dnf -y install km-hello
+      km-hello
+      sh -e snippets/dnf.check
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["mirrors.centos.org", "mirror.stream.centos.org", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 2
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+
+  - id: rpm-centos-stream10
+    title: "CentOS Stream 10"
+    image: quay.io/centos/centos
+    tag: "stream10"
+    digest: sha256:fd6b1e14d330489aac4624aeb6269428163b6fd557cfb572fd1098c73109e84b
+    format: rpm
+    rpm_preset: mirror.stream.centos.org
+    guide: centos-stream
+    snippets: [repos.centos-stream, dnf.check]
+    runs: 2
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+    script: |
+      sh -e snippets/repos.centos-stream
+      dnf -y install km-hello
+      km-hello
+      sh -e snippets/dnf.check
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["mirrors.centos.org", "mirror.stream.centos.org", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 2
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+
+  - id: rpm-fedora43
+    title: "Fedora 43 — dnf5, zstd metadata"
+    image: fedora
+    tag: "43"
+    digest: sha256:a651ddf48ea28a06ed4e1e6519f51c9f47e7a5a138722ade87369b8fbb7e5b42
+    format: rpm
+    rpm_preset: dl.fedoraproject.org
+    guide: fedora
+    snippets: [repos.fedora, dnf.check]
+    runs: 2
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+      # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+      # guide (spec §7, §12): disabled here, in the row, not in the guide
+      # under test, so this row needs no egress to Fedora's infrastructure
+      # (step-1 spec §2, §11, final review I1).
+      dnf config-manager setopt fedora-cisco-openh264.enabled=0
+    script: |
+      sh -e snippets/repos.fedora
+      dnf -y install km-hello
+      km-hello
+      sh -e snippets/dnf.check
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["metalink?repo=fedora-$releasever", "metalink?repo=fedora-43&", "metalink?repo=fedora-debug-", "metalink?repo=fedora-source-", "metalink?repo=updates-", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 2
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+
+  - id: rpm-fedora44
+    title: "Fedora 44 — dnf5 5.4, zstd metadata, through the catalogue's fedora repo"
+    image: fedora
+    tag: "44"
+    digest: sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
+    tier: quick
+    format: rpm
+    rpm_preset: dl.fedoraproject.org
+    repo: fedora
+    guide: fedora
+    snippets: [repos.fedora, dnf.check]
+    runs: 2
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+      # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+      # guide (spec §7, §12): disabled here, in the row, not in the guide
+      # under test, so this row needs no egress to Fedora's infrastructure
+      # (step-1 spec §2, §11, final review I1).
+      dnf config-manager setopt fedora-cisco-openh264.enabled=0
+    script: |
+      sh -e snippets/repos.fedora
+      dnf -y install km-hello
+      km-hello
+      sh -e snippets/dnf.check
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["metalink?repo=fedora-$releasever", "metalink?repo=fedora-44&", "metalink?repo=fedora-debug-", "metalink?repo=fedora-source-", "metalink?repo=updates-", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 2
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+
+  - id: rpm-oracle9
+    title: "Oracle Linux 9 — the yum$ociregion.$ocidomain baseurl rewritten"
+    image: oraclelinux
+    tag: "9"
+    digest: sha256:b14adaf5e90e551efe477483f8766d662057f4b3e8c12283f25375641223ed53
+    format: rpm
+    rpm_preset: yum.oracle.com
+    repo: oracle
+    guide: oracle
+    snippets: [repos.oracle, dnf.check]
+    runs: 2
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+    script: |
+      sh -e snippets/repos.oracle
+      dnf -y install km-hello
+      km-hello
+      sh -e snippets/dnf.check
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["yum$ociregion", "yum.oracle.com", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 2
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+
+  - id: rpm-ubi9
+    title: "Red Hat UBI 9 — cdn-ubi.redhat.com's baseurl, spaces around its ="
+    image: registry.access.redhat.com/ubi9/ubi
+    tag: "latest"
+    digest: sha256:a4b9ec09b1e790a53ef25b7777c539976abe519248264298e5194dcbceac8c31
+    format: rpm
+    rpm_preset: cdn-ubi.redhat.com
+    repo: ubi
+    guide: ubi
+    snippets: [repos.ubi, dnf.check]
+    runs: 2
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+    script: |
+      sh -e snippets/repos.ubi
+      dnf -y install km-hello
+      km-hello
+      sh -e snippets/dnf.check
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["cdn-ubi.redhat.com", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 3
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+
+  - id: rpm-ubi10
+    title: "Red Hat UBI 10"
+    image: registry.access.redhat.com/ubi10/ubi
+    tag: "latest"
+    digest: sha256:223f8b83bcaa1159416724627ff2fadbfd2444653756b0c00d9dae1eacccbfbc
+    format: rpm
+    rpm_preset: cdn-ubi.redhat.com
+    guide: ubi
+    snippets: [repos.ubi, dnf.check]
+    runs: 2
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+    script: |
+      sh -e snippets/repos.ubi
+      dnf -y install km-hello
+      km-hello
+      sh -e snippets/dnf.check
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["cdn-ubi.redhat.com", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 3
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+
+  # The image's section names cdn.amazonlinux.com's mirror.list for its
+  # release; the guide fetches it through the mirror (rpm_others_min) and
+  # writes the guids/<guid>/ path it names. The fixture's primary.xml locates
+  # every package at ../../../../blobstore/<sha256>/, as Amazon Linux's does.
+  - id: rpm-amazonlinux2023
+    title: "Amazon Linux 2023 — mirror.list resolved through the mirror, packages from the blobstore above the repository"
+    image: amazonlinux
+    tag: "2023"
+    digest: sha256:74c545e3e04db388b00bd31d7cc5640d4e9c12058a6d72af938d113da3c82893
+    format: rpm
+    rpm_preset: cdn.amazonlinux.com
+    repo: amazonlinux
+    guide: amazonlinux
+    snippets: [repos.amazonlinux, dnf.check]
+    runs: 2
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+    script: |
+      sh -e snippets/repos.amazonlinux
+      dnf -y install km-hello
+      km-hello
+      sh -e snippets/dnf.check
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["https://cdn.amazonlinux.com", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+        rpm_others_min: 1
+
+  - id: rpm-arm64
+    title: "Rocky Linux 9 on arm64 — the aarch64 repositories, through the same rewrite"
+    image: rockylinux/rockylinux
+    tag: "9"
+    digest: sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f
+    arch: arm64
+    format: rpm
+    rpm_preset: dl.rockylinux.org
+    guide: rocky
+    snippets: [repos.rocky]
+    runs: 2
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+    script: |
+      sh -e snippets/repos.rocky
+      dnf -y install km-hello
+      km-hello
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1 aarch64", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["dl.rockylinux.org", "mirrors.rockylinux.org", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 3
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+
+  # EPEL on Rocky Linux 9: the image's own sections go through the row's
+  # repo of Rocky Linux (the rocky guide's snippet), from whose extras the
+  # EPEL guide installs epel-release (the fixture's stand-in, signed with the
+  # test key, which installs EPEL 9's own repository files and the test key
+  # as RPM-GPG-KEY-EPEL-9), then rewrites epel.repo. km-hello is installed
+  # from EPEL alone (Rocky Linux's BaseOS lists it too), as dnf's list of
+  # installed packages shows; epel-release is stored like any package of
+  # Rocky Linux's, and is not counted.
+  - id: rpm-epel
+    title: "EPEL 9 on Rocky Linux 9 — epel-release from Rocky Linux's extras through the mirror, then the metalink rewritten"
+    image: rockylinux/rockylinux
+    tag: "9"
+    digest: sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f
+    format: rpm
+    rpm_preset: dl.fedoraproject.org-epel
+    repo: epel
+    rpm_repos: {epel-rocky: dl.rockylinux.org}
+    guide: epel
+    snippets: [rocky/repos.rocky, repos.epel]
+    snippet_repos: {rocky/repos.rocky: epel-rocky}
+    runs: 2
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+    script: |
+      sh -e snippets/repos.rocky
+      sh -e snippets/repos.epel
+      dnf -y --repo epel install km-hello
+      km-hello
+      dnf list --installed km-hello
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/", "@epel"]
+      stdout_absent: ["repo=epel-9&", "dl.rockylinux.org", "mirrors.rockylinux.org", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+
+  # The Dockerfile guide, built twice with --no-cache (acceptance criterion
+  # 4): the second build fetches no package file from the fixture, and the
+  # image names the mirror nowhere, in its repository files or dnf's cache.
+  # The key is put in the image, and imported, after the FROM line
+  # (after_from), where a user's image has its distribution's own.
+  - id: rpm-dockerfile-rocky
+    title: "docker build with the Dockerfile guide on Rocky Linux 9, twice with --no-cache (acceptance criterion 4): nothing of the mirror in the image"
+    kind: build
+    image: rockylinux/rockylinux
+    tag: "9"
+    digest: sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f
+    format: rpm
+    rpm_preset: dl.rockylinux.org
+    guide: dockerfile
+    snippets: [dockerfile.rocky]
+    runs: 2
+    bases:
+      - ref: rockylinux/rockylinux:9 # 2026-09-26
+        digest: sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f
+    build:
+      dockerfile: dockerfile.rocky
+      own_args:
+        PACKAGES: km-hello
+      context:
+        RPM-GPG-KEY-kissmirror-test: "{{.RPMKey}}"
+      after_from: |
+        COPY RPM-GPG-KEY-kissmirror-test {{.RPMKeyFile}}
+        RUN rpm --import {{.RPMKeyFile}}
+      run_after: |
+        km-hello
+        if grep -rqsF "{{.HostPort}}" /etc/yum.repos.d /etc/dnf /usr/share/dnf5/repos.d /var/cache/dnf /var/cache/libdnf5; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "KM-NO-LEAK"]
+      stdout_absent: ["KM-LEAKED", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_index_repeats_max: 1
+
+  - id: rpm-dockerfile-almalinux
+    title: "docker build with the Dockerfile guide on AlmaLinux 9, twice with --no-cache"
+    kind: build
+    image: almalinux
+    tag: "9"
+    digest: sha256:3a3fa7f043b142bc8008c8b308d39b47d2c84008addcd52f9f9a7a82d2a90474
+    format: rpm
+    rpm_preset: repo.almalinux.org
+    guide: dockerfile
+    snippets: [dockerfile.almalinux]
+    runs: 2
+    bases:
+      - ref: almalinux:9 # 2026-09-26
+        digest: sha256:3a3fa7f043b142bc8008c8b308d39b47d2c84008addcd52f9f9a7a82d2a90474
+    build:
+      dockerfile: dockerfile.almalinux
+      own_args:
+        PACKAGES: km-hello
+      context:
+        RPM-GPG-KEY-kissmirror-test: "{{.RPMKey}}"
+      after_from: |
+        COPY RPM-GPG-KEY-kissmirror-test {{.RPMKeyFile}}
+        RUN rpm --import {{.RPMKeyFile}}
+      run_after: |
+        km-hello
+        if grep -rqsF "{{.HostPort}}" /etc/yum.repos.d /etc/dnf /usr/share/dnf5/repos.d /var/cache/dnf /var/cache/libdnf5; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "KM-NO-LEAK"]
+      stdout_absent: ["KM-LEAKED", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_index_repeats_max: 1
+
+  - id: rpm-dockerfile-fedora
+    title: "docker build with the Dockerfile guide on Fedora 44 (dnf5), twice with --no-cache"
+    kind: build
+    image: fedora
+    tag: "44"
+    digest: sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
+    format: rpm
+    rpm_preset: dl.fedoraproject.org
+    guide: dockerfile
+    snippets: [dockerfile.fedora]
+    runs: 2
+    bases:
+      - ref: fedora:44 # 2026-09-26
+        digest: sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
+    build:
+      dockerfile: dockerfile.fedora
+      own_args:
+        PACKAGES: km-hello
+      context:
+        RPM-GPG-KEY-kissmirror-test: "{{.RPMKey}}"
+      after_from: |
+        COPY RPM-GPG-KEY-kissmirror-test {{.RPMKeyFile}}
+        RUN rpm --import {{.RPMKeyFile}}
+        # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+        # guide (spec §7, §12): disabled here, before the snippet's own RUN,
+        # not in the guide under test, so this build needs no egress to
+        # Fedora's infrastructure (step-1 spec §2, §11, final review I1).
+        RUN dnf config-manager setopt fedora-cisco-openh264.enabled=0
+      run_after: |
+        km-hello
+        if grep -rqsF "{{.HostPort}}" /etc/yum.repos.d /etc/dnf /usr/share/dnf5/repos.d /var/cache/dnf /var/cache/libdnf5; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "KM-NO-LEAK"]
+      stdout_absent: ["KM-LEAKED", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_index_repeats_max: 1
+
+  - id: rpm-dockerfile-ubi
+    title: "docker build with the Dockerfile guide on UBI 9, twice with --no-cache"
+    kind: build
+    image: registry.access.redhat.com/ubi9/ubi
+    tag: "latest"
+    digest: sha256:a4b9ec09b1e790a53ef25b7777c539976abe519248264298e5194dcbceac8c31
+    format: rpm
+    rpm_preset: cdn-ubi.redhat.com
+    guide: dockerfile
+    snippets: [dockerfile.ubi]
+    runs: 2
+    bases:
+      - ref: registry.access.redhat.com/ubi9/ubi:latest # 2026-09-26
+        digest: sha256:a4b9ec09b1e790a53ef25b7777c539976abe519248264298e5194dcbceac8c31
+    build:
+      dockerfile: dockerfile.ubi
+      own_args:
+        PACKAGES: km-hello
+      context:
+        RPM-GPG-KEY-kissmirror-test: "{{.RPMKey}}"
+      after_from: |
+        COPY RPM-GPG-KEY-kissmirror-test {{.RPMKeyFile}}
+        RUN rpm --import {{.RPMKeyFile}}
+      run_after: |
+        km-hello
+        if grep -rqsF "{{.HostPort}}" /etc/yum.repos.d /etc/dnf /usr/share/dnf5/repos.d /var/cache/dnf /var/cache/libdnf5; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "KM-NO-LEAK"]
+      stdout_absent: ["KM-LEAKED", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_index_repeats_max: 1
+
+  - id: rpm-dockerfile-amazonlinux
+    title: "docker build with the Dockerfile guide on Amazon Linux 2023, twice with --no-cache"
+    kind: build
+    image: amazonlinux
+    tag: "2023"
+    digest: sha256:74c545e3e04db388b00bd31d7cc5640d4e9c12058a6d72af938d113da3c82893
+    format: rpm
+    rpm_preset: cdn.amazonlinux.com
+    guide: dockerfile
+    snippets: [dockerfile.amazonlinux]
+    runs: 2
+    bases:
+      - ref: amazonlinux:2023 # 2026-09-26
+        digest: sha256:74c545e3e04db388b00bd31d7cc5640d4e9c12058a6d72af938d113da3c82893
+    build:
+      dockerfile: dockerfile.amazonlinux
+      own_args:
+        PACKAGES: km-hello
+      context:
+        RPM-GPG-KEY-kissmirror-test: "{{.RPMKey}}"
+      after_from: |
+        COPY RPM-GPG-KEY-kissmirror-test {{.RPMKeyFile}}
+        RUN rpm --import {{.RPMKeyFile}}
+      run_after: |
+        km-hello
+        if grep -rqsF "{{.HostPort}}" /etc/yum.repos.d /etc/dnf /usr/share/dnf5/repos.d /var/cache/dnf /var/cache/libdnf5; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "KM-NO-LEAK"]
+      stdout_absent: ["KM-LEAKED", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_index_repeats_max: 1
+
+  # The fixture moves to g2 after the first container: km-hello 1.0-2
+  # replaces 1.0-1, whose file (and source package) the fixture no longer
+  # serves, and repomd.xml names new index files. The second container
+  # installs 1.0-2 through a revalidated repomd.xml (ttl 0s), the third
+  # installs it again from the store, and every container fetches 1.0-1 and
+  # its .src.rpm from the mirror, which only its store can answer after the
+  # push.
+  - id: rpm-push
+    title: "a push between two makecaches (repo ttl 0s): the new release installed and stored, the old one still served"
+    image: rockylinux/rockylinux
+    tag: "9"
+    digest: sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f
+    format: rpm
+    rpm_preset: dl.rockylinux.org
+    rpm_ttl: 0s
+    rpm_generation: g2
+    guide: rocky
+    snippets: [repos.rocky]
+    runs: 3
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+    script: |
+      sh -e snippets/repos.rocky
+      dnf -y install km-hello
+      km-hello
+      arch=$(uname -m)
+      curl -fsS -o /tmp/old.rpm "{{.Mirror}}/9/BaseOS/$arch/os/Packages/k/km-hello-1.0-1.$arch.rpm" && rpm -K /tmp/old.rpm && echo KM-OLD-SERVED
+      curl -fsS -o /tmp/old.src.rpm "{{.Mirror}}/9/BaseOS/$arch/os/Packages/k/km-hello-1.0-1.src.rpm" && rpm -K /tmp/old.src.rpm && echo KM-SRC-SERVED
+    assert:
+      stdout_contains: ["KM-RPM-OK", "KM-OLD-SERVED", "KM-SRC-SERVED"]
+      last_stdout_contains: ["KM-RPM-OK g2", "data=1.0-1"]
+      stdout_absent: ["dl.rockylinux.org", "GPG check FAILED", "Curl error", "NOT OK"]
+      fixture:
+        rpm_packages_min: 3
+        # The third container's install: 1.0-2 was stored by the second.
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 6
+        rpm_index_repeats_max: 1
+
+  # repo_gpgcheck=1 (rpm spec §4.2): the rewritten sections verify each
+  # repomd.xml against its repomd.xml.asc, fetched through the mirror, with
+  # the fixture's key.
+  - id: rpm-repo-gpgcheck
+    title: "repo_gpgcheck=1 on Rocky Linux 9 — repomd.xml.asc through the mirror"
+    image: rockylinux/rockylinux
+    tag: "9"
+    digest: sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f
+    format: rpm
+    rpm_preset: dl.rockylinux.org
+    guide: rocky
+    snippets: [repos.rocky]
+    runs: 2
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+    script: |
+      sh -e snippets/repos.rocky
+      sed -i -e 's/^gpgcheck=1$/gpgcheck=1\nrepo_gpgcheck=1/' -e 's|^gpgkey=.*|gpgkey=file://{{.RPMKeyFile}}|' /etc/yum.repos.d/rocky*.repo
+      grep -c '^repo_gpgcheck=1' /etc/yum.repos.d/rocky.repo
+      dnf -y install km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1"]
+      stdout_absent: ["GPG signature verification error", "Bad GPG signature", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 3
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+        rpm_signatures_min: 3
+
+  # The five third-party repositories (rpm spec §5.1), one row each, through
+  # the catalogue's names: the guide's repository file names the mirror for
+  # its baseurl= and its gpgkey=, and dnf fetches the key through the mirror
+  # (rpm_others_min) before it verifies the first package. The image's own
+  # sections are removed, so that km-hello can only come from the
+  # third-party repository. PGDG's file sets repo_gpgcheck=1.
+  - id: rpm-docker-ce
+    title: "Docker's repository on Fedora 44 (dnf5) — download.docker.com's zstd metadata, the key through the mirror"
+    image: fedora
+    tag: "44"
+    digest: sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
+    format: rpm
+    rpm_preset: download.docker.com-rpm
+    repo: docker-ce-rpm
+    guide: docker-ce-rpm
+    snippets: [docker-ce-rpm.repo]
+    runs: 2
+    setup: |
+      rm -f /etc/yum.repos.d/*.repo
+    script: |
+      sh -e snippets/docker-ce-rpm.repo
+      dnf -y install km-hello
+      km-hello
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["download.docker.com", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+        rpm_others_min: 1
+
+  - id: rpm-microsoft
+    title: "Microsoft's repository on UBI 9 — both architectures in one repository, <mirror>/microsoft-rpm/rhel/9/prod"
+    image: registry.access.redhat.com/ubi9/ubi
+    tag: "latest"
+    digest: sha256:a4b9ec09b1e790a53ef25b7777c539976abe519248264298e5194dcbceac8c31
+    format: rpm
+    rpm_preset: packages.microsoft.com-rpm
+    repo: microsoft-rpm
+    guide: microsoft-rpm
+    snippets: [microsoft-rpm.repo]
+    runs: 2
+    setup: |
+      rm -f /etc/yum.repos.d/*.repo
+    script: |
+      sh -e snippets/microsoft-rpm.repo
+      dnf -y install km-hello
+      km-hello
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["packages.microsoft.com", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+        rpm_others_min: 1
+
+  - id: rpm-postgresql
+    title: "PostgreSQL's repository (PGDG) on Rocky Linux 9 — repo_gpgcheck=1, the key through the mirror"
+    image: rockylinux/rockylinux
+    tag: "9"
+    digest: sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f
+    format: rpm
+    rpm_preset: download.postgresql.org
+    repo: postgresql-rpm
+    guide: postgresql-rpm
+    snippets: [postgresql-rpm.repo]
+    runs: 2
+    setup: |
+      rm -f /etc/yum.repos.d/*.repo
+    script: |
+      sh -e snippets/postgresql-rpm.repo
+      dnf -y install km-hello
+      km-hello
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["download.postgresql.org", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+        rpm_others_min: 1
+        rpm_signatures_min: 1
+
+  - id: rpm-nodesource
+    title: "NodeSource's repository on AlmaLinux 9 — pub_<major>.x/nodistro"
+    image: almalinux
+    tag: "9"
+    digest: sha256:3a3fa7f043b142bc8008c8b308d39b47d2c84008addcd52f9f9a7a82d2a90474
+    format: rpm
+    rpm_preset: rpm.nodesource.com
+    repo: nodesource-rpm
+    guide: nodesource-rpm
+    snippets: [nodesource-rpm.repo]
+    runs: 2
+    setup: |
+      rm -f /etc/yum.repos.d/*.repo
+    script: |
+      sh -e snippets/nodesource-rpm.repo
+      dnf -y install km-hello
+      km-hello
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["rpm.nodesource.com", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+        rpm_others_min: 1
+
+  - id: rpm-hashicorp
+    title: "HashiCorp's repository on Rocky Linux 9"
+    image: rockylinux/rockylinux
+    tag: "9"
+    digest: sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f
+    format: rpm
+    rpm_preset: rpm.releases.hashicorp.com
+    repo: hashicorp
+    guide: hashicorp
+    snippets: [hashicorp.repo]
+    runs: 2
+    setup: |
+      rm -f /etc/yum.repos.d/*.repo
+    script: |
+      sh -e snippets/hashicorp.repo
+      dnf -y install km-hello
+      km-hello
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["rpm.releases.hashicorp.com", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+        rpm_others_min: 1
+
+  # A company repository as its own repo (rpm spec §5.3): no preset, the
+  # upstream the fixture's private/ root, with the repository at
+  # el9/<arch>/ below it and the key at its root, which the guide fetches
+  # through the mirror with curl or wget. The image's own sections are
+  # removed, so that the company's is the only one.
+  - id: rpm-private
+    title: "a company RPM repository as its own repo on Rocky Linux 9 — its section and its key through the mirror"
+    image: rockylinux/rockylinux
+    tag: "9"
+    digest: sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f
+    format: rpm
+    rpm_preset: private
+    guide: private
+    snippets: [repos.private]
+    runs: 2
+    setup: |
+      rm -f /etc/yum.repos.d/*.repo
+    script: |
+      REPO_PATH='el9/$basearch' KEY=RPM-GPG-KEY-kissmirror-test sh -e snippets/repos.private
+      cat /etc/yum.repos.d/*.repo
+      dnf -y install km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
+      stdout_absent: ["GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+        rpm_others_min: 1
+
+  # The development release: nightly, never blocking (`tier: edge`). Its tag
+  # moves; the digest is bumped with the others. It is Fedora's own image on
+  # quay.io. Fedora 45 and later keep the distribution's repository files in
+  # /usr/share/dnf5/repos.d/, not /etc/yum.repos.d/ (checked on 2026-09-26),
+  # and name development/rawhide//Everything, with two slashes, in the
+  # commented-out baseurl.
+  - id: rpm-fedora-rawhide
+    title: "Fedora Rawhide — the next dnf5"
+    image: quay.io/fedora/fedora
+    tag: "rawhide"
+    digest: sha256:d298ed1458caaa2c32e1070972e1f4c309359e509799c7fa7a54c1469fd4f771
+    tier: edge
+    format: rpm
+    rpm_preset: dl.fedoraproject.org
+    guide: fedora
+    snippets: [repos.fedora, dnf.check]
+    runs: 2
+    setup: |
+      rpm --import {{.RPMKeyFile}}
+      # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+      # guide (spec §7, §12): disabled here, in the row, not in the guide
+      # under test, so this row needs no egress to Fedora's infrastructure
+      # (step-1 spec §2, §11, final review I1). config-manager writes an
+      # override that applies regardless of where the repository file
+      # itself lives, so it works before the guide's own copy step too.
+      dnf config-manager setopt fedora-cisco-openh264.enabled=0
+    script: |
+      sh -e snippets/repos.fedora
+      dnf -y install km-hello
+      km-hello
+      sh -e snippets/dnf.check
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1"]
+      stdout_absent: ["metalink?repo=rawhide", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+
+  # ---------------------------------------------------------------- maven (maven spec §8.2)
+  #
+  # The maven rows resolve from the repository tree of
+  # test/e2e/fixture/maven/ (gen.sh) through the catalogue's repos, which
+  # every row shares, since the guides route Maven's and Gradle's repository
+  # ids to them by name: maven-central (the company repository first, pinned
+  # to com/acme/*, then Central's layout, ttl 0s), google and gradle-plugins,
+  # plus company, the company repository as a repo of its own. A row's
+  # artifacts are under groups that end in its family (.MavenGroup,
+  # .MavenGoogleGroup, .MavenCompanyGroup), so rows running at the same time
+  # still fetch, and count, paths of their own; the fixture's plugins and the
+  # stand-ins the checks fetch are shared.
+  #
+  # The harness writes each row's project in .MavenProject (a build row's
+  # context holds it): a POM of packaging pom that binds the fixture's own
+  # Maven plugin to package, which compiles and runs the main class with the
+  # JDK alone, so that `mvn package` needs no plugin of Maven Central's; and
+  # a Gradle build that applies the fixture's Gradle plugin through
+  # pluginManagement and whose `build` runs the main class and the plugin's
+  # task. The main class prints one line per artifact (KM-MAVEN-OK km-hello
+  # 1.0, KM-MAVEN-OK km-data 1.0, ...), the plugin KM-GRADLE-PLUGIN-OK. The
+  # rows then run the guide's snippets verbatim: settings.xml in ~/.m2, the
+  # init script in ~/.gradle/init.d, the checks as shell. Every row runs
+  # twice, in two containers (a build row builds twice with --no-cache): the
+  # second must fetch no artifact of the row's family from the fixture.
+  # repo.maven.apache.org or plugins.gradle.org in the output is a client
+  # that went around the mirror.
+  #
+  # Template values of the maven rows, besides .Host, .HostPort and .Work:
+  #   .Mirror .MavenGroup .MavenGoogleGroup .MavenCompanyGroup .MavenProject
+  # The digests were taken on 2026-09-26, the same way as above; Maven 3.9
+  # on JDK 17 and Gradle 8 on JDK 17 are the images gen.sh runs in. No row
+  # needs the network.
+
+  - id: maven-39-jdk17
+    title: "Maven 3.9.16 on JDK 17 — the settings.xml mirrors, mvn package and the guide's check"
+    image: maven
+    tag: 3.9.16-eclipse-temurin-17
+    digest: sha256:f1ab639371711ac150c8e344bff7d39d8161c17a531b5dd653d3fa03af554807
+    format: maven
+    guide: maven
+    snippets: [settings.xml, maven.check]
+    place:
+      settings.xml: /root/.m2/settings.xml
+    runs: 2
+    script: &maven-script |
+      cd {{.MavenProject}}
+      mvn -B package
+      cd {{.Work}}
+      sh -e snippets/maven.check
+    assert: &maven-assert
+      stdout_contains: ["KM-MAVEN-OK km-hello 1.0", "KM-MAVEN-OK km-data 1.0", "BUILD SUCCESS"]
+      stdout_absent: ["[ERROR]", "BUILD FAILURE", "KM-MISSING", "Checksum validation failed", "repo.maven.apache.org"]
+      fixture:
+        maven_artifacts_min: 4
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  - id: maven-39-jdk21
+    title: "Maven 3.9.16 on JDK 21 — the settings.xml mirrors, mvn package and the guide's check"
+    image: maven
+    tag: 3.9.16-eclipse-temurin-21
+    digest: sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+    tier: quick
+    format: maven
+    guide: maven
+    snippets: [settings.xml, maven.check]
+    place:
+      settings.xml: /root/.m2/settings.xml
+    runs: 2
+    script: *maven-script
+    assert: *maven-assert
+
+  - id: maven-4
+    title: "Maven 4.0.0-rc-5 on JDK 21 — the same settings.xml, and the check's plugin resolved through the group metadata"
+    image: maven
+    tag: 4.0.0-rc-5-eclipse-temurin-21
+    digest: sha256:f37de24d5ee90469bca59ef4b8f35bbc0df5e751e0d850bb375e327d747d5072
+    format: maven
+    guide: maven
+    snippets: [settings.xml, maven.check]
+    place:
+      settings.xml: /root/.m2/settings.xml
+    runs: 2
+    script: *maven-script
+    assert: *maven-assert
+
+  - id: gradle-8-jdk17
+    title: "Gradle 8.14.5 on JDK 17 — the init script, a plugins {} block through gradle-plugins, and the guide's check"
+    image: gradle
+    tag: 8.14.5-jdk17
+    digest: sha256:2f244ddbe9757a6468dc35b42bd2ce0fd8e235ed9dfb96c13058436881f4f2e9
+    format: maven
+    guide: gradle
+    snippets: [init.gradle.kts, gradle.check]
+    place:
+      init.gradle.kts: /root/.gradle/init.d/kissmirror.init.gradle.kts
+    runs: 2
+    script: &gradle-script |
+      cd {{.MavenProject}}
+      gradle -q --no-daemon build
+      cd {{.Work}}
+      sh -e snippets/gradle.check
+    assert: &gradle-assert
+      stdout_contains: ["KM-MAVEN-OK km-hello 1.0", "KM-MAVEN-OK km-data 1.0", "KM-GRADLE-PLUGIN-OK app"]
+      stdout_absent: ["FAILURE", "KM-MISSING", "repo.maven.apache.org", "plugins.gradle.org"]
+      fixture:
+        # km-hello's jar and POM, km-data's jar, POM and Gradle module file.
+        maven_artifacts_min: 5
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  - id: gradle-9-jdk21
+    title: "Gradle 9.8.0 on JDK 21 — the init script, a plugins {} block through gradle-plugins, and the guide's check"
+    image: gradle
+    tag: 9.8.0-jdk21
+    digest: sha256:3bad8c6f194befc7a1a9d4a6452aed83bdbb5a6d6f6752e5b0acbfeec52961b9
+    tier: quick
+    format: maven
+    guide: gradle
+    snippets: [init.gradle.kts, gradle.check]
+    place:
+      init.gradle.kts: /root/.gradle/init.d/kissmirror.init.gradle.kts
+    runs: 2
+    script: *gradle-script
+    assert: *gradle-assert
+
+  # The settings.gradle.kts form, for teams that keep the configuration in
+  # the repository: the snippet is the project's settings file, with the
+  # project's name after it, and the build declares no repository of its
+  # own.
+  - id: gradle-settings
+    title: "Gradle 9.8.0 — the guide's settings.gradle.kts in the project, no init script"
+    image: gradle
+    tag: 9.8.0-jdk21
+    digest: sha256:3bad8c6f194befc7a1a9d4a6452aed83bdbb5a6d6f6752e5b0acbfeec52961b9
+    format: maven
+    guide: gradle
+    snippets: [settings.gradle.kts]
+    maven_project:
+      gradle_repositories: []
+    runs: 2
+    script: |
+      cd {{.MavenProject}}
+      { cat {{.Work}}/snippets/settings.gradle.kts; echo 'rootProject.name = "app"'; } > settings.gradle.kts
+      gradle -q --no-daemon build
+    assert: *gradle-assert
+
+  # A settings plugin, as `gradle init` writes one into settings.gradle.kts
+  # (the fixture's stand-in for foojay-resolver-convention 1.0.0): Gradle
+  # resolves it while the settings script runs, before settingsEvaluated,
+  # so the init script must have routed the Plugin Portal to the mirror in
+  # beforeSettings. The stand-in prints a line the real plugin never would.
+  - id: gradle-settings-plugin
+    title: "Gradle 9.8.0 — a settings plugins {} block as gradle init writes it, through gradle-plugins with the init script"
+    image: gradle
+    tag: 9.8.0-jdk21
+    digest: sha256:3bad8c6f194befc7a1a9d4a6452aed83bdbb5a6d6f6752e5b0acbfeec52961b9
+    format: maven
+    guide: gradle
+    snippets: [init.gradle.kts]
+    place:
+      init.gradle.kts: /root/.gradle/init.d/kissmirror.init.gradle.kts
+    runs: 2
+    script: |
+      cd {{.MavenProject}}
+      cat > settings.gradle.kts <<'KM_SETTINGS'
+      plugins {
+          // Apply the foojay-resolver plugin to allow automatic download of JDKs
+          id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
+      }
+      rootProject.name = "app"
+      KM_SETTINGS
+      gradle -q --no-daemon build
+    assert:
+      stdout_contains: ["KM-SETTINGS-PLUGIN-OK", "KM-MAVEN-OK km-hello 1.0", "KM-MAVEN-OK km-data 1.0", "KM-GRADLE-PLUGIN-OK app"]
+      stdout_absent: ["FAILURE", "KM-MISSING", "repo.maven.apache.org", "plugins.gradle.org"]
+      fixture:
+        maven_artifacts_min: 5
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  - id: maven-google
+    title: "Gradle 9.8.0 — a plain build resolving an androidx-style artifact through google(), no Android SDK"
+    image: gradle
+    tag: 9.8.0-jdk21
+    digest: sha256:3bad8c6f194befc7a1a9d4a6452aed83bdbb5a6d6f6752e5b0acbfeec52961b9
+    format: maven
+    repo: google
+    guide: gradle
+    snippets: [init.gradle.kts]
+    place:
+      init.gradle.kts: /root/.gradle/init.d/kissmirror.init.gradle.kts
+    maven_project:
+      dependencies: ["{{.MavenGoogleGroup}}:km-core:1.0"]
+      print: [core]
+      gradle_repositories: ["google()"]
+      no_plugin: true
+    runs: 2
+    script: |
+      cd {{.MavenProject}}
+      gradle -q --no-daemon build
+    assert:
+      stdout_contains: ["KM-GOOGLE-OK km-core 1.0"]
+      stdout_absent: ["FAILURE", "KM-MISSING", "dl.google.com", "maven.google.com"]
+      fixture:
+        maven_artifacts_min: 2
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  - id: maven-dockerfile
+    title: "docker build with the Maven Dockerfile guide, twice with --no-cache (acceptance criterion 5)"
+    kind: build
+    image: maven
+    tag: 3.9-eclipse-temurin-21
+    digest: sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+    format: maven
+    guide: dockerfile
+    snippets: [dockerfile.maven]
+    runs: 2
+    bases:
+      - ref: maven:3.9-eclipse-temurin-21 # 2026-09-26
+        digest: sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+    build:
+      dockerfile: dockerfile.maven
+    assert:
+      stdout_contains: ["KM-MAVEN-OK km-hello 1.0", "KM-MAVEN-OK km-data 1.0", "BUILD SUCCESS"]
+      stdout_absent: ["[ERROR]", "BUILD FAILURE", "KM-MISSING", "repo.maven.apache.org"]
+      fixture:
+        maven_artifacts_min: 4
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  - id: gradle-dockerfile
+    title: "docker build with the Gradle Dockerfile guide, twice with --no-cache"
+    kind: build
+    image: gradle
+    tag: jdk21
+    digest: sha256:3bad8c6f194befc7a1a9d4a6452aed83bdbb5a6d6f6752e5b0acbfeec52961b9
+    format: maven
+    guide: dockerfile
+    snippets: [dockerfile.gradle]
+    runs: 2
+    bases:
+      - ref: gradle:jdk21 # 2026-09-26, Gradle 9.8.0
+        digest: sha256:3bad8c6f194befc7a1a9d4a6452aed83bdbb5a6d6f6752e5b0acbfeec52961b9
+    build:
+      dockerfile: dockerfile.gradle
+    assert:
+      stdout_contains: ["KM-MAVEN-OK km-hello 1.0", "KM-MAVEN-OK km-data 1.0", "KM-GRADLE-PLUGIN-OK"]
+      stdout_absent: ["FAILURE", "KM-MISSING", "repo.maven.apache.org", "plugins.gradle.org"]
+      fixture:
+        maven_artifacts_min: 5
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  # A version published between two builds (acceptance criterion 3): the
+  # project asks for km-hello [1.0,), which Maven resolves through
+  # maven-metadata.xml. The fixture moves to g2 after the first container,
+  # adding 1.1; Central's upstream has a ttl of 0s, so the second container's
+  # metadata is revalidated and names 1.1, and the third fetches nothing new.
+  - id: maven-push
+    title: "a version published between two builds (Central's ttl 0s): the new version resolved through maven-metadata.xml"
+    image: maven
+    tag: 3.9.16-eclipse-temurin-21
+    digest: sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+    format: maven
+    guide: maven
+    snippets: [settings.xml]
+    place:
+      settings.xml: /root/.m2/settings.xml
+    maven_generation: g2
+    maven_project:
+      dependencies: ["{{.MavenGroup}}:km-hello:[1.0,)"]
+    runs: 3
+    script: |
+      cd {{.MavenProject}}
+      mvn -B package
+    assert:
+      stdout_contains: ["KM-MAVEN-OK km-data 1.0", "BUILD SUCCESS"]
+      last_stdout_contains: ["KM-MAVEN-OK km-hello 1.1"]
+      stdout_absent: ["[ERROR]", "BUILD FAILURE", "KM-MISSING", "repo.maven.apache.org"]
+      fixture:
+        maven_artifacts_min: 4
+        # The third container's build: 1.1 was stored by the second.
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+        maven_metadata_min: 2
+
+  # The company repository as maven-central's first upstream, pinned to
+  # com/acme/* (acceptance criterion 4): the build asks maven-central for a
+  # com/acme artifact and a public one, and the harness checks afterwards
+  # that Central's layout was never asked for a com/acme path
+  # (assertMavenChecks). The private guide's configuration lines are
+  # printed, as a reader copies them.
+  - id: maven-private
+    title: "a com/acme artifact through maven-central's pinned company upstream, and a public one through Central"
+    image: maven
+    tag: 3.9.16-eclipse-temurin-21
+    digest: sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+    format: maven
+    guide: maven
+    snippets: [settings.xml, private/repos.private.yaml]
+    place:
+      settings.xml: /root/.m2/settings.xml
+    maven_project:
+      dependencies: ["{{.MavenGroup}}:km-hello:1.0", "{{.MavenCompanyGroup}}:km-private:1.0"]
+      print: [hello, data, private]
+    runs: 2
+    script: |
+      grep -F "com/acme" snippets/repos.private.yaml && echo KM-PIN-DOCUMENTED
+      cd {{.MavenProject}}
+      mvn -B package
+    assert:
+      stdout_contains: ["KM-PIN-DOCUMENTED", "KM-MAVEN-OK km-hello 1.0", "KM-ACME-OK km-private 1.0", "BUILD SUCCESS"]
+      stdout_absent: ["[ERROR]", "BUILD FAILURE", "KM-MISSING", "repo.maven.apache.org"]
+      fixture:
+        maven_artifacts_min: 6
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  # The same through Maven 4, which reads a repository's
+  # .meta/prefixes.txt and asks it for no path outside the prefixes listed
+  # there. The fixture's Central layout serves one without com/, as Central
+  # does: maven-central, with two upstreams and a pin, answers 404 for it
+  # (spec §4.2), so Maven 4 asks the repo for the com/acme artifact.
+  - id: maven-4-private
+    title: "Maven 4.0.0-rc-5 — a com/acme artifact through maven-central's pinned company upstream, past Central's prefixes.txt"
+    image: maven
+    tag: 4.0.0-rc-5-eclipse-temurin-21
+    digest: sha256:f37de24d5ee90469bca59ef4b8f35bbc0df5e751e0d850bb375e327d747d5072
+    format: maven
+    guide: maven
+    snippets: [settings.xml]
+    place:
+      settings.xml: /root/.m2/settings.xml
+    maven_project:
+      dependencies: ["{{.MavenGroup}}:km-hello:1.0", "{{.MavenCompanyGroup}}:km-private:1.0"]
+      print: [hello, data, private]
+    runs: 2
+    script: |
+      cd {{.MavenProject}}
+      mvn -B package
+    assert:
+      stdout_contains: ["KM-MAVEN-OK km-hello 1.0", "KM-ACME-OK km-private 1.0", "BUILD SUCCESS"]
+      stdout_absent: ["[ERROR]", "BUILD FAILURE", "KM-MISSING", "repo.maven.apache.org", "NOT allowed"]
+      fixture:
+        maven_artifacts_min: 6
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  # The company repository as a repo of its own (spec §5.3), with a
+  # timestamped snapshot: the private guide's settings file adds the repo to
+  # every build, snapshots enabled, beside the mirrors of the maven guide's.
+  # The snapshot's maven-metadata.xml is revalidated on every build (the
+  # repo's ttl is 0s); its timestamped jar is stored once.
+  - id: maven-snapshot
+    title: "a timestamped snapshot through the company repo, with the private guide's settings.xml"
+    image: maven
+    tag: 3.9.16-eclipse-temurin-21
+    digest: sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+    format: maven
+    repo: company
+    guide: private
+    snippets: [settings.private.xml]
+    place:
+      settings.private.xml: /root/.m2/settings.xml
+    maven_project:
+      dependencies: ["{{.MavenCompanyGroup}}:km-snap:1.0-SNAPSHOT"]
+      print: [snap]
+    runs: 2
+    script: |
+      cd {{.MavenProject}}
+      mvn -B package
+    assert:
+      stdout_contains: ["KM-SNAPSHOT-OK km-snap 1.0-SNAPSHOT", "BUILD SUCCESS"]
+      stdout_absent: ["[ERROR]", "BUILD FAILURE", "KM-MISSING", "repo.maven.apache.org"]
+      fixture:
+        maven_artifacts_min: 2
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+        maven_metadata_min: 2
+
+  # A machine configured for Nexus keeps its settings.xml (spec §5.3): the
+  # mirror answers /repository/maven-central/ through maven-central's
+  # alias, which the nexus guide's lines configure.
+  - id: maven-nexus-alias
+    title: "Maven through the Nexus-shaped URL /repository/maven-central/: an existing settings.xml, unchanged"
+    image: maven
+    tag: 3.9.16-eclipse-temurin-21
+    digest: sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+    format: maven
+    guide: nexus
+    snippets: [aliases.yaml]
+    runs: 2
+    setup: |
+      mkdir -p /root/.m2
+      cat > /root/.m2/settings.xml <<'KM_SETTINGS'
+      <settings>
+        <mirrors>
+          <mirror>
+            <id>nexus</id>
+            <mirrorOf>*</mirrorOf>
+            <url>{{.Host}}/repository/maven-central/</url>
+          </mirror>
+        </mirrors>
+      </settings>
+      KM_SETTINGS
+    script: |
+      grep -F "repository/maven-central" snippets/aliases.yaml && echo KM-ALIAS-DOCUMENTED
+      cd {{.MavenProject}}
+      mvn -B package
+    assert:
+      stdout_contains: ["KM-ALIAS-DOCUMENTED", "KM-MAVEN-OK km-hello 1.0", "{{.Host}}/repository/maven-central/", "BUILD SUCCESS"]
+      stdout_absent: ["[ERROR]", "BUILD FAILURE", "KM-MISSING", "repo.maven.apache.org"]
+      fixture:
+        maven_artifacts_min: 4
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
+
+  # sbt, nightly and never blocking (`tier: edge`). The row runs as the
+  # image's default user, root, whose $HOME is /home/sbtuser, where the
+  # guide writes ~/.sbt/repositories, while Java's user.home, where sbt
+  # looks for it, is /root: the guide's -Dsbt.repository.config is what
+  # makes sbt read the file, and this row is what shows it does.
+  # With sbt.override.build.repos, sbt resolves Scala and its own build
+  # through that file too, and the offline fixture does not carry them: a
+  # line naming Maven Central directly follows the guide's lines, after
+  # them, so that the row's own artifacts still come from the mirror.
+  - id: sbt
+    title: "sbt 1.13.0 on JDK 21 — the guide's repositories file with sbt.override.build.repos"
+    image: sbtscala/scala-sbt
+    tag: eclipse-temurin-21.0.12_8_1.13.0_3.3.8
+    digest: sha256:0d5a1d7020da2cfac0b714c54fc6725e2296bdaddea135a1c165d44f8754e2e4
+    tier: edge
+    network: "sbt resolves Scala and its own build from Maven Central, which the fixture does not carry"
+    format: maven
+    guide: sbt
+    snippets: [repositories]
+    runs: 2
+    script: |
+      . ./snippets/repositories
+      echo "  scala-direct: https://repo1.maven.org/maven2/" >> ~/.sbt/repositories
+      cd {{.MavenProject}}
+      cat > build.sbt <<'KM_SBT'
+      scalaVersion := "3.3.8"
+      libraryDependencies += "{{.MavenGroup}}" % "km-hello" % "1.0"
+      KM_SBT
+      sbt -batch "run hello data"
+    assert:
+      stdout_contains: ["KM-MAVEN-OK km-hello 1.0", "KM-MAVEN-OK km-data 1.0"]
+      stdout_absent: ["[error]", "KM-MISSING"]
+      fixture:
+        maven_artifacts_min: 4
+        maven_artifacts_last: 0
+        maven_artifact_repeats_max: 1
 ```
 
 Replace `test/e2e/matrix_test.go`:
@@ -66183,6 +67769,28 @@ type Row struct {
 	APKPreset     string `yaml:"apk_preset"`
 	APKTTL        string `yaml:"apk_ttl"`
 	APKGeneration string `yaml:"apk_generation"`
+
+	// RPMPreset, RPMTTL and RPMGeneration are the rpm rows' counterparts
+	// (rpm spec §8.2): the preset of the row's own repo, pointed at the
+	// row's family on the rpm fixture (fixture.RPMPrivate for a company
+	// repository, which has none), its ttl (10m by default, 0s for the push
+	// row), and the generation the family moves to after the first run.
+	RPMPreset     string `yaml:"rpm_preset"`
+	RPMTTL        string `yaml:"rpm_ttl"`
+	RPMGeneration string `yaml:"rpm_generation"`
+	// RPMRepos are more repos of an rpm row, by name, each with the preset
+	// it names, pointed at the row's family like the row's own: a row whose
+	// guide installs from a distribution's repositories as well (the EPEL
+	// row, whose epel-release comes from Rocky Linux's extras). snippet_repos
+	// names the one a snippet is rendered for.
+	RPMRepos map[string]string `yaml:"rpm_repos"`
+	// MavenGeneration moves the row's family on the maven fixture to that
+	// generation after the first run: a new version published (maven spec
+	// §8.2, the maven-push row). MavenProject is what the row's project
+	// resolves and prints (maven_test.go); a maven row's Repo is the repo
+	// its snippets are rendered for, maven-central by default.
+	MavenGeneration string        `yaml:"maven_generation"`
+	MavenProject    *MavenProject `yaml:"maven_project"`
 
 	// Family is the fixture project family this row installs; it defaults to
 	// the row's id, so that rows can run in parallel and still assert what
@@ -66363,6 +67971,17 @@ type Fixture struct {
 	// apk_packages_min, apk_packages_last, apk_package_repeats_max,
 	// apk_indexes_min and apk_indexes_last.
 	fixture.APKExpect `yaml:",inline"`
+
+	// The rpm rows' keys, counted over the row's family on the rpm fixture:
+	// rpm_packages_min, rpm_packages_last, rpm_package_repeats_max,
+	// rpm_repomd_min, rpm_repomd_last, rpm_index_repeats_max,
+	// rpm_signatures_min and rpm_others_min.
+	fixture.RPMExpect `yaml:",inline"`
+
+	// The maven rows' keys, counted over the row's family on the maven
+	// fixture: maven_artifacts_min, maven_artifacts_last,
+	// maven_artifact_repeats_max and maven_metadata_min.
+	fixture.MavenExpect `yaml:",inline"`
 }
 
 func loadMatrix(path string) (*Matrix, error) {
@@ -66475,6 +68094,21 @@ func (r *Row) normalise() error {
 	}
 	if r.Hold != nil && (r.Format != "raw" || r.Repo == "" || r.Auth != "token" || r.Runs < 2 || r.Hold.Key == "" || r.Hold.Reason == "") {
 		return fmt.Errorf("hold is for rows of a hosted raw repo with auth: token and two runs, and needs a key and a reason")
+	}
+	if r.Format != "rpm" && (r.RPMPreset != "" || r.RPMTTL != "" || r.RPMGeneration != "") {
+		return fmt.Errorf("rpm_preset, rpm_ttl and rpm_generation are for rpm rows")
+	}
+	if r.Format != "rpm" && len(r.RPMRepos) > 0 {
+		return fmt.Errorf("rpm_repos is for rpm rows")
+	}
+	if r.Format == "rpm" {
+		return r.normaliseRPM()
+	}
+	if r.Format != "maven" && (r.MavenGeneration != "" || r.MavenProject != nil) {
+		return fmt.Errorf("maven_generation and maven_project are for maven rows")
+	}
+	if r.Format == "maven" {
+		return r.normaliseMaven()
 	}
 	if r.Format == "raw" && r.Repo != "" && r.Registry == "" && len(r.SnippetRepos) == 0 && r.MoveTag == nil {
 		return nil // a row of a hosted raw repo names it (hosted_test.go)
@@ -66609,6 +68243,18 @@ type vars struct {
 	// the row's repo as for an apt row.
 	APKKey, APKKeyFile string
 
+	// The rpm rows': the fixture's public key, ASCII-armored (a build row
+	// puts it in its context), and where the prelude of a run row puts it;
+	// Mirror is the row's repo as for an apt row.
+	RPMKey, RPMKeyFile string
+
+	// The maven rows': the groups of the row's family on the maven fixture
+	// (fixture.MavenGroup and its Google and company counterparts), and
+	// the project's directory in a run row's container; Mirror is the row's
+	// repo, as for an apt row.
+	MavenGroup, MavenGoogleGroup, MavenCompanyGroup string
+	MavenProject                                    string
+
 	// Token is the secret of a row with `auth:` (auth spec §12.1), "" for
 	// the others: what a build row's secret file holds.
 	Token string
@@ -66646,6 +68292,15 @@ func (in *instance) varsFor(r *Row) vars {
 	}
 	if r.Format == "apk" {
 		v.APKKey, v.APKKeyFile, v.Mirror = string(fixture.APKKey()), apkKeyFile, host+"/"+r.Repo
+		return v
+	}
+	if r.Format == "rpm" {
+		v.RPMKey, v.RPMKeyFile, v.Mirror = string(fixture.RPMKey()), rpmKeyFile, host+"/"+r.Repo
+		return v
+	}
+	if r.Format == "maven" {
+		v.MavenGroup, v.MavenGoogleGroup = fixture.MavenGroup(r.Family), fixture.MavenGoogleGroup(r.Family)
+		v.MavenCompanyGroup, v.MavenProject, v.Mirror = fixture.MavenCompanyGroup(r.Family), mavenProjectDir, host+"/"+r.Repo
 		return v
 	}
 	if r.Format == "oci" {
@@ -66724,6 +68379,10 @@ func (in *instance) repoFor(t *testing.T, r *Row, snippet string) *config.Repo {
 		repo = in.byName[r.Repo]
 	case "apk":
 		repo = in.byName[r.Repo]
+	case "rpm":
+		repo = in.byName[r.snippetRepo(snippet)]
+	case "maven":
+		repo = in.byName[r.Repo]
 	case "raw":
 		if r.Repo != "" {
 			repo = in.byName[r.Repo]
@@ -66778,6 +68437,12 @@ func (in *instance) prelude(t *testing.T, r *Row, v vars, snips map[string]guide
 	}
 	if r.Format == "apk" {
 		apkPrelude(&b)
+	}
+	if r.Format == "rpm" {
+		rpmPrelude(&b)
+	}
+	if r.Format == "maven" {
+		mavenPrelude(t, &b, r, v)
 	}
 	for s, where := range r.Place {
 		if _, ok := snips[s]; !ok {
@@ -66961,6 +68626,10 @@ func (in *instance) countsFor(r *Row) snapshotter {
 		return in.apt
 	case "apk":
 		return in.apk
+	case "rpm":
+		return in.rpm
+	case "maven":
+		return in.maven
 	}
 	return in.fixtureFor(r)
 }
@@ -67587,6 +69256,7 @@ func (in *instance) assertCredentialsKept(t *testing.T) {
 		"the public index": in.public, "the internal index": in.internal,
 		"the public npm registry": in.npmPublic, "the internal npm registry": in.npmInternal,
 		"registry 1": in.registries["1"], "registry 2": in.registries["2"], "the apt archive": in.apt,
+		"the maven repositories": in.maven,
 	}
 	var audits []byte
 	files, _ := filepath.Glob(filepath.Join(c.data, "audit", "*"))
@@ -67690,6 +69360,8 @@ FUZZ_TARGETS = ./internal/glob:FuzzMatch ./internal/config:FuzzMerge ./internal/
 	./internal/format/apt:FuzzParseInRelease ./internal/format/apt:FuzzParseIndex \
 	./internal/auth:FuzzParseToken ./internal/auth:FuzzValidGrantRepo ./internal/authz:FuzzParseAuthorization
 FUZZ_TARGETS += ./internal/format/apk:FuzzAPKIndex ./internal/format/apk:FuzzAPKVerify
+FUZZ_TARGETS += ./internal/format/rpm:FuzzRPMRepomd ./internal/format/rpm:FuzzRPMPrimary
+FUZZ_TARGETS += ./internal/format/maven:FuzzMavenPath ./internal/format/maven:FuzzMavenChecksum
 FUZZ_TARGETS += ./internal/config:FuzzRetentionRules
 FUZZ_TARGETS += ./internal/format/raw:FuzzHostedRequest
 fuzz:
@@ -67827,11 +69499,16 @@ git commit -m "test(e2e,crash): hosted raw rows with curl, the scoped token and 
 
 ## Execution notes
 
-- **Rebase first.** The tasks were verified on `148b50a`. Since then main has merged Plan N (RPM, `175f238`), and Plan O (Maven) is committed to run after it. This plan gives whole files, and several of them overlap those plans:
-  - Task 1: `internal/config/config.go`, `raw.go`, `resolve.go`, `show.go`.
-  - Task 12: `Makefile`, `test/e2e/e2e_test.go`, `instance_test.go`, `matrix.yaml`, `matrix_test.go`, `oci_test.go` and `rows_test.go`.
+- **Rebased onto `9cc5d80`; no rebase needed.** The draft was written on `148b50a` and then rebased onto `9cc5d80`, which has Plans N (RPM) and O (Maven) merged. The blocks below are the rebased code, verified task by task on `9cc5d80`. The rebase kept both sides of every conflict:
+  - `FUZZ_TARGETS` in the `Makefile` has both plans' lines, then the hosted ones.
+  - The `serve_cmd.go` imports have both `format/maven` and `hosted`.
+  - The e2e instance's configuration ends with the apk, rpm, maven and then hosted repos. The upgrade leg removes the hosted repos, then the apk, rpm and maven ones.
+  - The row normaliser checks `hold`, then the rpm and maven fields, and then accepts a row of a hosted raw repo.
+  - `repoFor` has cases for `rpm`, `maven` and `raw`.
+  - The configuration's own lists (formats, `file_hosts`, `show`) merged cleanly.
+  - One test changed: `maven` is a format now, so Task 1's refusals test hosted `rpm` and `maven` ("hosted repos are raw, pypi, npm or oci") and uses `conda` as the unknown format.
 
-  **Do not transcribe these blocks onto a main that has moved.** Rebase the draft (`kp` in the scratchpad) onto the current main, keeping both sides of every conflict. The shared lists only gained lines: format lists, `FUZZ_TARGETS`, the instance configuration, `repoFor` cases and the rows. Then re-run the verifier (`planp_verify.py`) and re-assemble this document (`planp_assemble.py`) so that every block is the rebased code.
+  If main moves again before execution, rebase the draft (`kp` in the scratchpad) the same way, then re-run `planp_verify.py` and `planp_assemble.py`.
 - **The order is not free.**
   - Task 2 must be committed on its own: `test/oldbin` finds the format-3 binary of `TestUpgradeFromFormat3` through the commit that sets `FormatVersion = 4`.
   - Task 3 removes `index.LRU`, so the workers get an intermediate version that calls `ProxyLRU`; Task 4 gives them their rules, and Task 9 their final version.
@@ -67870,12 +69547,12 @@ docker run --rm -v "$PWD":/src:ro golang:1.26 sh -c '
 
 ## Results on the draft
 
-The results after fix round 2 and the controller's reconcile fix (`9480e52`):
-- The full matrix (`make e2e`): 0 fail, 5 skipped (the edge rows), 490 s. After fix round 1 it was 113 rows pass, and `make e2e-upgrade` 112 pass, 5 skipped, 0 fail with the format-2 binary.
-- `make crash`: 14 tests pass, 1 is skipped, and `TestUpgradeFromFormat2` passes with `KISSMIRROR_OLD_BIN`.
-- `go test -race` is green on macOS (`-count=3` on hosted, store, cache, format/raw and workers), and both fuzz targets ran 20 s.
-- On Linux (`golang:1.26` in Docker), the race detector is green as root and as uid 1000, including the two store order tests that now inject their failures through the store's fault hook.
-- The per-task verification of `9480e52` passed every task (RED then GREEN), the end state equals the draft byte for byte, and `go test -count=1 ./...` passes.
+The results on the draft rebased onto `9cc5d80` (`7930336`):
+- The full matrix (`make e2e`): 155 rows pass, 0 fail, 7 skipped (the edge rows), 671 s. The rpm and maven rows pass beside the four hosted repos. `KISSMIRROR_OLD_BIN=<format-2 binary> make e2e-upgrade`: 155 pass, 7 skipped, 0 fail.
+- `make crash`: 14 tests pass and 1 is skipped. `TestUpgradeFromFormat2` passes with `KISSMIRROR_OLD_BIN` set to the format-2 binary, and `TestUpgradeFromFormat3` with the binary of `9cc5d80`.
+- `go test -race -count=3` on hosted, store, cache, format/raw, workers and config: green. Once, under the load of the six packages at once, the cache test `TestACutNetworkIsAnsweredStaleWithoutWaitingTheHeaderTimeout`, which neither the plan nor the rebase touches, took 1.4 s over its 1 s bound; alone, `-race -count=3` of the cache is green. Both fuzz targets ran 20 s.
+- The per-task verification of `7930336` on `9cc5d80` passed every task (RED then GREEN), the end state equals the draft byte for byte, and `go test -count=1 ./...` passes.
+- Before the rebase, on `148b50a` (`9480e52`), the same checks passed. The race detector was also green on Linux (`golang:1.26` in Docker), as root and as uid 1000.
 
 ## The review's findings and their fixes (already in the code above)
 
