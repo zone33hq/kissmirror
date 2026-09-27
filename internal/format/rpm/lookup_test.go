@@ -163,11 +163,22 @@ func TestLookupLeavesWhileRepomdIsStored(t *testing.T) {
 	h := &repoHandler{f: g.fmt, repo: g.repo}
 	cctx, cancel := context.WithCancel(ctx)
 	found := make(chan bool, 1)
+	settled := make(chan struct{}, 1)
+	old := testHookSettleWait
+	testHookSettleWait = func(root string) { settled <- struct{}{} }
+	defer func() { testHookSettleWait = old }()
 	go func() {
 		_, ok := h.lookup(cctx, classify(pkgPath(g1(), helloR1)))
 		found <- ok
 	}()
-	time.Sleep(50 * time.Millisecond)
+	eventually(t, "the lookup to enter Settle", func() bool {
+		select {
+		case <-settled:
+			return true
+		default:
+			return false
+		}
+	})
 	cancel()
 	if <-found {
 		t.Fatal("a lookup that left found a match")
@@ -414,7 +425,6 @@ func TestParsesBounded(t *testing.T) {
 		})
 	}
 	eventually(t, "two parses to start", func() bool { return g.hooks.reading.Load() >= maxParses })
-	time.Sleep(100 * time.Millisecond)
 	if n := g.hooks.peakRd.Load(); n > maxParses {
 		t.Errorf("%d primary indexes parsed at once", n)
 	}

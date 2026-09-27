@@ -33,6 +33,10 @@ func isCanceled(err error) bool {
 }
 func eventKey(what, repo, k string) string { return what + "\x00" + repo + "\x00" + k }
 
+// testHookSettleWait is called when storedRepomd enters Settle: for testing
+// only, nil in production.
+var testHookSettleWait func(string)
+
 // match is where a package file is found (§4.4 step 5): the upstream whose
 // primary index listed it, the URL to fetch, and the entry to verify it
 // against.
@@ -463,6 +467,9 @@ func (h *repoHandler) storedRepomd(ctx context.Context, up *config.Upstream, roo
 	}
 	obj, m, err := h.f.deps.Engine.OpenFile(ctx, q)
 	if errors.Is(err, cache.ErrNotFound) {
+		if testHookSettleWait != nil {
+			testHookSettleWait(root)
+		}
 		if _, err := h.f.deps.Engine.Settle(ctx, store.ID{Repo: h.repo.Name, Upstream: up.Name, Key: p}); err != nil {
 			return nil, nil, err
 		}
