@@ -58,6 +58,8 @@ type Row struct {
 	// The row's snippets are rendered with the token, as the token creation
 	// page renders them, and its container has it in KISSMIRROR_TOKEN, as a
 	// CI job has its masked variable.
+	// "scoped" runs there with a token of the matrix service account
+	// scoped to one hosted repo, scopedRepo (hosted spec §7.2).
 	Auth string `yaml:"auth"`
 	// Probe "mixed" is the listener of auth spec §6.3 that serves some oci
 	// repos open and others closed: for the row's run, anonymous may read
@@ -94,7 +96,9 @@ type Row struct {
 	// Repo is the oci repo the row's snippets are rendered for (default
 	// docker); SnippetRepos names another for one snippet, since a row may
 	// configure Docker Hub through one repo and pull through another.
-	// For an apt row it is the row's own repo (default the family).
+	// For an apt row it is the row's own repo (default the family); for a
+	// raw row, a hosted raw repo of the instance (hosted_test.go), the
+	// proxy raw repo when it is empty.
 	Repo         string            `yaml:"repo"`
 	SnippetRepos map[string]string `yaml:"snippet_repos"`
 	// Registry is which fixture registry of an oci row the assertions read:
@@ -105,6 +109,10 @@ type Row struct {
 	// run, and invalidates the mirror's copy of it through the admin API:
 	// the tag-freshness row of OCI spec §6.3.
 	MoveTag *MoveTag `yaml:"move_tag"`
+	// Hold is what an admin holds in the row's hosted raw repo between its
+	// first and second runs (hosted spec §9.5, Plan P ruling R28), through
+	// the CLI as an operator would (hosted_test.go).
+	Hold *Hold `yaml:"hold"`
 
 	// APTPreset is the preset of an apt row's repo: the harness gives each
 	// apt row a repo of its own, Repo, with that preset and its URL pointed
@@ -242,6 +250,9 @@ type Assert struct {
 	// Metrics are series of /_metrics that must hold a value once the row
 	// ran: the rate-limit gauges of OCI spec §7.3.
 	Metrics []MetricAssert `yaml:"metrics"`
+	// Audit are records the row's writes must have left in the audit log
+	// (hosted spec §7.3).
+	Audit []AuditAssert `yaml:"audit"`
 }
 
 // RegistryAssert is what an oci row made the fixture registries serve,
@@ -393,9 +404,9 @@ func (r *Row) normalise() error {
 		return fmt.Errorf("kind %q is not run, build or ci", r.Kind)
 	}
 	switch r.Auth {
-	case "", "token", "revoked":
+	case "", "token", "revoked", "scoped":
 	default:
-		return fmt.Errorf("auth %q is not token or revoked", r.Auth)
+		return fmt.Errorf("auth %q is not token, revoked or scoped", r.Auth)
 	}
 	if r.Auth == "" && (len(r.Build.Secrets) > 0 || len(r.CI.Secrets) > 0) {
 		return fmt.Errorf("build.secrets and ci.secrets hold a token: the row needs auth")
@@ -446,6 +457,9 @@ func (r *Row) normalise() error {
 	if r.Format == "apk" {
 		return r.normaliseAPK()
 	}
+	if r.Hold != nil && (r.Format != "raw" || r.Repo == "" || r.Auth != "token" || r.Runs < 2 || r.Hold.Key == "" || r.Hold.Reason == "") {
+		return fmt.Errorf("hold is for rows of a hosted raw repo with auth: token and two runs, and needs a key and a reason")
+	}
 	if r.Format != "rpm" && (r.RPMPreset != "" || r.RPMTTL != "" || r.RPMGeneration != "") {
 		return fmt.Errorf("rpm_preset, rpm_ttl and rpm_generation are for rpm rows")
 	}
@@ -460,6 +474,9 @@ func (r *Row) normalise() error {
 	}
 	if r.Format == "maven" {
 		return r.normaliseMaven()
+	}
+	if r.Format == "raw" && r.Repo != "" && r.Registry == "" && len(r.SnippetRepos) == 0 && r.MoveTag == nil {
+		return nil // a row of a hosted raw repo names it (hosted_test.go)
 	}
 	if r.Format != "oci" {
 		if r.Repo != "" || r.Registry != "" || len(r.SnippetRepos) > 0 || r.MoveTag != nil {

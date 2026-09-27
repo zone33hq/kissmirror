@@ -57,8 +57,10 @@ func TestMatrixRunsEverySnippet(t *testing.T) {
 		}
 	}
 	reg, repos := referenceRegistry()
+	hosted := referenceHosted()
 	for format, repo := range repos {
 		for _, env := range reg.Envs(format) {
+			repo := referenceFor(reg, env, repo, hosted)
 			g, err := reg.Render(format, env, guides.DataForHost("http://mirror.example:8080", repo, "docker"))
 			if err != nil {
 				t.Fatalf("%s/%s: %v", format, env, err)
@@ -76,6 +78,9 @@ func TestMatrixRunsEverySnippet(t *testing.T) {
 	// And the other way round: a row that names a snippet no guide has.
 	for _, r := range m.Rows {
 		repo := repos[r.Format]
+		if h := hosted[r.Repo]; r.Format == "raw" && h != nil {
+			repo = h
+		}
 		if repo == nil {
 			t.Errorf("row %s has format %q", r.ID, r.Format)
 			continue
@@ -295,6 +300,9 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 		if i == 1 && r.MoveTag != nil {
 			in.moveTag(t, r)
 		}
+		if i == 1 && r.Hold != nil {
+			in.hold(t, r, v)
+		}
 		if i == 1 && r.APTGeneration != "" {
 			in.aptPush(t, r)
 		}
@@ -337,6 +345,7 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 		assertFixture(t, r, v, first, last, total)
 	}
 	in.assertMetrics(t, r)
+	in.assertAudit(t, r, v)
 }
 
 // runCI parses the CI snippet, checks that it says what the instance needs,

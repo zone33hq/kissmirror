@@ -2880,6 +2880,364 @@ rows:
       stdout_contains: ["KM-REFUSED"]
       stdout_absent: ["KM-ACCEPTED"]
 
+  # ------------------------------------------------------- hosted raw
+  #
+  # The hosted raw repos of hosted spec §8.1 (test/e2e/hosted_test.go):
+  # tools, tools-ro (read_only), tools-ow (overwrite) and tools-small
+  # (max_upload 1KiB). Each row publishes under its own family's directory,
+  # so that the rows run at the same time; the upload guide's FILE and DEST
+  # are what a CI job sets.
+
+  - id: hosted-publish
+    title: "curl 8.22 publishes to a hosted raw repo with the upload guide, downloads it back with the curl guide, retries it and lists it"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: quick
+    auth: token
+    format: raw
+    repo: tools
+    guide: upload
+    snippets: [upload.token, curl/curl.token]
+    check: true
+    script: |
+      printf 'KM-HOSTED {{.Family}}\n' > example-1.0.tar.gz
+      # The snippet as it stands: its own FILE, and the path every raw guide
+      # downloads as its DEST.
+      sh -e {{.Work}}/snippets/upload.token > put1.txt
+      cat put1.txt
+      grep -qx 'published {{.Example}}' put1.txt && echo KM-PUBLISHED
+      # The download guide, unchanged, against the hosted repo.
+      mkdir -p dl
+      (cd dl && sh -e {{.Work}}/snippets/curl.token)
+      cmp example-1.0.tar.gz dl/example-1.0.tar.gz && cmp example-1.0.tar.gz dl/example-bearer.tar.gz && echo KM-ROUNDTRIP
+      # A retried job: the same bytes answer 200, change nothing, and carry
+      # the sha256 of what is stored as their ETag.
+      sum=$(sha256sum example-1.0.tar.gz | cut -d' ' -f1)
+      code=$(curl -sS -D put2.hdr -o put2.txt -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" -T example-1.0.tar.gz {{.Host}}/tools/{{.Example}})
+      cat put2.txt
+      [ "$code" = 200 ] && grep -q 'nothing changed' put2.txt && echo KM-IDENTICAL-200
+      tr -d '\r' < put2.hdr | grep -qix "etag: \"$sum\"" && echo KM-ETAG-SHA256
+      sh -e {{.Work}}/snippets/upload.token > /dev/null && echo KM-SNIPPET-RETRY-OK
+      # The guide's check: the directory's listing as JSON.
+      sh -e {{.Work}}/snippets/check.sh > list.json
+      cat list.json
+      grep -q '"name":"example-1.0.tar.gz"' list.json && grep -q "\"sha256\":\"$sum\"" list.json && echo KM-LISTING-JSON
+      # The HTML listing of the root names the directory; one that holds
+      # nothing is 404.
+      curl -fsS -u "token:$KISSMIRROR_TOKEN" {{.Host}}/tools/ | grep -q 'href="./example/"' && echo KM-LISTING-HTML
+      code=$(curl -sS -o /dev/null -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" {{.Host}}/tools/{{.Family}}-nothing/)
+      [ "$code" = 404 ] && echo KM-EMPTY-DIR-404
+      echo KM-OK
+    assert:
+      stdout_contains:
+        - KM-PUBLISHED
+        - KM-ROUNDTRIP
+        - KM-IDENTICAL-200
+        - KM-ETAG-SHA256
+        - KM-SNIPPET-RETRY-OK
+        - KM-LISTING-JSON
+        - KM-LISTING-HTML
+        - KM-EMPTY-DIR-404
+        - KM-OK
+      audit:
+        - {action: publish, repo: tools, key: "{{.Example}}"}
+
+  - id: hosted-immutable
+    title: "a hosted raw repo without overwrite: other bytes 409, the first kept, DELETE 204 and its tombstone 409"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: full
+    auth: token
+    format: raw
+    repo: tools
+    guide: upload
+    snippets: [upload.token, delete.token]
+    script: |
+      export FILE=app.bin DEST={{.Family}}/app-1.0.bin
+      printf 'first bytes\n' > app.bin
+      cp app.bin first.bin
+      sh -e {{.Work}}/snippets/upload.token && echo KM-PUBLISHED
+      printf 'other bytes\n' > app.bin
+      if sh -e {{.Work}}/snippets/upload.token 2> err.txt; then echo KM-OVERWRITTEN; fi
+      cat err.txt
+      grep -q 'returned error: 409' err.txt && echo KM-SNIPPET-FAILS-409
+      code=$(curl -sS -o body.txt -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" -T app.bin "{{.Host}}/tools/$DEST")
+      cat body.txt
+      [ "$code" = 409 ] && grep -q 'exists with other bytes' body.txt && echo KM-OTHER-BYTES-409
+      curl -fsS -u "token:$KISSMIRROR_TOKEN" -o got.bin "{{.Host}}/tools/$DEST"
+      cmp first.bin got.bin && echo KM-FIRST-KEPT
+      sh -e {{.Work}}/snippets/delete.token && echo KM-DELETED
+      code=$(curl -sS -o /dev/null -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" "{{.Host}}/tools/$DEST")
+      [ "$code" = 404 ] && echo KM-GONE-404
+      # The tombstone: not even the first bytes again.
+      code=$(curl -sS -o body.txt -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" -T first.bin "{{.Host}}/tools/$DEST")
+      cat body.txt
+      [ "$code" = 409 ] && grep -q 'tombstone' body.txt && echo KM-TOMBSTONE-409
+      code=$(curl -sS -o /dev/null -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" -X DELETE "{{.Host}}/tools/$DEST")
+      [ "$code" = 404 ] && echo KM-DELETE-AGAIN-404
+      echo KM-OK
+    assert:
+      stdout_contains:
+        - KM-PUBLISHED
+        - KM-SNIPPET-FAILS-409
+        - KM-OTHER-BYTES-409
+        - KM-FIRST-KEPT
+        - KM-DELETED
+        - KM-GONE-404
+        - KM-TOMBSTONE-409
+        - KM-DELETE-AGAIN-404
+        - KM-OK
+      stdout_absent: [KM-OVERWRITTEN]
+      audit:
+        - {action: publish, repo: tools, key: "{{.Family}}/app-1.0.bin"}
+        - {action: publish, repo: tools, key: "{{.Family}}/app-1.0.bin", result: refused}
+        - {action: delete, repo: tools, key: "{{.Family}}/app-1.0.bin"}
+
+  - id: hosted-overwrite
+    title: "a hosted raw repo with overwrite: true replaces a file, and a deleted path can be published again"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: full
+    auth: token
+    format: raw
+    repo: tools-ow
+    guide: upload
+    snippets: [upload.token, delete.token]
+    script: |
+      export FILE=app.bin DEST={{.Family}}/app.bin
+      printf 'one\n' > app.bin
+      sh -e {{.Work}}/snippets/upload.token && echo KM-FIRST-PUBLISHED
+      printf 'two\n' > app.bin
+      code=$(curl -sS -o body.txt -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" -T app.bin "{{.Host}}/tools-ow/$DEST")
+      [ "$code" = 201 ] && echo KM-REPLACED-201
+      curl -fsS -u "token:$KISSMIRROR_TOKEN" -o got.bin "{{.Host}}/tools-ow/$DEST"
+      cmp app.bin got.bin && echo KM-NEW-BYTES
+      sh -e {{.Work}}/snippets/delete.token && echo KM-DELETED
+      printf 'three\n' > app.bin
+      sh -e {{.Work}}/snippets/upload.token && echo KM-REUSED-AFTER-DELETE
+      curl -fsS -u "token:$KISSMIRROR_TOKEN" -o got.bin "{{.Host}}/tools-ow/$DEST"
+      cmp app.bin got.bin && echo KM-THIRD-BYTES
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-FIRST-PUBLISHED, KM-REPLACED-201, KM-NEW-BYTES, KM-DELETED, KM-REUSED-AFTER-DELETE, KM-THIRD-BYTES, KM-OK]
+      audit:
+        - {action: publish, repo: tools-ow, key: "{{.Family}}/app.bin"}
+        - {action: overwrite, repo: tools-ow, key: "{{.Family}}/app.bin"}
+        - {action: delete, repo: tools-ow, key: "{{.Family}}/app.bin"}
+
+  - id: hosted-read-only
+    title: "a read_only hosted raw repo answers 405 to an upload and a delete, with Allow: GET, HEAD"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: full
+    auth: token
+    format: raw
+    repo: tools-ro
+    guide: upload
+    snippets: [upload.token]
+    script: |
+      export FILE=a.bin DEST={{.Family}}/a.bin
+      printf 'x\n' > a.bin
+      if sh -e {{.Work}}/snippets/upload.token 2> err.txt; then echo KM-ACCEPTED; fi
+      cat err.txt
+      grep -q 'returned error: 405' err.txt && echo KM-SNIPPET-FAILS-405
+      code=$(curl -sS -D hdr.txt -o /dev/null -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" -T a.bin "{{.Host}}/tools-ro/$DEST")
+      [ "$code" = 405 ] && tr -d '\r' < hdr.txt | grep -qix 'allow: GET, HEAD' && echo KM-PUT-405
+      code=$(curl -sS -o /dev/null -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" -X DELETE "{{.Host}}/tools-ro/$DEST")
+      [ "$code" = 405 ] && echo KM-DELETE-405
+      code=$(curl -sS -o /dev/null -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" "{{.Host}}/tools-ro/$DEST")
+      [ "$code" = 404 ] && echo KM-READS-404
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-SNIPPET-FAILS-405, KM-PUT-405, KM-DELETE-405, KM-READS-404, KM-OK]
+      stdout_absent: [KM-ACCEPTED]
+
+  - id: hosted-max-upload
+    title: "max_upload 1KiB: 1024 bytes are published, 1025 declared are 413 before the body, a chunked body is cut at 413"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: full
+    auth: token
+    format: raw
+    repo: tools-small
+    guide: upload
+    snippets: [upload.token]
+    script: |
+      export FILE=small.bin DEST={{.Family}}/small.bin
+      head -c 1024 /dev/zero | tr '\0' a > small.bin
+      sh -e {{.Work}}/snippets/upload.token && echo KM-1KIB-PUBLISHED
+      head -c 1025 /dev/zero | tr '\0' b > big.bin
+      code=$(curl -sS -o body.txt -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" -T big.bin {{.Host}}/tools-small/{{.Family}}/big.bin || true)
+      cat body.txt
+      [ "$code" = 413 ] && grep -q 'max_upload (1KiB)' body.txt && echo KM-DECLARED-413
+      # No length: curl -T - sends standard input chunked, and the mirror
+      # cuts it past max_upload.
+      code=$(head -c 4096 /dev/zero | curl -sS -o body.txt -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" -T - {{.Host}}/tools-small/{{.Family}}/chunked.bin || true)
+      cat body.txt
+      [ "$code" = 413 ] && echo KM-CHUNKED-413
+      for f in big.bin chunked.bin; do
+        code=$(curl -sS -o /dev/null -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" {{.Host}}/tools-small/{{.Family}}/$f)
+        [ "$code" = 404 ] && echo "KM-NOT-STORED-$f"
+      done
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-1KIB-PUBLISHED, KM-DECLARED-413, KM-CHUNKED-413, KM-NOT-STORED-big.bin, KM-NOT-STORED-chunked.bin, KM-OK]
+      audit:
+        - {action: publish, repo: tools-small, key: "{{.Family}}/small.bin"}
+        - {action: publish, repo: tools-small, key: "{{.Family}}/chunked.bin", result: refused}
+
+  - id: hosted-anonymous
+    title: "on the open instance, where anonymous reads every proxy repo, a hosted repo answers 401 to an upload and a download"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: full
+    format: raw
+    repo: tools
+    guide: upload
+    snippets: [upload.token]
+    script: |
+      export FILE=a.bin DEST={{.Family}}/a.bin
+      printf 'x\n' > a.bin
+      # The snippet with its <TOKEN> placeholder, as the public page shows it.
+      if sh -e {{.Work}}/snippets/upload.token 2> err.txt; then echo KM-ACCEPTED; fi
+      cat err.txt
+      grep -q 'returned error: 401' err.txt && echo KM-SNIPPET-FAILS-401
+      code=$(curl -sS -o /dev/null -w '%{http_code}' -T a.bin "{{.Host}}/tools/$DEST")
+      [ "$code" = 401 ] && echo KM-PUT-401
+      code=$(curl -sS -o /dev/null -w '%{http_code}' "{{.Host}}/tools/")
+      [ "$code" = 401 ] && echo KM-LIST-401
+      # The proxy raw repo next to it is anonymous's.
+      curl -fsS -o /dev/null {{.RawBase}}/{{.Example}} && echo KM-PROXY-OPEN
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-SNIPPET-FAILS-401, KM-PUT-401, KM-LIST-401, KM-PROXY-OPEN, KM-OK]
+      stdout_absent: [KM-ACCEPTED]
+
+  - id: hosted-scoped
+    title: "a token scoped to tools-ow publishes there, and gets 403 naming its scope from tools, which its account may write"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: full
+    auth: scoped
+    format: raw
+    repo: tools-ow
+    guide: upload
+    snippets: [upload.token]
+    script: |
+      export FILE=a.bin DEST={{.Family}}/a.bin
+      printf 'scoped\n' > a.bin
+      sh -e {{.Work}}/snippets/upload.token && echo KM-IN-SCOPE-PUBLISHED
+      code=$(curl -sS -o body.txt -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" -T a.bin "{{.Host}}/tools/$DEST")
+      cat body.txt
+      [ "$code" = 403 ] && grep -q 'reaches only tools-ow' body.txt && echo KM-OUT-OF-SCOPE-403
+      code=$(curl -sS -o /dev/null -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" "{{.Host}}/tools/")
+      [ "$code" = 403 ] && echo KM-READ-OUT-OF-SCOPE-403
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-IN-SCOPE-PUBLISHED, KM-OUT-OF-SCOPE-403, KM-READ-OUT-OF-SCOPE-403, KM-OK]
+      audit:
+        - {action: publish, repo: tools-ow, key: "{{.Family}}/a.bin"}
+
+  - id: hosted-hold
+    title: "a file an admin holds cannot be deleted with the delete level: the upload guide's DELETE answers 409 with the hold's reason, and the file stays"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: full
+    auth: token
+    format: raw
+    repo: tools
+    guide: upload
+    snippets: [upload.token, delete.token]
+    # The first run publishes; the harness then holds the file as an admin
+    # does (kissmirror hold); the second run's publish is an identical retry,
+    # and its delete meets the hold (Plan P ruling R28).
+    runs: 2
+    hold:
+      key: "{{.Family}}/release-1.0.bin"
+      reason: "legal hold 42"
+    script: |
+      export FILE=release.bin DEST={{.Family}}/release-1.0.bin
+      printf 'release bytes\n' > release.bin
+      code=$(curl -sS -o put.txt -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" -T release.bin "{{.Host}}/tools/$DEST")
+      cat put.txt
+      case "$code" in 201|200) echo KM-PUBLISHED ;; esac
+      if [ "$code" = 200 ]; then
+        # The second run: the file is held since the first.
+        if sh -e {{.Work}}/snippets/delete.token 2> err.txt; then echo KM-HELD-DELETED; fi
+        cat err.txt
+        grep -q 'returned error: 409' err.txt && echo KM-SNIPPET-FAILS-409
+        code=$(curl -sS -o body.txt -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" -X DELETE "{{.Host}}/tools/$DEST")
+        cat body.txt
+        [ "$code" = 409 ] && grep -q 'is held (legal hold 42): release it first' body.txt && echo KM-HELD-409
+        curl -fsS -u "token:$KISSMIRROR_TOKEN" -o got.bin "{{.Host}}/tools/$DEST"
+        cmp release.bin got.bin && echo KM-STILL-SERVED
+      fi
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-PUBLISHED, KM-OK]
+      stdout_absent: [KM-HELD-DELETED]
+      last_stdout_contains: [KM-SNIPPET-FAILS-409, KM-HELD-409, KM-STILL-SERVED]
+      audit:
+        - {action: publish, repo: tools, key: "{{.Family}}/release-1.0.bin"}
+        - {action: hold, repo: tools, key: "{{.Family}}/release-1.0.bin"}
+        - {action: delete, repo: tools, key: "{{.Family}}/release-1.0.bin", result: refused}
+
+  - id: hosted-hold-overwrite
+    title: "a hold stands against an overwrite too: on a repo that allows overwriting, the upload guide's PUT of other bytes over a held file answers 409 with the hold's reason, and the held bytes stay"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: full
+    auth: token
+    format: raw
+    repo: tools-ow
+    guide: upload
+    snippets: [upload.token]
+    # The first run publishes; the harness then holds the file as an admin
+    # does; the second run's publish of the same bytes is an identical retry,
+    # and its publish of other bytes meets the hold (Plan P ruling R28,
+    # review C1).
+    runs: 2
+    hold:
+      key: "{{.Family}}/held.bin"
+      reason: "legal hold 43"
+    script: |
+      export FILE=held.bin DEST={{.Family}}/held.bin
+      printf 'held bytes\n' > held.bin
+      code=$(curl -sS -o put.txt -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" -T held.bin "{{.Host}}/tools-ow/$DEST")
+      cat put.txt
+      case "$code" in 201|200) echo KM-PUBLISHED ;; esac
+      if [ "$code" = 200 ]; then
+        # The second run: the file is held since the first.
+        cp held.bin want.bin
+        printf 'other bytes\n' > held.bin
+        if sh -e {{.Work}}/snippets/upload.token 2> err.txt; then echo KM-HELD-OVERWRITTEN; fi
+        cat err.txt
+        grep -q 'returned error: 409' err.txt && echo KM-SNIPPET-FAILS-409
+        code=$(curl -sS -o body.txt -w '%{http_code}' -u "token:$KISSMIRROR_TOKEN" -T held.bin "{{.Host}}/tools-ow/$DEST")
+        cat body.txt
+        [ "$code" = 409 ] && grep -q 'is held (legal hold 43): release it first' body.txt && echo KM-HELD-409
+        curl -fsS -u "token:$KISSMIRROR_TOKEN" -o got.bin "{{.Host}}/tools-ow/$DEST"
+        cmp want.bin got.bin && echo KM-STILL-SERVED
+      fi
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-PUBLISHED, KM-OK]
+      stdout_absent: [KM-HELD-OVERWRITTEN]
+      last_stdout_contains: [KM-SNIPPET-FAILS-409, KM-HELD-409, KM-STILL-SERVED]
+      audit:
+        - {action: publish, repo: tools-ow, key: "{{.Family}}/held.bin"}
+        - {action: hold, repo: tools-ow, key: "{{.Family}}/held.bin"}
+        - {action: overwrite, repo: tools-ow, key: "{{.Family}}/held.bin", result: refused}
+
   - id: dockerd-token
     title: "Docker Engine 27.5.1 with a token: docker login on both ports, a pull by a reference that names the instance"
     image: docker

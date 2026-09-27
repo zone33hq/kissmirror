@@ -406,6 +406,9 @@ func (in *instance) assertMetrics(t *testing.T, r *Row) {
 		// The closed instance's metrics need a token that reads `*` (auth
 		// spec §6.5), which the matrix's is.
 		req.Header.Set("Authorization", "Bearer "+in.token)
+	} else if in.metricsToken != "" {
+		// The open instance's too, once a repo is hosted (hosted_test.go).
+		req.Header.Set("Authorization", "Bearer "+in.metricsToken)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

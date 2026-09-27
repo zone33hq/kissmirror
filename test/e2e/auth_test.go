@@ -139,6 +139,8 @@ func (in *instance) secretFor(r *Row) string {
 		return in.token
 	case "revoked":
 		return in.revoked[r.ID]
+	case "scoped":
+		return in.scoped
 	}
 	return ""
 }
@@ -225,6 +227,9 @@ func (in *instance) assertCredentialsKept(t *testing.T) {
 	secrets := map[string]string{"the matrix token": c.token}
 	for id, s := range c.revoked {
 		secrets["the revoked token of "+id] = s
+	}
+	if c.scoped != "" {
+		secrets["the scoped token"] = c.scoped
 	}
 	type sent interface{ Containing(string) []string }
 	fixtures := map[string]sent{

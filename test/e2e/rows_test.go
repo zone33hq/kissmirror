@@ -193,7 +193,8 @@ func (in *instance) dataFor(r *Row, host string, repo *config.Repo) guides.Data 
 }
 
 // repoFor is the repo a snippet of a row is rendered for: the one of its
-// format, for an oci row the one it names, for an apt row its own.
+// format, for an oci row the one it names, for an apt row its own, for a raw
+// row the hosted repo it names.
 func (in *instance) repoFor(t *testing.T, r *Row, snippet string) *config.Repo {
 	t.Helper()
 	repo := in.repo[r.Format]
@@ -208,6 +209,10 @@ func (in *instance) repoFor(t *testing.T, r *Row, snippet string) *config.Repo {
 		repo = in.byName[r.snippetRepo(snippet)]
 	case "maven":
 		repo = in.byName[r.Repo]
+	case "raw":
+		if r.Repo != "" {
+			repo = in.byName[r.Repo]
+		}
 	}
 	if repo == nil {
 		t.Fatalf("row %s: no repo for snippet %q in the configuration", r.ID, snippet)
