@@ -26,6 +26,18 @@ const (
 // Maven repositories are the hosted step.
 const readOnly = "this mirror is read-only; publishing is not available"
 
+// testHookAnchored is called when anchor returns: for testing only, nil in
+// production. A test clears the low-disk flag there, between the anchor and
+// the fill (maven spec §12).
+var testHookAnchored func()
+
+// errChecksumUnavailable is what anchor gives when a checksum file cannot
+// be kept because the disk is nearly full: the upstream may well publish
+// one, so it is not "no checksum". The artifact is then proxied, unverified
+// and never stored (maven spec §12), since the low-disk flag can clear
+// before a fill starts, and a fill with no hash would store it unchecked.
+var errChecksumUnavailable = errors.New("maven: checksum file not kept on a nearly full disk")
+
 type repoHandler struct {
 	f    *Format
 	repo *config.Repo
@@ -276,13 +288,30 @@ func (h *repoHandler) serveArtifact(w http.ResponseWriter, r *http.Request, l lo
 	}
 	up, hash, err := h.artifactUpstream(r.Context(), l)
 	switch {
+	case errors.Is(err, errChecksumUnavailable):
+		h.passthrough(w, r, l, up)
 	case err != nil:
 		h.resolveError(w, r, err, up.Name, start)
 	case up == nil:
 		h.fail(w, r, http.StatusNotFound, cache.NotFound, "not found upstream", start)
 	default:
-		h.serveVerified(w, r, l, up, hash)
+		h.serveVerified(w, r, l, up, hash, start)
 	}
+}
+
+// passthrough proxies an artifact from one upstream without storing it
+// (maven spec §12): its checksum file could not be kept on a nearly full
+// disk, so nothing can verify a fill, and the client's own check of the
+// upstream's checksum file is the only one. The engine is handed the repo
+// with that upstream alone, so that the bytes come from the upstream whose
+// checksum file the client checks them against (§4.3).
+func (h *repoHandler) passthrough(w http.ResponseWriter, r *http.Request, l location, up *config.Upstream) {
+	one := *h.repo
+	one.Upstreams = []*config.Upstream{up}
+	q := h.rawRequest(l)
+	q.Repo = &one
+	out := h.f.deps.Engine.ServePassthrough(w, r, q)
+	h.noteOutcome(up, l.path, out)
 }
 
 // artifactUpstream is the candidate that serves an artifact, and the
@@ -337,9 +366,23 @@ func (h *repoHandler) artifactUpstream(ctx context.Context, l location) (*config
 
 // serveVerified serves an artifact of an upstream through the engine, which
 // answers and counts the request. On a miss the hash is the one given, or,
-// when none is, the one the checksum file gives (anchor). An artifact
-// stored without one raises the event of §4.3.
-func (h *repoHandler) serveVerified(w http.ResponseWriter, r *http.Request, l location, up *config.Upstream, given *string) {
+// when none is, the one the checksum file gives (anchor), learned before
+// the engine is asked: a checksum file that cannot be kept on a nearly full
+// disk proxies the artifact instead (passthrough, §12). An artifact stored
+// without a checksum raises the event of §4.3.
+func (h *repoHandler) serveVerified(w http.ResponseWriter, r *http.Request, l location, up *config.Upstream, given *string, start time.Time) {
+	if given == nil && !h.held(r.Context(), up, l.path) {
+		hash, err := h.anchor(r.Context(), up, l)
+		switch {
+		case errors.Is(err, errChecksumUnavailable):
+			h.passthrough(w, r, l, up)
+			return
+		case err != nil:
+			h.resolveError(w, r, err, up.Name, start)
+			return
+		}
+		given = &hash
+	}
 	unverified := false
 	q := h.fileRequest(up, l.path, l.packageName(), octetStream, "")
 	q.Resolve = func(ctx context.Context) (string, string, error) {
@@ -347,6 +390,10 @@ func (h *repoHandler) serveVerified(w http.ResponseWriter, r *http.Request, l lo
 		if given != nil {
 			hash = *given
 		} else {
+			// The artifact was held when serveVerified looked and has gone
+			// since (a cleanup): the anchor is learned here. A checksum
+			// file that cannot be kept then fails the request (502) rather
+			// than let a fill store the artifact unchecked (§12).
 			var err error
 			if hash, err = h.anchor(ctx, up, l); err != nil {
 				return "", "", err
@@ -375,7 +422,8 @@ func (h *repoHandler) noChecksum(up *config.Upstream, l location) {
 // file through the engine, from the store when held, otherwise fetched once
 // and stored, so that the client's own check later sees the same file. It
 // is "<algo>:<hex>" for the fill, or "" when the upstream publishes neither
-// file or only ones that do not read.
+// file or only ones that do not read; errChecksumUnavailable when a file
+// could not be kept on a nearly full disk, which is not "neither" (§12).
 //
 // A file the upstream answered 404 for within its not_found_ttl (absent.go),
 // and that the store does not hold since, is skipped, which saves Central's
@@ -384,6 +432,9 @@ func (h *repoHandler) noChecksum(up *config.Upstream, l location) {
 // skipped are asked again, since any client can have asked for the
 // checksum of a version before it was published.
 func (h *repoHandler) anchor(ctx context.Context, up *config.Upstream, l location) (string, error) {
+	if testHookAnchored != nil {
+		defer testHookAnchored()
+	}
 	var skipped []anchorAlgo
 	for _, a := range anchorAlgos {
 		key := l.path + "." + a.algo
@@ -404,7 +455,8 @@ func (h *repoHandler) anchor(ctx context.Context, up *config.Upstream, l locatio
 }
 
 // anchorSum obtains one checksum file of an artifact for anchor: "<algo>:<hex>",
-// or "" when the upstream has no such file or one that does not read.
+// or "" when the upstream has no such file or one that does not read, or
+// errChecksumUnavailable when it cannot be kept on a nearly full disk.
 func (h *repoHandler) anchorSum(ctx context.Context, up *config.Upstream, l location, a anchorAlgo) (string, error) {
 	key := l.path + "." + a.algo
 	obj, _, err := h.f.deps.Engine.OpenFile(ctx, h.fileRequest(up, key, l.packageName(), textType, ""))
@@ -414,11 +466,14 @@ func (h *repoHandler) anchorSum(ctx context.Context, up *config.Upstream, l loca
 		return "", nil
 	case errors.Is(err, cache.ErrUnavailable):
 		// A nearly full disk keeps nothing: the artifact is proxied too,
-		// and a proxied file is checked by its client alone (step-1 spec
-		// §10). Any other reason not to keep a checksum file must not let
-		// the artifact be stored unchecked.
+		// never stored, and a proxied file is checked by its client alone
+		// (step-1 spec §10, maven spec §12). The flag can clear before the
+		// fill starts, so this is a distinct answer and not "no checksum",
+		// which would let the fill store the artifact with no hash. Any
+		// other reason not to keep a checksum file must not let the
+		// artifact be stored unchecked either.
 		if h.f.deps.Engine.Status().LowDisk {
-			return "", nil
+			return "", errChecksumUnavailable
 		}
 		return "", err
 	case err != nil:
@@ -486,6 +541,12 @@ func (h *repoHandler) serveChecksum(w http.ResponseWriter, r *http.Request, l lo
 		return
 	}
 	up, _, err := h.artifactUpstream(r.Context(), art)
+	if errors.Is(err, errChecksumUnavailable) {
+		// The upstream is known, only its checksum file could not be kept
+		// on a nearly full disk: the file is served from it, proxied while
+		// the disk is full, as the artifact is (§12).
+		err = nil
+	}
 	switch {
 	case err != nil:
 		h.resolveError(w, r, err, up.Name, start)
