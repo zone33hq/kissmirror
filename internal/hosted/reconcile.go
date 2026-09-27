@@ -90,11 +90,13 @@ func (s *Service) DanglingPointers(ctx context.Context, repo *config.Repo) ([]in
 // of that later publish is data loss, not a delete to finish. The tombstone
 // is read under the package lock, which a publish over it and its removal
 // take too.
-func (s *Service) FinishDeleted(ctx context.Context, id store.ID, rowSHA string, rowPublishedAt time.Time) (bool, error) {
+func (s *Service) FinishDeleted(ctx context.Context, id store.ID, rowSHA string, rowPublishedAt time.Time) (done bool, err error) {
 	if !id.Hosted() {
 		return false, nil
 	}
-	defer s.d.Engine.PackageLock(id.Repo, s.packageOfKey(id))()
+	pkg := s.packageOfKey(id)
+	defer s.d.Engine.PackageLock(id.Repo, pkg)()
+	defer s.bumpIf(&done, id.Repo, pkg)
 	doc, err := s.d.Store.GetRecord(ctx, store.TombstoneKey(id.Repo, id.Key))
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -157,11 +159,13 @@ func (s *Service) FinishDeleted(ctx context.Context, id store.ID, rowSHA string,
 // described between the look and the removal. Under both locks the sidecar
 // must still be absent and the file's time still o's; a file written again
 // since is store.ErrOrphanChanged, and is left alone.
-func (s *Service) RemoveUnanswered(ctx context.Context, o store.Orphan) (bool, error) {
+func (s *Service) RemoveUnanswered(ctx context.Context, o store.Orphan) (done bool, err error) {
 	if !o.Hosted || !o.ID.Hosted() {
 		return false, nil
 	}
-	defer s.d.Engine.PackageLock(o.ID.Repo, s.packageOfKey(o.ID))()
+	pkg := s.packageOfKey(o.ID)
+	defer s.d.Engine.PackageLock(o.ID.Repo, pkg)()
+	defer s.bumpIf(&done, o.ID.Repo, pkg)
 	return s.d.Engine.RemoveHostedOrphan(ctx, o)
 }
 
@@ -177,12 +181,14 @@ func (s *Service) RemoveUnanswered(ctx context.Context, o store.Orphan) (bool, e
 // (hosted spec §14): no tombstone, another sha256, a tombstone older than
 // the bytes (the same bytes published again), or a file written again
 // since o was reported.
-func (s *Service) FinishDeletedWithoutRow(ctx context.Context, o store.Orphan) (bool, error) {
+func (s *Service) FinishDeletedWithoutRow(ctx context.Context, o store.Orphan) (done bool, err error) {
 	if !o.Hosted || !o.ID.Hosted() || o.Reason != store.ReasonNoSidecar {
 		return false, nil
 	}
 	id := o.ID
-	defer s.d.Engine.PackageLock(id.Repo, s.packageOfKey(id))()
+	pkg := s.packageOfKey(id)
+	defer s.d.Engine.PackageLock(id.Repo, pkg)()
+	defer s.bumpIf(&done, id.Repo, pkg)
 	doc, err := s.d.Store.GetRecord(ctx, store.TombstoneKey(id.Repo, id.Key))
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -302,6 +308,7 @@ func (s *Service) AcceptMissing(ctx context.Context, c authz.Caller, repo *confi
 		case err != nil:
 			failures = append(failures, fmt.Errorf("%s: %w", key, err))
 		case gone:
+			s.gens.bump(repo.Name, PackageOf(repo, key))
 			rep.Objects++
 			if len(rep.Keys) < maxListedKeys {
 				rep.Keys = append(rep.Keys, key)
@@ -411,8 +418,18 @@ func (s *Service) removeDangling(ctx context.Context, repo *config.Repo, p index
 	if err := s.d.Store.DeleteRecord(ctx, store.PointerKey(repo.Name, p.Kind, p.Scope, p.Name)); err != nil {
 		return false, err
 	}
+	s.gens.bump(repo.Name, p.Scope)
 	if err := s.d.Index.DeletePointer(repo.Name, p.Kind, p.Scope, p.Name); err != nil {
 		s.log.Warn("index write failed", "op", "delete pointer", "repo", repo.Name, "err", err)
 	}
 	return true, nil
+}
+
+// bumpIf bumps a package's generation when a removal of reconcile's was made
+// (Plan Q ruling Q12): the repo's root listing reads the index rows it
+// removed. It runs deferred, under the package lock.
+func (s *Service) bumpIf(done *bool, repo, pkg string) {
+	if *done {
+		s.gens.bump(repo, pkg)
+	}
 }

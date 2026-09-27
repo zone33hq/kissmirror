@@ -830,13 +830,15 @@ func TestPublishRecordsWhatTheCheckDerived(t *testing.T) {
 	u := g.upload("dir/a.whl", "wheel")
 	u.Name, u.Version = "from-the-form", "0.1"
 	u.Check = func(Staged) (Derived, error) {
-		return Derived{Name: "from-the-file", Format: json.RawMessage(`{"requires_python":">=3.9"}`)}, nil
+		return Derived{Name: "from-the-file", Format: json.RawMessage(`{"requires_python":">=3.9"}`),
+			Summary: json.RawMessage(`{"requires_python":">=3.9"}`)}, nil
 	}
 	m, err := g.svc.Publish(ctx, u)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Name != "from-the-file" || m.Record.Version != "0.1" || string(m.Record.Format) != `{"requires_python":">=3.9"}` {
+	if m.Name != "from-the-file" || m.Record.Version != "0.1" || string(m.Record.Format) != `{"requires_python":">=3.9"}` ||
+		string(m.Record.Summary) != `{"requires_python":">=3.9"}` {
 		t.Fatalf("sidecar %+v, record %+v", m, m.Record)
 	}
 	stored, err := g.st.Stat(ctx, g.id("dir/a.whl"))
@@ -849,7 +851,9 @@ func TestPublishRecordsWhatTheCheckDerived(t *testing.T) {
 		t.Fatalf("stored %+v, format %s, %v", stored, stored.Record.Format, err)
 	}
 	row, ok, err := g.ix.Get("tools", store.HostedUpstream, "dir/a.whl")
-	if err != nil || !ok || row.Name != "from-the-file" || row.Version != "0.1" {
+	// The summary reaches the index row (Plan Q ruling Q20), as the
+	// sidecar holds it.
+	if err != nil || !ok || row.Name != "from-the-file" || row.Version != "0.1" || row.Summary != `{"requires_python":"\u003e=3.9"}` {
 		t.Fatalf("row %+v %v %v", row, ok, err)
 	}
 
@@ -857,7 +861,7 @@ func TestPublishRecordsWhatTheCheckDerived(t *testing.T) {
 	u.Name, u.Version = "", ""
 	u.Check = func(Staged) (Derived, error) { return Derived{Name: "b", Version: "2.0"}, nil }
 	m, err = g.svc.Publish(ctx, u)
-	if err != nil || m.Name != "b" || m.Record.Version != "2.0" || m.Record.Format != nil {
+	if err != nil || m.Name != "b" || m.Record.Version != "2.0" || m.Record.Format != nil || m.Record.Summary != nil {
 		t.Fatalf("%+v %v", m, err)
 	}
 	// What a check derives is held to the sidecar's bounds before the audit
@@ -868,8 +872,16 @@ func TestPublishRecordsWhatTheCheckDerived(t *testing.T) {
 	if err == nil {
 		t.Fatal("a version of 300 bytes was published")
 	}
+	// So is a summary past its bound.
+	u = g.upload("dir/d.whl", "wheel d")
+	u.Check = func(Staged) (Derived, error) {
+		return Derived{Summary: json.RawMessage(`{"a":"` + strings.Repeat("x", store.MaxRecordSummary) + `"}`)}, nil
+	}
+	if _, err = g.svc.Publish(ctx, u); err == nil {
+		t.Fatal("a summary past its bound was published")
+	}
 	for _, c := range g.audit.recorded() {
-		if c.key == "dir/c.whl" && c.result == audit.ResultOK {
+		if (c.key == "dir/c.whl" || c.key == "dir/d.whl") && c.result == audit.ResultOK {
 			t.Errorf("audited %+v", c)
 		}
 	}

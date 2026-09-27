@@ -104,6 +104,9 @@ func (s *Service) Release(ctx context.Context, c authz.Caller, repo *config.Repo
 // changed before it stays, and a retry of the operation finishes it.
 func (s *Service) editUnitLocked(ctx context.Context, c authz.Caller, repo *config.Repo, lu lockedUnit, action string, edit func(r *store.Record)) error {
 	cctx := context.WithoutCancel(ctx)
+	// The unit's pages are rendered again once its records changed (Plan Q
+	// ruling Q12), still under its lock.
+	defer s.gens.bump(repo.Name, lu.pkg)
 	for _, o := range lu.objects {
 		err := s.updateRecordLocked(cctx, o.ID, edit)
 		if err == nil || errors.Is(err, ErrNotFound) && len(lu.objects) > 1 {

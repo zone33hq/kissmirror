@@ -49,7 +49,7 @@ func PyPIUnit(project, version string) string { return project + "==" + version 
 const maxProjectFiles = 10000
 
 // ErrTooManyFiles is a project of a hosted repo with more than 10,000 files:
-// Records refuses to render a page that would miss some of them.
+// Rows refuses to render a page that would miss some of them.
 var ErrTooManyFiles = fmt.Errorf("hosted: the project has more than %d files", maxProjectFiles)
 
 // projectRows returns the index rows of one project of a hosted pypi repo,

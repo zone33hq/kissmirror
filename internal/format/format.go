@@ -57,6 +57,18 @@ type Hosted interface {
 	Delete(ctx context.Context, c authz.Caller, repo *config.Repo, key, reason string) error
 	Tombstoned(ctx context.Context, repo, key string) (bool, error)
 	List(repo, afterKey string, limit int) ([]index.Row, error)
+	// Rows are the index rows of one project's files, what a hosted pypi
+	// page is rendered from, and Generation the change counter of a
+	// project ("" for the repo's root listing) that such a page is cached
+	// under, read before the rows (Plan Q rulings Q12, Q20, Q21). Record is
+	// the sidecar of one hosted file, for the one request that needs it (a
+	// wheel's core metadata, Q11).
+	Rows(ctx context.Context, repo, project string) ([]index.Row, error)
+	Record(ctx context.Context, repo, key string) (*store.Meta, error)
+	Generation(repo, project string) uint64
+	// RefuseUpload audits and counts an upload refused before it had a key
+	// (Plan Q ruling Q8): a malformed form, a file name of no distribution.
+	RefuseUpload(ctx context.Context, c authz.Caller, repo, name, reason string)
 }
 
 // Format is one repository format.

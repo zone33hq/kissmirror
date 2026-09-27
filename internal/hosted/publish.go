@@ -62,10 +62,13 @@ type Upload struct {
 // Q2): a wheel's METADATA names its project and version, and carries the
 // core metadata the record keeps. Each field that is set replaces the
 // Upload's before the sidecar is built, so that the record and the index row
-// say what the file says; an empty field leaves the Upload's.
+// say what the file says; an empty field leaves the Upload's. Summary is the
+// record's summary, the few fields of Format the format's pages show, which
+// the index row carries (Plan Q ruling Q20); the Upload has none of its own.
 type Derived struct {
 	Name, Version string
 	Format        json.RawMessage
+	Summary       json.RawMessage
 }
 
 // Staged is an upload's file, received whole and hashed.
@@ -276,6 +279,7 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 			map[string]any{"sha256": staged.SHA256, "old_sha256": existing.SHA256})
 	}
 	name, version, formatDoc := u.Name, u.Version, u.Format
+	var summary json.RawMessage
 	if u.Check != nil {
 		derived, err := u.Check(staged)
 		switch {
@@ -303,6 +307,7 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		if len(derived.Format) > 0 {
 			formatDoc = derived.Format
 		}
+		summary = derived.Summary
 	}
 
 	now := s.now().UTC()
@@ -315,7 +320,7 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		LastModified: now.Format(http.TimeFormat),
 		Record: &store.Record{
 			Package: u.Package, Version: version, PublishedAt: now,
-			PublishedBy: publisher(u.Caller), Format: formatDoc,
+			PublishedBy: publisher(u.Caller), Format: formatDoc, Summary: summary,
 		},
 	}
 	if restore && existing.Record != nil {
@@ -360,7 +365,12 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	// has gone in the meantime, which it will see as an identical retry.
 	cctx := context.WithoutCancel(ctx)
 	committed = true // CommitStaged owns tmp from here, and removes it on failure
-	if err := s.d.Engine.CommitStaged(cctx, id, tmp, m); err != nil {
+	err = s.d.Engine.CommitStaged(cctx, id, tmp, m)
+	// The pages of the package are rendered again, after the commit and
+	// under its lock (Plan Q ruling Q12); a commit that failed half way can
+	// have changed what they show too.
+	s.gens.bump(repo, u.Package)
+	if err != nil {
 		result := resultFailed
 		if errors.Is(err, syscall.ENOSPC) {
 			result, err = resultNoSpace, fmt.Errorf("%w: %w", ErrNoSpace, err)

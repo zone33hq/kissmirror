@@ -194,6 +194,9 @@ type Service struct {
 	// targets are the pointer checks by format (reconcile.go): none for
 	// raw, one each for the formats with tags and dist-tags.
 	targets map[string]PointerTarget
+
+	// gens are the pages' change counters (pages.go, Plan Q ruling Q12).
+	gens *generations
 }
 
 // The results of kissmirror_hosted_uploads_total.
@@ -229,7 +232,7 @@ func New(d Deps) (*Service, error) {
 		d.Metrics = metrics.NewRegistry()
 	}
 	s := &Service{d: d, log: d.Logger, now: d.Now, full: map[string]bool{}, targets: map[string]PointerTarget{},
-		cleaning: make(chan struct{}, 1)}
+		cleaning: make(chan struct{}, 1), gens: newGenerations(d.Config)}
 	s.uploads = d.Metrics.Counter("kissmirror_hosted_uploads_total", "Uploads to hosted repos, by result.", "repo", "result")
 	s.retained = d.Metrics.Counter("kissmirror_retention_deleted_units_total",
 		"Units of hosted repos deleted by retention, by repo.", "repo")

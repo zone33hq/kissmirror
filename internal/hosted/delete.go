@@ -116,6 +116,10 @@ func (s *Service) deleteLocked(ctx context.Context, c authz.Caller, repo *config
 	if err := s.d.Audit.Audit(ctx, c, action, repo.Name, id.Key, audit.ResultOK, detail); err != nil {
 		return fmt.Errorf("%w: %w", ErrUnaudited, err)
 	}
+	// From here the pages of the package change, or may have changed when
+	// a step fails: they are rendered again once it is done, still under
+	// the caller's lock (Plan Q ruling Q12).
+	defer s.gens.bump(repo.Name, packageOf(m))
 	// The record is written: what it says is done even if the client has
 	// gone in the meantime.
 	cctx := context.WithoutCancel(ctx)
