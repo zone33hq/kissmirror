@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/store"
@@ -67,7 +68,15 @@ func (e *Engine) CommitStaged(ctx context.Context, id store.ID, tmp *os.File, m 
 		store.Discard(tmp)
 		return fmt.Errorf("cache: commit %s: a hosted object needs its record", id)
 	}
-	return e.commit(ctx, id, tmp, m)
+	// A publish is not a use (hosted spec §9.1, Plan P final review M1):
+	// the row's last access is the zero time, "never used", which only a
+	// download's access stamp moves, and an overwrite keeps the one it had.
+	defer e.keys.Lock(id)()
+	if err := e.store.Commit(ctx, id, tmp, m); err != nil {
+		return err
+	}
+	e.indexed("upsert", id, e.index.Upsert(index.RowFromMeta(m, time.Time{})))
+	return nil
 }
 
 // DeleteHosted removes a hosted object and its index row, under the object's
@@ -97,9 +106,10 @@ func (e *Engine) DeleteHosted(ctx context.Context, id store.ID) error {
 // wait for `index restamp`, and the sidecar keeps the stamp it had, so the
 // object stays undescribed and unserved until it is repaired.
 //
-// The row keeps its last access: the one written is the object's publish
-// time, and the index keeps the later of the two, so that a hold is never
-// counted as a use by keep_if_used_days.
+// The row keeps its last access: the one written is the zero time, and the
+// index keeps the later of the two, so that a hold, a release or a change
+// of state is never counted as a use by keep_if_used_days (hosted spec
+// §9.1, Plan P final review M1).
 func (e *Engine) UpdateHosted(ctx context.Context, id store.ID, edit func(m *store.Meta) error) error {
 	if !id.Hosted() {
 		return fmt.Errorf("%w: %s", ErrNotHosted, id)
@@ -118,7 +128,7 @@ func (e *Engine) UpdateHosted(ctx context.Context, id store.ID, edit func(m *sto
 	if err := e.store.PutMeta(ctx, id, m); err != nil {
 		return err
 	}
-	e.indexed("upsert", id, e.index.Upsert(index.RowFromMeta(m, m.FetchedAt)))
+	e.indexed("upsert", id, e.index.Upsert(index.RowFromMeta(m, time.Time{})))
 	return nil
 }
 

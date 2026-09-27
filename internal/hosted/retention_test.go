@@ -592,8 +592,10 @@ func TestReadOnlyFreezesRetention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Never downloaded, so never used: a publish is not a use (hosted spec
+	// §9.1, Plan P final review M1).
 	if !p.Frozen || p.Deletes != 0 || p.Units[0].Delete ||
-		p.Units[0].Reason != "kept: the repo is read-only, retention is frozen (delete: rule 1, 30 days old, unused for 30 days)" {
+		p.Units[0].Reason != "kept: the repo is read-only, retention is frozen (delete: rule 1, 30 days old, never used)" {
 		t.Errorf("plan %+v", p)
 	}
 	_, err = g.svc.Run(ctx, system, g.repo, true)

@@ -110,14 +110,28 @@ func TestCommitStagedStoresAndIndexesAHostedObject(t *testing.T) {
 	if row.Version != "1.0" || !row.PublishedAt.Equal(g.clock.now()) || row.SHA256 != sum("first") {
 		t.Errorf("row %+v", row)
 	}
+	// A publish is not a use (hosted spec §9.1, Plan P final review M1).
+	if !row.LastAccess.IsZero() {
+		t.Errorf("a publish set the last access: %v", row.LastAccess)
+	}
 
 	// An existing object is replaced: whether that is allowed is the
 	// caller's check (raw's overwrite).
 	if err := g.eng.CommitStaged(ctx, id, g.staged("second!"), hostedMeta(g, "second!")); err != nil {
 		t.Fatal(err)
 	}
-	if row, _, _ := g.ix.Get("tools", store.HostedUpstream, "dir/a.txt"); row.SHA256 != sum("second!") || row.Size != 7 {
+	if row, _, _ := g.ix.Get("tools", store.HostedUpstream, "dir/a.txt"); row.SHA256 != sum("second!") || row.Size != 7 || !row.LastAccess.IsZero() {
 		t.Errorf("row after the replacement %+v", row)
+	}
+	// Nor is a hold on a file nobody downloaded.
+	if err := g.eng.UpdateHosted(ctx, id, func(m *store.Meta) error {
+		m.Record.Hold = &store.Hold{By: "alice", At: g.clock.now(), Reason: "audit"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if row, _, _ := g.ix.Get("tools", store.HostedUpstream, "dir/a.txt"); row.Hold != "audit" || !row.LastAccess.IsZero() {
+		t.Errorf("row after a hold %+v", row)
 	}
 	if !g.tmpIsEmpty() {
 		t.Error("a staged file was left in tmp/")
