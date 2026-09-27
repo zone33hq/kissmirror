@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/auth"
@@ -611,6 +613,52 @@ func TestHostedUploadDeadline(t *testing.T) {
 	resp, _ := g.do(http.MethodGet, "/tools/stalled", nil)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("the stalled upload: %d", resp.StatusCode)
+	}
+}
+
+// A stalled upload is answered 400 with Connection: close (Plan Q ruling
+// Q23), as a pypi upload is: the idle deadline cancels the request's
+// context, and a handler that then wrote nothing answered 200, which a
+// client still there takes for a publish.
+func TestHostedStalledUploadIs400(t *testing.T) {
+	g := newHostedRig(t)
+	g.handler.idle = 200 * time.Millisecond
+	srv := httptest.NewServer(withCaller(http.StripPrefix("/tools", g.handler)))
+	defer srv.Close()
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "PUT /tools/stalled.bin HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nxxxxx")
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("no answer to a stalled upload: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || !resp.Close || !strings.Contains(string(body), "could not be read whole") {
+		t.Errorf("a stalled upload: %d, close %v, %q", resp.StatusCode, resp.Close, body)
+	}
+	if r, _ := g.do(http.MethodGet, "/tools/stalled.bin", nil); r.StatusCode != http.StatusNotFound {
+		t.Errorf("the stalled upload: %d", r.StatusCode)
+	}
+}
+
+// A body that fails while the client is gone writes the same answer, for
+// nobody, and is recorded as 499 (Plan Q ruling Q23).
+func TestHostedFailedBodyOfAClientThatLeftIs499(t *testing.T) {
+	g := newHostedRig(t)
+	c := authz.Caller{Principal: auth.Principal{Name: "ci-bot", Kind: auth.KindServiceAccount}, Via: "http"}
+	ctx, cancel := context.WithCancel(authz.WithCaller(context.Background(), c))
+	r := httptest.NewRequestWithContext(ctx, http.MethodPut, "/a.txt", iotest.ErrReader(errors.New("connection reset")))
+	r.ContentLength = -1
+	cancel()
+	rec := httptest.NewRecorder()
+	out := g.handler.put(rec, r, "a.txt")
+	if out.Status != 499 || rec.Code != http.StatusBadRequest || rec.Header().Get("Connection") != "close" {
+		t.Errorf("outcome %+v, answer %d %q", out, rec.Code, rec.Header().Get("Connection"))
 	}
 }
 

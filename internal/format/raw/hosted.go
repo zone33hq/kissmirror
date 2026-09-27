@@ -207,15 +207,11 @@ func (h *hostedHandler) put(w http.ResponseWriter, r *http.Request, key string) 
 		return cache.Fail(w, http.StatusInsufficientStorage, cache.Failed, "", "not enough disk space for the upload")
 	case errors.Is(err, hosted.ErrUnaudited):
 		return cache.Fail(w, http.StatusServiceUnavailable, cache.Failed, "", "the audit log cannot be written, so nothing was stored")
-	case r.Context().Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
-		// The client left while the upload waited for the disk (re-review
-		// N5): nobody to answer, and nothing to audit.
-		return cache.Outcome{Status: 499}
-	case errors.Is(err, hosted.ErrBody):
-		if r.Context().Err() != nil {
-			return cache.Outcome{Status: 499} // the client left: nobody to answer
-		}
-		return cache.Fail(w, http.StatusBadRequest, "", "", "the body could not be read whole")
+	case errors.Is(err, hosted.ErrBody),
+		r.Context().Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
+		// The body could not be read, or the client left while the upload
+		// waited for the disk (re-review N5): nothing to audit.
+		return bodyFailed(w, r)
 	case errors.Is(err, store.ErrInvalidKey):
 		return cache.Fail(w, http.StatusBadRequest, "", "", "that path cannot name a file here")
 	case errors.Is(err, syscall.EILSEQ):
@@ -263,6 +259,23 @@ func (h *hostedHandler) delete(w http.ResponseWriter, r *http.Request, key strin
 	}
 	h.f.deps.Logger.Warn("delete failed", "repo", h.repo.Name, "key", key, "err", err)
 	return cache.Fail(w, http.StatusInternalServerError, cache.Failed, "", "the delete could not be completed")
+}
+
+// bodyFailed answers an upload whose body could not be read whole: the
+// client went away, or stalled past the idle deadline, which cancels the
+// request's context too. It is not a refusal, and is not audited. The answer
+// is written even when the context is done (Plan Q ruling Q23): a handler
+// that writes nothing answers 200, which a client still there, one that only
+// stalled, takes for a publish. The connection closes after it, since the
+// rest of the body was never read, and the request is recorded as 499, the
+// client's own end, when its context is done.
+func bodyFailed(w http.ResponseWriter, r *http.Request) cache.Outcome {
+	w.Header().Set("Connection", "close")
+	out := cache.Fail(w, http.StatusBadRequest, "", "", "the body could not be read whole")
+	if r.Context().Err() != nil {
+		return cache.Outcome{Status: 499}
+	}
+	return out
 }
 
 // heldConflict answers a write refused because a hold stands (Plan P ruling
