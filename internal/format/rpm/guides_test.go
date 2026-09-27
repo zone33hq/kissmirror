@@ -762,3 +762,67 @@ func TestNothingTrustedUnchecked(t *testing.T) {
 		}
 	}
 }
+
+// TestDNFCheckMatchesRealLabels runs "dnf.check" (rpm spec §7) against text
+// shaped exactly like dnf5's own `repo info --enabled` (captured from a real
+// Fedora 44 container on 2026-09-27, mirrors.fedoraproject.org reachable):
+// the label spelling and the padding before the colon it looks for. This is
+// the check's own evidence, independent of any live repository: previously
+// that evidence came only from fedora-cisco-openh264, which the matrix rows
+// now disable offline (final review I1), so nothing else demonstrated that
+// the grep still recognises dnf5's real output. It also covers dnf4's
+// `repolist --enabled -v` labels the same block falls back to.
+func TestDNFCheckMatchesRealLabels(t *testing.T) {
+	const host = "http://m:8080"
+	check := renderAll(t, guides.DataForHost(host, guideRepos()[0], ""))["fedora"]["dnf.check"]
+	// dnfProbe answers "makecache" with success and "repo info --enabled" (or
+	// dnf4's "repolist --enabled -v") with the file DNFOUT names, so the
+	// canned text below is never embedded in the executable itself.
+	const dnfProbe = `
+case "$1" in
+makecache) exit 0 ;;
+esac
+case "$1 $2 $3" in
+"repo info --enabled"|"repolist --enabled -v") cat "$DNFOUT"; exit 0 ;;
+esac
+exit 1
+`
+	for _, c := range []struct {
+		name, out, wantLine, wantAbsent string
+	}{
+		{
+			name: "a repository left on its own metalink is printed, unfiltered",
+			out: "Repo ID              : fedora-cisco-openh264\n" +
+				"Config file          : /etc/yum.repos.d/fedora-cisco-openh264.repo\n" +
+				"URLs                 : \n" +
+				"  Base URL           : https://codecs.fedoraproject.org/openh264/44/x86_64/ (1 more)\n" +
+				"  Metalink           : https://mirrors.fedoraproject.org/metalink?repo=fedora-cisco-openh264-44&arch=x86_64\n",
+			wantLine: "  Metalink           : https://mirrors.fedoraproject.org/metalink?repo=fedora-cisco-openh264-44&arch=x86_64",
+		},
+		{
+			name: "a repository rewritten to the mirror is filtered out",
+			out: "Repo ID              : fedora\n" +
+				"Config file          : /etc/yum.repos.d/fedora.repo\n" +
+				"URLs                 : \n" +
+				"  Base URL           : " + host + "/fedora/releases/44/Everything/x86_64/os/ (0 more)\n",
+			wantLine:   "every enabled repository goes through " + host,
+			wantAbsent: host + "/fedora/releases",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			outFile := filepath.Join(dir, "dnfout")
+			if err := os.WriteFile(outFile, []byte(c.out), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			bin := fakeTools(t, map[string]string{"dnf": dnfProbe, "dnf5": "exit 0"})
+			got := runSnippet(t, check, t.TempDir(), bin, "DNFOUT="+outFile)
+			if !strings.Contains(got, c.wantLine) {
+				t.Errorf("dnf.check lacks %q:\n%s", c.wantLine, got)
+			}
+			if c.wantAbsent != "" && strings.Contains(got, c.wantAbsent) {
+				t.Errorf("dnf.check should filter %q out:\n%s", c.wantAbsent, got)
+			}
+		})
+	}
+}

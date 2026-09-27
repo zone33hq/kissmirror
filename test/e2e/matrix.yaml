@@ -3929,6 +3929,11 @@ rows:
     runs: 2
     setup: |
       rpm --import {{.RPMKeyFile}}
+      # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+      # guide (spec §7, §12): disabled here, in the row, not in the guide
+      # under test, so this row needs no egress to Fedora's infrastructure
+      # (step-1 spec §2, §11, final review I1).
+      dnf config-manager setopt fedora-cisco-openh264.enabled=0
     script: |
       sh -e snippets/repos.fedora
       dnf -y install km-hello
@@ -3937,8 +3942,6 @@ rows:
       grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
     assert:
       stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
-      # fedora-cisco-openh264's metalink stays (the guide leaves it on
-      # codecs.fedoraproject.org): only Fedora's own repositories' must go.
       stdout_absent: ["metalink?repo=fedora-$releasever", "metalink?repo=fedora-43&", "metalink?repo=fedora-debug-", "metalink?repo=fedora-source-", "metalink?repo=updates-", "GPG check FAILED", "Curl error"]
       fixture:
         rpm_packages_min: 2
@@ -3962,6 +3965,11 @@ rows:
     runs: 2
     setup: |
       rpm --import {{.RPMKeyFile}}
+      # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+      # guide (spec §7, §12): disabled here, in the row, not in the guide
+      # under test, so this row needs no egress to Fedora's infrastructure
+      # (step-1 spec §2, §11, final review I1).
+      dnf config-manager setopt fedora-cisco-openh264.enabled=0
     script: |
       sh -e snippets/repos.fedora
       dnf -y install km-hello
@@ -3970,8 +3978,6 @@ rows:
       grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
     assert:
       stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
-      # fedora-cisco-openh264's metalink stays (the guide leaves it on
-      # codecs.fedoraproject.org): only Fedora's own repositories' must go.
       stdout_absent: ["metalink?repo=fedora-$releasever", "metalink?repo=fedora-44&", "metalink?repo=fedora-debug-", "metalink?repo=fedora-source-", "metalink?repo=updates-", "GPG check FAILED", "Curl error"]
       fixture:
         rpm_packages_min: 2
@@ -4275,6 +4281,11 @@ rows:
       after_from: |
         COPY RPM-GPG-KEY-kissmirror-test {{.RPMKeyFile}}
         RUN rpm --import {{.RPMKeyFile}}
+        # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+        # guide (spec §7, §12): disabled here, before the snippet's own RUN,
+        # not in the guide under test, so this build needs no egress to
+        # Fedora's infrastructure (step-1 spec §2, §11, final review I1).
+        RUN dnf config-manager setopt fedora-cisco-openh264.enabled=0
       run_after: |
         km-hello
         if grep -rqsF "{{.HostPort}}" /etc/yum.repos.d /etc/dnf /usr/share/dnf5/repos.d /var/cache/dnf /var/cache/libdnf5; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
@@ -4643,6 +4654,13 @@ rows:
     runs: 2
     setup: |
       rpm --import {{.RPMKeyFile}}
+      # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+      # guide (spec §7, §12): disabled here, in the row, not in the guide
+      # under test, so this row needs no egress to Fedora's infrastructure
+      # (step-1 spec §2, §11, final review I1). config-manager writes an
+      # override that applies regardless of where the repository file
+      # itself lives, so it works before the guide's own copy step too.
+      dnf config-manager setopt fedora-cisco-openh264.enabled=0
     script: |
       sh -e snippets/repos.fedora
       dnf -y install km-hello

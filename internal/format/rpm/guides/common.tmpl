@@ -4,8 +4,8 @@ each, since a pitfall is one line of the guide; the check; the key fetch.
 */}}
 
 {{define "pitfall:http"}}
-{{- if .Insecure}}This instance is addressed over plain http, which dnf takes: gpgcheck verifies every package's signature with keys the image holds, and dnf checks every index file against repomd.xml, so http loses nothing dnf relies on while no key comes through the mirror.
-{{- else}}This instance is addressed over https, which the RHEL family's images reach with the certificates they ship; with a private certificate authority, add its certificate to the image first (update-ca-trust). Plain http works as well while no key comes through the mirror: gpgcheck verifies every package's signature with keys the image holds.
+{{- if .Insecure}}This instance is addressed over plain http, which dnf takes: gpgcheck verifies every package's signature with keys the image holds, but with the metalink commented out and most images at repo_gpgcheck=0, a network attacker between the client and the mirror can freeze or downgrade repomd.xml itself, holding metadata back or serving an older one; prefer https for the mirror, or repo_gpgcheck=1 where the repository signs repomd.xml, to protect the metadata too.
+{{- else}}This instance is addressed over https, which the RHEL family's images reach with the certificates they ship; with a private certificate authority, add its certificate to the image first (update-ca-trust). Plain http reaches it too, where gpgcheck verifies every package's signature with keys the image holds, but with the metalink commented out and most images at repo_gpgcheck=0, that path lets a network attacker freeze or downgrade repomd.xml itself; prefer https.
 {{- end}}
 {{- end}}
 
