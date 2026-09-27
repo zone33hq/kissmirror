@@ -39,7 +39,7 @@ func keysOf(rows []Row) []string {
 }
 
 // Cleanup rule 1 works per repo, because unused_days is a per-repo setting.
-func TestUnusedAndLRU(t *testing.T) {
+func TestUnusedAndProxyLRU(t *testing.T) {
 	ix := seed(t)
 	unused, err := ix.Unused("pypi", t0.Add(150*time.Minute), 10)
 	if err != nil {
@@ -60,13 +60,13 @@ func TestUnusedAndLRU(t *testing.T) {
 	if none, _ := ix.Unused("nope", t0.Add(100*time.Hour), 10); len(none) != 0 {
 		t.Errorf("an unknown repo: %v", keysOf(none))
 	}
-	lru, err := ix.LRU(3)
+	lru, err := ix.ProxyLRU(3)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want = []string{"files/requests/requests-2.0.whl", "files/acme-lib/acme_lib-1.0.whl", "files/requests/requests-2.1.whl"}
 	if got := keysOf(lru); !reflect.DeepEqual(got, want) {
-		t.Errorf("LRU = %v, want %v", got, want)
+		t.Errorf("ProxyLRU = %v, want %v", got, want)
 	}
 }
 

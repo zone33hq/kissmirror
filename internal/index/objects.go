@@ -23,15 +23,33 @@ type Row struct {
 	// Platform is the sidecar's: "<os>/<arch>[/<variant>]" for a manifest
 	// whose index named it, empty otherwise (OCI spec §8).
 	Platform string
+	// The record of a hosted object (hosted spec §5.3), zero for every
+	// other: its version, when it was published, its state (yanked,
+	// deprecated) and the reason of its hold, empty when it has none.
+	Version     string
+	PublishedAt time.Time
+	State       string
+	Hold        string
 }
+
+// Hosted reports whether the row is a hosted repo's object, which cleanup
+// never evicts (hosted spec §6.2).
+func (r Row) Hosted() bool { return r.Upstream == store.HostedUpstream }
 
 // RowFromMeta projects a sidecar onto a Row.
 func RowFromMeta(m *store.Meta, lastAccess time.Time) Row {
-	return Row{
+	r := Row{
 		Repo: m.Repo, Upstream: m.Upstream, Key: m.Key, Kind: string(m.Kind), Name: m.Name,
 		Size: m.Size, SHA256: m.SHA256, FetchedAt: m.FetchedAt, LastAccess: lastAccess,
 		Platform: m.Platform,
 	}
+	if rec := m.Record; rec != nil {
+		r.Version, r.PublishedAt, r.State = rec.Version, rec.PublishedAt.UTC(), rec.State
+		if rec.Hold != nil {
+			r.Hold = rec.Hold.Reason
+		}
+	}
+	return r
 }
 
 // Access is what serving an object adds to its row.
@@ -41,22 +59,43 @@ type Access struct {
 	Hits                int64
 }
 
-const rowColumns = "repo, upstream, key, kind, name, size, sha256, fetched_at, last_access, hits, platform"
+const rowColumns = "repo, upstream, key, kind, name, size, sha256, fetched_at, last_access, hits, platform, " +
+	"version, published_at, state, hold"
 
 // A refreshed object keeps its hits and the later of the two access times.
+// A hosted object's record is the sidecar's, whole: a yank or a hold rewrites
+// the sidecar and upserts the row again.
 const upsertSQL = `
-INSERT INTO objects (repo, upstream, key, kind, name, size, sha256, fetched_at, last_access, hits, platform)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+INSERT INTO objects (repo, upstream, key, kind, name, size, sha256, fetched_at, last_access, hits, platform,
+  version, published_at, state, hold)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
 ON CONFLICT (repo, upstream, key) DO UPDATE SET
   kind = excluded.kind, name = excluded.name, size = excluded.size, sha256 = excluded.sha256,
   fetched_at = excluded.fetched_at, last_access = MAX(last_access, excluded.last_access),
-  platform = excluded.platform`
+  platform = excluded.platform, version = excluded.version, published_at = excluded.published_at,
+  state = excluded.state, hold = excluded.hold`
+
+// unixNanoOrZero stores a publish time as Unix nanoseconds, and the zero time
+// as 0, so that a row without a record reads back with a zero PublishedAt.
+// Nanoseconds, not the seconds of fetched_at: retention's keep_last ranks
+// the units of a group by it (hosted spec §9.1), and a CI job publishes many
+// files within one second.
+func unixNanoOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixNano()
+}
 
 func scanRow(s interface{ Scan(...any) error }) (Row, error) {
 	var r Row
-	var fetched, accessed int64
-	err := s.Scan(&r.Repo, &r.Upstream, &r.Key, &r.Kind, &r.Name, &r.Size, &r.SHA256, &fetched, &accessed, &r.Hits, &r.Platform)
+	var fetched, accessed, published int64
+	err := s.Scan(&r.Repo, &r.Upstream, &r.Key, &r.Kind, &r.Name, &r.Size, &r.SHA256, &fetched, &accessed, &r.Hits, &r.Platform,
+		&r.Version, &published, &r.State, &r.Hold)
 	r.FetchedAt, r.LastAccess = time.Unix(fetched, 0).UTC(), time.Unix(accessed, 0).UTC()
+	if published != 0 {
+		r.PublishedAt = time.Unix(0, published).UTC()
+	}
 	return r, err
 }
 
@@ -95,7 +134,8 @@ func (ix *Index) upsertAll(rows []Row) error {
 	defer stmt.Close()
 	for _, r := range rows {
 		_, err := stmt.Exec(r.Repo, r.Upstream, r.Key, r.Kind, r.Name, r.Size, r.SHA256,
-			r.FetchedAt.Unix(), r.LastAccess.Unix(), r.Platform)
+			r.FetchedAt.Unix(), r.LastAccess.Unix(), r.Platform,
+			r.Version, unixNanoOrZero(r.PublishedAt), r.State, r.Hold)
 		if err != nil {
 			return fmt.Errorf("index: upsert %s/%s/%s: %w", r.Repo, r.Upstream, r.Key, err)
 		}
@@ -181,8 +221,8 @@ func (ix *Index) Each(ctx context.Context, fn func(Row) error) error {
 	return rows.Err()
 }
 
-// Reset empties the objects table and marks the index not ready, before an
-// explicit rebuild. The statistics are kept.
+// Reset empties the objects, pointers and tombstones tables and marks the
+// index not ready, before an explicit rebuild. The statistics are kept.
 //
 // The flag is cleared before the rows go, and both happen in one
 // transaction: the other order leaves, for the instant between the two
@@ -203,8 +243,10 @@ func (ix *Index) Reset() error {
 	if err := setComplete(tx, 0); err != nil {
 		return fmt.Errorf("index: reset: %w", err)
 	}
-	if _, err := tx.Exec(`DELETE FROM objects`); err != nil {
-		return fmt.Errorf("index: reset: %w", err)
+	for _, table := range []string{"objects", "pointers", "tombstones"} {
+		if _, err := tx.Exec(`DELETE FROM ` + table); err != nil {
+			return fmt.Errorf("index: reset: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("index: reset: %w", err)

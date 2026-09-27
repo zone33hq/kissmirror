@@ -13,7 +13,9 @@ var rebuildBatch = 1000
 
 // Rebuild walks the store and upserts one row per complete, described
 // object, with last_access set to now so that nothing is evicted early
-// (spec §9.3). Rows that are already there keep their hits. It marks the
+// (spec §9.3). Rows that are already there keep their hits. Then it reads
+// records/ into the pointers and tombstones tables (hosted spec §11), when
+// the store keeps records (store.Records, which *store.FS is). It marks the
 // index ready, in the database, and returns the number of objects indexed.
 //
 // Rebuild never deletes. Serving continues during a rebuild, and a commit
@@ -48,6 +50,9 @@ func (ix *Index) Rebuild(ctx context.Context, st store.Store, now time.Time) (in
 	if err == nil {
 		err = flush()
 	}
+	if rs, ok := st.(store.Records); ok && err == nil {
+		err = ix.rebuildRecords(ctx, rs)
+	}
 	if err != nil {
 		return n, fmt.Errorf("index: rebuild: %w", err)
 	}
@@ -57,4 +62,70 @@ func (ix *Index) Rebuild(ctx context.Context, st store.Store, now time.Time) (in
 	}
 	ix.ready.Store(true)
 	return n, nil
+}
+
+// rebuildRecords reads every record into the pointers and tombstones
+// tables, rebuildBatch at a time. A record whose document does not decode,
+// or does not describe the key it is filed under, is skipped, as Walk skips
+// a sidecar it cannot read: the file stays for reconcile to report, and the
+// index describes what can be trusted.
+func (ix *Index) rebuildRecords(ctx context.Context, rs store.Records) error {
+	var pointers []Pointer
+	var tombstones []Tombstone
+	flush := func() error {
+		if len(pointers)+len(tombstones) == 0 {
+			return nil
+		}
+		tx, err := ix.w.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		for _, p := range pointers {
+			if err := putPointer(tx, p); err != nil {
+				return err
+			}
+		}
+		for _, t := range tombstones {
+			if err := putTombstone(tx, t); err != nil {
+				return err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		pointers, tombstones = pointers[:0], tombstones[:0]
+		return nil
+	}
+	err := rs.WalkRecords(ctx, func(key string, doc []byte) error {
+		_, kind, _, err := store.ParseRecordKey(key)
+		if err != nil {
+			return nil
+		}
+		switch kind {
+		case store.RecordTombstones:
+			t, err := store.DecodeTombstone(doc)
+			if err != nil || t.RecordKey() != key {
+				return nil
+			}
+			tombstones = append(tombstones, TombstoneFromRecord(t))
+		default:
+			p, err := store.DecodePointer(doc)
+			if err != nil || p.RecordKey() != key {
+				return nil
+			}
+			pointers = append(pointers, PointerFromRecord(p))
+		}
+		if len(pointers)+len(tombstones) >= rebuildBatch {
+			return flush()
+		}
+		return nil
+	})
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		err = flush()
+	}
+	return err
 }

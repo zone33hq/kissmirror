@@ -193,7 +193,7 @@ func (w *Workers) cleanOverSize(ctx context.Context, p *pass) error {
 	}
 	target := max / 10 * 9
 	for total > target {
-		rows, err := w.deps.Index.LRU(cleanupBatch)
+		rows, err := w.deps.Index.ProxyLRU(cleanupBatch)
 		if err != nil {
 			return fmt.Errorf("workers: cleanup: %w", err)
 		}
@@ -265,7 +265,7 @@ func (w *Workers) cleanLowDisk(ctx context.Context, p *pass) error {
 		if missingBytes == 0 && missingInodes == 0 {
 			return nil
 		}
-		rows, err := w.deps.Index.LRU(cleanupBatch)
+		rows, err := w.deps.Index.ProxyLRU(cleanupBatch)
 		if err != nil {
 			return fmt.Errorf("workers: cleanup: %w", err)
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -334,5 +335,67 @@ func TestIndexVerifyReportsIdentitiesAndTheAuditLog(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
+	}
+}
+
+// restamp hashes a hosted object before it stamps it (Plan P ruling R26):
+// same-size bytes that are not the ones the sidecar describes, what an
+// overwrite cut between its two renames leaves, stay undescribed and are
+// reported; a hosted object that only lost its time is repaired.
+func TestIndexRestampHashesHostedObjects(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.OpenFS(dir, store.FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("abc"))
+	hosted := func(key string) store.ID { return store.ID{Repo: "tools", Upstream: store.HostedUpstream, Key: key} }
+	for _, key := range []string{"good", "bad"} {
+		tmp, _ := st.TempFile()
+		tmp.WriteString("abc")
+		now := time.Now()
+		m := &store.Meta{Kind: store.KindRaw, Size: 3, SHA256: hex.EncodeToString(sum[:]), FetchedAt: now,
+			Record: &store.Record{PublishedAt: now, PublishedBy: store.Publisher{Actor: "ci"}}}
+		if err := st.Commit(context.Background(), hosted(key), tmp, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+	objects := filepath.Join(dir, "objects", "tools", store.HostedUpstream)
+	old := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(objects, "good"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(objects, "bad"), []byte("xyz"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errs := runCLI("index", "restamp", "--data", dir, "--allow-case-insensitive-fs")
+	if code != 1 {
+		t.Fatalf("code %d, want 1: out %q, stderr %q", code, out, errs)
+	}
+	for _, want := range []string{
+		"tools/_hosted/good: modification time set from the sidecar",
+		"tools/_hosted/bad: the hosted object's bytes are not the ones its sidecar describes (sha256 " + func() string {
+			s := sha256.Sum256([]byte("xyz"))
+			return hex.EncodeToString(s[:])
+		}(),
+		"1 hosted objects whose bytes are not the ones their sidecar describes were left as they are",
+		"repaired 1",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("out lacks %q:\n%s", want, out)
+		}
+	}
+	st, err = store.OpenFS(dir, store.FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.Stat(context.Background(), hosted("good")); err != nil {
+		t.Errorf("good is not served after restamp: %v", err)
+	}
+	if _, err := st.Stat(context.Background(), hosted("bad")); !errors.Is(err, store.ErrNotDescribed) {
+		t.Errorf("bad was blessed: %v", err)
 	}
 }

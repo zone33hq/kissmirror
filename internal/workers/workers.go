@@ -87,7 +87,12 @@ type Index interface {
 	HourlyStats(repo string, fromHour, toHour int64) (map[int64]index.Counters, error)
 	Totals(repo string) (index.Counters, error)
 	Unused(repo string, before time.Time, limit int) ([]index.Row, error)
-	LRU(limit int) ([]index.Row, error)
+	// ProxyLRU and ProxyTotalSize are what cleanup rules 2 and 3 evict by
+	// and measure: proxy objects only, never a hosted one (hosted spec
+	// §6.2, Plan P ruling R4). HostedTotals is the hosted bytes by repo.
+	ProxyLRU(limit int) ([]index.Row, error)
+	ProxyTotalSize() (int64, error)
+	HostedTotals() (map[string]int64, error)
 	TotalSize() (int64, error)
 	Upsert(row index.Row) error
 	Delete(repo, upstream, key string) error

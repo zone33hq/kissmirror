@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"io"
@@ -31,6 +33,8 @@ verify   reports the objects whose modification time is not the one their
          sidecar records, and the sidecars whose object is missing; and the
          identities and the audit log, which are not a cache, with their counts.
 restamp  sets the modification time of those objects from their sidecar.
+         A hosted repo's object is hashed first: bytes that are not the
+         ones its sidecar describes are reported and left as they are.
 
 An object is only served while it carries its sidecar's fetched_at as its
 modification time (the stamp of spec §4.5), which is what makes a half-copied
@@ -157,9 +161,12 @@ func recordRebuild(data string, objects int, rebuildErr error, stderr io.Writer)
 // fault is one thing wrong with a pair of files.
 type fault struct {
 	id    store.ID
-	kind  string // "stamp", "size" or "missing"
+	kind  string // "stamp", "size", "hash" or "missing"
 	fixed bool
 	err   error
+	// got is what a hosted object's bytes hash to, want what its sidecar
+	// says, for a "hash" fault.
+	got, want string
 }
 
 // stampCheck walks meta/ and compares every sidecar with its object. It does
@@ -233,6 +240,22 @@ func checkStamp(st *store.FS, m *store.Meta, repair bool) (fault, bool) {
 	case m.Kind == store.KindBlob || fi.ModTime().Equal(m.FetchedAt):
 		return fault{}, false
 	}
+	// A hosted object is an original (hosted spec §2): a stamp that does not
+	// match can be an overwrite cut between its two renames, new bytes of the
+	// same size under the old sidecar (Plan P ruling R24). They are hashed
+	// before anything is stamped, and bytes that are not the ones the sidecar
+	// describes are left undescribed and reported, never blessed (Plan P
+	// ruling R26). A proxy object keeps the size check: the worst a wrong
+	// one does is serve what a fresh download would replace.
+	if m.ID().Hosted() {
+		sum, err := fileSHA256(path)
+		if err != nil {
+			return fault{id: m.ID(), kind: "hash", err: err}, true
+		}
+		if sum != m.SHA256 {
+			return fault{id: m.ID(), kind: "hash", got: sum, want: m.SHA256}, true
+		}
+	}
 	f := fault{id: m.ID(), kind: "stamp"}
 	if repair {
 		if err := os.Chtimes(path, m.FetchedAt, m.FetchedAt); err != nil {
@@ -244,12 +267,26 @@ func checkStamp(st *store.FS, m *store.Meta, repair bool) (fault, bool) {
 	return f, true
 }
 
+// fileSHA256 hashes a file.
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 // reportFaults prints one line per fault, then a summary, and returns the
 // exit code. The lines are sorted, so that two runs over the same directory
 // can be compared.
 func reportFaults(stdout io.Writer, faults []fault, checked int, repair bool) int {
 	sort.Slice(faults, func(i, j int) bool { return faults[i].id.String() < faults[j].id.String() })
-	stamps, sizes, missing, fixed, failed := 0, 0, 0, 0, 0
+	stamps, sizes, hashes, missing, fixed, failed := 0, 0, 0, 0, 0, 0
 	for _, f := range faults {
 		switch {
 		case f.err != nil:
@@ -264,6 +301,10 @@ func reportFaults(stdout io.Writer, faults []fault, checked int, repair bool) in
 		case f.kind == "size":
 			sizes++
 			fmt.Fprintf(stdout, "%s: the object has another size than its sidecar says\n", f.id)
+		case f.kind == "hash":
+			hashes++
+			fmt.Fprintf(stdout, "%s: the hosted object's bytes are not the ones its sidecar describes (sha256 %s, the sidecar says %s): "+
+				"left undescribed; restore it from a backup, publish it again, or delete it\n", f.id, f.got, f.want)
 		default:
 			missing++
 			fmt.Fprintf(stdout, "%s: the sidecar has no object\n", f.id)
@@ -271,12 +312,15 @@ func reportFaults(stdout io.Writer, faults []fault, checked int, repair bool) in
 	}
 	fmt.Fprintf(stdout, "checked %d sidecars: %d with a wrong modification time, %d of another size, %d without an object\n",
 		checked, stamps, sizes, missing)
+	if hashes > 0 {
+		fmt.Fprintf(stdout, "%d hosted objects whose bytes are not the ones their sidecar describes were left as they are\n", hashes)
+	}
 	if repair {
 		fmt.Fprintf(stdout, "repaired %d\n", fixed)
 	}
 	// Nothing is left to do only when every fault was a stamp and every
 	// stamp was repaired.
-	if failed > 0 || sizes > 0 || missing > 0 || stamps > fixed {
+	if failed > 0 || sizes > 0 || hashes > 0 || missing > 0 || stamps > fixed {
 		if stamps > fixed && !repair {
 			fmt.Fprintln(stdout, "run `kissmirror index restamp --data <dir>` to set the modification times from the sidecars")
 			fmt.Fprintln(stdout, "and copy a data directory with tar --format=posix, rsync -a or cp -a, which keep them")

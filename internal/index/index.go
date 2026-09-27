@@ -24,9 +24,17 @@ const (
 	// objectsVersion 2 is step 2's: the platform column of OCI spec §8 and
 	// the index of blob references. A step-1 index is dropped and rebuilt
 	// from the sidecars, which is what "never migrated" means here.
-	objectsVersion = 2
-	statsVersion   = 1
-	readers        = 4
+	//
+	// objectsVersion 3 is hosted repositories' (hosted spec §5.3): the
+	// version, published_at, state and hold columns of a hosted row, and
+	// the least-recently-used index narrowed to proxy rows, which are the
+	// only ones cleanup may evict. pointers and tombstones are the tables of
+	// records/, each with its own version.
+	objectsVersion    = 3
+	statsVersion      = 1
+	pointersVersion   = 1
+	tombstonesVersion = 1
+	readers           = 4
 	// completeName is the row of the schema table that says whether a
 	// rebuild ever finished: 1 after Rebuild, 0 from the creation of the
 	// objects table and from Reset. The table alone cannot say it, because
@@ -58,12 +66,46 @@ CREATE TABLE objects (
   last_access INTEGER NOT NULL,
   hits        INTEGER NOT NULL DEFAULT 0,
   platform    TEXT NOT NULL DEFAULT '',
+  version      TEXT NOT NULL DEFAULT '',
+  published_at INTEGER NOT NULL DEFAULT 0, -- Unix nanoseconds
+  state        TEXT NOT NULL DEFAULT '',
+  hold         TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (repo, upstream, key)
 ) WITHOUT ROWID;
-CREATE INDEX objects_lru      ON objects (last_access);
+CREATE INDEX objects_proxy_lru ON objects (last_access) WHERE upstream <> '_hosted';
 CREATE INDEX objects_repo_lru ON objects (repo, last_access);
 CREATE INDEX objects_name     ON objects (repo, name);
 CREATE INDEX objects_blobs    ON objects (key) WHERE kind = 'blob';
+`
+
+// createPointers is the tags (OCI) and dist-tags (npm) of hosted repos, as
+// records/ holds them (hosted spec §5.1): kind is store.RecordTags or
+// store.RecordDistTags, scope the image or the package, name the tag.
+const createPointers = `
+CREATE TABLE pointers (
+  repo   TEXT NOT NULL,
+  kind   TEXT NOT NULL,
+  scope  TEXT NOT NULL,
+  name   TEXT NOT NULL,
+  target TEXT NOT NULL,
+  set_at INTEGER NOT NULL, -- Unix nanoseconds
+  set_by TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (repo, kind, scope, name)
+) WITHOUT ROWID;
+CREATE INDEX pointers_target ON pointers (repo, kind, target);
+`
+
+// createTombstones is the deleted keys of hosted repos (hosted spec §9.3).
+const createTombstones = `
+CREATE TABLE tombstones (
+  repo       TEXT NOT NULL,
+  key        TEXT NOT NULL,
+  deleted_at INTEGER NOT NULL,
+  deleted_by TEXT NOT NULL DEFAULT '',
+  sha256     TEXT NOT NULL,
+  reason     TEXT NOT NULL,
+  PRIMARY KEY (repo, key)
+) WITHOUT ROWID;
 `
 
 const createStats = `
@@ -184,11 +226,26 @@ func (ix *Index) init() error {
 	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS schema (name TEXT PRIMARY KEY, version INTEGER NOT NULL)`); err != nil {
 		return err
 	}
-	objectsKept, err := ensureTable(tx, "objects", objectsVersion, createObjects)
-	if err != nil {
-		return err
+	// The three tables a rebuild fills. A table that was just created
+	// describes nothing yet, and any one of them makes the whole index
+	// incomplete: an empty pointers table beside a complete flag would read
+	// as "no tags", an empty tombstones table as "every name is free".
+	objectsKept := true
+	for _, t := range []struct {
+		name    string
+		version int
+		ddl     string
+	}{
+		{"objects", objectsVersion, createObjects},
+		{"pointers", pointersVersion, createPointers},
+		{"tombstones", tombstonesVersion, createTombstones},
+	} {
+		kept, err := ensureTable(tx, t.name, t.version, t.ddl)
+		if err != nil {
+			return err
+		}
+		objectsKept = objectsKept && kept
 	}
-	// A table that was just created describes nothing yet.
 	if !objectsKept {
 		if err := setComplete(tx, 0); err != nil {
 			return err

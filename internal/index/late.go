@@ -203,9 +203,23 @@ func (l *Late) Unused(repo string, before time.Time, limit int) ([]Row, error) {
 	return nil, nil
 }
 
-func (l *Late) LRU(limit int) ([]Row, error) {
+func (l *Late) ProxyLRU(limit int) ([]Row, error) {
 	if ix := l.get(); ix != nil {
-		return ix.LRU(limit)
+		return ix.ProxyLRU(limit)
+	}
+	return nil, nil
+}
+
+func (l *Late) ProxyTotalSize() (int64, error) {
+	if ix := l.get(); ix != nil {
+		return ix.ProxyTotalSize()
+	}
+	return 0, nil
+}
+
+func (l *Late) HostedTotals() (map[string]int64, error) {
+	if ix := l.get(); ix != nil {
+		return ix.HostedTotals()
 	}
 	return nil, nil
 }

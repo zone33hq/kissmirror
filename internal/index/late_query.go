@@ -32,3 +32,82 @@ func (l *Late) Blobs(afterHex string, limit int) ([]BlobRow, error) {
 	}
 	return nil, nil
 }
+
+// The queries and writes of hosted repos (records.go). The writes follow the
+// rule of Upsert and Delete: with no index open they return nil, because the
+// record files are the truth and a rebuild reads them back.
+
+// HostedRows is Index.HostedRows of the index that is open, or nothing.
+func (l *Late) HostedRows(repo, afterKey string, limit int) ([]Row, error) {
+	if ix := l.get(); ix != nil {
+		return ix.HostedRows(repo, afterKey, limit)
+	}
+	return nil, nil
+}
+
+// PutPointer is Index.PutPointer of the index that is open, or nothing.
+func (l *Late) PutPointer(p Pointer) error {
+	if ix := l.get(); ix != nil {
+		return ix.PutPointer(p)
+	}
+	return nil
+}
+
+// DeletePointer is Index.DeletePointer of the index that is open, or nothing.
+func (l *Late) DeletePointer(repo, kind, scope, name string) error {
+	if ix := l.get(); ix != nil {
+		return ix.DeletePointer(repo, kind, scope, name)
+	}
+	return nil
+}
+
+// Pointers is Index.Pointers of the index that is open, or nothing.
+func (l *Late) Pointers(repo, kind, scope string) ([]Pointer, error) {
+	if ix := l.get(); ix != nil {
+		return ix.Pointers(repo, kind, scope)
+	}
+	return nil, nil
+}
+
+// PointersTo is Index.PointersTo of the index that is open, or nothing.
+func (l *Late) PointersTo(repo, kind, target string) ([]Pointer, error) {
+	if ix := l.get(); ix != nil {
+		return ix.PointersTo(repo, kind, target)
+	}
+	return nil, nil
+}
+
+// PutTombstone is Index.PutTombstone of the index that is open, or nothing.
+func (l *Late) PutTombstone(t Tombstone) error {
+	if ix := l.get(); ix != nil {
+		return ix.PutTombstone(t)
+	}
+	return nil
+}
+
+// DeleteTombstone is Index.DeleteTombstone of the index that is open, or
+// nothing.
+func (l *Late) DeleteTombstone(repo, key string) error {
+	if ix := l.get(); ix != nil {
+		return ix.DeleteTombstone(repo, key)
+	}
+	return nil
+}
+
+// GetTombstone is Index.GetTombstone of the index that is open, or nothing.
+// A caller that must not publish over a tombstone asks the store's record,
+// not this, whenever the index is not Ready.
+func (l *Late) GetTombstone(repo, key string) (Tombstone, bool, error) {
+	if ix := l.get(); ix != nil {
+		return ix.GetTombstone(repo, key)
+	}
+	return Tombstone{}, false, nil
+}
+
+// Tombstones is Index.Tombstones of the index that is open, or nothing.
+func (l *Late) Tombstones(repo, afterKey string, limit int) ([]Tombstone, error) {
+	if ix := l.get(); ix != nil {
+		return ix.Tombstones(repo, afterKey, limit)
+	}
+	return nil, nil
+}

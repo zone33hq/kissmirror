@@ -15,17 +15,27 @@ func sqlLimit(limit int) int {
 	return limit
 }
 
-// Unused returns the rows of one repo last read before the given time,
+// hostedUpstream is store.HostedUpstream as a SQL literal. The queries that
+// must never return a hosted row spell it out rather than bind it, so that
+// SQLite can use the partial index objects_proxy_lru, whose WHERE clause a
+// bound parameter never matches.
+const hostedUpstream = "'_hosted'"
+
+// Unused returns the proxy rows of one repo last read before the given time,
 // oldest first. It takes a repo because unused_days is a per-repo setting
-// (cleanup rule 1, spec §10).
+// (cleanup rule 1, spec §10). Hosted rows are never returned (hosted spec
+// §6.2): a repo that was hosted and is now configured as a proxy still holds
+// originals, which age does not remove.
 func (ix *Index) Unused(repo string, before time.Time, limit int) ([]Row, error) {
-	return ix.queryRows(`SELECT `+rowColumns+` FROM objects WHERE repo = ? AND last_access < ?
+	return ix.queryRows(`SELECT `+rowColumns+` FROM objects WHERE repo = ? AND last_access < ? AND upstream <> `+hostedUpstream+`
 		ORDER BY last_access, upstream, key LIMIT ?`, repo, before.Unix(), sqlLimit(limit))
 }
 
-// LRU returns the least recently read rows (cleanup rules 2 and 3).
-func (ix *Index) LRU(limit int) ([]Row, error) {
-	return ix.queryRows(`SELECT `+rowColumns+` FROM objects
+// ProxyLRU returns the least recently read proxy rows (cleanup rules 2 and
+// 3). Hosted rows are never returned: they are originals, and no cleanup
+// rule evicts them (hosted spec §6.2, Plan P ruling R4).
+func (ix *Index) ProxyLRU(limit int) ([]Row, error) {
+	return ix.queryRows(`SELECT `+rowColumns+` FROM objects WHERE upstream <> `+hostedUpstream+`
 		ORDER BY last_access, repo, upstream, key LIMIT ?`, sqlLimit(limit))
 }
 
@@ -57,6 +67,45 @@ func (ix *Index) TotalSize() (int64, error) {
 		return 0, fmt.Errorf("index: %w", err)
 	}
 	return n, nil
+}
+
+// ProxyTotalSize returns the bytes that max_size is held against (Plan P
+// ruling R4): the proxy objects, and every blob once, but only the blobs no
+// hosted reference holds. A layer a hosted repo references is not freed by
+// evicting a proxy's reference to it, so counting it would make rule 2 evict
+// the whole proxy cache and still be over its limit.
+func (ix *Index) ProxyTotalSize() (int64, error) {
+	var n int64
+	err := ix.r.QueryRow(`SELECT
+		(SELECT COALESCE(SUM(size), 0) FROM objects WHERE kind != 'blob' AND upstream <> ` + hostedUpstream + `) +
+		(SELECT COALESCE(SUM(size), 0) FROM (SELECT MAX(size) AS size FROM objects WHERE kind = 'blob'
+			GROUP BY key HAVING SUM(upstream = ` + hostedUpstream + `) = 0))`).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("index: %w", err)
+	}
+	return n, nil
+}
+
+// HostedTotals returns the bytes each hosted repo holds, by repo, for the
+// kissmirror_hosted_bytes gauge and the dashboard (Plan P ruling R4). A
+// repo with no hosted object is absent. A blob counts once per reference, as
+// in Aggregates: it is what the repo would hold on its own.
+func (ix *Index) HostedTotals() (map[string]int64, error) {
+	rows, err := ix.r.Query(`SELECT repo, COALESCE(SUM(size), 0) FROM objects WHERE upstream = ` + hostedUpstream + ` GROUP BY repo`)
+	if err != nil {
+		return nil, fmt.Errorf("index: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var repo string
+		var n int64
+		if err := rows.Scan(&repo, &n); err != nil {
+			return nil, fmt.Errorf("index: %w", err)
+		}
+		out[repo] = n
+	}
+	return out, rows.Err()
 }
 
 // Aggregate is the store figures of one repo. LastAccess is the latest
