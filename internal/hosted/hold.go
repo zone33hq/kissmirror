@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jonhicks/kissmirror/internal/audit"
@@ -31,8 +32,8 @@ func (s *Service) Hold(ctx context.Context, c authz.Caller, repo *config.Repo, u
 	switch {
 	case reason == "":
 		return fmt.Errorf("%w: a hold needs a reason", ErrInvalid)
-	case len(reason) > maxHoldReason || !utf8.ValidString(reason) || strings.ContainsAny(reason, "\r\n\x00"):
-		return fmt.Errorf("%w: a hold's reason is one line of at most %d bytes", ErrInvalid, maxHoldReason)
+	case len(reason) > maxHoldReason || !utf8.ValidString(reason) || strings.IndexFunc(reason, unprintable) >= 0:
+		return fmt.Errorf("%w: a hold's reason is one line of at most %d bytes, without control characters", ErrInvalid, maxHoldReason)
 	}
 	u, err := s.unit(ctx, repo, unit)
 	if err != nil {
@@ -51,6 +52,15 @@ func (s *Service) Hold(ctx context.Context, c authz.Caller, repo *config.Repo, u
 	}
 	h := &store.Hold{By: c.Principal.Name, At: s.now().UTC(), Reason: reason}
 	return s.setHold(ctx, c, repo, u, audit.ActionHold, h)
+}
+
+// unprintable reports the characters a hold's reason may not hold (Plan P
+// final review F2): every control character, as auth's text validation
+// refuses them (a tab, an escape sequence and a newline alike can forge or
+// garble a line of a text log or a terminal), and the Unicode line and
+// paragraph separators, which some readers break lines at.
+func unprintable(r rune) bool {
+	return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
 }
 
 // Release lifts a unit's hold (hosted spec §9.5); a unit none of whose

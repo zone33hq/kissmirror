@@ -71,7 +71,10 @@ func TestHoldIsAuditedFailClosedAndBounded(t *testing.T) {
 		t.Fatal("an unaudited hold was written")
 	}
 	g.audit.failing(audit.ResultOK, false)
-	for _, reason := range []string{"", "   ", "two\nlines", strings.Repeat("x", maxHoldReason+1)} {
+	// Every control character is refused, a tab and an escape among them,
+	// and the Unicode line separators (Plan P final review F2).
+	for _, reason := range []string{"", "   ", "two\nlines", strings.Repeat("x", maxHoldReason+1),
+		"a\tb", "red \x1b[31mhold", "a\u2028b", "a\u2029b", "a\x7fb", "a\u0085b"} {
 		if err := g.svc.Hold(ctx, admin, g.repo, "a.txt", reason); !errors.Is(err, ErrInvalid) {
 			t.Errorf("reason %.20q: %v", reason, err)
 		}
