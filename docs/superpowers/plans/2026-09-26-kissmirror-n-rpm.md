@@ -14,6 +14,8 @@
 
 **How this plan was made:** as Plans B to L: the code was written and tested first in a scratch copy, by two drafting agents in parallel (the format and its configuration, run against the real upstreams on twelve real images and Fedora Rawhide; the signed fixture, the harness, the matrix rows and the live case), merged, integrated by a third against the real `dnf` clients of the matrix (which found a real race: an index fetched twice when a client asked for it while its `repomd.xml` was being revalidated), reviewed whole by Opus with probes (two Critical memory bugs in the XML readers, two ways for an anonymous client to burn CPU and upstream requests, all fixed with tests that fail without the fix), re-reviewed on the fixes, verified task by task on a clean checkout (each task's tests fail before its code and pass after; the end state equals the draft), race-run on macOS and on Linux as root and as uid 1000, and only then assembled: every code block below is a tested file, byte for byte, and the fixture repositories are one base64 block of the tested files.
 
+**How it was executed:** subagent-driven on the branch `worktree-plan-n-rpm` from `cdbecab`: Haiku implementers transcribed each task byte for byte, Sonnet (Tasks 1, 2, 4) and Opus (Task 3) reviewers gated each task, and an Opus final review probed the branch with the race detector, a minute of fuzzing per target, the quick matrix and the live case against the thirteen upstreams. Task 3's review replaced a sleep used as synchronisation in a test with an unexported hook the test waits on; the final review found that the Fedora rows reached Fedora's and Cisco's hosts (the guide leaves Cisco's codecs repository alone by design), so the rows now disable that repository themselves, and it reworded the http pitfall to say what plain http does not protect. This document was re-assembled from the branch afterwards, so its blocks are the executed code, verified again task by task.
+
 ## Global Constraints
 
 - Go `1.26`. Module path `github.com/jonhicks/kissmirror`. One new module dependency, `github.com/klauspost/compress` (only `zstd` is imported), added in Task 3 by the `go.mod` and `go.sum` blocks.
@@ -4266,6 +4268,70 @@ func TestNothingTrustedUnchecked(t *testing.T) {
 		}
 	}
 }
+
+// TestDNFCheckMatchesRealLabels runs "dnf.check" (rpm spec §7) against text
+// shaped exactly like dnf5's own `repo info --enabled` (captured from a real
+// Fedora 44 container on 2026-09-27, mirrors.fedoraproject.org reachable):
+// the label spelling and the padding before the colon it looks for. This is
+// the check's own evidence, independent of any live repository: previously
+// that evidence came only from fedora-cisco-openh264, which the matrix rows
+// now disable offline (final review I1), so nothing else demonstrated that
+// the grep still recognises dnf5's real output. It also covers dnf4's
+// `repolist --enabled -v` labels the same block falls back to.
+func TestDNFCheckMatchesRealLabels(t *testing.T) {
+	const host = "http://m:8080"
+	check := renderAll(t, guides.DataForHost(host, guideRepos()[0], ""))["fedora"]["dnf.check"]
+	// dnfProbe answers "makecache" with success and "repo info --enabled" (or
+	// dnf4's "repolist --enabled -v") with the file DNFOUT names, so the
+	// canned text below is never embedded in the executable itself.
+	const dnfProbe = `
+case "$1" in
+makecache) exit 0 ;;
+esac
+case "$1 $2 $3" in
+"repo info --enabled"|"repolist --enabled -v") cat "$DNFOUT"; exit 0 ;;
+esac
+exit 1
+`
+	for _, c := range []struct {
+		name, out, wantLine, wantAbsent string
+	}{
+		{
+			name: "a repository left on its own metalink is printed, unfiltered",
+			out: "Repo ID              : fedora-cisco-openh264\n" +
+				"Config file          : /etc/yum.repos.d/fedora-cisco-openh264.repo\n" +
+				"URLs                 : \n" +
+				"  Base URL           : https://codecs.fedoraproject.org/openh264/44/x86_64/ (1 more)\n" +
+				"  Metalink           : https://mirrors.fedoraproject.org/metalink?repo=fedora-cisco-openh264-44&arch=x86_64\n",
+			wantLine: "  Metalink           : https://mirrors.fedoraproject.org/metalink?repo=fedora-cisco-openh264-44&arch=x86_64",
+		},
+		{
+			name: "a repository rewritten to the mirror is filtered out",
+			out: "Repo ID              : fedora\n" +
+				"Config file          : /etc/yum.repos.d/fedora.repo\n" +
+				"URLs                 : \n" +
+				"  Base URL           : " + host + "/fedora/releases/44/Everything/x86_64/os/ (0 more)\n",
+			wantLine:   "every enabled repository goes through " + host,
+			wantAbsent: host + "/fedora/releases",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			outFile := filepath.Join(dir, "dnfout")
+			if err := os.WriteFile(outFile, []byte(c.out), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			bin := fakeTools(t, map[string]string{"dnf": dnfProbe, "dnf5": "exit 0"})
+			got := runSnippet(t, check, t.TempDir(), bin, "DNFOUT="+outFile)
+			if !strings.Contains(got, c.wantLine) {
+				t.Errorf("dnf.check lacks %q:\n%s", c.wantLine, got)
+			}
+			if c.wantAbsent != "" && strings.Contains(got, c.wantAbsent) {
+				t.Errorf("dnf.check should filter %q out:\n%s", c.wantAbsent, got)
+			}
+		})
+	}
+}
 ```
 
 Unpack `internal/format/rpm/testdata/repos/` (37 files: real upstream files kept byte for byte, some without a final newline, so they come as an archive):
@@ -4895,8 +4961,8 @@ each, since a pitfall is one line of the guide; the check; the key fetch.
 */}}
 
 {{define "pitfall:http"}}
-{{- if .Insecure}}This instance is addressed over plain http, which dnf takes: gpgcheck verifies every package's signature with keys the image holds, and dnf checks every index file against repomd.xml, so http loses nothing dnf relies on while no key comes through the mirror.
-{{- else}}This instance is addressed over https, which the RHEL family's images reach with the certificates they ship; with a private certificate authority, add its certificate to the image first (update-ca-trust). Plain http works as well while no key comes through the mirror: gpgcheck verifies every package's signature with keys the image holds.
+{{- if .Insecure}}This instance is addressed over plain http, which dnf takes: gpgcheck verifies every package's signature with keys the image holds, but with the metalink commented out and most images at repo_gpgcheck=0, a network attacker between the client and the mirror can freeze or downgrade repomd.xml itself, holding metadata back or serving an older one; prefer https for the mirror, or repo_gpgcheck=1 where the repository signs repomd.xml, to protect the metadata too.
+{{- else}}This instance is addressed over https, which the RHEL family's images reach with the certificates they ship; with a private certificate authority, add its certificate to the image first (update-ca-trust). Plain http reaches it too, where gpgcheck verifies every package's signature with keys the image holds, but with the metalink commented out and most images at repo_gpgcheck=0, that path lets a network attacker freeze or downgrade repomd.xml itself; prefer https.
 {{- end}}
 {{- end}}
 
@@ -8061,11 +8127,31 @@ func TestLookupLeavesWhileRepomdIsStored(t *testing.T) {
 	h := &repoHandler{f: g.fmt, repo: g.repo}
 	cctx, cancel := context.WithCancel(ctx)
 	found := make(chan bool, 1)
+	settled := make(chan struct{}, 1)
+	old := testHookSettleWait
+	// The send is non-blocking (final review M6): if storedRepomd enters
+	// Settle more than once before the test reads, a full channel must
+	// never hang the lookup goroutine, for example through readRepomd's
+	// uncancelable context in the out-of-root scan.
+	testHookSettleWait = func(root string) {
+		select {
+		case settled <- struct{}{}:
+		default:
+		}
+	}
+	defer func() { testHookSettleWait = old }()
 	go func() {
 		_, ok := h.lookup(cctx, classify(pkgPath(g1(), helloR1)))
 		found <- ok
 	}()
-	time.Sleep(50 * time.Millisecond)
+	eventually(t, "the lookup to enter Settle", func() bool {
+		select {
+		case <-settled:
+			return true
+		default:
+			return false
+		}
+	})
 	cancel()
 	if <-found {
 		t.Fatal("a lookup that left found a match")
@@ -8312,7 +8398,6 @@ func TestParsesBounded(t *testing.T) {
 		})
 	}
 	eventually(t, "two parses to start", func() bool { return g.hooks.reading.Load() >= maxParses })
-	time.Sleep(100 * time.Millisecond)
 	if n := g.hooks.peakRd.Load(); n > maxParses {
 		t.Errorf("%d primary indexes parsed at once", n)
 	}
@@ -11330,6 +11415,10 @@ func isCanceled(err error) bool {
 }
 func eventKey(what, repo, k string) string { return what + "\x00" + repo + "\x00" + k }
 
+// testHookSettleWait is called when storedRepomd enters Settle: for testing
+// only, nil in production.
+var testHookSettleWait func(string)
+
 // match is where a package file is found (§4.4 step 5): the upstream whose
 // primary index listed it, the URL to fetch, and the entry to verify it
 // against.
@@ -11760,6 +11849,9 @@ func (h *repoHandler) storedRepomd(ctx context.Context, up *config.Upstream, roo
 	}
 	obj, m, err := h.f.deps.Engine.OpenFile(ctx, q)
 	if errors.Is(err, cache.ErrNotFound) {
+		if testHookSettleWait != nil {
+			testHookSettleWait(root)
+		}
 		if _, err := h.f.deps.Engine.Settle(ctx, store.ID{Repo: h.repo.Name, Upstream: up.Name, Key: p}); err != nil {
 			return nil, nil, err
 		}
@@ -19817,6 +19909,11 @@ rows:
     runs: 2
     setup: |
       rpm --import {{.RPMKeyFile}}
+      # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+      # guide (spec §7, §12): disabled here, in the row, not in the guide
+      # under test, so this row needs no egress to Fedora's infrastructure
+      # (step-1 spec §2, §11, final review I1).
+      dnf config-manager setopt fedora-cisco-openh264.enabled=0
     script: |
       sh -e snippets/repos.fedora
       dnf -y install km-hello
@@ -19825,8 +19922,6 @@ rows:
       grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
     assert:
       stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
-      # fedora-cisco-openh264's metalink stays (the guide leaves it on
-      # codecs.fedoraproject.org): only Fedora's own repositories' must go.
       stdout_absent: ["metalink?repo=fedora-$releasever", "metalink?repo=fedora-43&", "metalink?repo=fedora-debug-", "metalink?repo=fedora-source-", "metalink?repo=updates-", "GPG check FAILED", "Curl error"]
       fixture:
         rpm_packages_min: 2
@@ -19850,6 +19945,11 @@ rows:
     runs: 2
     setup: |
       rpm --import {{.RPMKeyFile}}
+      # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+      # guide (spec §7, §12): disabled here, in the row, not in the guide
+      # under test, so this row needs no egress to Fedora's infrastructure
+      # (step-1 spec §2, §11, final review I1).
+      dnf config-manager setopt fedora-cisco-openh264.enabled=0
     script: |
       sh -e snippets/repos.fedora
       dnf -y install km-hello
@@ -19858,8 +19958,6 @@ rows:
       grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
     assert:
       stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/"]
-      # fedora-cisco-openh264's metalink stays (the guide leaves it on
-      # codecs.fedoraproject.org): only Fedora's own repositories' must go.
       stdout_absent: ["metalink?repo=fedora-$releasever", "metalink?repo=fedora-44&", "metalink?repo=fedora-debug-", "metalink?repo=fedora-source-", "metalink?repo=updates-", "GPG check FAILED", "Curl error"]
       fixture:
         rpm_packages_min: 2
@@ -20163,6 +20261,11 @@ rows:
       after_from: |
         COPY RPM-GPG-KEY-kissmirror-test {{.RPMKeyFile}}
         RUN rpm --import {{.RPMKeyFile}}
+        # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+        # guide (spec §7, §12): disabled here, before the snippet's own RUN,
+        # not in the guide under test, so this build needs no egress to
+        # Fedora's infrastructure (step-1 spec §2, §11, final review I1).
+        RUN dnf config-manager setopt fedora-cisco-openh264.enabled=0
       run_after: |
         km-hello
         if grep -rqsF "{{.HostPort}}" /etc/yum.repos.d /etc/dnf /usr/share/dnf5/repos.d /var/cache/dnf /var/cache/libdnf5; then echo KM-LEAKED; else echo KM-NO-LEAK; fi
@@ -20531,6 +20634,13 @@ rows:
     runs: 2
     setup: |
       rpm --import {{.RPMKeyFile}}
+      # fedora-cisco-openh264 is left on codecs.fedoraproject.org by the
+      # guide (spec §7, §12): disabled here, in the row, not in the guide
+      # under test, so this row needs no egress to Fedora's infrastructure
+      # (step-1 spec §2, §11, final review I1). config-manager writes an
+      # override that applies regardless of where the repository file
+      # itself lives, so it works before the guide's own copy step too.
+      dnf config-manager setopt fedora-cisco-openh264.enabled=0
     script: |
       sh -e snippets/repos.fedora
       dnf -y install km-hello
@@ -23510,4 +23620,5 @@ git commit -m "test(rpm): signed fixture repositories in every preset's layout a
 | Lane A | text bound 64 × `rpm.index_cache` (Oracle's primary is 1.09 GB of text); `<format>` skipped before the XML reader; primary tables keyed by root and checksum; a zchunk index read by Range filled whole in the background, bounded by its listed size, once per checksum, retried after a failure |
 | Integration | an index path no noted generation lists waits for a `repomd.xml` still being revalidated (the push race); `repomd.xml`'s `<size>` read |
 | Review | directives refused; 1 KiB fields; older generations only through held tables; failed fetches remembered for a minute; two parses at once; a primary href must be an index under its root; held index copies compared whatever the checksum type; epel-release from the distribution's signed extras; a keys-over-http pitfall; a package asked during a revalidation may be proxied once (dnf's order is covered) |
+| Execution | Task 3: `testHookSettleWait` (nil in production) replaces a sleep in the lookup-leaves test; final review: the Fedora rows disable `fedora-cisco-openh264` in their setup (and the Dockerfile row before the guide's RUN), `TestDNFCheckMatchesRealLabels` keeps the check's label evidence offline, the http pitfall names what plain http leaves unprotected (metadata freshness without `repo_gpgcheck`); deferred: failure memories keyed per format rather than per repo, the out-of-root scan's sort under one lock, one commit trailer naming another model |
 | apk | the apk tamper check's flake (reused connection) is fixed here, with the rpm check written the same way |
