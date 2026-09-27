@@ -206,8 +206,13 @@ type Repo struct {
 	Name string `yaml:"-"`
 	// Builtin says that the name is a catalogue entry and the definition
 	// came from it, overridden or not (defaults first-run spec §2.1).
-	Builtin bool   `yaml:"-"`
-	Format  string `yaml:"format"`
+	Builtin bool `yaml:"-"`
+	// Type is TypeHosted for a hosted repo and empty for a proxy repo, the
+	// default, whether the file wrote `type: proxy` or nothing (hosted spec
+	// §4): a proxy repo resolves exactly as it did before hosted repos
+	// existed, and Show writes no type for it. Ask Hosted, not Type.
+	Type   string `yaml:"type,omitempty"`
+	Format string `yaml:"format"`
 	// UnusedDays is the repo's own value when it sets one, else
 	// cleanup.unused_days; 0 keeps objects forever (cleanup rule 1, §10).
 	UnusedDays int      `yaml:"unused_days"`
@@ -221,6 +226,25 @@ type Repo struct {
 	// port), on which bare /v2/<name> is always this repo. Empty: none.
 	Listen    string      `yaml:"listen,omitempty"`
 	Upstreams []*Upstream `yaml:"upstreams"`
+
+	// The fields of a hosted repo (hosted spec §4); a proxy repo has none of
+	// them. A hosted repo has no upstreams, and its UnusedDays is zero:
+	// cleanup never evicts what was published (hosted spec §6.2).
+	//
+	// ReadOnly freezes the repo: writes are refused, reads unaffected.
+	ReadOnly bool `yaml:"read_only,omitempty"`
+	// MaxUpload is the largest file or blob one upload may carry, the
+	// format's default when the file does not set it.
+	MaxUpload Size `yaml:"max_upload,omitempty"`
+	// Overwrite (raw) lets a PUT replace an existing file.
+	Overwrite bool `yaml:"overwrite,omitempty"`
+	// ImmutableTags (oci) is the tags that can never move; nil for none.
+	ImmutableTags *Pattern `yaml:"immutable_tags,omitempty"`
+	// Retention is the rules of hosted spec §9.1; empty keeps everything.
+	Retention []RetentionRule `yaml:"retention,omitempty"`
+	// RetentionMaxFraction is the safety valve of hosted spec §9.4: a pass
+	// that would delete more of the repo's units stops. In (0, 1].
+	RetentionMaxFraction float64 `yaml:"retention_max_fraction,omitempty"`
 }
 
 // OCI is the format-wide configuration of the OCI spec §5.2.

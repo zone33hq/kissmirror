@@ -57,6 +57,16 @@ func (c *Config) Show(w io.Writer) error {
 		if err := value.Encode(r); err != nil {
 			return err
 		}
+		// A hosted repo shows its type and its own fields, and never the
+		// upstreams and unused_days it cannot have: a reload of Show's
+		// output would refuse them (hosted spec §4).
+		if r.Hosted() {
+			mapDelete(&value, "unused_days")
+			mapDelete(&value, "upstreams")
+			key := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: r.Name}
+			repos.Content = append(repos.Content, key, &value)
+			continue
+		}
 		switch r.Format {
 		case FormatOCI:
 			if err := showOCIUpstreams(&value, r.Upstreams); err != nil {

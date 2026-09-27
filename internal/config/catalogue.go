@@ -88,6 +88,11 @@ func parseCatalogue(defaults []byte) (embedded, error) {
 		if e == nil || e.Note == "" {
 			return out, fmt.Errorf("catalogue.%s: a definition and a note are required", name)
 		}
+		// Every catalogue entry is a proxy repo: a hosted repo is the
+		// operator's own, and a type here would be merged under it.
+		if e.Type != "" {
+			return out, fmt.Errorf("catalogue.%s.type: a catalogue entry is a proxy repo and has no type", name)
+		}
 		repo, err := resolveRepo(name, &e.rawRepo, 0, raw.Presets, os.LookupEnv)
 		if err != nil {
 			return out, err
@@ -134,8 +139,15 @@ func expandCatalogue(repos, cat *yaml.Node) ([]string, error) {
 		if entry == nil {
 			continue
 		}
-		mapDelete(entry, "note")
 		value := repos.Content[i+1]
+		// A hosted repo (or any type but proxy) of a catalogue name is the
+		// operator's own repo: the entry is ignored, neither merged nor
+		// compared, and resolve does not mark the repo built-in (hosted spec
+		// §4, defaults spec §2.3).
+		if t := mapGet(value, "type"); t != nil && !isNull(t) && t.Value != "" && t.Value != TypeProxy {
+			continue
+		}
+		mapDelete(entry, "note")
 		if f, g := mapGet(value, "format"), mapGet(entry, "format"); f != nil && !isNull(f) && f.Value != "" && g != nil && f.Value != g.Value {
 			return nil, fmt.Errorf("repos.%s: format %s differs from the built-in repo %s (%s); give your own repo another name", name, f.Value, name, g.Value)
 		}

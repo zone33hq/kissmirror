@@ -78,6 +78,16 @@ type rawRepo struct {
 	Aliases    []string      `yaml:"aliases"`
 	Listen     string        `yaml:"listen"`
 	Upstreams  []rawUpstream `yaml:"upstreams"`
+
+	// The keys of a hosted repo (hosted spec §4, hosted.go). ImmutableTags
+	// is kept as its node because it is a pattern or a boolean.
+	Type                 string             `yaml:"type"`
+	ReadOnly             *bool              `yaml:"read_only"`
+	MaxUpload            *Size              `yaml:"max_upload"`
+	Overwrite            *bool              `yaml:"overwrite"`
+	ImmutableTags        *rawNode           `yaml:"immutable_tags"`
+	Retention            []rawRetentionRule `yaml:"retention"`
+	RetentionMaxFraction *float64           `yaml:"retention_max_fraction"`
 }
 
 type rawUpstream struct {

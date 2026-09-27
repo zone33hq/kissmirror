@@ -26,6 +26,8 @@ func TestShowRoundTrips(t *testing.T) {
 		// user's own: each is restated in full, and keeps its kind.
 		"override": "data: /d\noci: { default_repo: ghcr }\nrepos: { ghcr: { upstreams: [ { preset: ghcr.io, ttl: 5m, blob_hosts: [] } ] }, quay: , " +
 			"tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\" } ] } }\n",
+		// A hosted repo beside a proxy one (hosted spec §4).
+		"hosted": "data: /d\nrepos: { pypi: , tools: { type: hosted, format: raw, overwrite: true, retention: [ { match: 'rc/.*', keep_last: 3 } ] } }\n",
 	}
 	for name, text := range texts {
 		t.Run(name, func(t *testing.T) {

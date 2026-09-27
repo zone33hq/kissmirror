@@ -144,6 +144,15 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 		// before enabled: false, so that a mistyped name one means to switch
 		// off is not accepted in silence.
 		builtin := slices.Contains(raw.catalogue, name)
+		// A hosted repo named like a catalogue entry is the operator's own:
+		// expandCatalogue left the entry out, and the repo is not built-in
+		// (hosted spec §4). A type this version does not have is refused
+		// before the sentence about format and upstreams, which is not the
+		// problem.
+		if err := checkRepoType("repos."+name, rr); err != nil {
+			return nil, err
+		}
+		builtin = builtin && !isHosted(rr)
 		if !builtin && (rr == nil || rr.Format == "") {
 			return nil, fmt.Errorf("repos.%s: a new repo needs format and upstreams%s", name, catalogueHint(name, raw.catalogue))
 		}
@@ -278,6 +287,14 @@ func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]ra
 	where := "repos." + name
 	if !slices.Contains([]string{FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, FormatMaven}, rr.Format) {
 		return nil, fmt.Errorf("%s: format must be %q, %q, %q, %q, %q, %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, FormatMaven, rr.Format)
+	}
+	// A hosted repo (or a type this version refuses) is resolved on its own
+	// path: none of what follows applies to it (hosted spec §4).
+	if rr.Type != "" && rr.Type != TypeProxy {
+		return resolveHosted(where, name, rr)
+	}
+	if err := checkProxyKeys(where, rr); err != nil {
+		return nil, err
 	}
 	if len(rr.Upstreams) == 0 {
 		return nil, fmt.Errorf("%s: at least one upstream is required", where)
