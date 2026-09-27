@@ -1,0 +1,39 @@
+{{define "purpose"}}
+Point sbt at this instance: ~/.sbt/repositories names the mirror, and `-Dsbt.override.build.repos=true` makes every build resolve through it alone.
+{{end}}
+
+{{define "snippet:repositories"}}
+# ~/.sbt/repositories replaces the repositories of the sbt launcher and,
+# with sbt.override.build.repos, those of every build. sbt.repository.config
+# names the file, so that sbt reads it wherever its own home is.
+{{- if .CentralNote}}
+# {{.CentralNote}}
+{{- end}}
+{{- if .GoogleNote}}
+# {{.GoogleNote}}
+{{- end}}
+mkdir -p ~/.sbt
+cat > ~/.sbt/repositories <<'EOF'
+[repositories]
+  local
+{{- if .CentralHas}}
+  {{.Central}}: {{.CentralURL}}{{if .Insecure}}, allowInsecureProtocol{{end}}
+{{- else}}
+  maven-central
+{{- end}}
+{{- if .GoogleHas}}
+  {{.Google}}: {{.GoogleURL}}{{if .Insecure}}, allowInsecureProtocol{{end}}
+{{- end}}
+EOF
+export SBT_OPTS="${SBT_OPTS:+$SBT_OPTS }-Dsbt.override.build.repos=true -Dsbt.repository.config=$HOME/.sbt/repositories"
+{{end}}
+
+{{define "check"}}
+With the SBT_OPTS the snippet exported (-Dsbt.override.build.repos and -Dsbt.repository.config), `sbt update` resolves the build's dependencies through the mirror, and the dashboard at {{.Host}}/ counts them in the {{.Central}} row.
+{{end}}
+
+{{define "pitfalls"}}
+sbt looks for ~/.sbt/repositories in the home of the user it runs as, which an image may set apart from $HOME (a container run as root with HOME=/home/sbtuser): the snippet names the file in SBT_OPTS with -Dsbt.repository.config, so keep that flag where SBT_OPTS is set another way.
+sbt plugins published in the Ivy layout (repo.scala-sbt.org) are not a Maven repository: a build that needs them keeps that repository in the file, after the mirror.
+{{template "pitfalls:common" .}}
+{{end}}

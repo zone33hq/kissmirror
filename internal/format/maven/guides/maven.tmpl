@@ -1,0 +1,38 @@
+{{define "purpose"}}
+{{- if .CentralHas}}
+Point Maven 3.9 and 4 at this instance: Maven Central through {{.Central}}{{if .GoogleHas}} and Google's repository through {{.Google}}{{end}}, one mirror per repository id, in ~/.m2/settings.xml. Build files stay as they are.
+{{- else}}
+Point Maven at this instance once {{.Central}} is listed under `repos:`: until then Maven Central is fetched from repo.maven.apache.org.
+{{- end}}
+{{end}}
+
+{{define "snippet:settings.xml"}}
+{{template "settings" .}}
+{{end}}
+
+{{define "snippet:maven.check"}}
+# Resolves commons-lang3 into an empty local repository, so that every file
+# is fetched, and prints the line that names the mirror it came from. grep
+# exits 1 when no line does: that is the check failing, and Maven's log is
+# printed before it stops.
+{{- if .CentralNote}}
+# {{.CentralNote}}
+{{- end}}
+repo="$(mktemp -d)"
+mvn -B -Dmaven.repo.local="$repo" dependency:get -Dartifact=org.apache.commons:commons-lang3:3.17.0 -Dtransitive=false > "$repo.log" || { cat "$repo.log"; exit 1; }
+grep -F 'Downloaded from kissmirror-{{.Central}}: {{.CentralURL}}org/apache/commons/commons-lang3/3.17.0/commons-lang3-3.17.0.jar' "$repo.log" || { cat "$repo.log"; exit 1; }
+rm -rf "$repo" "$repo.log"
+{{end}}
+
+{{define "check"}}
+{{- if .CentralHas}}
+`mvn -B dependency:get -Dartifact=org.apache.commons:commons-lang3:3.17.0` prints `Downloaded from kissmirror-{{.Central}}: {{.CentralURL}}…` for each file it fetches, and `curl -sI {{.CentralURL}}org/apache/commons/commons-lang3/maven-metadata.xml` shows an `X-KissMirror-Cache` header. Build on two machines: the dashboard at {{.Host}}/ counts misses for the first and hits for the second in the {{.Central}} row.
+{{- else}}
+Until {{.Central}} is listed under `repos:`, Maven prints `Downloaded from central: https://repo.maven.apache.org/…` for each file it fetches.
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+A build that declares Google's repository under another id than google needs its own `<mirror>`, with that id in `<mirrorOf>`, pointing at {{.GoogleURL}}.
+{{template "pitfalls:common" .}}
+{{end}}
