@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/cache"
@@ -81,6 +82,15 @@ func (h *hostedHandler) serve(w http.ResponseWriter, r *http.Request) cache.Outc
 		return jsonFail(w, http.StatusNotFound, cache.NotFound, "not found")
 	}
 	if !validName(name) {
+		if r.Method == http.MethodPut || r.Method == http.MethodDelete {
+			if c, ok := authz.CallerFrom(r.Context()); ok {
+				action := audit.ActionPublish
+				if r.Method == http.MethodDelete {
+					action = audit.ActionDelete
+				}
+				h.f.deps.Hosted.RefuseRequest(r.Context(), c, h.repo.Name, action, name, "invalid name")
+			}
+		}
 		return jsonFail(w, http.StatusBadRequest, "", "not an npm package name")
 	}
 	switch {
@@ -150,6 +160,15 @@ func (h *hostedHandler) serveRegistry(w http.ResponseWriter, r *http.Request, se
 		case !ok || len(rest) == 0 || rest[0] != "dist-tags" || len(rest) > 2:
 			return jsonFail(w, http.StatusNotFound, cache.NotFound, "not found")
 		case !validName(name):
+			if r.Method == http.MethodPut || r.Method == http.MethodDelete {
+				if c, ok := authz.CallerFrom(r.Context()); ok {
+					action := audit.ActionTagSet
+					if r.Method == http.MethodDelete {
+						action = audit.ActionTagDelete
+					}
+					h.f.deps.Hosted.RefuseRequest(r.Context(), c, h.repo.Name, action, name, "invalid name")
+				}
+			}
 			return jsonFail(w, http.StatusBadRequest, "", "not an npm package name")
 		case len(rest) == 1:
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {

@@ -475,3 +475,32 @@ func TestHostedPublishIntoAFullPackage(t *testing.T) {
 		g.want(resp, text, http.StatusRequestEntityTooLarge, tc.want)
 	}
 }
+
+// Invalid names and files are audited as refused when a write is rejected
+// (Plan R review I1): DELETE with an invalid package name, dist-tags PUT on
+// invalid name, tarball DELETE with invalid file. Every deprecation or
+// unpublish refusal is audited (Plan R review I2): a version gone since the
+// package was read, a sidecar unreadable, the version changed, or the version
+// not deprecated.
+func TestHostedWriteRefusalsAreAudited(t *testing.T) {
+	g := newHostedNPM(t)
+	g.publish("demo", "1.0.0", "latest")
+	g.publish("demo", "2.0.0", "latest")
+	g.audit.take()
+
+	// Invalid package name on DELETE.
+	resp, text := g.do(http.MethodDelete, "/npm-local/Demo%20Upper/-rev/1-x", nil)
+	g.want(resp, text, http.StatusBadRequest, "")
+	g.wantAudit("delete refused Demo Upper: invalid name")
+
+	// Invalid package name on dist-tags PUT (invalid characters).
+	resp, text = g.put("/npm-local/-/package/invalid%3Aname/dist-tags/latest", `"1.0.0"`)
+	g.want(resp, text, http.StatusBadRequest, "")
+	g.wantAudit("tag.set refused invalid:name: invalid name")
+
+	// Invalid file on tarball DELETE (file starting with dot).
+	resp, text = g.do(http.MethodDelete, "/npm-local/demo/-/.tgz", nil)
+	g.want(resp, text, http.StatusBadRequest, "")
+	g.wantAudit("delete refused demo/-/.tgz: invalid file")
+
+}

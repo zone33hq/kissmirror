@@ -86,6 +86,7 @@ func (h *hostedHandler) metaPut(w http.ResponseWriter, r *http.Request, c authz.
 		switch _, err := hs.DeleteUnit(ctx, c, h.repo, unit); {
 		case errors.Is(err, hosted.ErrNotFound):
 			// Gone since the package was read: never a 404 (ruling R11).
+			hs.RefuseRequest(ctx, c, h.repo.Name, audit.ActionDelete, unit, "not found")
 			return jsonFail(w, http.StatusConflict, cache.Refused, staleRev)
 		case err != nil:
 			return h.opFailed(w, r, err, unit)
@@ -107,7 +108,31 @@ func (h *hostedHandler) metaPut(w http.ResponseWriter, r *http.Request, c authz.
 			hs.RefuseRequest(ctx, c, h.repo.Name, audit.ActionDeprecate, unit, msg)
 			return jsonFail(w, http.StatusBadRequest, cache.Refused, msg)
 		case errors.Is(err, hosted.ErrNotFound):
+			// Version is gone since the package was read: never a 404.
+			stateAction := audit.ActionDeprecate
+			if state == "" {
+				stateAction = audit.ActionUndeprecate
+			}
+			hs.RefuseRequest(ctx, c, h.repo.Name, stateAction, unit, "not found")
 			return jsonFail(w, http.StatusConflict, cache.Refused, staleRev)
+		case errors.Is(err, hosted.ErrUnreadable):
+			stateAction := audit.ActionDeprecate
+			if state == "" {
+				stateAction = audit.ActionUndeprecate
+			}
+			hs.RefuseRequest(ctx, c, h.repo.Name, stateAction, unit, "unreadable")
+			return h.opFailed(w, r, err, unit)
+		case errors.Is(err, hosted.ErrChanged):
+			stateAction := audit.ActionDeprecate
+			if state == "" {
+				stateAction = audit.ActionUndeprecate
+			}
+			hs.RefuseRequest(ctx, c, h.repo.Name, stateAction, unit, "changed")
+			return h.opFailed(w, r, err, unit)
+		case errors.Is(err, hosted.ErrNotDeprecated):
+			// Only undeprecate can return this error
+			hs.RefuseRequest(ctx, c, h.repo.Name, audit.ActionUndeprecate, unit, "not deprecated")
+			return h.opFailed(w, r, err, unit)
 		case err != nil:
 			return h.opFailed(w, r, err, unit)
 		}
@@ -198,6 +223,7 @@ func (h *hostedHandler) deleteTarball(w http.ResponseWriter, r *http.Request, na
 	hs := h.f.deps.Hosted
 	key := tarballKey(name, file)
 	if !validFile(file) || !validKey(key) {
+		hs.RefuseRequest(ctx, c, h.repo.Name, audit.ActionDelete, key, "invalid file")
 		return jsonFail(w, http.StatusBadRequest, "", "not a tarball file name")
 	}
 	switch tomb, err := hs.Tombstoned(ctx, h.repo.Name, key); {
