@@ -371,18 +371,62 @@ func (s *FS) Sidecar(ctx context.Context, id ID) (*Meta, error) {
 // re-review N2). Stat cannot decide it, since it answers ErrNotFound for a
 // sidecar it cannot read over bytes that are there. A directory at the path
 // is not the object's bytes.
+//
+// A blob reference's bytes are in the shared tree, not at its object path
+// (Plan S ruling S3): a hosted OCI layer, whose sidecar is a blob reference,
+// is there when blobs/sha256/<hex> is a regular file of the size its
+// sidecar records, the check every read of a blob makes (OCI spec §6.1); a
+// file of another size is not its bytes, and reconcile reports it lost. A
+// sidecar that cannot be read over a blob key says nothing of where its
+// bytes are, so either place counts, which keeps them. Nor does a sidecar
+// that is gone: a layer whose reference was lost (a partial restore of
+// meta/, a damaged directory) while a stored manifest still names it has
+// its bytes in the shared tree, and reconcile must not finish a delete
+// that never happened and remove them (Plan S ruling S105, re-review 1
+// I-new-1). So either place counts there too; a raw repo's file whose key
+// looks like a blob's is still found at its object path.
 func (s *FS) HasObject(ctx context.Context, id ID) (bool, error) {
 	if err := id.Validate(); err != nil {
 		return false, err
 	}
-	fi, err := os.Lstat(s.objectPath(id))
-	switch {
-	case err == nil:
-		return !fi.IsDir(), nil
-	case absent(err):
-		return false, nil
+	paths, size, err := s.bytesPaths(id)
+	if err != nil {
+		return false, err
 	}
-	return false, failed("stat", id, err)
+	for _, p := range paths {
+		fi, err := os.Lstat(p)
+		switch {
+		case err == nil && size >= 0 && (!fi.Mode().IsRegular() || fi.Size() != size):
+		case err == nil && !fi.IsDir():
+			return true, nil
+		case err != nil && !absent(err):
+			return false, failed("stat", id, err)
+		}
+	}
+	return false, nil
+}
+
+// bytesPaths are where HasObject and HashObject look for the bytes of id: its
+// object path, or for a blob reference the blob's path in the shared tree
+// (Plan S ruling S3). size is the size a blob reference's sidecar records,
+// which its bytes must have, and -1 when any file counts.
+func (s *FS) bytesPaths(id ID) (paths []string, size int64, err error) {
+	digest, blob := IsBlobKey(id.Key)
+	if !blob {
+		return []string{s.objectPath(id)}, -1, nil
+	}
+	m, err := s.readMeta(id)
+	switch {
+	case err == nil && m.Kind == KindBlob:
+		return []string{s.BlobPath(m.SHA256)}, m.Size, nil
+	case errors.Is(err, ErrUnreadable), errors.Is(err, ErrNotFound):
+		// ErrUnreadable wraps ErrNotFound: both keep the bytes wherever
+		// they are (Plan S ruling S105).
+		return []string{s.objectPath(id), s.BlobPath(digest)}, -1, nil
+	case err == nil:
+		return []string{s.objectPath(id)}, -1, nil
+	}
+	return nil, 0, err
 }
 
 // HashObject returns the sha256 and the modification time of the file at
@@ -391,29 +435,50 @@ func (s *FS) HasObject(ctx context.Context, id ID) (bool, error) {
 // object without a sidecar and without a row by, to tell the bytes of a
 // delete a crash cut short, which its tombstone names, from an original
 // (Plan P final review I1). The time is the open file's, read before the
-// bytes.
+// bytes. A blob reference's bytes are read where HasObject looks for them
+// (Plan S ruling S3).
 func (s *FS) HashObject(ctx context.Context, id ID) (string, time.Time, error) {
 	if err := id.Validate(); err != nil {
 		return "", time.Time{}, err
 	}
-	f, err := os.Open(s.objectPath(id))
+	paths, size, err := s.bytesPaths(id)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	for _, p := range paths {
+		sum, mod, err := hashFile(p, size)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", time.Time{}, failed("read", id, err)
+		}
+		return sum, mod, nil
+	}
+	return "", time.Time{}, ErrNotFound
+}
+
+// hashFile hashes the regular file at path, ErrNotFound when there is none,
+// or when size is not -1 and the file does not have it.
+func hashFile(path string, size int64) (string, time.Time, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		if absent(err) {
 			return "", time.Time{}, ErrNotFound
 		}
-		return "", time.Time{}, failed("open", id, err)
+		return "", time.Time{}, err
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return "", time.Time{}, failed("stat", id, err)
+		return "", time.Time{}, err
 	}
-	if !fi.Mode().IsRegular() {
+	if !fi.Mode().IsRegular() || size >= 0 && fi.Size() != size {
 		return "", time.Time{}, ErrNotFound
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return "", time.Time{}, failed("read", id, err)
+		return "", time.Time{}, err
 	}
 	return hex.EncodeToString(h.Sum(nil)), fi.ModTime(), nil
 }

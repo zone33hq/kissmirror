@@ -220,6 +220,18 @@ func (s *FS) commitBlob(id ID, tmp string, m *Meta, sidecar []byte) error {
 	default:
 		return failed("commit", id, err)
 	}
+	// A hosted reference is an original's (Plan S ruling S3): nothing can
+	// fetch the layer again, so the blob's rename, whether this commit made
+	// it or a proxy's fill did, is durable before the reference is written,
+	// as commitHosted makes an object's, and the reference's after.
+	if id.Hosted() {
+		if err := s.syncDirs(filepath.Dir(blob), s.blobs); err != nil {
+			if placed {
+				s.dropUnreferenced(context.Background(), m.SHA256)
+			}
+			return failed("commit", id, err)
+		}
+	}
 	if err := s.writeSidecar(id, sidecar); err != nil {
 		s.prune(filepath.Dir(s.metaPath(id)), s.meta)
 		if placed {
@@ -229,6 +241,11 @@ func (s *FS) commitBlob(id ID, tmp string, m *Meta, sidecar []byte) error {
 			s.dropUnreferenced(context.Background(), m.SHA256)
 		}
 		return err
+	}
+	if id.Hosted() {
+		if err := s.syncDirs(filepath.Dir(s.metaPath(id)), s.meta); err != nil {
+			return failed("commit", id, err)
+		}
 	}
 	return nil
 }
@@ -302,9 +319,22 @@ func (s *FS) LinkBlob(ctx context.Context, id ID, m *Meta) error {
 	if err != nil {
 		return err
 	}
+	if id.Hosted() {
+		// A hosted mount (Plan S ruling S3): the blob is made durable before
+		// the reference that vouches for it, the reference after, as a
+		// hosted commit does.
+		if err := s.syncDirs(filepath.Dir(path), s.blobs); err != nil {
+			return failed("link", id, err)
+		}
+	}
 	if err := s.writeSidecar(id, sidecar); err != nil {
 		s.prune(filepath.Dir(s.metaPath(id)), s.meta)
 		return err
+	}
+	if id.Hosted() {
+		if err := s.syncDirs(filepath.Dir(s.metaPath(id)), s.meta); err != nil {
+			return failed("link", id, err)
+		}
 	}
 	return nil
 }

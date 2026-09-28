@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -378,5 +379,46 @@ func TestWalkHosted(t *testing.T) {
 	want := []string{"libs/_hosted/g.txt", "tools/_hosted/dir/f.txt"}
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("walk: %v, want %v", got, want)
+	}
+}
+
+// WalkHostedSidecars reads the sidecars of one repo's hosted keys under a
+// directory, their objects there or not, and stops at one it cannot read
+// (Plan S ruling S80): the blob collection marks from it.
+func TestWalkHostedSidecars(t *testing.T) {
+	s := newFS(t)
+	hid := func(repo, key string) ID { return ID{Repo: repo, Upstream: HostedUpstream, Key: key} }
+	putHosted(t, s, hid("tools", "manifests/a/-/one"), "1", sampleRecord())
+	putHosted(t, s, hid("tools", "manifests/b/c/-/two"), "2", sampleRecord())
+	putHosted(t, s, hid("tools", "manifests/lost"), "3", sampleRecord())
+	must(t, os.Remove(s.objectPath(hid("tools", "manifests/lost"))))
+	putHosted(t, s, hid("tools", "other/x"), "4", sampleRecord())
+	putHosted(t, s, hid("libs", "manifests/y"), "5", sampleRecord())
+	var got []string
+	walk := func() error {
+		got = nil
+		return s.WalkHostedSidecars(ctx, "tools", "manifests", func(m *Meta) error { got = append(got, m.Key); return nil })
+	}
+	must(t, walk())
+	sort.Strings(got)
+	if want := []string{"manifests/a/-/one", "manifests/b/c/-/two", "manifests/lost"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("walked %q, want %q", got, want)
+	}
+	if err := s.WalkHostedSidecars(ctx, "none", "manifests", func(*Meta) error { return nil }); err != nil {
+		t.Fatalf("a repo without the directory: %v", err)
+	}
+	must(t, os.WriteFile(s.metaPath(hid("tools", "manifests/b/c/-/two")), []byte("{not json"), 0o600))
+	if err := walk(); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("a sidecar that does not decode: %v", err)
+	}
+	// A sidecar that names another object says nothing of this one.
+	b, err := os.ReadFile(s.metaPath(hid("libs", "manifests/y")))
+	must(t, err)
+	must(t, os.WriteFile(s.metaPath(hid("tools", "manifests/b/c/-/two")), b, 0o600))
+	if err := walk(); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("a sidecar of another object: %v", err)
+	}
+	if err := s.WalkHostedSidecars(ctx, "tools", "../x", func(*Meta) error { return nil }); err == nil {
+		t.Fatal("a directory outside the keys")
 	}
 }

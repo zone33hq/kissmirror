@@ -26,6 +26,12 @@ type Records interface {
 	PutRecord(ctx context.Context, key string, doc []byte) error
 	GetRecord(ctx context.Context, key string) ([]byte, error) // ErrNotFound
 	DeleteRecord(ctx context.Context, key string) error        // absent is not an error
+	// DeleteRecords is DeleteRecord for a batch (Plan S ruling S103): it
+	// removes the records in order, stops at the first it cannot remove,
+	// and makes the removals durable once for the batch rather than once
+	// per record. It returns how many records, from the first, are no
+	// longer there; the error names the first failure.
+	DeleteRecords(ctx context.Context, keys []string) (int, error)
 	// WalkRecords calls fn for every record, in the lexical order of the
 	// keys. A file that is not a record (a name that is no record key, a
 	// directory entry that is not a regular file, a document over
@@ -257,6 +263,51 @@ func (s *FS) recordPath(key string) string {
 	return filepath.Join(s.records, filepath.FromSlash(key))
 }
 
+// PointerNames returns the names of the pointers of one kind and scope in
+// records/ (the tags of an image: "<repo>/tags/<image>/<name>.json"), read
+// from the directory, the truth, not the index: at most limit+1 of them, in
+// no order, so that a caller tells a scope over its bound from one at it
+// without reading more (Plan S rulings S84, S81). What is not a record file
+// (a directory of a deeper scope, a name without ".json") is not counted. A
+// scope with no pointer has none; a directory that cannot be listed is an
+// error.
+func (s *FS) PointerNames(ctx context.Context, repo, kind, scope string, limit int) ([]string, error) {
+	dir := repo + "/" + kind + "/" + scope
+	if err := ValidateRecordKey(dir + "/x" + recordSuffix); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(s.recordPath(dir))
+	if err != nil {
+		if absent(err) || errors.Is(err, syscall.ENOTDIR) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("store: records of %s: %w", dir, err)
+	}
+	defer f.Close()
+	var out []string
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		entries, err := f.ReadDir(256)
+		for _, e := range entries {
+			name, ok := strings.CutSuffix(e.Name(), recordSuffix)
+			if !ok || name == "" || !e.Type().IsRegular() {
+				continue
+			}
+			if out = append(out, name); len(out) > limit {
+				return out, nil
+			}
+		}
+		if err == io.EOF || len(entries) == 0 && err == nil {
+			return out, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("store: records of %s: %w", dir, err)
+		}
+	}
+}
+
 // PutRecord writes a record with the commit protocol (hosted spec §5.1): a
 // temporary file in tmp/, fsync, rename into records/, then an fsync of every
 // directory from the record's up to records/ itself, so that the record, and
@@ -381,6 +432,84 @@ func (s *FS) DeleteRecord(ctx context.Context, key string) error {
 	return nil
 }
 
+// DeleteRecords removes a batch of records, in order, as DeleteRecord does
+// each (Plan S ruling S103): a record that is not there counts as removed,
+// and the first that cannot be removed (a directory of other records, a
+// failed removal) stops the batch, the ones after it untouched. Every key
+// is checked before anything is removed. Each directory a removal was
+// made in, and each parent up to records/, is then synced once for the
+// whole batch, not once per record: a delete by digest of a manifest with
+// 800 tags spent 16 s in directory syncs under its image's lock (four per
+// tag). n is how many records, from the first, are no longer there, which
+// holds when the error is the sync's too: they are gone from the tree, and
+// only their durability is in doubt, as for DeleteRecord.
+func (s *FS) DeleteRecords(ctx context.Context, keys []string) (n int, err error) {
+	for _, key := range keys {
+		if err := ValidateRecordKey(key); err != nil {
+			return 0, err
+		}
+	}
+	var dirs []string
+	seen := map[string]bool{}
+	for _, key := range keys {
+		path := s.recordPath(key)
+		fi, lerr := os.Lstat(path)
+		switch {
+		case lerr != nil && !absent(lerr):
+			err = fmt.Errorf("store: record %s: %w", key, lerr)
+		case lerr == nil && fi.IsDir():
+			err = fmt.Errorf("%w: record %s is a directory of other records", ErrConflict, key)
+		case lerr == nil:
+			if rerr := os.Remove(path); rerr != nil && !absent(rerr) {
+				err = fmt.Errorf("store: record %s: %w", key, rerr)
+			}
+		}
+		if err != nil {
+			break
+		}
+		n++
+		if dir := filepath.Dir(path); lerr == nil && !seen[dir] {
+			seen[dir] = true
+			dirs = append(dirs, dir)
+		}
+	}
+	if serr := s.syncDirSet(dirs, s.records); serr != nil && err == nil {
+		err = fmt.Errorf("store: records: %w", serr)
+	}
+	for _, dir := range dirs {
+		s.prune(dir, s.records)
+	}
+	return n, err
+}
+
+// syncDirSet is syncDirs for several directories under one root: each of
+// them and each parent up to and including root is synced once, deepest
+// first along each chain. A directory that is gone was pruned by another
+// removal, which synced its parent; it is not an error.
+func (s *FS) syncDirSet(dirs []string, root string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	done := map[string]bool{}
+	for _, dir := range dirs {
+		for !done[dir] {
+			done[dir] = true
+			if s.fault != nil {
+				if err := s.fault("sync", dir); err != nil {
+					return err
+				}
+			}
+			if err := syncDir(dir); err != nil && !absent(err) {
+				return err
+			}
+			if dir == root || !strings.HasPrefix(dir, root+string(filepath.Separator)) {
+				break
+			}
+			dir = filepath.Dir(dir)
+		}
+	}
+	return nil
+}
+
 // RecordConflict reports whether a record of that key could not be written
 // because the tree holds the other half of a file-and-directory pair
 // (review I3): ErrConflict when a directory is where the record would be (the
@@ -474,6 +603,12 @@ func (s *FS) syncDirs(dir, root string) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for {
+		if s.fault != nil {
+			// A test sees which directories are made durable ("sync").
+			if err := s.fault("sync", dir); err != nil {
+				return err
+			}
+		}
 		if err := syncDir(dir); err != nil {
 			return err
 		}
