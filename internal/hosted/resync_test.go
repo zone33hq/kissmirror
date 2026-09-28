@@ -203,3 +203,39 @@ func TestAFailedTombstoneRemovalMarksTheHostedIndexStale(t *testing.T) {
 		}
 	}
 }
+
+// An upload whose checks read the index is refused before its body is read
+// while the index cannot answer them (Plan Q final review M8): audited and
+// counted as refused, as it is under the lock, and not a byte staged.
+func TestAnUploadThatNeedsTheIndexIsRefusedBeforeItsBody(t *testing.T) {
+	for _, stale := range []bool{true, false} {
+		g := pypiRig(t)
+		ix := Index(g.ix)
+		if stale {
+			if err := g.ix.MarkHostedStale(); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			ix = notReady{g.ix}
+		}
+		svc, err := New(Deps{Config: g.cfg, Store: g.st, Index: ix, Engine: g.eng, Audit: g.audit, Now: g.clock.now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := g.pypiUpload("demo", "demo-1.0.tar.gz", "1.0", "")
+		u.Body, u.Length = failingReader{t}, 100
+		if _, err := svc.Publish(ctx, u); !errors.Is(err, ErrIndexNotReady) {
+			t.Fatalf("stale %v: %v", stale, err)
+		}
+		calls := g.audit.recorded()
+		if len(calls) != 1 || calls[0].result != "refused" || calls[0].detail["reason"] != "index not ready" {
+			t.Errorf("stale %v: audit %+v", stale, calls)
+		}
+		if n := svc.uploads.Value("tools", resultRefused); n != 1 {
+			t.Errorf("stale %v: counted %d refused", stale, n)
+		}
+		if !g.tmpIsEmpty() {
+			t.Errorf("stale %v: something was staged", stale)
+		}
+	}
+}

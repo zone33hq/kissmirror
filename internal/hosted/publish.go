@@ -173,6 +173,14 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		return refuse(resultTooLarge, "too large", ErrTooLarge, map[string]any{"size": u.Length, "max_upload": limit})
 	}
 
+	// An upload whose checks read the index (the same file, a release's
+	// yank and hold: Plan Q rulings Q28, Q31) is refused before a byte is
+	// read while the index cannot answer them (Plan Q final review M8),
+	// audited and counted as it is under the lock, where it is read again.
+	if (u.SameFile != nil || u.Repo.Format == config.FormatPyPI) && !s.IndexReady() {
+		return refuse(resultRefused, "index not ready", ErrIndexNotReady, nil)
+	}
+
 	// The disk before the body: a client is told 507 before it sends a
 	// byte (ruling R22). A body of unknown length asks only for min_free:
 	// max_upload is a cut, not a size, and asking for it would refuse a
