@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -502,5 +503,64 @@ func TestPyPIDeleteEndpoint(t *testing.T) {
 	want := "repo:libs ok|repo:libs ok|repo:libs refused|repo:frozen refused"
 	if strings.Join(got, "|") != want {
 		t.Errorf("audit %q, want %q", strings.Join(got, "|"), want)
+	}
+}
+
+// recordFailingStore fails the PutRecord calls after the first ok ones.
+type recordFailingStore struct {
+	*store.FS
+	mu sync.Mutex
+	ok int
+}
+
+func (s *recordFailingStore) PutRecord(ctx context.Context, key string, doc []byte) error {
+	s.mu.Lock()
+	if s.ok == 0 {
+		s.mu.Unlock()
+		return errors.New("store: disk I/O error")
+	}
+	s.ok--
+	s.mu.Unlock()
+	return s.FS.PutRecord(ctx, key, doc)
+}
+
+// A release delete that fails after some of its files went says how many
+// went, in the answer's error, which `kissmirror pypi delete` prints as it
+// is (Plan Q final review M7): the operator knows the release is partly
+// deleted, and that running the delete again finishes it.
+func TestAPartialReleaseDeleteSaysWhatWent(t *testing.T) {
+	g := newRig(t)
+	g.publishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+	g.publishPyPI("demo", "demo-1.0-py3-none-any.whl", "1.0")
+	eng, err := cache.New(cache.Options{Config: g.ops.Config, Store: g.st, Index: g.ix, Registry: metrics.NewRegistry(),
+		Tallies: metrics.NewTallies(), Events: metrics.NewEvents()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng.Close)
+	fs := &recordFailingStore{FS: g.st, ok: 1}
+	svc, err := hosted.New(hosted.Deps{Config: g.ops.Config, Store: fs, Index: g.ix, Engine: eng, Audit: g.az})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := &Ops{Authz: g.az, Hosted: svc, Workers: g.w, Config: g.ops.Config}
+	root := authz.Caller{Principal: auth.Root, Via: audit.ViaCLI, IP: "127.0.0.1"}
+	h := Handler(ops, g.ops.Config)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(authz.WithCaller(r.Context(), root)))
+	}))
+	t.Cleanup(srv.Close)
+	client := &admin.Client{Base: srv.URL}
+	var res DeleteResult
+	err = client.Do(ctx, http.MethodPost, PathPyPIDelete, nil, DeleteRequest{Repo: "libs", Project: "demo", Version: "1.0"}, &res)
+	if err == nil || !strings.Contains(err.Error(), "1 of the release's files was deleted before it stopped") {
+		t.Fatalf("a partial delete: %v", err)
+	}
+	// Run again, it finishes.
+	fs.mu.Lock()
+	fs.ok = 10
+	fs.mu.Unlock()
+	if err := client.Do(ctx, http.MethodPost, PathPyPIDelete, nil, DeleteRequest{Repo: "libs", Project: "demo", Version: "1.0"}, &res); err != nil || res.Files != 1 {
+		t.Fatalf("the second run: %+v, %v", res, err)
 	}
 }

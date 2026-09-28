@@ -185,6 +185,16 @@ func (o *Ops) DeleteRelease(ctx context.Context, c authz.Caller, repo, project, 
 		return res, err
 	}
 	res.Files, err = o.Hosted.DeleteUnit(ctx, c, r, res.Unit)
+	if err != nil && res.Files > 0 {
+		// The answer of a failure carries only its error, which is all
+		// `kissmirror pypi delete` prints: it says what went (Plan Q final
+		// review M7). The error's kind, and so its status, is kept.
+		files := fmt.Sprintf("%d of the release's files were", res.Files)
+		if res.Files == 1 {
+			files = "1 of the release's files was"
+		}
+		err = fmt.Errorf("%w (%s deleted before it stopped: run the delete again to finish it)", err, files)
+	}
 	return res, err
 }
 
