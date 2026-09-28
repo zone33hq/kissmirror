@@ -8,6 +8,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/guides"
 )
 
@@ -30,14 +31,20 @@ type snippetSpec struct {
 }
 
 // guideSpec declares one environment: its template file, and the snippets it
-// renders, in the order they are shown.
+// renders, in the order they are shown. A hosted environment is a guide of
+// hosted repos only, and every other one of proxy repos only (Plan Q ruling
+// Q14): a proxy repo takes no upload, and a hosted repo is never an index to
+// use alone in place of PyPI.
 type guideSpec struct {
 	env, title string
 	snippets   []snippetSpec
+	hosted     bool
 }
 
 // specs are the seven pypi environments of spec §11.7, in the order the
 // index lists them: the two installers first, then the build environments.
+// The three of a hosted repo follow (hosted spec §10): twine first, which the
+// dashboard shows a hosted repo with, as it shows a proxy repo with pip.
 //
 // Each environment's snippets for an open repo come first, then those "with
 // a token" for a closed one (auth spec §11), whose identifiers end in
@@ -74,6 +81,23 @@ var specs = []guideSpec{
 		{id: "jenkins", title: "Pipeline", lang: "groovy"},
 		{id: "jenkins.token", title: "With a token: pipeline", lang: "groovy"},
 	}},
+	{env: "twine", title: "twine and pip", hosted: true, snippets: []snippetSpec{
+		{id: "pypirc.token", title: "With a token: ~/.pypirc", lang: "bash"},
+		{id: "twine.upload", title: "Publish with twine", lang: "bash"},
+		{id: "twine.env.token", title: "With a token: publish from CI, without .pypirc", lang: "bash"},
+		{id: "pip.install.token", title: "With a token: install with pip, from this repo alone", lang: "bash"},
+		{id: "pypi.delete.token", title: "With a token: delete a file", lang: "bash"},
+	}},
+	{env: "uv-publish", title: "uv publish", hosted: true, snippets: []snippetSpec{
+		{id: "uv.index", title: "pyproject.toml: the repo as an explicit index", lang: "toml"},
+		{id: "uv.credentials.token", title: "With a token: the index's credentials", lang: "bash"},
+		{id: "uv.publish", title: "Publish with uv", lang: "bash"},
+		{id: "uv.add", title: "Install: a package pinned to this repo", lang: "bash"},
+	}},
+	{env: "poetry-publish", title: "Poetry publish", hosted: true, snippets: []snippetSpec{
+		{id: "poetry.publish.token", title: "With a token: the repository and its credentials, then publish", lang: "bash"},
+		{id: "poetry.source", title: "Install: a package pinned to this repo", lang: "bash"},
+	}},
 }
 
 // Guides returns the pypi guide templates, one per environment.
@@ -91,23 +115,34 @@ type guideTemplate struct {
 	tmpl *template.Template
 }
 
-// newGuideTemplate parses an environment's template file. A template that
-// does not parse, or that is missing a block a snippet needs, is a
-// programming error caught by the package's tests, never at run time.
+// newGuideTemplate parses an environment's template file, and for a hosted
+// environment guides/hosted.tmpl, which holds what the three share. A
+// template that does not parse, or that is missing a block a snippet needs,
+// is a programming error caught by the package's tests, never at run time.
 func newGuideTemplate(s guideSpec) *guideTemplate {
-	body, err := guideFiles.ReadFile("guides/" + s.env + ".tmpl")
-	if err != nil {
-		panic(fmt.Sprintf("pypi: guide %s: %v", s.env, err))
+	files := []string{s.env}
+	if s.hosted {
+		files = append(files, "hosted")
 	}
-	t, err := template.New(s.env).Parse(string(body))
-	if err != nil {
-		panic(fmt.Sprintf("pypi: guide %s: %v", s.env, err))
+	t := template.New(s.env)
+	for _, name := range files {
+		body, err := guideFiles.ReadFile("guides/" + name + ".tmpl")
+		if err != nil {
+			panic(fmt.Sprintf("pypi: guide %s: %v", s.env, err))
+		}
+		if _, err := t.Parse(string(body)); err != nil {
+			panic(fmt.Sprintf("pypi: guide %s: %s: %v", s.env, name, err))
+		}
 	}
 	return &guideTemplate{spec: s, tmpl: t}
 }
 
 func (g *guideTemplate) Env() string   { return g.spec.env }
 func (g *guideTemplate) Title() string { return g.spec.title }
+
+// ForRepo scopes the guide (guides.RepoScoped): a hosted environment is a
+// hosted repo's, every other one a proxy repo's (Plan Q ruling Q14).
+func (g *guideTemplate) ForRepo(r *config.Repo) bool { return r.Hosted() == g.spec.hosted }
 
 // Render produces the guide for one instance and one repo.
 func (g *guideTemplate) Render(d guides.Data) (guides.Guide, error) {
@@ -165,8 +200,20 @@ type view struct {
 	Hostname string // host alone, without the port: pip's trusted-host
 	Repo     string
 	Index    string // the index-url: <host>/<repo>/simple/
-	Insecure bool   // plain http
-	Pinned   bool   // some names are pinned to an upstream: this is the only index
+	// IndexHosted is the index-url of a hosted repo's pip snippet, with
+	// __token__ and the shell's $KISSMIRROR_TOKEN as its credentials.
+	IndexHosted string
+	// Upload is a hosted repo's upload URL, <host>/<repo>/, the legacy
+	// upload API's (hosted spec §8.2); RepoEnv the repo's name as uv and
+	// Poetry spell it in an environment variable: upper case, every other
+	// character than a letter or a digit an underscore.
+	Upload, RepoEnv string
+	// ReadOnly and MaxUpload are a hosted repo's settings, which its
+	// guides' pitfalls name.
+	ReadOnly  bool
+	MaxUpload string
+	Insecure  bool // plain http
+	Pinned    bool // some names are pinned to an upstream: this is the only index
 
 	// Token is the secret the "with a token" snippets a person pastes carry,
 	// or the <TOKEN> placeholder (auth spec §11). IndexToken is the
@@ -209,11 +256,38 @@ func newView(d guides.Data) (view, error) {
 	}
 	return view{
 		Host: host, HostPort: hostPort, Hostname: hostname(hostPort), Repo: d.Repo.Name,
-		Index:    host + "/" + d.Repo.Name + "/simple/",
+		Index:       host + "/" + d.Repo.Name + "/simple/",
+		IndexHosted: scheme + "://__token__:${KISSMIRROR_TOKEN}@" + hostPort + "/" + d.Repo.Name + "/simple/",
+		Upload:      host + "/" + d.Repo.Name + "/", RepoEnv: envName(d.Repo.Name),
+		ReadOnly: d.Repo.ReadOnly, MaxUpload: maxUpload(d.Repo),
 		Insecure: d.Insecure, Pinned: d.Pinned,
 		Token: d.Secret(), IndexToken: withPassword(d.Secret()),
 		IndexCI: withPassword("${KISSMIRROR_TOKEN}"), IndexActions: withPassword("${{ secrets.KISSMIRROR_TOKEN }}"),
 	}, nil
+}
+
+// envName is a repo's name as uv and Poetry read it from an environment
+// variable's (UV_INDEX_<NAME>_PASSWORD, POETRY_HTTP_BASIC_<NAME>_PASSWORD):
+// upper case, with every character but a letter or a digit an underscore.
+func envName(repo string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z':
+			return r - 'a' + 'A'
+		case r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			return r
+		}
+		return '_'
+	}, repo)
+}
+
+// maxUpload is a hosted repo's max_upload as its configuration spells it,
+// "" for a proxy repo.
+func maxUpload(r *config.Repo) string {
+	if !r.Hosted() || r.MaxUpload == 0 {
+		return ""
+	}
+	return r.MaxUpload.String()
 }
 
 // hostname is host[:port] without the port. pip 9.0.3 — the RHEL 8 client of

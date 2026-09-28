@@ -38,6 +38,17 @@ repos:
   tools:
     type: hosted
     format: raw
+  # Python packages, which twine, uv and Poetry publish: a unit is a release
+  # with all its files, keep_last counts per project, and match is against
+  # the release key, the version without its trailing .0 segments down to
+  # two (1.2.0 and 1.2 are both 1.2, so '1\.2' matches them and not 1.2.1).
+  # The last five development releases of each project are kept.
+  libs:
+    type: hosted
+    format: pypi
+    retention:
+      - match: '.*\.dev[0-9]+'
+        keep_last: 5
 {{end}}
 
 {{define "snippet:hosted.retention"}}
@@ -48,6 +59,21 @@ kissmirror retention plan tools-ci
 # now. A pass that would delete more than retention_max_fraction of a repo
 # (and more than ten files) deletes nothing and waits for --confirm.
 kissmirror retention run tools-ci
+{{end}}
+
+{{define "snippet:hosted.pypi"}}
+# A pypi repo's release with a flaw: yank it rather than delete it. pip and
+# uv then skip it unless it is pinned with ==, so that a lock file keeps
+# working; kissmirror pypi unyank takes it back.
+kissmirror pypi yank libs demo-pkg 1.2.0 --reason "CVE-2026-1234: use 1.2.1"
+# A unit of a pypi repo is a release, named <project>==<release key> as
+# kissmirror retention plan libs lists it: 1.2.0 is demo-pkg==1.2. Hold one
+# to keep it whatever retention says, until it is released. A file uploaded
+# later into a yanked or held release is yanked or held with it.
+kissmirror hold libs demo-pkg==1.2 --reason "shipped to customer X"
+# A release published by mistake: delete every file of it. The tombstones
+# stand, so that no spelling of its file names is published again.
+kissmirror pypi delete libs demo-pkg 1.3.0
 {{end}}
 
 {{define "snippet:hosted.backup"}}

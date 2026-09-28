@@ -19,7 +19,14 @@ var wantSnippets = map[string][]string{
 	"gitlab-ci":      {"gitlab-ci", "gitlab-ci.token"},
 	"github-actions": {"github-actions", "github-actions.token"},
 	"jenkins":        {"jenkins", "jenkins.token"},
+	"twine":          {"pypirc.token", "twine.upload", "twine.env.token", "pip.install.token", "pypi.delete.token"},
+	"uv-publish":     {"uv.index", "uv.credentials.token", "uv.publish", "uv.add"},
+	"poetry-publish": {"poetry.publish.token", "poetry.source"},
 }
+
+// hostedEnvs are the environments of a hosted repo (Plan Q ruling Q14), in
+// the order its guides are listed; every other one is a proxy repo's.
+var hostedEnvs = []string{"twine", "uv-publish", "poetry-publish"}
 
 // tokenSecrets is how many times each "with a token" snippet holds the
 // secret (auth spec §11): once where a person pastes it, and never in a
@@ -28,6 +35,8 @@ var wantSnippets = map[string][]string{
 // not named here holds it nowhere.
 var tokenSecrets = map[string]int{
 	"pip.conf.token": 1, "pip.netrc": 1, "uv.token": 1, "poetry.token": 1,
+	"pypirc.token": 1, "pip.install.token": 1, "uv.credentials.token": 1, "poetry.publish.token": 1,
+	"pypi.delete.token": 1,
 }
 
 // tokenVariants are the snippets of the "with a token" variants: each
@@ -35,6 +44,8 @@ var tokenSecrets = map[string]int{
 var tokenVariants = []string{
 	"pip.conf.token", "pip.netrc", "uv.token", "poetry.token", "dockerfile.python.token",
 	"gitlab-ci.token", "github-actions.token", "jenkins.token",
+	"pypirc.token", "twine.env.token", "pip.install.token", "uv.credentials.token", "poetry.publish.token",
+	"pypi.delete.token",
 }
 
 func guideData(host string, pinned bool) guides.Data {
@@ -47,7 +58,9 @@ func guideData(host string, pinned bool) guides.Data {
 	return guides.Data{Host: host, Repo: repo, Insecure: strings.HasPrefix(host, "http://"), Pinned: pinned}
 }
 
-func TestGuidesCoverTheSevenEnvironments(t *testing.T) {
+// The seven environments of spec §11.7 and the three of a hosted repo
+// (Plan Q ruling Q14).
+func TestGuidesCoverTheTenEnvironments(t *testing.T) {
 	reg := guides.New()
 	for _, tpl := range Guides() {
 		reg.Add(config.FormatPyPI, tpl)
@@ -141,6 +154,9 @@ func TestGuidesLeadWithTheSingleIndexSetupWhenNamesArePinned(t *testing.T) {
 		pinned, err := tpl.Render(guideData("https://m.example", true))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if slices.Contains(hostedEnvs, tpl.Env()) {
+			continue // a hosted repo has no upstream to pin a name to
 		}
 		if pinned.Purpose == plain.Purpose {
 			t.Errorf("%s: a repo with pinned names reads the same as one without", tpl.Env())

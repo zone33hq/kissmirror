@@ -1,0 +1,53 @@
+{{define "purpose"}}
+Publish to {{.Repo}} with uv, and install from it with each of your packages pinned to it. {{template "hosted-purpose" .}}
+{{end}}
+
+{{define "snippet:uv.index"}}
+# pyproject.toml of the project that publishes to {{.Repo}}, and of every
+# project that installs from it. explicit = true: uv takes from this index
+# only the packages pinned to it in [tool.uv.sources], and looks for those
+# nowhere else. `uv add --index` pins one:
+#   [tool.uv.sources]
+#   your-package = { index = "{{.Repo}}" }
+[[tool.uv.index]]
+name = "{{.Repo}}"
+url = "{{.Index}}"
+publish-url = "{{.Upload}}"
+explicit = true
+{{end}}
+
+{{define "snippet:uv.credentials.token"}}
+# uv reads the credentials of the index named {{.Repo}} from these variables,
+# to publish and to install: the user name __token__, the password a token
+# with write on {{.Repo}} to publish, read to install.
+export UV_INDEX_{{.RepoEnv}}_USERNAME=__token__
+export UV_INDEX_{{.RepoEnv}}_PASSWORD="${KISSMIRROR_TOKEN:-{{.Token}}}"
+{{end}}
+
+{{define "snippet:uv.publish"}}
+# The files uv build wrote to dist/. --index names the index above: the files
+# go to its publish-url, and its url is the --check-url, so that a file
+# already stored with the same bytes is skipped. Trusted publishing is
+# PyPI's, not this instance's.
+uv publish --index {{.Repo}} --trusted-publishing never
+{{end}}
+
+{{define "snippet:uv.add"}}
+# Add a package of {{.Repo}} to the project: uv pins it to the index in
+# [tool.uv.sources], so that it is resolved from {{.Repo}} alone, and every
+# other package from your default index.
+PACKAGE="${PACKAGE:-your-package}"
+uv add --index "{{.Repo}}={{.Index}}" "$PACKAGE"
+{{end}}
+
+{{define "check"}}
+`uv publish -v` prints each upload and the instance's answer; a file already stored with the same bytes is reported as `already exists, skipping`. `uv tree` shows the packages of the project, and uv.lock records each with the index it came from.
+{{end}}
+
+{{define "pitfalls"}}
+The credentials go by the index's name: `UV_INDEX_{{.RepoEnv}}_PASSWORD` for the `[[tool.uv.index]]` named `{{.Repo}}`. Rename the index and the variables follow.
+Without `--trusted-publishing never`, uv first asks the instance for a PyPI trusted-publishing token, fails, and prints an error before it publishes with the token.
+An index without `explicit = true` is searched for every package: a name of yours that PyPI also has can then be taken from the wrong index.
+`publish-url` ends in `/{{.Repo}}/`, and `url`, the index, in `/{{.Repo}}/simple/`: uv publishes to the first and checks the second.
+{{template "hosted-pitfalls" .}}
+{{end}}

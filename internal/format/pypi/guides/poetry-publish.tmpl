@@ -1,0 +1,33 @@
+{{define "purpose"}}
+Publish to {{.Repo}} with Poetry, and install from it with each of your packages pinned to it. {{template "hosted-purpose" .}}
+{{end}}
+
+{{define "snippet:poetry.publish.token"}}
+# The repository {{.Repo}} and its credentials: the user name __token__, the
+# password a token with write on {{.Repo}}. Poetry keeps them in the system
+# keyring, or in its auth.toml when there is none.
+poetry config repositories.{{.Repo}} {{.Upload}}
+poetry config http-basic.{{.Repo}} __token__ "${KISSMIRROR_TOKEN:-{{.Token}}}"
+# Build the project, then publish what it wrote to dist/.
+poetry publish --build -r {{.Repo}}
+{{end}}
+
+{{define "snippet:poetry.source"}}
+# Install a package of {{.Repo}}: an explicit source serves only the packages
+# added from it, and every other name still comes from your primary source.
+# It reads with the credentials of the same name, http-basic.{{.Repo}} above.
+poetry source add --priority=explicit {{.Repo}} {{.Index}}
+PACKAGE="${PACKAGE:-your-package}"
+poetry add --source {{.Repo}} "$PACKAGE"
+{{end}}
+
+{{define "check"}}
+`poetry publish -vv` prints each upload and the instance's answer. `poetry source show` lists the project's sources, where `{{.Repo}}` must be `explicit`, and poetry.lock names the source of each package.
+{{end}}
+
+{{define "pitfalls"}}
+In CI, give Poetry the token with `POETRY_HTTP_BASIC_{{.RepoEnv}}_USERNAME=__token__` and `POETRY_HTTP_BASIC_{{.RepoEnv}}_PASSWORD` from the CI's secret store instead of `poetry config`, which writes it to disk.
+`--priority=explicit` is what keeps your packages and the other names apart; a `primary` or `supplemental` source is searched for every package.
+The repository ends in `/{{.Repo}}/`, and the source, the index, in `/{{.Repo}}/simple/`: Poetry publishes to the first and installs from the second.
+{{template "hosted-pitfalls" .}}
+{{end}}

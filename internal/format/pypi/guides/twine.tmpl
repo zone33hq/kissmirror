@@ -1,0 +1,64 @@
+{{define "purpose"}}
+Publish wheels and sdists to {{.Repo}} with twine, and install them with pip. {{template "hosted-purpose" .}}
+{{end}}
+
+{{define "snippet:pypirc.token"}}
+# ~/.pypirc names this repo for `twine upload -r {{.Repo}}`. The password is
+# a token with write on {{.Repo}}, the user name __token__. The file holds a
+# secret: it is written readable by you alone.
+KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Token}}}"
+umask 077
+cat > ~/.pypirc <<EOF
+[distutils]
+index-servers = {{.Repo}}
+
+[{{.Repo}}]
+repository = {{.Upload}}
+username = __token__
+password = $KISSMIRROR_TOKEN
+EOF
+{{end}}
+
+{{define "snippet:twine.upload"}}
+# Every file python -m build (or uv build, or poetry build) wrote to dist/.
+twine upload -r {{.Repo}} dist/*
+{{end}}
+
+{{define "snippet:twine.env.token"}}
+# In CI, without a .pypirc: twine reads these variables, and the token comes
+# from the CI's secret store as KISSMIRROR_TOKEN.
+export TWINE_REPOSITORY_URL={{.Upload}}
+export TWINE_USERNAME=__token__
+export TWINE_PASSWORD="$KISSMIRROR_TOKEN"
+twine upload dist/*
+{{end}}
+
+{{define "snippet:pip.install.token"}}
+# pip installs from this repo alone: everything the package needs must be
+# here too (the pitfalls say why never beside PyPI). The token is the
+# password of the index URL, pip's one place for it.
+KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Token}}}"
+PACKAGE="${PACKAGE:-your-package}"
+pip install --index-url "{{.IndexHosted}}" {{if .Insecure}}--trusted-host {{.Hostname}} {{end}}"$PACKAGE"
+{{end}}
+
+{{define "snippet:pypi.delete.token"}}
+# Delete one file of {{.Repo}}, with a token that has delete on it: pip and
+# uv no longer see it, and its name, spelt any way, is never published
+# again. PROJECT is the project as the page links it, FILE the file's name.
+# It prints 204.
+KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Token}}}"
+PROJECT="${PROJECT:-your-package}"
+FILE="${FILE:-your_package-1.0.tar.gz}"
+curl -fsS -o /dev/null -w '%{http_code}\n' -X DELETE -u "__token__:$KISSMIRROR_TOKEN" "{{.Upload}}files/_hosted/$PROJECT/$FILE"
+{{end}}
+
+{{define "check"}}
+`twine upload --verbose` prints the instance's answer to each file: `200 OK`, or the reason of a 400. `curl -fsS -u "__token__:$KISSMIRROR_TOKEN" {{.Index}}<project>/` lists the files of a project as pip sees them, with their sha256 and, for a yanked version, `data-yanked` and its reason.
+{{end}}
+
+{{define "pitfalls"}}
+`-r {{.Repo}}` names the section of ~/.pypirc; without it twine uploads to PyPI. `--repository-url {{.Upload}}` is the same without the file.
+The upload URL ends in `/{{.Repo}}/`, not in `/{{.Repo}}/simple/`, which is the index pip reads.
+{{template "hosted-pitfalls" .}}
+{{end}}
