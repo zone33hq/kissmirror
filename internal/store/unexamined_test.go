@@ -42,13 +42,15 @@ func TestWalkHostedGoesOnPastWhatItCannotRead(t *testing.T) {
 		t.Fatalf("got %v, want 3 entries counted", err)
 	}
 	// Each is named, so that the hosted resync can tell a sidecar from a
-	// directory whose contents are unknown (Plan R ruling R35).
+	// directory whose contents are unknown (Plan R ruling R35), and each by
+	// its repo, the directory's too, so that it can pass over what is not a
+	// hosted repo's (Plan R Task 7 review, minor).
 	var named []string
 	for _, e := range ue.Entries {
 		named = append(named, fmt.Sprintf("%s|%s|%v|%v", e.Repo, e.Key, e.Dir, e.Path != "" && e.Err != nil))
 	}
 	sort.Strings(named)
-	if want := []string{"tools|c.txt|false|true", "tools|d.txt|false|true", "||true|true"}; !reflect.DeepEqual(named, want) {
+	if want := []string{"tools|c.txt|false|true", "tools|d.txt|false|true", "tools||true|true"}; !reflect.DeepEqual(named, want) {
 		t.Fatalf("entries %q, want %q", named, want)
 	}
 	// Walk, the index rebuild's, keeps its rule: a directory it cannot read
@@ -93,6 +95,10 @@ func TestWalkRecordsGoesOnPastWhatItCannotRead(t *testing.T) {
 	if len(ue.Entries) != 2 || ue.Entries[0].Dir || ue.Entries[0].Key != TombstoneKey("tools", "c") || ue.Entries[0].Path != rec ||
 		!ue.Entries[1].Dir || ue.Entries[1].Path != dir {
 		t.Fatalf("entries %+v", ue.Entries)
+	}
+	// Each names its repo, records/<repo> (Plan R Task 7 review, minor).
+	if ue.Entries[0].Repo != "tools" || ue.Entries[1].Repo != "tools" {
+		t.Fatalf("repos %+v", ue.Entries)
 	}
 }
 

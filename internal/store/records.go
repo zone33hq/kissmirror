@@ -416,6 +416,16 @@ func (s *FS) RecordConflict(ctx context.Context, key string) error {
 // tombstone from the index without a word (Plan R rulings R18, R35).
 func (s *FS) WalkRecords(ctx context.Context, fn func(key string, doc []byte) error) error {
 	var skipped unexamined
+	// repoOf is the repo whose records/<repo> path is under, "" for
+	// records/ itself.
+	repoOf := func(path string) string {
+		rel, err := filepath.Rel(s.records, path)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			return ""
+		}
+		repo, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+		return repo
+	}
 	err := filepath.WalkDir(s.records, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if absent(err) {
@@ -423,7 +433,7 @@ func (s *FS) WalkRecords(ctx context.Context, fn func(key string, doc []byte) er
 			}
 			// A directory whose entries could not be listed: which records
 			// it holds is unknown.
-			skipped.add(Unexamined{Path: path, Dir: d == nil || d.IsDir(), Err: fmt.Errorf("store: walk records: %w", err)})
+			skipped.add(Unexamined{Path: path, Dir: d == nil || d.IsDir(), Repo: repoOf(path), Err: fmt.Errorf("store: walk records: %w", err)})
 			return nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -447,7 +457,7 @@ func (s *FS) WalkRecords(ctx context.Context, fn func(key string, doc []byte) er
 		case absent(err), errors.Is(err, errNotARecord):
 			return nil
 		}
-		skipped.add(Unexamined{Path: path, Key: key, Err: fmt.Errorf("store: walk records: %w", err)})
+		skipped.add(Unexamined{Path: path, Repo: repoOf(path), Key: key, Err: fmt.Errorf("store: walk records: %w", err)})
 		return nil
 	})
 	if err != nil {

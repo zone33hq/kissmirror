@@ -46,7 +46,9 @@ const resyncPage = 1000
 // sidecar the index has no row for, a directory under meta/<repo>/_hosted
 // or records/ whose contents are unknown. The pass still repairs everything
 // else, then returns an error that names the first path, which the worker
-// logs, once per pass; everything that reads the hosted part of the index
+// logs, once per pass (what it cannot read of a repo that is not a
+// configured hosted repo holds no hosted identity, and is passed over and
+// logged once per pass: Plan R Task 7 review, minor); everything that reads the hosted part of the index
 // (uploads, pages and package documents, listings, yanks, holds and
 // releases, dist-tag adds) answers 503 until an admin makes the file
 // readable or restores it (Plan R ruling R44). The mark is cleared when every step worked for
@@ -64,7 +66,10 @@ func (s *Service) Resync(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	marks := s.d.Index.HostedStaleMarks()
-	skips := resyncSkips{counted: map[string]bool{}}
+	skips := resyncSkips{counted: map[string]bool{}, hosted: func(repo string) bool {
+		r := s.d.Config.Repo(repo)
+		return r != nil && r.Hosted()
+	}}
 	err := s.resync(ctx, &skips)
 	// Whatever it managed to change is rendered again.
 	s.gens.resyncs.Add(1)
@@ -84,6 +89,10 @@ func (s *Service) Resync(ctx context.Context) (bool, error) {
 		s.log.Warn("the hosted resync passed over what it could not read, leaving the index as it was for those; reconcile reports them",
 			"entries", skips.n, "first", skips.first)
 	}
+	if skips.foreign > 0 {
+		s.log.Warn("the hosted resync passed over what it could not read of repos that are not a configured hosted repo, which hold no hosted identity",
+			"entries", skips.foreign, "first", skips.foreignPath)
+	}
 	cleared, err := s.d.Index.ClearHostedStale(marks)
 	if err != nil {
 		return false, fmt.Errorf("hosted: resync: %w", err)
@@ -99,14 +108,34 @@ func (s *Service) Resync(ctx context.Context) (bool, error) {
 // error) and what it could not read and keeps the mark for (held, with the
 // first one's path and error: Plan R ruling R35). counted are the keys of
 // the sidecars already counted, which the pass over the rows does not count
-// again; it holds at most store.MaxUnexamined keys.
+// again; it holds at most store.MaxUnexamined keys. hosted says whether a
+// repo is a configured hosted repo: only what the walks could not read of
+// one keeps the mark, and the rest is passed over (foreign, with the first
+// one's path: Plan R Task 7 review, minor), since the identity checks read
+// nothing of another repo.
 type resyncSkips struct {
-	n        int
-	first    error
-	counted  map[string]bool
-	held     int
-	heldPath string
-	heldErr  error
+	n           int
+	first       error
+	counted     map[string]bool
+	held        int
+	heldPath    string
+	heldErr     error
+	hosted      func(repo string) bool
+	foreign     int
+	foreignPath string
+}
+
+// other passes over an entry the walk named whose repo is known and is not a
+// configured hosted repo, and counts it: true when it did.
+func (k *resyncSkips) other(e store.Unexamined) bool {
+	if e.Repo == "" || k.hosted == nil || k.hosted(e.Repo) {
+		return false
+	}
+	if k.foreign == 0 {
+		k.foreignPath = e.Path
+	}
+	k.foreign++
+	return true
 }
 
 // skip counts an unreadable sidecar whose row stands.
@@ -144,14 +173,17 @@ func (k *resyncSkips) passRow(key string, err error) error {
 
 // holdRecord judges what could not be read of records/: a tombstone or a
 // pointer, which the identity checks read from the index, keeps the mark,
-// and so does a directory whose records are unknown. Any other error is
-// returned as it is.
+// and so does a directory whose records are unknown, unless it is of a repo
+// that is not a configured hosted repo, which is passed over. Any other
+// error is returned as it is.
 func (k *resyncSkips) holdRecord(err error) error {
 	var ue *store.UnexaminedError
 	switch {
 	case errors.As(err, &ue):
 		for _, e := range ue.Entries {
-			k.hold(1, e.Path, e.Err)
+			if !k.other(e) {
+				k.hold(1, e.Path, e.Err)
+			}
 		}
 		if rest := ue.Count - len(ue.Entries); rest > 0 {
 			k.hold(rest, "(more entries of records/)", ue.First)
@@ -167,14 +199,18 @@ func (k *resyncSkips) holdRecord(err error) error {
 // passHosted judges what the walk of meta/<repo>/_hosted could not examine
 // (Plan R ruling R35): a sidecar whose row the index has is passed over and
 // counted; a sidecar without one, a directory whose contents are unknown,
-// or an entry past those the walk named keeps the mark. Any other error is
-// returned as it is.
+// or an entry past those the walk named keeps the mark, unless it is of a
+// repo that is not a configured hosted repo, which is passed over. Any
+// other error is returned as it is.
 func (s *Service) passHosted(k *resyncSkips, err error) error {
 	var ue *store.UnexaminedError
 	if !errors.As(err, &ue) {
 		return err
 	}
 	for _, e := range ue.Entries {
+		if k.other(e) {
+			continue
+		}
 		if !e.Dir && e.Key != "" {
 			_, ok, gerr := s.d.Index.Get(e.Repo, store.HostedUpstream, e.Key)
 			if gerr != nil {

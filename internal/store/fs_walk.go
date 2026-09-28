@@ -98,7 +98,7 @@ func (s *FS) WalkHosted(ctx context.Context, fn func(*Meta) error) error {
 		}
 		repo, root := r.Name(), filepath.Join(s.meta, r.Name(), HostedUpstream)
 		skip := func(path string, dir bool, err error) {
-			e := Unexamined{Path: path, Dir: dir, Err: err}
+			e := Unexamined{Path: path, Dir: dir, Repo: repo, Err: err}
 			if rel, rerr := filepath.Rel(root, path); rerr == nil && !dir && strings.HasSuffix(rel, ".json") {
 				e.Repo, e.Key = repo, strings.TrimSuffix(filepath.ToSlash(rel), ".json")
 			}
@@ -169,9 +169,11 @@ type UnexaminedError struct {
 const MaxUnexamined = 100
 
 // Unexamined is one entry a walk passed over: a directory whose entries are
-// unknown (Dir), or a file at Path. Repo and Key name the hosted object of
-// a sidecar (WalkHosted) or the record key (WalkRecords, Repo empty); both
-// are empty when the walk could not tell.
+// unknown (Dir), or a file at Path. Repo is the repo whose directory the
+// entry is in, meta/<repo> or records/<repo>, which the hosted resync
+// judges by (Plan R Task 7 review, minor); Key names the hosted object of
+// a sidecar (WalkHosted) or the record key (WalkRecords). Each is empty
+// when the walk could not tell.
 type Unexamined struct {
 	Path      string
 	Dir       bool

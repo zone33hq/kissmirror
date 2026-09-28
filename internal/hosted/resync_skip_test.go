@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
@@ -321,4 +322,53 @@ func TestResyncWritesPointersUnderTheirPackageLock(t *testing.T) {
 		t.Fatal("still stale")
 	}
 	wantTags(t, g.tags("@corp/lib"), map[string]string{"latest": "1.0.0"})
+}
+
+// What the resync cannot read of a repo that is not a configured hosted
+// repo keeps nothing stale (Plan R Task 7 review, minor, hosted spec §16):
+// an unreadable meta/<repo> or records/<repo> of a proxy repo, or of a repo
+// no longer configured, holds no hosted identity. It is passed over, and
+// logged once per pass; the mark is cleared.
+func TestResyncPassesOverWhatIsNotAHostedRepos(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	for _, repo := range []string{"mirror", "gone"} {
+		t.Run(repo, func(t *testing.T) {
+			g := newRig(t)
+			g.cfg.Repos = append(g.cfg.Repos, &config.Repo{Name: "mirror", Type: config.TypeProxy, Format: config.FormatNPM})
+			g.mustPublish("a", "a")
+			if err := g.ix.Delete("tools", store.HostedUpstream, "a"); err != nil {
+				t.Fatal(err)
+			}
+			var paths []string
+			for _, dir := range []string{filepath.Join("meta", repo, store.HostedUpstream), filepath.Join("records", repo, store.RecordTombstones)} {
+				path := filepath.Join(g.st.Root(), dir)
+				if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				paths = append(paths, path)
+			}
+			// meta/<repo> itself, and a directory under records/<repo>.
+			for _, path := range []string{filepath.Dir(paths[0]), paths[1]} {
+				if err := os.Chmod(path, 0o000); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.Chmod(path, 0o700) })
+			}
+			if err := g.ix.MarkHostedStale(); err != nil {
+				t.Fatal(err)
+			}
+			svc, logs := g.logged(g.ix)
+			if cleared, err := svc.Resync(ctx); !cleared || err != nil {
+				t.Fatalf("resync: cleared %v, %v", cleared, err)
+			}
+			if _, ok, _ := g.ix.Get("tools", store.HostedUpstream, "a"); !ok {
+				t.Error("the row of a was not written")
+			}
+			if n := strings.Count(logs.String(), "not a configured hosted repo"); n != 1 {
+				t.Errorf("logged %d times:\n%s", n, logs.String())
+			}
+		})
+	}
 }
