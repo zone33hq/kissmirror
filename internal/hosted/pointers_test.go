@@ -1178,3 +1178,36 @@ func TestARetagWaitsForTheIndexUnderTheLock(t *testing.T) {
 	}
 	wantTags(t, g.tags("demo"), map[string]string{"latest": "2.0.0", "beta": "2.0.0"})
 }
+
+// A LatestOf that picks nothing while versions are left is the format's
+// mistake (Plan R Task 8 review, minor): latest would go with versions
+// still there, so the delete is ErrInternal before anything is audited,
+// as an unknown pick is, and nothing changes.
+func TestALatestOfThatPicksNothingIsInternal(t *testing.T) {
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0")
+	g.mustPublishNPM("demo", "2.0.0", "latest")
+	g.svc.SetLatestOf(config.FormatNPM, func([]string) string { return "" })
+	g.audit.reset()
+	_, err := g.svc.retagPlan(ctx, g.repo, store.RecordDistTags, "demo", map[string]bool{"2.0.0": true})
+	wantErr(t, err, ErrInternal)
+	wantErr(t, g.svc.Delete(ctx, admin, g.repo, NPMKey("demo", "2.0.0"), store.TombstoneDelete), ErrInternal)
+	if _, err := g.svc.DeleteUnit(ctx, admin, g.repo, "demo@2.0.0"); !errors.Is(err, ErrInternal) {
+		t.Errorf("delete unit: %v", err)
+	}
+	if calls := g.audit.recorded(); len(calls) != 0 {
+		t.Errorf("audit %+v", calls)
+	}
+	if _, ok := g.held(NPMKey("demo", "2.0.0")); !ok {
+		t.Fatal("the version went")
+	}
+	wantTags(t, g.tags("demo"), map[string]string{"latest": "2.0.0"})
+	// The last version: latest goes with it, as "" says.
+	if _, err := g.svc.DeleteUnit(ctx, admin, g.repo, "demo@1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.svc.DeleteUnit(ctx, admin, g.repo, "demo@2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	wantTags(t, g.tags("demo"), map[string]string{})
+}

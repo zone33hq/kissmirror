@@ -536,8 +536,14 @@ func (s *Service) retagPlan(ctx context.Context, repo *config.Repo, kind, pkg st
 	}
 	next := ""
 	if len(left) > 0 {
+		// A pick of none while versions are left would remove latest from
+		// a package that still installs, so it is the format's mistake as
+		// an unknown pick is (Plan R Task 8 review, minor).
 		next = latestOf(left)
-		if next != "" && !seen[next] {
+		if next == "" {
+			return nil, fmt.Errorf("%w: the %s format's LatestOf picked none of the %d versions left", ErrInternal, repo.Format, len(left))
+		}
+		if !seen[next] {
 			return nil, fmt.Errorf("%w: the %s format's LatestOf picked %q, which the package does not have", ErrInternal, repo.Format, next)
 		}
 	}
