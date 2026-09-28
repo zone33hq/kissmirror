@@ -286,6 +286,10 @@ func TestOpsNeedTheAdminRight(t *testing.T) {
 	if _, err := g.st.Stat(ctx, store.ID{Repo: "files", Upstream: store.HostedUpstream, Key: "ci/a"}); err != nil {
 		t.Errorf("a refused run deleted: %v", err)
 	}
+	// A refused release delete leaves the release (Plan Q final review M6).
+	if _, err := g.st.Stat(ctx, store.ID{Repo: "libs", Upstream: store.HostedUpstream, Key: "files/demo/demo-1.0.tar.gz"}); err != nil {
+		t.Errorf("a refused release delete deleted: %v", err)
+	}
 	var refused []string
 	records, _, err := audit.ReadDir(ctx, filepath.Join(g.data, "audit"), audit.Query{})
 	if err != nil {
