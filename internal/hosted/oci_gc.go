@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/index"
@@ -55,7 +56,7 @@ func (s *Service) ociMark(ctx context.Context, repo *config.Repo) (*ociSweep, er
 	if !s.IndexReady() {
 		return nil, ErrIndexNotReady
 	}
-	marked, err := s.ociMarked(ctx, repo.Name)
+	marked, err := s.ociMarked(ctx, repo.Name, 0)
 	if err != nil {
 		return nil, fmt.Errorf("hosted: the layers of %s cannot be collected: %w", repo.Name, err)
 	}
@@ -94,10 +95,17 @@ func (s *Service) ociMark(ctx context.Context, repo *config.Repo) (*ociSweep, er
 // hosted oci repo in the store name. It fails closed, the error naming the
 // key, on what it cannot judge: a record it cannot read, a sidecar under
 // manifests/ whose key is not a manifest's (Plan S final review T6-61),
-// which would otherwise be passed over with the layers it names, and a
-// manifest without its record or its summary.
-func (s *Service) ociMarked(ctx context.Context, repo string) (map[string]bool, error) {
+// which would otherwise be passed over with the layers it names, a
+// manifest without its record or its summary, and a manifest whose bytes
+// stand under objects/ while its sidecar is lost (Plan S final review I2):
+// the layers it names cannot be read from a record, and reconcile judges
+// it first. A file under manifests/ modified less than settle ago is not
+// judged: a commit in progress writes its bytes before its sidecar, which
+// the collection, holding the lock every manifest PUT takes, never meets,
+// and reconcile, which holds no lock, may.
+func (s *Service) ociMarked(ctx context.Context, repo string, settle time.Duration) (map[string]bool, error) {
 	marked := map[string]bool{}
+	described := map[string]bool{}
 	err := s.d.Store.WalkHostedSidecars(ctx, repo, strings.TrimSuffix(ociManifests, "/"), func(m *store.Meta) error {
 		if _, _, ok := ociManifestOfKey(m.Key); !ok {
 			return fmt.Errorf("%s: a sidecar under manifests/ whose key is not a manifest's", m.Key)
@@ -119,7 +127,31 @@ func (s *Service) ociMarked(ctx context.Context, repo string) (map[string]bool, 
 		for _, b := range sum.Blobs {
 			marked[b] = true
 		}
+		described[m.Key] = true
 		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = s.d.Store.WalkHostedObjects(ctx, repo, strings.TrimSuffix(ociManifests, "/"), func(key string, mod time.Time) error {
+		if described[key] || settle > 0 && time.Since(mod) < settle {
+			return nil
+		}
+		// Looked at again: a manifest committed since its directory was
+		// walked has its sidecar now, and one deleted since has neither.
+		id := store.ID{Repo: repo, Upstream: store.HostedUpstream, Key: key}
+		switch _, err := s.d.Store.Sidecar(ctx, id); {
+		case err == nil:
+			return nil
+		case !errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrUnreadable):
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		if there, err := s.d.Store.HasObject(ctx, id); err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		} else if !there {
+			return nil
+		}
+		return fmt.Errorf("%s: a manifest whose sidecar is lost; reconcile reports it, and its sidecar must be restored from a backup", key)
 	})
 	if err != nil {
 		return nil, err

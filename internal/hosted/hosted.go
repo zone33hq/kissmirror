@@ -223,6 +223,11 @@ type Store interface {
 	// what a hosted oci repo's blob collection marks from (Plan S ruling
 	// S80).
 	WalkHostedSidecars(ctx context.Context, repo, dir string, fn func(*store.Meta) error) error
+	// WalkHostedObjects is the key and the time of every file of a repo's
+	// hosted keys under a directory, its sidecar there or not, and stops at
+	// a directory it cannot list: the blob collection finds a manifest
+	// whose sidecar is lost by it (Plan S final review I2).
+	WalkHostedObjects(ctx context.Context, repo, dir string, fn func(key string, mod time.Time) error) error
 	// PointerNames are the names of a scope's pointers in records/, at most
 	// limit+1: an image's tags read from the truth (Plan S rulings S81,
 	// S84).

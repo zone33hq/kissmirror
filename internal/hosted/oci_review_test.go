@@ -943,3 +943,32 @@ func TestTheMarkWaitsForTheHostedIndex(t *testing.T) {
 		t.Fatal("the orphan went")
 	}
 }
+
+// A manifest whose sidecar is lost while its bytes stand under objects/
+// stops the collection, the error naming its key (Plan S final review I2):
+// the mark reads records, and one that is gone would otherwise cost the
+// manifest its layers. Reconcile judges the manifest first.
+func TestAManifestWithoutItsSidecarStopsTheCollection(t *testing.T) {
+	g := ociRig(t)
+	d := g.simpleImage("app", "", "a")
+	orphan := g.blob("orphan")
+	key := OCIManifestKey("app", hexOf(d))
+	if err := os.Remove(g.st.Root() + "/meta/tools/_hosted/" + key + ".json"); err != nil {
+		t.Fatal(err)
+	}
+	g.clock.advance(OCIBlobGrace + time.Hour)
+	g.audit.reset()
+	rep, err := g.svc.Run(ctx, admin, g.repo, false)
+	if err != nil || rep.GC || rep.GCBlobs != 0 || !g.blobThere(orphan) {
+		t.Fatalf("run: %+v %v, orphan there %v", rep, err, g.blobThere(orphan))
+	}
+	for _, b := range []string{"sha256:" + sum("config a"), "sha256:" + sum("layer a")} {
+		if !g.blobThere(b) {
+			t.Fatalf("a layer of a manifest without its sidecar went: %s", b)
+		}
+	}
+	calls := g.calls(audit.ActionRetentionPass)
+	if len(calls) != 1 || !strings.Contains(fmt.Sprint(calls[0].detail["gc_error"]), key) {
+		t.Fatalf("records %+v", calls)
+	}
+}

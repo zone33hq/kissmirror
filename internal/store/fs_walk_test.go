@@ -422,3 +422,34 @@ func TestWalkHostedSidecars(t *testing.T) {
 		t.Fatal("a directory outside the keys")
 	}
 }
+
+// WalkHostedObjects lists the files of one repo's hosted keys under a
+// directory, their sidecars there or not (Plan S final review I2): the blob
+// collection finds a manifest whose sidecar is lost by it.
+func TestWalkHostedObjects(t *testing.T) {
+	s := newFS(t)
+	hid := func(repo, key string) ID { return ID{Repo: repo, Upstream: HostedUpstream, Key: key} }
+	putHosted(t, s, hid("tools", "manifests/a/-/one"), "1", sampleRecord())
+	putHosted(t, s, hid("tools", "manifests/b/c/-/two"), "2", sampleRecord())
+	must(t, os.Remove(s.metaPath(hid("tools", "manifests/b/c/-/two"))))
+	putHosted(t, s, hid("tools", "other/x"), "4", sampleRecord())
+	putHosted(t, s, hid("libs", "manifests/y"), "5", sampleRecord())
+	var got []string
+	must(t, s.WalkHostedObjects(ctx, "tools", "manifests", func(key string, mod time.Time) error {
+		if mod.IsZero() {
+			t.Errorf("%s: no time", key)
+		}
+		got = append(got, key)
+		return nil
+	}))
+	sort.Strings(got)
+	if want := []string{"manifests/a/-/one", "manifests/b/c/-/two"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("walked %q, want %q", got, want)
+	}
+	if err := s.WalkHostedObjects(ctx, "none", "manifests", func(string, time.Time) error { return nil }); err != nil {
+		t.Fatalf("a repo without the directory: %v", err)
+	}
+	if err := s.WalkHostedObjects(ctx, "tools", "../x", func(string, time.Time) error { return nil }); err == nil {
+		t.Fatal("a directory outside the keys")
+	}
+}
