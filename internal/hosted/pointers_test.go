@@ -1135,4 +1135,3 @@ func TestRetagRefusesAnInvalidPackage(t *testing.T) {
 		t.Errorf("taggedLocked: %v", err)
 	}
 }
-
