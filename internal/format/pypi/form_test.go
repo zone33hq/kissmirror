@@ -45,7 +45,7 @@ func buildForm(t testing.TB, parts ...formField) (string, []byte) {
 	return w.FormDataContentType(), buf.Bytes()
 }
 
-// twineFields are the fields twine 6 sends for a wheel, before the file.
+// twineFields are the fields twine 7 (the version tested) sends for a wheel, before the file.
 func twineFields() []formField {
 	return []formField{
 		{name: ":action", value: "file_upload"},

@@ -80,7 +80,7 @@ func TestHostedGuidesPublishAndPin(t *testing.T) {
 			t.Errorf("%s/%s lacks %q:\n%s", c.env, c.id, c.want, body)
 		}
 	}
-	// twine 6 and later refuse --skip-existing for any repository but
+	// twine 7 (the version tested) refuses --skip-existing for any repository but
 	// PyPI's (Plan Q ruling Q24): no snippet may run it.
 	for _, env := range hostedEnvs {
 		for id, body := range all[env] {
@@ -106,7 +106,7 @@ func TestHostedGuidePitfalls(t *testing.T) {
 			"a file uploaded into a yanked release is yanked with it", "held with it",
 			"`curl -X DELETE -u \"__token__:$KISSMIRROR_TOKEN\" http://mirror.example:8080/libs/files/_hosted/<project>/<file>`",
 			"`kissmirror pypi delete libs <project> <version>`",
-			"uploads and pages answer 503 with `Retry-After`",
+			"uploads and pages answer 503 with `Retry-After`", "twine 7 (the version tested) refuses it",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s: the pitfalls do not say %q", env, want)
