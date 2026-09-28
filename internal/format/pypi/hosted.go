@@ -625,9 +625,10 @@ func (h *hostedHandler) render(ctx context.Context, k pageKey) (*rendered, error
 
 // pageSecurity are the headers of a hosted page or listing: it shows what
 // writers uploaded (file names, a Requires-Python), escaped, and runs
-// nothing.
+// nothing; a browser that opens it sandboxes it, as it does a hosted file
+// (Plan Q final review M4).
 func pageSecurity(h http.Header) {
-	h.Set("Content-Security-Policy", "default-src 'none'")
+	h.Set("Content-Security-Policy", hostedFileCSP)
 	h.Set("X-Content-Type-Options", "nosniff")
 }
 

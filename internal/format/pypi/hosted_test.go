@@ -487,6 +487,25 @@ func TestHostedPyPIRoundTrip(t *testing.T) {
 	}
 }
 
+// A hosted page and the root listing show what writers uploaded: they run
+// nothing, and a browser that opens them treats them as sandboxed, as it
+// does a hosted file (Plan Q final review M4).
+func TestHostedPyPIPagesAreSandboxed(t *testing.T) {
+	g := newHostedPyPI(t)
+	src := sdist(t, "demo-1.0", "Name: demo\n")
+	resp, body := g.upload("demo-1.0.tar.gz", src, uploadFields("demo", "1.0", "sdist", src)...)
+	g.want(resp, body, http.StatusOK)
+	for _, path := range []string{"/libs/simple/demo/", "/libs/simple/"} {
+		for _, accept := range []string{"", mediaJSON} {
+			resp, body := g.get(path, "Accept", accept)
+			g.want(resp, body, http.StatusOK)
+			if csp := resp.Header.Get("Content-Security-Policy"); csp != "default-src 'none'; sandbox" || resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+				t.Errorf("%s (%q): CSP %q", path, accept, csp)
+			}
+		}
+	}
+}
+
 // The page is rendered from the index, never from the sidecars (Plan Q
 // ruling Q20): a sidecar that cannot be read does not stop the page. A
 // change of the project renders it again, with a new ETag (Plan Q ruling
