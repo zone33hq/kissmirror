@@ -36,3 +36,5 @@ bench/scaleway/__pycache__/
 .aider*
 # Local build tests (docker/pip snippets run by hand against a live instance).
 /exemples/
+# Claude Code local state: settings, and the worktrees agents execute plans in.
+/.claude/
