@@ -332,6 +332,12 @@ func (s *Service) RequestLevel(repo string, r *http.Request) auth.Level {
 		return lvl
 	}
 	cfg := s.cfg.Repo(repo)
+	if cfg != nil && cfg.Format == config.FormatOCI && lvl == auth.Delete && ociUploadPath(r.URL.Path) {
+		// The DELETE of a blob upload session cancels the caller's own
+		// push, and deletes nothing that was published (Plan S ruling S4):
+		// it needs what the push needed.
+		return auth.Write
+	}
 	if cfg == nil || cfg.Format != config.FormatNPM {
 		return lvl
 	}
@@ -343,6 +349,27 @@ func (s *Service) RequestLevel(repo string, r *http.Request) auth.Level {
 		return auth.Read
 	}
 	return lvl
+}
+
+// ociUploadPath reports whether a path under /v2/ names one blob upload
+// session of an image, however the request reached its repo (OCI spec
+// §4.1): /v2/[<repo>/]<image>/blobs/uploads/<id>, every segment non-empty.
+func ociUploadPath(p string) bool {
+	rest, ok := strings.CutPrefix(p, "/v2/")
+	if !ok {
+		return false
+	}
+	segs := strings.Split(rest, "/")
+	n := len(segs)
+	if n < 4 || segs[n-3] != "blobs" || segs[n-2] != "uploads" {
+		return false
+	}
+	for _, seg := range segs {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // npmServicePath reports whether a repo's path is one of npm's audit or

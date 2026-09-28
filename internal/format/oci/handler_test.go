@@ -484,3 +484,16 @@ func TestTagsListLinkStaysInTheMirror(t *testing.T) {
 		}
 	}
 }
+
+// skopeo sends its Accept as one header line per media type, six of them
+// (Plan S ruling S18, survey §6): every line is forwarded, not the first.
+func TestManifestForwardsEveryAcceptLine(t *testing.T) {
+	g := newRig(t, ociRepo("docker", hubUpstream()))
+	req := httptest.NewRequest(http.MethodGet, "/v2/nginx/manifests/sha256:"+hexA, nil)
+	req.Header.Add("Accept", "application/vnd.oci.image.manifest.v1+json")
+	req.Header.Add("Accept", "application/vnd.docker.distribution.manifest.v2+json")
+	g.h.ServeHTTP(httptest.NewRecorder(), req)
+	if q := g.eng.lastManifest(t); q.Accept != "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" {
+		t.Fatalf("Accept %q", q.Accept)
+	}
+}

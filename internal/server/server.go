@@ -238,6 +238,9 @@ func New(o Options) (*Server, error) {
 		}
 		rt.oci[repo.Name] = h
 		rt.ociNames = append(rt.ociNames, repo.Name)
+		if repo.Hosted() {
+			rt.hostedOCI = append(rt.hostedOCI, repo.Name)
+		}
 		if repo.Listen != "" {
 			s.repoListeners = append(s.repoListeners, &repoListener{repo: repo.Name, addr: repo.Listen, handler: h})
 		}
@@ -245,6 +248,9 @@ func New(o Options) (*Server, error) {
 	// The default repo owns bare /v2/<name> (OCI spec §4.1, rule 2). The
 	// configuration has checked that it names an enabled oci repo; a Config
 	// built by hand that names another simply has no default.
+	if c, ok := o.Formats[config.FormatOCI].(ociCatalog); ok {
+		rt.catalog = c
+	}
 	rt.defaultOCI = rt.oci[o.Config.OCI.DefaultRepo]
 	if rt.defaultOCI != nil {
 		rt.defaultName = o.Config.OCI.DefaultRepo
@@ -308,7 +314,11 @@ type routes struct {
 	defaultName string
 	// ociNames is every oci repo of the main listener, which the /v2/
 	// probe asks anonymous about (auth spec §6.3).
-	ociNames          []string
+	ociNames []string
+	// hostedOCI are the hosted oci repos of the main listener, whose images
+	// /v2/_catalog lists through catalog (Plan S ruling S16).
+	hostedOCI         []string
+	catalog           ociCatalog
 	aliases           []pathAlias
 	guides            http.Handler
 	registry          *metrics.Registry

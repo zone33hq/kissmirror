@@ -1,11 +1,14 @@
 package server
 
 import (
+	"io"
 	"net"
 	"net/http"
 	"strings"
 
+	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/format"
+	"github.com/jonhicks/kissmirror/internal/format/oci"
 )
 
 // The routing of OCI spec §4: /v2/ to the oci repos, path aliases, and the
@@ -29,6 +32,12 @@ import (
 // prefix share one handler.
 func (s *Server) routeOCI(w http.ResponseWriter, r *http.Request, rt routes) {
 	rest := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/v2"), "/")
+	if rest == "_catalog" && rt.catalog != nil && len(rt.hostedOCI) > 0 {
+		// The catalog of the hosted oci repos (Plan S ruling S16): no repo
+		// can be called _catalog, so no rule 1 is lost.
+		s.serveCatalog(w, r, rt)
+		return
+	}
 	first, after, _ := strings.Cut(rest, "/")
 	if h := rt.oci[first]; h != nil && first != rt.defaultName {
 		if !s.admitRepo(w, r, first, true) {
@@ -57,7 +66,74 @@ func (s *Server) routeOCI(w http.ResponseWriter, r *http.Request, rt routes) {
 		rt.defaultOCI.ServeHTTP(w, withV2Slash(withoutCredentials(r)))
 		return
 	}
+	if rest == "" && len(rt.ociNames) > 0 {
+		// The probe without a default repo, which an instance of hosted oci
+		// repos alone need not name (Plan S ruling S32): docker login asks
+		// it of the host, whatever repo it pushes to.
+		if s.admitProbe(w, r, rt.ociNames) {
+			serveProbe(w, r)
+		}
+		return
+	}
+	if len(rt.ociNames) > 0 {
+		// A name no repo serves, without a default repo to take it: the
+		// registry's own answer, which a client prints (Plan S ruling S98).
+		ociError(w, http.StatusNotFound, string(oci.CodeNameUnknown),
+			"no repo serves this name: prefix it with an oci repo's name (/v2/<repo>/<name>), or set oci.default_repo")
+		return
+	}
 	http.NotFound(w, r)
+}
+
+// serveProbe answers /v2/ as a registry does (OCI spec §4.1), for a main
+// listener with oci repos and no default repo to answer it.
+func serveProbe(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Docker-Distribution-API-Version", "registry/2.0")
+	h.Set("Content-Length", "2")
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = io.WriteString(w, "{}")
+	}
+}
+
+// ociCatalog is the oci format's catalog of hosted repos (Plan S ruling
+// S16): *oci.Format.
+type ociCatalog interface {
+	ServeCatalog(w http.ResponseWriter, r *http.Request, repos []oci.CatalogRepo)
+}
+
+// serveCatalog answers /v2/_catalog of the main listener (Plan S ruling
+// S16): the images of the hosted oci repos the caller may read, each named
+// as the client reaches it, by rule 1 with its repo's name before it, or
+// bare in the default repo. Proxy repos have none (OCI spec §3). A caller
+// that may read none of them and sent no token is challenged, so that a
+// client with a token sends it; one with a token sees an empty list.
+func (s *Server) serveCatalog(w http.ResponseWriter, r *http.Request, rt routes) {
+	st := authOf(r)
+	if st != nil && st.err != nil && !st.notToken() {
+		s.refuseCredentials(w, r, st, "", true, challengeBasic)
+		return
+	}
+	var repos []oci.CatalogRepo
+	for _, name := range rt.hostedOCI {
+		if st != nil && !s.authz.Allowed(st.caller.Principal, name, auth.Read) {
+			continue
+		}
+		prefix := name + "/"
+		if name == rt.defaultName {
+			prefix = ""
+		}
+		repos = append(repos, oci.CatalogRepo{Repo: s.cfg.Repo(name), Prefix: prefix})
+	}
+	if st != nil && len(repos) == 0 && st.caller.Principal.TokenID == "" {
+		st.refused = true
+		challenge(w, true, challengeBasic)
+		return
+	}
+	rt.catalog.ServeCatalog(w, withoutCredentials(r), repos)
 }
 
 // listenerRouter is the router of a repo's own listener (§4.4): the whole of

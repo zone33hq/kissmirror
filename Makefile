@@ -45,6 +45,8 @@ FUZZ_TARGETS += ./internal/format/npm:FuzzMetaPut
 FUZZ_TARGETS += ./internal/format/npm:FuzzHostedNPMRequest
 FUZZ_TARGETS += ./internal/format/oci:FuzzOCIManifest
 FUZZ_TARGETS += ./internal/format/oci:FuzzContentRange
+FUZZ_TARGETS += ./internal/format/oci:FuzzHostedOCIRoute
+FUZZ_TARGETS += ./internal/format/oci:FuzzHostedOCIRequest
 fuzz:
 	@for t in $(FUZZ_TARGETS); do \
 		pkg=$${t%%:*}; name=$${t##*:}; \
@@ -153,3 +155,12 @@ bench-cloud-up:
 
 bench-cloud-down:
 	YES=1 bench/scaleway/run.sh down
+
+# The OCI distribution-spec conformance suite v1.1.1 against the built binary
+# and a hosted oci repo (Plan S ruling S19): built in a pinned Go image, run
+# in a container. It is part of `make e2e` too. Needs docker and, for its
+# first build, the network (the suite's source and modules).
+CONFORMANCE_TIMEOUT ?= 15m
+.PHONY: conformance
+conformance: build
+	$(GO) test -tags e2e -count=1 -v -run '^TestOCIConformance$$' ./test/e2e/ -timeout $(CONFORMANCE_TIMEOUT)

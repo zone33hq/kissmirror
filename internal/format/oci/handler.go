@@ -197,7 +197,9 @@ func (h *repoHandler) serveManifest(w http.ResponseWriter, r *http.Request, req 
 	platform, _ := h.f.platforms.get(hex)
 	q := cache.ManifestRequest{
 		Repo: h.repo, Upstream: up, Name: req.name, Hex: hex, Platform: platform,
-		Accept:  r.Header.Get("Accept"),
+		// Every Accept line: skopeo sends one media type a line, six of
+		// them (Plan S ruling S18).
+		Accept:  strings.Join(r.Header.Values("Accept"), ", "),
 		URL:     up.URL + "v2/" + nameFor(up, req.raw) + "/manifests/sha256:" + hex,
 		Result:  tl.result,
 		Started: tl.started,

@@ -341,7 +341,8 @@ func TestRequireAdmin(t *testing.T) {
 func TestRequestLevel(t *testing.T) {
 	h := newHarness(t)
 	withHosted(h)
-	h.cfg.Repos = append(h.cfg.Repos, &config.Repo{Name: "js", Format: config.FormatNPM, Type: config.TypeHosted})
+	h.cfg.Repos = append(h.cfg.Repos, &config.Repo{Name: "js", Format: config.FormatNPM, Type: config.TypeHosted},
+		&config.Repo{Name: "apps", Format: config.FormatOCI, Type: config.TypeHosted})
 	for _, c := range []struct {
 		repo, method, path string
 		want               auth.Level
@@ -377,6 +378,18 @@ func TestRequestLevel(t *testing.T) {
 		{"js", http.MethodPost, "/js/x/-/npm/v1/security/advisories/bulk", auth.Write},
 		{"js", http.MethodPost, "/js/-/npm/v1/security/../../../demo", auth.Write},
 		{"tools", http.MethodPost, "/tools/-/npm/v1/security/advisories/bulk", auth.Write},
+		// The DELETE of a blob upload session of a hosted oci repo cancels
+		// a push: write (Plan S ruling S4), by either route; anything else
+		// it deletes needs delete.
+		{"apps", http.MethodDelete, "/v2/apps/app/blobs/uploads/0f1e2d3c-0000-4000-8000-000000000000", auth.Write},
+		{"apps", http.MethodDelete, "/v2/org/app/blobs/uploads/abc", auth.Write},
+		{"apps", http.MethodDelete, "/v2/apps/app/blobs/uploads/", auth.Delete},
+		{"apps", http.MethodDelete, "/v2/apps/app/blobs/sha256:abc", auth.Delete},
+		{"apps", http.MethodDelete, "/v2/apps/app/manifests/v1", auth.Delete},
+		{"apps", http.MethodDelete, "/v2/apps/app/blobs/uploads/../x", auth.Delete},
+		{"apps", http.MethodDelete, "/v2//blobs/uploads/abc", auth.Delete},
+		{"apps", http.MethodPatch, "/v2/apps/app/blobs/uploads/abc", auth.Write},
+		{"tools", http.MethodDelete, "/v2/tools/app/blobs/uploads/abc", auth.Delete},
 	} {
 		r := httptest.NewRequest(c.method, "http://h"+c.path, nil)
 		if got := h.s.RequestLevel(c.repo, r); got != c.want {
