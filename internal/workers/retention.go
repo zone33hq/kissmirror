@@ -8,6 +8,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/hosted"
 )
 
@@ -60,7 +61,9 @@ func (w *Workers) runRetention(ctx context.Context, p *pass) error {
 		return nil
 	}
 	for _, repo := range w.deps.Config.Repos {
-		if !repo.Hosted() || len(repo.Retention) == 0 {
+		// A hosted oci repo runs its blob collection with or without rules
+		// (Plan S ruling S6).
+		if !repo.Hosted() || len(repo.Retention) == 0 && repo.Format != config.FormatOCI {
 			continue
 		}
 		if repo.ReadOnly {

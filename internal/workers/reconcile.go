@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -80,6 +81,11 @@ type ReconcileReport struct {
 
 	// loss is the counts per repo the events are raised from.
 	loss map[string]*repoLoss
+	// layers is the hosted layers phase 2 found whose reference sidecar is
+	// gone and whose bytes are in the shared tree, by digest (Plan S ruling
+	// S105): phase 3 walks those bytes as a blob no sidecar references, and
+	// must keep them. At most one entry per hosted row of the index.
+	layers map[string]store.ID
 }
 
 // repoLoss is what one pass found lost in one hosted repo.
@@ -119,7 +125,9 @@ func (r *ReconcileReport) noteMissing(repo string) {
 // The two rules OCI spec §6.4 adds are the store's orphans like any other,
 // so this pass needs nothing of its own for them: a blob that no sidecar
 // references is reported once it is older than the grace period and removed
-// only if nothing referenced it in between (store.FS.RemoveOrphan), and a
+// only if nothing referenced it in between (store.FS.RemoveOrphan), unless
+// it is the bytes of a hosted layer whose row phase 2 found without its
+// reference sidecar, which are kept and reported (Plan S ruling S105), and a
 // reference whose blob is gone loses its row in phase 2, because the store
 // answers "not cached" for it, and its sidecar in phase 3.
 //
@@ -282,6 +290,15 @@ func (w *Workers) checkHostedRow(ctx context.Context, id store.ID, row index.Row
 			w.log.Warn("reconcile could not look at the bytes of a hosted object", "id", id.String(), "err", err)
 			return
 		case there:
+			// A hosted layer's bytes are in the shared tree, which phase
+			// 3 walks as blobs, not as objects without a sidecar: it is
+			// told to keep them (Plan S ruling S105).
+			if hex, ok := store.IsBlobKey(id.Key); ok {
+				if rep.layers == nil {
+					rep.layers = map[string]store.ID{}
+				}
+				rep.layers[hex] = id
+			}
 			return
 		}
 		if w.finishedDelete(ctx, id, row.SHA256, row.PublishedAt, rep) {
@@ -317,6 +334,7 @@ func (w *Workers) removeOrphans(ctx context.Context, rep *ReconcileReport) error
 			w.hostedWithoutSidecar(ctx, o, rep)
 		case o.Hosted:
 			w.keepHostedOrphan(ctx, o, rep)
+		case o.Reason == store.ReasonNoReference && rep.keepLayer(w, o):
 		default:
 			w.removeOrphan(ctx, o, rep)
 		}
@@ -333,6 +351,25 @@ func (w *Workers) removeOrphans(ctx context.Context, rep *ReconcileReport) error
 	w.log.Warn("reconcile could not examine part of the store", "err", err)
 	w.event("warn", "reconcile could not examine part of the store")
 	return nil
+}
+
+// keepLayer keeps a blob no sidecar references when it is the bytes of a
+// hosted layer whose row phase 2 found without its reference sidecar (Plan
+// S ruling S105, re-review 1 I-new-1): a stored manifest may still name it,
+// so it is reported for repair, as a hosted object without a sidecar is,
+// and never removed here. An unreferenced layer is the blob collection's
+// to judge, which reads the manifest records.
+func (r *ReconcileReport) keepLayer(w *Workers, o store.Orphan) bool {
+	hex, ok := store.IsBlobKey("blobs/sha256/" + filepath.Base(o.Path))
+	if !ok {
+		return false
+	}
+	id, ok := r.layers[hex]
+	if !ok {
+		return false
+	}
+	w.keepWithoutSidecar(store.Orphan{ID: id, Path: o.Path, Reason: o.Reason, ModTime: o.ModTime, Hosted: true}, hex, r)
+	return true
 }
 
 // removeOrphan removes one orphan file, unless it changed since it was

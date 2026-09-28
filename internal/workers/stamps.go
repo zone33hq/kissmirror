@@ -23,5 +23,8 @@ func (w *Workers) FlushStamps() error {
 		stamps.Restore(batch)
 		return fmt.Errorf("workers: access stamps: %w", err)
 	}
+	// The blob collection read the batch from the engine until now (Plan S
+	// ruling S87); it reads it from the index from here on.
+	stamps.Applied()
 	return nil
 }

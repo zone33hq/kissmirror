@@ -47,6 +47,9 @@ var (
 	cleanupEvery    = time.Minute
 	reconcileEvery  = time.Hour
 	rebuildEvery    = time.Minute
+	// uploadsEvery is how often the blob upload sessions of hosted oci
+	// repos idle for an hour are ended (hosted spec §8.4, Plan S ruling S4).
+	uploadsEvery = time.Minute
 )
 
 const (
@@ -143,6 +146,9 @@ type Hosted interface {
 	// write, and reports whether it cleared the mark (Plan Q final review
 	// I2): the rebuild worker runs it while HostedStale says so.
 	Resync(ctx context.Context) (bool, error)
+	// ExpireOCIUploads ends the blob upload sessions of hosted oci repos
+	// idle for an hour, with their files in tmp/ (Plan S ruling S4).
+	ExpireOCIUploads() int
 }
 
 // Engine is what the workers need of the cache engine: the batch of access
@@ -362,7 +368,14 @@ func Start(ctx context.Context, d Deps) (*Workers, error) {
 	})
 	w.every(cleanupEvery, false, w.cleanupPass)
 	w.every(reconcileEvery, false, w.reconcilePass)
-	w.every(rebuildEvery, false, func(ctx context.Context) { w.RunRebuild(ctx) })
+	// A hosted resync owed at start (a failed write before the restart, or
+	// a kill: index.MarkRunning) runs at once rather than a minute later:
+	// until it has, the hosted listings, uploads that check identities and
+	// the blob collection wait for it.
+	w.every(rebuildEvery, w.deps.Hosted != nil && w.deps.Index.HostedStale(), func(ctx context.Context) { w.RunRebuild(ctx) })
+	if w.deps.Hosted != nil {
+		w.every(uploadsEvery, false, func(context.Context) { w.deps.Hosted.ExpireOCIUploads() })
+	}
 	w.startAuth()
 	return w, nil
 }
