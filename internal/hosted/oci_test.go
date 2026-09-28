@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -551,6 +552,152 @@ func TestOCIPushesAndPullsWhileTheIndexIsStale(t *testing.T) {
 	}
 }
 
+// A delete by digest removes the manifest and its tags, and leaves no
+// tombstone, so the same bytes can be pushed again (Plan S rulings S2,
+// S14); it is refused while held or listed by an index of the image, each
+// audited; a layer is never deleted by itself.
+func TestDeleteManifest(t *testing.T) {
+	g := ociRig(t)
+	a := g.simpleImage("app", "v1", "a")
+	if err := g.svc.SetTag(ctx, ci, g.repo, "app", "latest", a); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	if err := g.svc.DeleteManifest(ctx, ci, g.repo, "app", a); err != nil {
+		t.Fatal(err)
+	}
+	if g.manifestThere("app", a) || len(g.ociTags("app")) != 0 {
+		t.Fatalf("after the delete: there %v, tags %v", g.manifestThere("app", a), g.ociTags("app"))
+	}
+	var got []string
+	for _, c := range g.audit.recorded() {
+		got = append(got, c.action+" "+c.result)
+	}
+	if !slices.Equal(got, []string{"tag.delete ok", "tag.delete ok", "delete ok"}) {
+		t.Fatalf("audit %q", got)
+	}
+	if _, err := g.st.GetRecord(ctx, store.TombstoneKey("tools", OCIManifestKey("app", hexOf(a)))); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a tombstone was written: %v", err)
+	}
+	if tomb, err := g.svc.Tombstoned(ctx, "tools", OCIManifestKey("app", hexOf(a))); err != nil || tomb {
+		t.Fatalf("tombstoned %v %v", tomb, err)
+	}
+	if d := g.simpleImage("app", "v1", "a"); d != a || !g.manifestThere("app", a) {
+		t.Fatal("the same manifest could not be pushed again")
+	}
+	if err := g.svc.DeleteManifest(ctx, ci, g.repo, "app", "sha256:"+sum("none")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a delete of nothing: %v", err)
+	}
+
+	// Referenced by an index.
+	idx := g.mustPush("app", "multi", imageIndexOf(a))
+	g.audit.reset()
+	err := g.svc.DeleteManifest(ctx, ci, g.repo, "app", a)
+	var ref *ReferencedError
+	if !errors.As(err, &ref) || ref.Index != idx {
+		t.Fatalf("a child of an index: %v", err)
+	}
+	// Held.
+	if err := g.svc.Hold(ctx, admin, g.repo, OCITagUnit("app", "multi"), "legal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.svc.DeleteManifest(ctx, ci, g.repo, "app", idx); !errors.Is(err, ErrHeld) {
+		t.Fatalf("a held index: %v", err)
+	}
+	calls := g.calls(audit.ActionDelete)
+	if len(calls) != 2 || calls[0].detail["reason"] != "referenced" || calls[1].detail["reason"] != "held" {
+		t.Fatalf("refusals %+v", calls)
+	}
+	// The generic Delete takes the same path; a layer is refused.
+	if err := g.svc.Delete(ctx, ci, g.repo, OCIManifestKey("app", hexOf(idx)), store.TombstoneDelete); !errors.Is(err, ErrHeld) {
+		t.Fatalf("Delete of a held index: %v", err)
+	}
+	if err := g.svc.Delete(ctx, ci, g.repo, OCIBlobKey(sum("layer a")), store.TombstoneDelete); !errors.Is(err, ErrOCIUnsupported) {
+		t.Fatalf("Delete of a layer: %v", err)
+	}
+	g.repo.ReadOnly = true
+	if err := g.svc.DeleteManifest(ctx, ci, g.repo, "app", idx); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("read-only: %v", err)
+	}
+}
+
+// Units (Plan S ruling S12): a tag, "<image>:<tag>", and an untagged
+// manifest, "<image>@sha256:<hex>", from when it lost its last tag; an
+// untagged manifest an index lists, or whose subject the image holds, is
+// kept with them. A hold on a tag unit holds the manifest, its children
+// and its referrers.
+func TestOCIUnits(t *testing.T) {
+	g := ociRig(t)
+	a := g.simpleImage("app", "", "a")
+	b := g.simpleImage("app", "", "b")
+	idx := g.mustPush("app", "v1", imageIndexOf(a, b))
+	g.clock.advance(time.Hour)
+	sig := g.mustPush("app", "", g.referrer(idx, "sig"))
+	lone := g.mustPush("app", "", g.referrer("sha256:"+sum("gone"), "lone"))
+	old := g.simpleImage("cache", "main", "old")
+	g.clock.advance(time.Hour)
+	g.simpleImage("cache", "main", "new")
+
+	units, err := g.svc.Units(ctx, g.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, u := range units {
+		got[u.Name] = fmt.Sprintf("untagged=%v protected=%q keys=%d", u.Untagged, u.Protected, len(u.Keys))
+	}
+	want := map[string]string{
+		"app:v1":                           `untagged=false protected="" keys=4`,
+		OCIDigestUnit("app", hexOf(a)):     `untagged=true protected="parent index app@` + idx + `" keys=1`,
+		OCIDigestUnit("app", hexOf(b)):     `untagged=true protected="parent index app@` + idx + `" keys=1`,
+		OCIDigestUnit("app", hexOf(sig)):   `untagged=true protected="referrer of app@` + idx + `" keys=1`,
+		OCIDigestUnit("app", hexOf(lone)):  `untagged=true protected="" keys=1`,
+		"cache:main":                       `untagged=false protected="" keys=1`,
+		OCIDigestUnit("cache", hexOf(old)): `untagged=true protected="" keys=1`,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("units:\n got %v\nwant %v", got, want)
+	}
+	for _, u := range units {
+		switch u.Name {
+		case OCIDigestUnit("cache", hexOf(old)):
+			if !u.Time.Equal(g.clock.now()) {
+				t.Errorf("%s: time %v, want when it lost its tag", u.Name, u.Time)
+			}
+		case "cache:main":
+			if u.Match != "main" || u.Group != "cache" || !u.Time.Equal(g.clock.now()) {
+				t.Errorf("%s: %+v", u.Name, u)
+			}
+		}
+	}
+
+	// A hold on the tag unit holds its closure; the tag can still move.
+	if err := g.svc.Hold(ctx, admin, g.repo, "app:v1", "audit"); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{idx, a, b, sig} {
+		if m, _ := g.st.Sidecar(ctx, g.id(OCIManifestKey("app", hexOf(d)))); m.Record.Hold == nil {
+			t.Errorf("%s not held", d)
+		}
+	}
+	if m, _ := g.st.Sidecar(ctx, g.id(OCIManifestKey("app", hexOf(lone)))); m.Record.Hold != nil {
+		t.Error("an unrelated manifest was held")
+	}
+	if err := g.svc.SetTag(ctx, ci, g.repo, "app", "v1", lone); err != nil {
+		t.Fatalf("a held manifest's tag moved: %v", err)
+	}
+	u, err := g.svc.sources()[config.FormatOCI].Unit(ctx, g.repo, OCIDigestUnit("app", hexOf(idx)))
+	if err != nil || u.Protected != "hold: audit" || !u.Untagged {
+		t.Fatalf("the held index, untagged: %+v %v", u, err)
+	}
+	if err := g.svc.Release(ctx, admin, g.repo, OCIDigestUnit("app", hexOf(idx))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.svc.sources()[config.FormatOCI].Unit(ctx, g.repo, "app:nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a unit of no tag: %v", err)
+	}
+}
+
 // referrer is an artifact manifest whose subject is subject.
 func (g *rig) referrer(subject, seed string) OCIManifest {
 	m := OCIManifest{MediaType: imageManifest, ArtifactType: "application/vnd.dev.sigstore.bundle.v0.3+json",
@@ -563,6 +710,154 @@ func (g *rig) referrer(subject, seed string) OCIManifest {
 
 func keepRule(src string, keepDays int) config.RetentionRule {
 	return config.RetentionRule{Match: &config.Pattern{Source: src, RE: regexp.MustCompile(`^(?:` + src + `)$`)}, KeepDays: keepDays}
+}
+
+// Retention of OCI (hosted spec §9.2, Plan S rulings S12, S13): untagged_days
+// deletes a manifest a moved tag left behind, from when it lost the tag,
+// with the children and referrers nothing else keeps; a tag deleted by a
+// rule takes its manifest in the same pass when nothing keeps it; a held
+// unit stays; no tombstone is written; the layers go at the pass's blob
+// collection once a day old.
+func TestOCIRetention(t *testing.T) {
+	g := ociRig(t, func(r *config.Repo) {
+		r.RetentionMaxFraction = 1
+		r.Retention = []config.RetentionRule{{UntaggedDays: 1}, keepRule(`pr-.*`, 7)}
+	})
+	a := g.simpleImage("app", "", "a")
+	b := g.simpleImage("app", "", "b")
+	idx := g.mustPush("app", "main", imageIndexOf(a, b))
+	sig := g.mustPush("app", "", g.referrer(idx, "sig"))
+	pr := g.simpleImage("app", "pr-1", "pr")
+	shared := g.mustPush("app", "pr-2", image(g.blob("config pr"), g.blob("layer pr"), g.blob("layer shared")))
+	if err := g.svc.SetTag(ctx, ci, g.repo, "app", "keep", shared); err != nil {
+		t.Fatal(err)
+	}
+	g.clock.advance(10 * time.Hour)
+	// main moves: the index, its children and its signature are left.
+	g.simpleImage("app", "main", "c")
+	g.clock.advance(20 * time.Hour)
+	fresh := g.simpleImage("app", "", "fresh") // untagged, but only just
+
+	g.audit.reset()
+	rep, err := g.svc.Run(ctx, admin, g.repo, false)
+	if err != nil || rep.Deleted != 0 {
+		t.Fatalf("first pass %+v %v", rep, err)
+	}
+	// The index lost main 20 hours ago, the fresh manifest was pushed a
+	// moment ago: within untagged_days both, whatever their publish.
+	if !g.manifestThere("app", idx) || !g.manifestThere("app", fresh) {
+		t.Fatal("a manifest untagged for less than a day went")
+	}
+	g.clock.advance(5 * 24 * time.Hour)
+	rep, err = g.svc.Run(ctx, admin, g.repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The index went with its children and its signature, which nothing
+	// else kept, in the same pass; so did the fresh one, a day old now.
+	for _, d := range []string{idx, a, b, sig, fresh} {
+		if g.manifestThere("app", d) {
+			t.Errorf("%s stayed: report %+v", d, rep)
+		}
+	}
+	if rep.Deleted != 2 || rep.Keys != 5 {
+		t.Errorf("report %+v: two units, five manifests", rep)
+	}
+	g.clock.advance(3 * 24 * time.Hour)
+	rep, err = g.svc.Run(ctx, admin, g.repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.manifestThere("app", pr) {
+		t.Errorf("pr-1's manifest stayed after its tag went: %+v", rep)
+	}
+	if !g.manifestThere("app", shared) || g.ociTags("app")["keep"] != shared {
+		t.Errorf("pr-2's manifest went with keep still on it: %v", g.ociTags("app"))
+	}
+	if _, ok := g.ociTags("app")["pr-1"]; ok {
+		t.Error("pr-1 stayed")
+	}
+	for _, c := range g.audit.recorded() {
+		if c.action == audit.ActionRetentionDelete && c.detail["reason"] != store.TombstoneRetention {
+			t.Errorf("record %+v", c)
+		}
+	}
+	if err := g.st.WalkRecords(ctx, func(key string, _ []byte) error {
+		if strings.Contains(key, "/tombstones/") {
+			t.Errorf("a tombstone: %s", key)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The layers of what went are collected; shared ones stay.
+	if g.blobThere("sha256:"+sum("layer pr")) != true || g.blobThere("sha256:"+sum("layer a")) {
+		t.Errorf("layers: pr (shared) %v, a (gone) %v", g.blobThere("sha256:"+sum("layer pr")), g.blobThere("sha256:"+sum("layer a")))
+	}
+}
+
+// A held tag unit is kept by retention, its tag with it.
+func TestOCIRetentionKeepsAHeldTag(t *testing.T) {
+	g := ociRig(t, func(r *config.Repo) {
+		r.RetentionMaxFraction = 1
+		r.Retention = []config.RetentionRule{keepRule(`.*`, 1)}
+	})
+	d := g.simpleImage("app", "v1", "a")
+	g.simpleImage("app", "v2", "b")
+	if err := g.svc.Hold(ctx, admin, g.repo, "app:v1", "legal"); err != nil {
+		t.Fatal(err)
+	}
+	g.clock.advance(3 * 24 * time.Hour)
+	p, err := g.svc.Plan(ctx, g.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reasons []string
+	for _, u := range p.Units {
+		reasons = append(reasons, u.Name+" "+u.Reason)
+	}
+	sort.Strings(reasons)
+	if !slices.Equal(reasons, []string{"app:v1 kept: hold: legal", "app:v2 delete: rule 1, 3 days old, never used"}) {
+		t.Fatalf("plan %q", reasons)
+	}
+	if _, err := g.svc.Run(ctx, admin, g.repo, false); err != nil {
+		t.Fatal(err)
+	}
+	if !g.manifestThere("app", d) || g.ociTags("app")["v1"] != d || len(g.ociTags("app")) != 1 {
+		t.Fatalf("tags %v", g.ociTags("app"))
+	}
+}
+
+// A pass skips a unit changed since its plan (Plan S ruling S12): a tag
+// set again, a manifest tagged.
+func TestOCIRetentionSkipsWhatChanged(t *testing.T) {
+	g := ociRig(t, func(r *config.Repo) {
+		r.RetentionMaxFraction = 1
+		r.Retention = []config.RetentionRule{{UntaggedDays: 1}, keepRule(`.*`, 1)}
+	})
+	a := g.simpleImage("app", "v1", "a")
+	old := g.simpleImage("app", "", "old")
+	g.clock.advance(3 * 24 * time.Hour)
+	p, err := g.svc.Plan(ctx, g.repo)
+	if err != nil || p.Deletes != 2 {
+		t.Fatalf("plan %+v %v", p, err)
+	}
+	// Since the plan: v1 is set again, old gets a tag.
+	b := g.simpleImage("app", "v1", "b")
+	if err := g.svc.SetTag(ctx, ci, g.repo, "app", "x", old); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range p.Units {
+		if !d.Delete {
+			continue
+		}
+		if _, err := g.svc.deleteUnit(ctx, admin, g.repo, d.Unit); !errors.Is(err, ErrChanged) {
+			t.Errorf("%s: %v", d.Name, err)
+		}
+	}
+	if !g.manifestThere("app", a) || !g.manifestThere("app", old) || g.ociTags("app")["v1"] != b {
+		t.Fatal("a changed unit was deleted")
+	}
 }
 
 // DeleteUnit of oci (Plan S ruling S12): a tag unit loses its tag, then its
@@ -590,6 +885,138 @@ func TestDeleteOCIUnit(t *testing.T) {
 	}
 	if _, err := g.svc.DeleteUnit(ctx, admin, g.repo, "app:nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("no such tag: %v", err)
+	}
+}
+
+// The blob collection (Plan S ruling S6): in every pass of a hosted oci
+// repo, rules or none, a layer no manifest row names and older than a day
+// goes without a tombstone, its bytes with its last reference; a younger
+// one, one a manifest names, and one another repo also references stay (the
+// bytes for that repo). One retention.pass record names them first, fail
+// closed.
+func TestOCIBlobCollection(t *testing.T) {
+	g := ociRig(t)
+	other := &config.Repo{Name: "other", Type: config.TypeHosted, Format: config.FormatOCI, MaxUpload: 1 << 20}
+	g.cfg.Repos = append(g.cfg.Repos, other)
+	used := g.simpleImage("app", "v1", "used")
+	orphan := g.blob("orphan layer")
+	shared := g.blob("shared layer")
+	if _, err := g.svc.PublishBlob(ctx, OCIBlobUpload{Repo: other, Digest: shared, Body: strings.NewReader("shared layer"), Length: 12, Caller: ci}); err != nil {
+		t.Fatal(err)
+	}
+	g.clock.advance(OCIBlobGrace - time.Minute)
+	young := g.blob("young layer")
+	g.audit.reset()
+	rep, err := g.svc.Run(ctx, admin, g.repo, false)
+	if err != nil || rep.GCBlobs != 0 || len(g.audit.recorded()) != 0 {
+		t.Fatalf("within the grace: %+v %v %+v", rep, err, g.audit.recorded())
+	}
+
+	g.clock.advance(2 * time.Minute)
+	g.audit.failing(audit.ResultOK, true)
+	if rep, err := g.svc.Run(ctx, admin, g.repo, false); err != nil || rep.GCBlobs != 0 || !g.blobThere(orphan) {
+		t.Fatalf("unaudited: %+v %v", rep, err)
+	}
+	g.audit.failing(audit.ResultOK, false)
+	rep, err = g.svc.Run(ctx, admin, g.repo, false)
+	if err != nil || rep.GCBlobs != 2 || rep.GCBytes != int64(len("orphan layer")+len("shared layer")) {
+		t.Fatalf("collection %+v %v", rep, err)
+	}
+	if g.blobThere(orphan) || g.blobThere(shared) || !g.blobThere(young) {
+		t.Fatalf("orphan %v shared %v young %v", g.blobThere(orphan), g.blobThere(shared), g.blobThere(young))
+	}
+	for _, d := range []string{"sha256:" + sum("config used"), "sha256:" + sum("layer used")} {
+		if !g.blobThere(d) {
+			t.Errorf("a layer of %s went", used)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(g.st.Root(), "blobs", "sha256", hexOf(orphan))); !os.IsNotExist(err) {
+		t.Errorf("the orphan's bytes stayed: %v", err)
+	}
+	if _, err := g.st.Stat(ctx, store.ID{Repo: "other", Upstream: store.HostedUpstream, Key: OCIBlobKey(hexOf(shared))}); err != nil {
+		t.Errorf("the other repo's reference of the shared layer: %v", err)
+	}
+	calls := g.calls(audit.ActionRetentionPass)
+	if len(calls) != 1 || calls[0].detail["gc_blobs"] != 2 || !slices.Contains(calls[0].detail["gc_digests"].([]string), orphan) {
+		t.Fatalf("records %+v", calls)
+	}
+	if n, _ := g.st.BlobReferences(ctx, hexOf(orphan)); n != 0 {
+		t.Fatal("a reference of the orphan stayed")
+	}
+
+	// A manifest deleted: its layers go at the next pass.
+	if err := g.svc.DeleteManifest(ctx, ci, g.repo, "app", used); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := g.svc.Run(ctx, admin, g.repo, false); err != nil || rep.GCBlobs != 2 {
+		t.Fatalf("after the delete: %+v %v", rep, err)
+	}
+	// The same layer pushed again after its collection.
+	g.blob("orphan layer")
+	if !g.blobThere(orphan) {
+		t.Fatal("a collected layer could not be pushed again")
+	}
+	// A record that cannot be read stops the collection:
+	// TestAnUnreadableManifestRecordStopsTheCollection (Plan S ruling S80).
+}
+
+// A collection a kill cut short (Plan S lane E): a layer whose reference
+// went and whose bytes and row stayed, and one whose reference and bytes
+// went and whose row stayed. The next pass finishes both, the bytes and
+// the rows, and counts them; the layers a manifest references stay.
+func TestTheBlobCollectionFinishesWhatAKillCutShort(t *testing.T) {
+	g := ociRig(t)
+	used := g.simpleImage("app", "v1", "used")
+	bytesLeft, rowLeft := g.blob("its reference went"), g.blob("its reference and bytes went")
+	g.clock.advance(2 * OCIBlobGrace)
+	sidecar := func(d string) string {
+		return filepath.Join(g.st.Root(), "meta", "tools", store.HostedUpstream, "blobs", "sha256", hexOf(d)+".json")
+	}
+	blobFile := func(d string) string { return filepath.Join(g.st.Root(), "blobs", "sha256", hexOf(d)) }
+	for _, p := range []string{sidecar(bytesLeft), sidecar(rowLeft), blobFile(rowLeft)} {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep, err := g.svc.Run(ctx, admin, g.repo, false)
+	if err != nil || rep.GCBlobs != 2 {
+		t.Fatalf("the pass: %+v %v", rep, err)
+	}
+	for _, d := range []string{bytesLeft, rowLeft} {
+		if _, err := os.Lstat(blobFile(d)); !os.IsNotExist(err) {
+			t.Errorf("the bytes of %s stayed: %v", d, err)
+		}
+		if _, ok, err := g.ix.Get("tools", store.HostedUpstream, OCIBlobKey(hexOf(d))); err != nil || ok {
+			t.Errorf("the row of %s stayed: %v", d, err)
+		}
+	}
+	for _, d := range []string{"sha256:" + sum("config used"), "sha256:" + sum("layer used")} {
+		if !g.blobThere(d) {
+			t.Errorf("a layer of %s went", used)
+		}
+	}
+
+	// A sidecar that is there and cannot be read is not a reference that
+	// went (Plan S ruling S106, re-review 1 M-new-1): store.ErrUnreadable
+	// wraps store.ErrNotFound, and the layer is passed over, its sidecar,
+	// bytes and row kept, as everything the collection cannot read.
+	garbled := g.blob("its reference cannot be read")
+	g.clock.advance(2 * OCIBlobGrace)
+	if err := os.WriteFile(sidecar(garbled), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = g.svc.Run(ctx, admin, g.repo, false)
+	if err != nil || rep.GCBlobs != 0 {
+		t.Fatalf("the pass over an unreadable sidecar: %+v %v", rep, err)
+	}
+	if _, err := os.Lstat(sidecar(garbled)); err != nil {
+		t.Errorf("the unreadable sidecar went: %v", err)
+	}
+	if _, err := os.Lstat(blobFile(garbled)); err != nil {
+		t.Errorf("the bytes under an unreadable sidecar went: %v", err)
+	}
+	if _, ok, err := g.ix.Get("tools", store.HostedUpstream, OCIBlobKey(hexOf(garbled))); err != nil || !ok {
+		t.Errorf("the row under an unreadable sidecar went: %v", err)
 	}
 }
 
@@ -782,4 +1209,33 @@ type pointerDeleteFailingIndex struct{ *index.Index }
 
 func (pointerDeleteFailingIndex) DeletePointer(string, string, string, string) error {
 	return errors.New("index: disk I/O error")
+}
+
+// accept-missing's removal of a dangling pointer whose row cannot be
+// removed marks the hosted part stale, as every other failed hosted index
+// write does (an R gap filled by Plan S): the row would otherwise name a tag
+// whose record is gone until the next rebuild.
+func TestAFailedDanglingPointerRemovalMarksTheIndexStale(t *testing.T) {
+	g := ociRig(t)
+	d := g.simpleImage("app", "v1", "a")
+	if err := os.Remove(g.objectPath(OCIManifestKey("app", hexOf(d)))); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := New(Deps{Config: g.cfg, Store: g.st, Index: pointerDeleteFailingIndex{g.ix}, Engine: g.eng, Audit: g.audit, Now: g.clock.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := svc.AcceptMissing(ctx, admin, g.repo)
+	if err != nil || rep.Pointers != 1 {
+		t.Fatalf("accept-missing %+v %v", rep, err)
+	}
+	if !g.ix.HostedStale() {
+		t.Fatal("not stale after a failed pointer removal")
+	}
+	if cleared, err := g.svc.Resync(ctx); !cleared || err != nil {
+		t.Fatalf("resync: %v %v", cleared, err)
+	}
+	if ps, err := g.ix.Pointers("tools", store.RecordTags, "app"); err != nil || len(ps) != 0 {
+		t.Fatalf("pointers after the resync %+v %v", ps, err)
+	}
 }

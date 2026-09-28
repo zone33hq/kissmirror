@@ -12,6 +12,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/store"
 )
 
 // chunk is one chunk of the session id of the image app, sent by ci.
@@ -297,6 +298,43 @@ func TestOCIUploadSessionsExpire(t *testing.T) {
 	g.open(ci)
 	if g.svc.OCIUploads() != 1 {
 		t.Fatalf("%d open", g.svc.OCIUploads())
+	}
+}
+
+// The blob collection keeps a layer a client was told is there within the
+// grace (Plan S ruling S33): a HEAD or a GET, whose engine stamp may not be
+// in the index yet, or is; an identical upload or mount (TouchOCIBlob).
+// Unused for a day, it goes.
+func TestOCIBlobCollectionKeepsUsedLayers(t *testing.T) {
+	g := ociRig(t)
+	orphan := g.blob("orphan layer")
+	g.clock.advance(OCIBlobGrace + time.Hour)
+	g.svc.TouchOCIBlob("tools", hexOf(orphan))
+	if rep, err := g.svc.Run(ctx, admin, g.repo, false); err != nil || rep.GCBlobs != 0 || !g.blobThere(orphan) {
+		t.Fatalf("a stamp not written yet: %+v %v", rep, err)
+	}
+	if err := g.ix.ApplyAccess(g.eng.Stamps().Drain()); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := g.svc.Run(ctx, admin, g.repo, false); err != nil || rep.GCBlobs != 0 || !g.blobThere(orphan) {
+		t.Fatalf("a stamp in the index: %+v %v", rep, err)
+	}
+	// The mark found it unused, and a HEAD came before the sweep.
+	g.clock.advance(OCIBlobGrace + time.Hour)
+	sw, err := g.svc.ociMark(ctx, g.repo)
+	if err != nil || len(sw.candidates) != 1 {
+		t.Fatalf("mark %+v %v", sw, err)
+	}
+	g.svc.TouchOCIBlob("tools", hexOf(orphan))
+	if n, _ := g.svc.ociSweepLocked(ctx, g.repo, sw); n != 0 || !g.blobThere(orphan) {
+		t.Fatal("swept a layer used since the mark")
+	}
+	g.clock.advance(OCIBlobGrace + time.Hour)
+	if rep, err := g.svc.Run(ctx, admin, g.repo, false); err != nil || rep.GCBlobs != 1 || g.blobThere(orphan) {
+		t.Fatalf("unused for a day: %+v %v", rep, err)
+	}
+	if _, err := g.st.Stat(ctx, store.ID{Repo: "tools", Upstream: store.HostedUpstream, Key: OCIBlobKey(hexOf(orphan))}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal(err)
 	}
 }
 

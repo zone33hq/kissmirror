@@ -22,6 +22,59 @@ import (
 	"github.com/jonhicks/kissmirror/internal/store"
 )
 
+// The blob collection marks from the store's manifest records, the truth,
+// not from the index (Plan S ruling S80, review 1 C1): a manifest whose row
+// never reached the index (a crash between the commit and the upsert, a
+// power loss that rolled the index back, an index restored from an older
+// backup), while nothing marked the index stale, keeps its layers.
+func TestTheCollectionMarksFromTheRecords(t *testing.T) {
+	g := ociRig(t)
+	d := g.simpleImage("app", "v1", "a")
+	orphan := g.blob("orphan")
+	if err := g.ix.Delete("tools", store.HostedUpstream, OCIManifestKey("app", hexOf(d))); err != nil {
+		t.Fatal(err)
+	}
+	g.clock.advance(OCIBlobGrace + time.Hour)
+	rep, err := g.svc.Run(ctx, admin, g.repo, false)
+	if err != nil || !rep.GC || rep.GCBlobs != 1 {
+		t.Fatalf("run: %+v %v", rep, err)
+	}
+	for _, b := range []string{"sha256:" + sum("config a"), "sha256:" + sum("layer a")} {
+		if !g.blobThere(b) {
+			t.Fatalf("a layer of a stored manifest without its row went: %s", b)
+		}
+	}
+	if g.blobThere(orphan) {
+		t.Fatal("the orphan stayed")
+	}
+	if got, err := g.svc.ResolveTag(ctx, g.repo, "app", "v1"); err != nil || got != d {
+		t.Fatalf("tag: %q %v", got, err)
+	}
+}
+
+// A manifest record that cannot be read stops the collection: what it
+// references cannot be told, so nothing goes, and the pass says why
+// (gc_error) and raises an event (Plan S ruling S80).
+func TestAnUnreadableManifestRecordStopsTheCollection(t *testing.T) {
+	g := ociRig(t)
+	d := g.simpleImage("app", "v1", "a")
+	orphan := g.blob("orphan")
+	g.clock.advance(OCIBlobGrace + time.Hour)
+	path := g.st.Root() + "/meta/tools/_hosted/" + OCIManifestKey("app", hexOf(d)) + ".json"
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	rep, err := g.svc.Run(ctx, admin, g.repo, false)
+	if err != nil || rep.GC || rep.GCBlobs != 0 || !g.blobThere(orphan) {
+		t.Fatalf("run: %+v %v, orphan there %v", rep, err, g.blobThere(orphan))
+	}
+	calls := g.calls(audit.ActionRetentionPass)
+	if len(calls) != 1 || !strings.Contains(calls[0].detail["gc_error"].(string), "cannot be collected") {
+		t.Fatalf("records %+v", calls)
+	}
+}
+
 // Every delete asks IndexReady again once it holds the image's lock (Plan S
 // ruling S81, review 1 I1): a PUT that held the lock while the delete
 // waited, and whose index write failed, leaves a graph without its index or
@@ -386,6 +439,27 @@ func TestReferrersReadOnlyTheirCandidatesAndPage(t *testing.T) {
 	}
 }
 
+// A layer used a moment ago keeps its grace while the statistics worker
+// flushes its stamp: drained and not yet written to the index, the stamp is
+// still what the sweep reads (Plan S ruling S87, review 1 m1).
+func TestADrainedStampKeepsItsLayer(t *testing.T) {
+	g := ociRig(t)
+	d := g.blob("old unreferenced layer")
+	g.clock.advance(OCIBlobGrace + time.Hour)
+	g.svc.TouchOCIBlob("tools", hexOf(d))
+	batch := g.eng.Stamps().Drain() // the flush drained, and has not applied
+	if rep, err := g.svc.Run(ctx, admin, g.repo, false); err != nil || rep.GCBlobs != 0 || !g.blobThere(d) {
+		t.Fatalf("between the drain and the write: %+v %v", rep, err)
+	}
+	if err := g.ix.ApplyAccess(batch); err != nil {
+		t.Fatal(err)
+	}
+	g.eng.Stamps().Applied()
+	if rep, err := g.svc.Run(ctx, admin, g.repo, false); err != nil || rep.GCBlobs != 0 || !g.blobThere(d) {
+		t.Fatalf("written: %+v %v", rep, err)
+	}
+}
+
 // The same layer uploaded or mounted again is a use, noted under the
 // layer's lock before the push is answered, not after by the format (Plan
 // S ruling S87): a sweep that takes the lock next sees it.
@@ -414,6 +488,46 @@ func TestAnIdenticalLayerIsAUseUnderItsLock(t *testing.T) {
 	}
 	if at := g.eng.Stamps().Peek(id); !at.Equal(g.clock.now()) {
 		t.Fatalf("an identical mount: stamp %v", at)
+	}
+}
+
+// An oci delete leaves no tombstone (Plan S ruling S2), so a delete a crash
+// cut after the sidecar and the bytes went, before the row, is finished by
+// reconcile from the store alone (Plan S ruling S88, review 1 m2): a row
+// whose sidecar and bytes are both gone goes, and is no loss. One whose
+// sidecar stands over bytes that are gone is still a loss.
+func TestReconcileFinishesACutOCIDelete(t *testing.T) {
+	g := ociRig(t)
+	layer := g.blob("layer to collect")
+	d := g.simpleImage("app", "", "m")
+	for _, key := range []string{OCIBlobKey(hexOf(layer)), OCIManifestKey("app", hexOf(d))} {
+		id := g.id(key)
+		if err := g.st.Delete(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		row, ok, _ := g.ix.Get("tools", store.HostedUpstream, key)
+		if !ok {
+			t.Fatal("no row to finish")
+		}
+		if done, err := g.svc.FinishDeleted(ctx, id, row.SHA256, row.PublishedAt); err != nil || !done {
+			t.Fatalf("%s: done %v %v", key, done, err)
+		}
+		if _, ok, _ := g.ix.Get("tools", store.HostedUpstream, key); ok {
+			t.Fatalf("%s: the row stayed", key)
+		}
+	}
+	// A loss: the sidecar stands, the manifest's bytes are gone.
+	lost := g.simpleImage("app", "", "lost")
+	id := g.id(OCIManifestKey("app", hexOf(lost)))
+	if err := os.Remove(g.st.Root() + "/objects/tools/_hosted/" + id.Key); err != nil {
+		t.Fatal(err)
+	}
+	row, _, _ := g.ix.Get("tools", store.HostedUpstream, id.Key)
+	if done, err := g.svc.FinishDeleted(ctx, id, row.SHA256, row.PublishedAt); err != nil || done {
+		t.Fatalf("a loss was finished: %v %v", done, err)
+	}
+	if _, err := g.st.Sidecar(ctx, id); err != nil {
+		t.Fatalf("the sidecar of a loss went: %v", err)
 	}
 }
 
@@ -572,6 +686,46 @@ func TestAnUndecodableImmutableTagIsNotMoved(t *testing.T) {
 	}
 	if err := g.svc.SetTag(ctx, ci, g.repo, "app", "latest", e); err != nil {
 		t.Fatalf("a mutable tag: %v", err)
+	}
+}
+
+// A hold by a tag holds the manifest the tag points to when it is placed,
+// and says which (Plan S ruling S96, review 1 m10); its release by the tag
+// releases that manifest while the tag still points there, and once the tag
+// has moved is refused, naming the digest to release by: it never frees the
+// manifest the tag points to now, which another hold may keep.
+func TestAHoldByTagIsTheManifestItWasPlacedOn(t *testing.T) {
+	g := ociRig(t)
+	d := g.simpleImage("app", "v1", "a")
+	e := g.simpleImage("app", "", "b")
+	held, err := g.svc.HoldUnit(ctx, ci, g.repo, "app:v1", "prod")
+	if want := OCIDigestUnit("app", hexOf(d)); err != nil || held != want {
+		t.Fatalf("hold: %q %v, want %q", held, err, want)
+	}
+	if err := g.svc.Release(ctx, ci, g.repo, "app:v1"); err != nil {
+		t.Fatalf("release while the tag is there: %v", err)
+	}
+	if _, err := g.svc.HoldUnit(ctx, ci, g.repo, "app:v1", "prod"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.svc.SetTag(ctx, ci, g.repo, "app", "v1", e); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.svc.Hold(ctx, ci, g.repo, OCIDigestUnit("app", hexOf(e)), "other"); err != nil {
+		t.Fatal(err)
+	}
+	err = g.svc.Release(ctx, ci, g.repo, "app:v1")
+	if !errors.Is(err, ErrNotHeld) || !strings.Contains(err.Error(), OCIDigestUnit("app", "")) {
+		t.Fatalf("release after the tag moved: %v", err)
+	}
+	for _, digest := range []string{d, e} {
+		m, err := g.st.Sidecar(ctx, g.id(OCIManifestKey("app", hexOf(digest))))
+		if err != nil || m.Record.Hold == nil {
+			t.Fatalf("%s lost its hold: %v", digest, err)
+		}
+	}
+	if err := g.svc.Release(ctx, ci, g.repo, OCIDigestUnit("app", hexOf(d))); err != nil {
+		t.Fatalf("release by digest: %v", err)
 	}
 }
 
