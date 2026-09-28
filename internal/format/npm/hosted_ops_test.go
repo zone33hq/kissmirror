@@ -530,3 +530,29 @@ func TestHostedTooManyDistTags(t *testing.T) {
 		t.Errorf("publish: %s", text)
 	}
 }
+
+// A metadata PUT while the index cannot answer is 503, and audited as a
+// refusal of what it asked for (Plan R final review M3): deprecate, or
+// undeprecate when it clears a deprecation, or delete for an unpublish,
+// with the reason "index not ready", as a dist-tag add's is.
+func TestHostedMetaPutWhileTheIndexIsNotReadyIsAudited(t *testing.T) {
+	g := newHostedNPM(t)
+	for _, v := range []string{"1.0.0", "1.1.0", "2.0.0"} {
+		g.publish("demo-lib", v, "latest")
+	}
+	rev := g.rev("demo-lib")
+	g.audit.take()
+	g.ix.unready.Store(true)
+	for _, tc := range []struct{ path, body, want string }{
+		{"/npm-local/demo-lib", string(metaBody(t, "npm-deprecate.json")), "deprecate refused demo-lib: index not ready"},
+		{"/npm-local/demo-lib", string(metaBody(t, "npm-undeprecate.json")), "undeprecate refused demo-lib: index not ready"},
+		{"/npm-local/demo-lib/-rev/" + rev, revOf(metaBody(t, "npm-unpublish.json"), rev), "delete refused demo-lib: index not ready"},
+	} {
+		resp, text := g.put(tc.path, tc.body)
+		g.want(resp, text, http.StatusServiceUnavailable, "")
+		if resp.Header.Get("Retry-After") == "" {
+			t.Errorf("%s: no Retry-After", tc.want)
+		}
+		g.wantAudit(tc.want)
+	}
+}

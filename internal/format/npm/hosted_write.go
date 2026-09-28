@@ -60,6 +60,12 @@ func (h *hostedHandler) metaPut(w http.ResponseWriter, r *http.Request, c authz.
 	}
 	p, err := h.packageState(ctx, name)
 	if err != nil {
+		if errors.Is(err, hosted.ErrIndexNotReady) {
+			// Refused before the hosted package was asked for the change,
+			// so audited here, as SetPointer audits its own (Plan R final
+			// review M3).
+			hs.RefuseRequest(ctx, c, h.repo.Name, metaPutAction(mp, unpublish), name, "index not ready")
+		}
 		return h.opFailed(w, r, err, name)
 	}
 	if len(p.versions) == 0 {
@@ -131,6 +137,23 @@ func (h *hostedHandler) metaPut(w http.ResponseWriter, r *http.Request, c authz.
 		}
 	}
 	return answerOK(w, "")
+}
+
+// metaPutAction is the audit action of a metadata PUT refused before the
+// package is read (Plan R final review M3): delete for an unpublish, else
+// undeprecate when the body clears a deprecation, as npm undeprecate's
+// does, and deprecate otherwise. npm's clients send one or the other, never
+// both in one PUT.
+func metaPutAction(mp *MetaPut, unpublish bool) string {
+	if unpublish {
+		return audit.ActionDelete
+	}
+	for _, msg := range mp.Deprecated {
+		if msg == "" {
+			return audit.ActionUndeprecate
+		}
+	}
+	return audit.ActionDeprecate
 }
 
 // clipText is s cut to n bytes, for a reason that quotes the client.
