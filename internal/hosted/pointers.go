@@ -489,6 +489,10 @@ func (s *Service) publishTags(ctx context.Context, repo *config.Repo, pkg, versi
 // last version. A format that registered no LatestOf cannot move it:
 // ErrInternal, before anything is audited.
 func (s *Service) retagPlan(ctx context.Context, repo *config.Repo, kind, pkg string, gone map[string]bool) ([]tagChange, error) {
+	prefix, ok := packagePrefix(repo, pkg)
+	if pkg == "" || !ok {
+		return nil, fmt.Errorf("%w: the package %q is not an npm package of repo %s", ErrInternal, pkg, repo.Name)
+	}
 	ps, err := s.d.Index.Pointers(repo.Name, kind, pkg)
 	if err != nil {
 		return nil, fmt.Errorf("hosted: %w", err)
@@ -511,7 +515,6 @@ func (s *Service) retagPlan(ctx context.Context, repo *config.Repo, kind, pkg st
 	if latestOf == nil {
 		return nil, fmt.Errorf("%w: the %s format registered no LatestOf, and latest must move off %s", ErrInternal, repo.Format, latest)
 	}
-	prefix, _ := packagePrefix(repo, pkg)
 	var left []string
 	seen := map[string]bool{}
 	err = eachPackageRowBare(ctx, s.d.Index, repo.Name, prefix, func(row index.Row) error {
@@ -544,6 +547,10 @@ func (s *Service) retagLocked(ctx context.Context, c authz.Caller, repo *config.
 	if kind == "" || len(gone) == 0 {
 		return nil
 	}
+	_, ok := packagePrefix(repo, pkg)
+	if pkg == "" || !ok {
+		return fmt.Errorf("%w: the package %q is not an npm package of repo %s", ErrInternal, pkg, repo.Name)
+	}
 	changes, err := s.retagPlan(ctx, repo, kind, pkg, gone)
 	if err != nil || len(changes) == 0 {
 		return err
@@ -561,6 +568,10 @@ func (s *Service) taggedLocked(repo *config.Repo, pkg string, versions map[strin
 	kind := pointerKind(repo.Format)
 	if kind == "" {
 		return "", nil
+	}
+	_, ok := packagePrefix(repo, pkg)
+	if pkg == "" || !ok {
+		return "", fmt.Errorf("%w: the package %q is not an npm package of repo %s", ErrInternal, pkg, repo.Name)
 	}
 	ps, err := s.d.Index.Pointers(repo.Name, kind, pkg)
 	if err != nil {

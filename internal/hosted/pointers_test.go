@@ -1117,3 +1117,22 @@ func TestAFirstPublishTaggedLATESTIsRefused(t *testing.T) {
 	g.mustPublishNPM("demo", "3.0.0", "next")
 	wantTags(t, g.tags("demo"), map[string]string{"latest": "2.0.0", "next": "3.0.0"})
 }
+
+// A retag of an empty or invalid package name is refused with ErrInternal
+// (Plan R review I1): retagPlan and taggedLocked check the package before
+// reading the index.
+func TestRetagRefusesAnInvalidPackage(t *testing.T) {
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0")
+	_, err := g.svc.retagPlan(ctx, g.repo, store.RecordDistTags, "", map[string]bool{"1.0.0": true})
+	wantErr(t, err, ErrInternal)
+	if !strings.Contains(err.Error(), "is not an npm package") {
+		t.Errorf("retagPlan: %v", err)
+	}
+	_, err = g.svc.taggedLocked(g.repo, "", map[string]bool{"1.0.0": true})
+	wantErr(t, err, ErrInternal)
+	if !strings.Contains(err.Error(), "is not an npm package") {
+		t.Errorf("taggedLocked: %v", err)
+	}
+}
+

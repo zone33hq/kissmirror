@@ -508,7 +508,10 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	// and metadata PUT would then fail. Read under the package lock, from
 	// the index, which the same-version check found ready.
 	if bound, ok := packageBoundOf(u.Repo.Format); ok && existing == nil {
-		prefix, _ := packagePrefix(u.Repo, u.Package)
+		prefix, prefixOk := packagePrefix(u.Repo, u.Package)
+		if !prefixOk {
+			return nil, fmt.Errorf("%w: the package %q is not an npm package of repo %s", ErrInternal, u.Package, repo)
+		}
 		if !s.IndexReady() {
 			return refuse(resultRefused, "index not ready", ErrIndexNotReady, map[string]any{"sha256": staged.SHA256})
 		}

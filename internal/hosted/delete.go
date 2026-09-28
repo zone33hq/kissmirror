@@ -102,6 +102,18 @@ func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 		}
 		return held
 	}
+	// When the repo is npm, the record's Package must match the key's
+	// package: a foreign or empty package must not choose the lock
+	// (Plan R review I1).
+	if repo.Format == config.FormatNPM && m.Record != nil {
+		if recordPkg := m.Record.Package; recordPkg != PackageOf(repo, key) {
+			if reason == store.TombstoneDelete {
+				s.auditRefused(ctx, c, action, repo.Name, key, map[string]any{
+					"sha256": m.SHA256, "reason": "invalid package"})
+			}
+			return fmt.Errorf("%w: the record's package %q does not match the key's package", ErrInternal, recordPkg)
+		}
+	}
 	// A delete that could not leave its tombstone does not start: it would
 	// be audited, then fail, and a retry would fail the same (review I3).
 	if err := s.tombstoneRoom(ctx, repo.Name, key); err != nil {
@@ -268,6 +280,15 @@ func (s *Service) DeleteUnit(ctx context.Context, c authz.Caller, repo *config.R
 			s.auditRefused(ctx, c, audit.ActionDelete, repo.Name, lu.Name, map[string]any{
 				"reason": "held", "hold_reason": r.Hold.Reason, "key": o.ID.Key})
 			return 0, &HeldError{Key: lu.Name, Reason: r.Hold.Reason}
+		}
+		// When the repo is npm, the record's Package must match the key's
+		// package (Plan R review I1).
+		if repo.Format == config.FormatNPM {
+			if r := o.Meta.Record; r != nil && r.Package != PackageOf(repo, o.ID.Key) {
+				s.auditRefused(ctx, c, audit.ActionDelete, repo.Name, lu.Name, map[string]any{
+					"reason": "invalid package", "key": o.ID.Key})
+				return 0, fmt.Errorf("%w: the record's package %q does not match the key's package", ErrInternal, r.Package)
+			}
 		}
 		if err := s.tombstoneRoom(ctx, repo.Name, o.ID.Key); err != nil {
 			if errors.Is(err, ErrTombstoneConflict) {
