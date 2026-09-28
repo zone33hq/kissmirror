@@ -1,0 +1,46 @@
+{{define "purpose"}}
+Push images to {{.Repo}} with podman, buildah or skopeo, which read the same credentials. {{template "hosted-purpose" .}}
+{{end}}
+
+{{define "podman-tls"}}{{if .Insecure}} --tls-verify=false{{end}}{{end}}
+
+{{define "snippet:podman.login.push"}}
+{{- template "login-comment" .}}
+printf '%s\n' "$KISSMIRROR_TOKEN" | podman login {{.PushHost}} --username token --password-stdin{{template "podman-tls" .}}
+{{end}}
+
+{{define "snippet:podman.push"}}
+# An image podman holds as $IMAGE:$TAG (podman build -t app:1.0.0 .),
+# pushed to {{.Repo}} under the same name. buildah push takes the same
+# arguments.
+IMAGE="${IMAGE:-app}"
+TAG="${TAG:-1.0.0}"
+podman push{{template "podman-tls" .}} "$IMAGE:$TAG" "{{.Push}}/$IMAGE:$TAG"
+{{end}}
+
+{{define "snippet:skopeo.login.push"}}
+{{- template "login-comment" .}}
+# skopeo keeps it in the auth.json podman and buildah read.
+printf '%s\n' "$KISSMIRROR_TOKEN" | skopeo login {{.PushHost}} --username token --password-stdin{{template "podman-tls" .}}
+{{end}}
+
+{{define "snippet:skopeo.copy.push"}}
+# Any image skopeo can read, every platform, into {{.Repo}}: SOURCE is
+# a skopeo reference, docker://quay.io/org/image:tag or oci:dir:tag.
+SOURCE="${SOURCE:?set SOURCE to what to copy, such as docker://docker.io/library/alpine:3.20}"
+IMAGE="${IMAGE:-app}"
+TAG="${TAG:-1.0.0}"
+skopeo copy --all{{if .Insecure}} --dest-tls-verify=false{{end}} "$SOURCE" "docker://{{.Push}}/$IMAGE:$TAG"
+{{end}}
+
+{{define "check"}}
+`skopeo inspect{{template "podman-tls" .}} docker://{{.Push}}/<image>:<tag>` prints the pushed image's digest and layers. {{template "check-api" .}}
+{{end}}
+
+{{define "pitfalls"}}
+{{if .Insecure}}`--tls-verify=false` is what lets podman and skopeo speak plain HTTP to {{.PushHost}}; skopeo copy names it for the destination alone, `--dest-tls-verify=false`.{{else}}If this instance uses a private certificate authority, put the CA in `/etc/containers/certs.d/{{.PushHost}}/ca.crt`, or podman refuses it.{{end}}
+The login is per user: rootless podman keeps it in `$XDG_RUNTIME_DIR/containers/auth.json`, root in `/run/containers/0/auth.json`, which a reboot empties; `--authfile` puts it in a file that stays. skopeo and buildah read the same file.
+podman sends its login only when `/v2/` asks for credentials: this is why these snippets name {{if .PortHost}}{{.Repo}}'s own port, {{.PortHost}}{{else}}{{.PushHost}}, which asks only while anonymous may read no oci repo there{{end}}.
+podman prints a refusal of the registry and exits 125: an immutable tag reads `denied: tag <tag> is immutable (immutable_tags)`.
+{{template "hosted-pitfalls" .}}
+{{end}}

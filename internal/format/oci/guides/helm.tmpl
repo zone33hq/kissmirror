@@ -1,0 +1,35 @@
+{{define "purpose"}}
+Keep Helm charts in {{.Repo}}: push a packaged chart, then pull or install it by version. {{template "hosted-purpose" .}}
+{{end}}
+
+{{define "helm-flags"}}{{if .Insecure}} --plain-http{{end}}{{end}}
+
+{{define "snippet:helm.login"}}
+{{- template "login-comment" .}}
+printf '%s\n' "$KISSMIRROR_TOKEN" | helm registry login {{.PushHost}} --username token --password-stdin{{template "helm-flags" .}}
+{{end}}
+
+{{define "snippet:helm.push"}}
+# A chart packaged by helm package: its name and version make the
+# reference, oci://{{.Push}}/charts/<name>:<version>.
+CHART="${CHART:-mychart-0.1.0.tgz}"
+helm push{{template "helm-flags" .}} "$CHART" oci://{{.Push}}/charts
+{{end}}
+
+{{define "snippet:helm.pull"}}
+NAME="${NAME:-mychart}"
+VERSION="${VERSION:-0.1.0}"
+helm pull{{template "helm-flags" .}} "oci://{{.Push}}/charts/$NAME" --version "$VERSION"
+# or: helm install <release> oci://{{.Push}}/charts/$NAME --version "$VERSION"
+{{end}}
+
+{{define "check"}}
+`helm show chart{{template "helm-flags" .}} oci://{{.Push}}/charts/<name>` prints the chart of its highest version, which helm finds in the image's tags. {{template "check-api" .}}
+{{end}}
+
+{{define "pitfalls"}}
+{{if .Insecure}}`--plain-http` is what lets helm speak plain HTTP to {{.PushHost}}, on every command, the login included.{{else}}helm reads the system's certificate authorities: add this instance's CA to them if it uses a private one, or pass `--ca-file`.{{end}}
+A chart's version is its tag: with `immutable_tags` covering versions, a chart version is published once, and pushing it again with other contents answers `response status code 409: denied: tag <version> is immutable (immutable_tags)`. helm pushes the manifest by digest first, so the refused one is stored untagged, for retention to remove.
+The chart's name is the image under `charts/`: `helm push` writes `charts/<name>`, which `oci://{{.Push}}/charts/<name>` names back.
+{{template "hosted-pitfalls" .}}
+{{end}}

@@ -37,6 +37,18 @@ var wantLangs = map[string]string{
 	"docker.login": "bash", "docker.login.port": "bash", "hosts.toml.token": "toml", "podman.login": "bash", "buildkit.login": "bash", "kaniko.config": "bash",
 }
 
+// mirrorGuides are the guides of a proxy repo, the six of OCI spec §10:
+// the hosted ones follow them in Guides (guides_hosted_test.go).
+func mirrorGuides() []guides.Template {
+	var out []guides.Template
+	for _, tpl := range Guides() {
+		if !tpl.(*guideTemplate).spec.hosted {
+			out = append(out, tpl)
+		}
+	}
+	return out
+}
+
 func dockerRepo() *config.Repo {
 	return &config.Repo{Name: "docker", Format: config.FormatOCI, Upstreams: []*config.Upstream{
 		{Preset: "docker.io", Name: "docker.io", URL: "https://registry-1.docker.io/", LibraryPrefix: true},
@@ -67,7 +79,7 @@ func data(host string, repo *config.Repo) guides.Data {
 func render(t *testing.T, d guides.Data) map[string]map[string]string {
 	t.Helper()
 	out := map[string]map[string]string{}
-	for _, tpl := range Guides() {
+	for _, tpl := range mirrorGuides() {
 		g, err := tpl.Render(d)
 		if err != nil {
 			t.Fatalf("%s: %v", tpl.Env(), err)
@@ -84,7 +96,7 @@ func render(t *testing.T, d guides.Data) map[string]map[string]string {
 func allText(t *testing.T, d guides.Data) string {
 	t.Helper()
 	var b strings.Builder
-	for _, tpl := range Guides() {
+	for _, tpl := range mirrorGuides() {
 		g, err := tpl.Render(d)
 		if err != nil {
 			t.Fatal(err)
@@ -99,7 +111,7 @@ func allText(t *testing.T, d guides.Data) string {
 
 func TestGuidesCoverTheSixEnvironments(t *testing.T) {
 	reg := guides.New()
-	for _, tpl := range Guides() {
+	for _, tpl := range mirrorGuides() {
 		reg.Add(config.FormatOCI, tpl)
 	}
 	envs := reg.Envs(config.FormatOCI)
@@ -111,7 +123,7 @@ func TestGuidesCoverTheSixEnvironments(t *testing.T) {
 func TestGuidesRenderEverySnippet(t *testing.T) {
 	for _, repo := range []*config.Repo{dockerRepo(), ghcrRepo(), privateRepo()} {
 		for _, host := range []string{"https://mirror.example", "http://mirror.example:8080"} {
-			for _, tpl := range Guides() {
+			for _, tpl := range mirrorGuides() {
 				g, err := tpl.Render(data(host, repo))
 				if err != nil {
 					t.Fatalf("%s/%s: %v", repo.Name, tpl.Env(), err)
@@ -148,7 +160,7 @@ func TestConnectorPortSnippet(t *testing.T) {
 		"http://[fd00::1]:8080":       `"registry-mirrors": ["http://[fd00::1]:8082"]`,
 		"https://mirror.example:8443": `"registry-mirrors": ["https://mirror.example:8082"]`,
 	} {
-		g, err := Guides()[0].Render(data(host, repo))
+		g, err := mirrorGuides()[0].Render(data(host, repo))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -334,7 +346,7 @@ func TestDefaultRepoTakesTheBareForm(t *testing.T) {
 	}
 	// The collision the exemption answers is spelled out where Docker Hub
 	// is concerned: docker/dockerfile, and the bare form for Docker Hub.
-	for _, tpl := range Guides() {
+	for _, tpl := range mirrorGuides() {
 		g, err := tpl.Render(data("https://mirror.example", dockerRepo()))
 		if err != nil {
 			t.Fatal(err)
@@ -351,7 +363,7 @@ func TestDefaultRepoTakesTheBareForm(t *testing.T) {
 // then reaches: nothing.
 func TestGuidesWithoutADefaultRepo(t *testing.T) {
 	d := guides.DataForHost("https://mirror.example", ghcrRepo(), "")
-	for _, tpl := range Guides() {
+	for _, tpl := range mirrorGuides() {
 		if _, err := tpl.Render(d); err != nil {
 			t.Fatalf("%s: %v", tpl.Env(), err)
 		}
@@ -373,7 +385,7 @@ func TestBuildKitMirrorHasNoV2(t *testing.T) {
 // Image pulls carry no X-KissMirror-Cache header a user sees, so the check
 // is two pulls and the dashboard's counters (drafting brief).
 func TestCheckIsTwoPullsAndTheDashboard(t *testing.T) {
-	for _, tpl := range Guides() {
+	for _, tpl := range mirrorGuides() {
 		g, err := tpl.Render(data("https://mirror.example", ghcrRepo()))
 		if err != nil {
 			t.Fatal(err)
@@ -383,7 +395,7 @@ func TestCheckIsTwoPullsAndTheDashboard(t *testing.T) {
 			t.Errorf("%s: check %q", tpl.Env(), g.Check)
 		}
 	}
-	g, _ := Guides()[0].Render(data("https://mirror.example", ghcrRepo()))
+	g, _ := mirrorGuides()[0].Render(data("https://mirror.example", ghcrRepo()))
 	if strings.Count(g.Check, "docker pull") < 2 {
 		t.Errorf("dockerd: the check names docker pull %d times:\n%s", strings.Count(g.Check, "docker pull"), g.Check)
 	}
@@ -425,7 +437,7 @@ func TestPitfallsCoverSpec10(t *testing.T) {
 }
 
 func TestGuideNeedsARepo(t *testing.T) {
-	for _, tpl := range Guides() {
+	for _, tpl := range mirrorGuides() {
 		if _, err := tpl.Render(guides.Data{Host: "https://m.example"}); err == nil {
 			t.Errorf("%s: rendered without a repo", tpl.Env())
 		}
@@ -455,7 +467,7 @@ func TestRegistryOf(t *testing.T) {
 // on 1.x and on 2.x alike (OCI spec §10): the guide must not say that a
 // version reads it by default.
 func TestContainerdConfigPathOnEveryVersion(t *testing.T) {
-	g, err := Guides()[1].Render(data("https://mirror.example", ghcrRepo()))
+	g, err := mirrorGuides()[1].Render(data("https://mirror.example", ghcrRepo()))
 	if err != nil || g.Env != "containerd" {
 		t.Fatalf("%s: %v", g.Env, err)
 	}
@@ -558,7 +570,7 @@ func TestTokenSnippetsSayWhatTheClientsRead(t *testing.T) {
 // fails say so, and how to avoid it.
 func TestOpenProbePitfalls(t *testing.T) {
 	d := data("http://mirror.example:8080", dockerRepo())
-	for i, tpl := range Guides() {
+	for i, tpl := range mirrorGuides() {
 		g, err := tpl.Render(d)
 		if err != nil {
 			t.Fatal(err)

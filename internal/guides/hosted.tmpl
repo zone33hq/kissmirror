@@ -59,6 +59,34 @@ repos:
     retention:
       - match: '.*-.*'
         keep_last: 5
+  # Images and artifacts, which docker, buildx, crane, oras, helm, cosign
+  # and podman push: a unit is a tag, <image>:<tag>, or a manifest no tag
+  # points to, and match is against the tag. Release tags never move and
+  # are kept two years; the manifests a moved tag leaves go after 30 days,
+  # the other tags when 90 days old and unused for 30. Clients push through
+  # the repo's own port (listen), which asks every client for its login.
+  apps:
+    type: hosted
+    format: oci
+    listen: "0.0.0.0:8083"
+    immutable_tags: 'v\d+\.\d+\.\d+'
+    retention:
+      - untagged_days: 30
+      - match: 'v\d+\.\d+\.\d+'
+        keep_days: 730
+      - keep_days: 90
+        keep_if_used_days: 30
+  # BuildKit's registry cache (--cache-to type=registry): every build moves
+  # its branch's tag and leaves the manifest before it untagged, so those go
+  # after a day, and a branch's cache after 14 days without a build that
+  # used it.
+  buildcache:
+    type: hosted
+    format: oci
+    retention:
+      - untagged_days: 1
+      - keep_days: 14
+        keep_if_used_days: 7
 {{end}}
 
 {{define "snippet:hosted.retention"}}
@@ -100,6 +128,20 @@ kissmirror hold js @corp/lib@1.2.0 --reason "shipped to customer X"
 kissmirror tombstone rm js @corp/lib@1.3.0
 {{end}}
 
+{{define "snippet:hosted.oci"}}
+# An oci repo's units are tags, <image>:<tag>, and manifests no tag points
+# to, <image>@sha256:<hex>, as kissmirror retention plan apps lists them. A
+# hold on a tag keeps the manifest it points to, its platforms and its
+# signatures, whatever retention says and whoever asks to delete them.
+kissmirror retention plan apps
+kissmirror hold apps team/app:v1.2.0 --reason "shipped to customer X"
+kissmirror release apps team/app:v1.2.0
+# A release tag pushed by mistake: immutable_tags stops every client, not
+# an admin. The tag goes, and its manifest with it unless something else
+# keeps it; nothing is tombstoned, so the same digest can be pushed again.
+kissmirror oci delete apps team/app:v1.2.0
+{{end}}
+
 {{define "snippet:hosted.backup"}}
 # The data directory with auth/ and audit/, but not tmp/ (uploads in flight)
 # nor the index, which is rebuilt from the store at start. -a keeps the
@@ -131,5 +173,7 @@ A deleted path leaves a tombstone. Under overwrite: false the path can never be 
 A file an admin holds (kissmirror hold) is kept by retention and cannot be deleted or overwritten, whatever the level of whoever asks: a DELETE, or a PUT of other bytes in a repo with overwrite: true, answers 409 with the hold's reason until kissmirror release lifts it.
 read_only freezes a hosted repo: uploads and deletes answer 405, and retention keeps every file (kissmirror retention plan says so, and kissmirror retention run is refused) until read_only is removed. It is how a release repo is frozen for an audit.
 Hosted repos are never cleaned up by max_size, min_free or unused_days: only a delete or retention removes a file. With the disk full, uploads answer 507 and reads go on.
+An oci repo keeps no tombstone: a manifest deleted, by a client, retention or kissmirror oci delete, can be pushed again with the same digest. Its layers are shared by its images and go at the nightly pass, once no manifest of the repo references them and a day after their upload at the earliest (kissmirror retention plan says whether the pass collects layers); a push that stalls for more than a day uploads them again.
+An oci repo's clients push through a port of the repo's own (listen) when anonymous may read an oci repo of the main listener: /v2/ there answers without asking for credentials, and podman, skopeo and buildah never send their login. The dashboard warns while a main listener is in that state.
 {{if eq .Scheme "http"}}This instance is reached over plain HTTP: every upload sends its token in clear to {{.HostPort}}.{{end}}
 {{end}}

@@ -1,0 +1,42 @@
+{{define "purpose"}}
+Build an image for several platforms and push it to {{.Repo}} with docker buildx, and keep BuildKit's registry cache there. {{template "hosted-purpose" .}}
+{{end}}
+
+{{define "snippet:buildx.push"}}
+# The Dockerfile of this directory, built for both platforms and pushed as
+# one index. buildx uses docker login's credentials (the Docker guide of
+# this repo) and the builder docker has: Docker Engine 29's own builds
+# several platforms with its containerd image store, the default of a new
+# installation.
+IMAGE="${IMAGE:-app}"
+TAG="${TAG:-1.0.0}"
+docker buildx build --platform linux/amd64,linux/arm64 --push -t "{{.Push}}/$IMAGE:$TAG" .
+{{end}}
+
+{{define "snippet:buildx.cache"}}
+# The registry cache (hosted spec §10) in {{.Repo}}, one tag per branch:
+# every build reads it and writes it back. Give caches a repo of their own,
+# buildcache in the Hosted guide's layout, whose retention removes the
+# manifests each build leaves untagged, and render this guide for it.
+IMAGE="${IMAGE:-app}"
+BRANCH="${BRANCH:-main}"
+docker buildx build \
+  --cache-to "type=registry,ref={{.Push}}/$IMAGE:$BRANCH,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true" \
+  --cache-from "type=registry,ref={{.Push}}/$IMAGE:$BRANCH" \
+  .
+{{end}}
+
+{{define "check"}}
+`docker buildx imagetools inspect {{.Push}}/<image>:<tag>` lists both platforms of the pushed index. A second build with an empty local cache (`docker buildx prune -af` in between) prints `CACHED` for the steps the registry cache holds. {{template "check-api" .}}
+{{end}}
+
+{{define "pitfalls"}}
+{{if .Insecure}}Over plain HTTP, the builder of Docker Engine reads dockerd's `insecure-registries`, which must name {{.PushHost}} (the Docker guide's `daemon.json`). A builder of the docker-container driver reads its own `buildkitd.toml` instead, where `[registry."{{.PushHost}}"]` needs `http = true`.{{else}}A builder of the docker-container driver reads its own `buildkitd.toml`, not the host's certificates: give `[registry."{{.PushHost}}"]` `ca = ["/etc/buildkit/ca.pem"]` if this instance uses a private certificate authority.{{end}}
+docker's own builder builds several platforms only with the containerd image store, which a new installation of Docker Engine 29 has: on an older installation, `docker buildx create --use --driver docker-container` gives a builder that does.
+A `RUN` step for a platform other than the host's needs QEMU (`docker run --privileged --rm tonistiigi/binfmt --install all`); `COPY` and `ADD` do not.
+The cache moves its tag on every build and leaves the manifest before it untagged: a retention rule `untagged_days: 1` removes them, and their layers go with the nightly collection once no manifest names them. Retention bounds the cache by age, not by size.
+`ignore-error=true` lets a build succeed when the cache cannot be written (a token without write, a full disk): the build is slower next time, never failed.
+`image-manifest=true` stores the cache as an image manifest, which every registry takes; without it BuildKit writes an index whose entries are layers, which {{.Repo}} takes too.
+A push to an immutable tag of another image fails with `failed to push …: denied: tag <tag> is immutable (immutable_tags)`.
+{{template "hosted-pitfalls" .}}
+{{end}}
