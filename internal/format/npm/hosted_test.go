@@ -101,6 +101,10 @@ type hooked struct {
 	rows func(ctx context.Context, repo, pkg string) ([]index.Row, error)
 	// publish, when set, answers every Publish.
 	publish func(ctx context.Context, u hosted.Upload) (*store.Meta, error)
+	// setState, when set, answers SetState calls.
+	setState func(ctx context.Context, c authz.Caller, repo *config.Repo, unit, state, reason string) error
+	// deleteUnit, when set, answers DeleteUnit calls.
+	deleteUnit func(ctx context.Context, c authz.Caller, repo *config.Repo, unit string) (int, error)
 }
 
 func (h *hooked) Publish(ctx context.Context, u hosted.Upload) (*store.Meta, error) {
@@ -115,6 +119,20 @@ func (h *hooked) Rows(ctx context.Context, repo, pkg string) ([]index.Row, error
 		return h.rows(ctx, repo, pkg)
 	}
 	return h.Hosted.Rows(ctx, repo, pkg)
+}
+
+func (h *hooked) SetState(ctx context.Context, c authz.Caller, repo *config.Repo, unit, state, reason string) error {
+	if h.setState != nil {
+		return h.setState(ctx, c, repo, unit, state, reason)
+	}
+	return h.Hosted.SetState(ctx, c, repo, unit, state, reason)
+}
+
+func (h *hooked) DeleteUnit(ctx context.Context, c authz.Caller, repo *config.Repo, unit string) (int, error) {
+	if h.deleteUnit != nil {
+		return h.deleteUnit(ctx, c, repo, unit)
+	}
+	return h.Hosted.DeleteUnit(ctx, c, repo, unit)
 }
 
 // logBuf is a log a test can read while handlers write it.
@@ -713,5 +731,157 @@ func TestHostedInvalidNamePublishIncrementsRefusedCount(t *testing.T) {
 	g.wantAudit("publish refused Demo Upper: invalid name")
 	if count := g.uploads("refused"); count != 1 {
 		t.Errorf("refused uploads count %d, want 1", count)
+	}
+}
+
+// TestHostedDeprecateAndUnpublishRefusalsAreAudited tests that SetState and
+// DeleteUnit errors are audited with the correct action and reason (Plan R
+// review I2).
+func TestHostedDeprecateAndUnpublishRefusalsAreAudited(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		setup           func(g *hostedNPM)
+		op              func(g *hostedNPM) (*http.Response, string)
+		wantStatus      int
+		wantAuditPrefix string // e.g., "deprecate refused", "undeprecate refused", "delete refused"
+	}{
+		{
+			name: "deprecate SetState ErrNotFound",
+			setup: func(g *hostedNPM) {
+				g.publish("demo", "1.0.0", "latest")
+				g.hook.setState = func(ctx context.Context, c authz.Caller, repo *config.Repo, unit, state, reason string) error {
+					return hosted.ErrNotFound
+				}
+				g.audit.take()
+			},
+			op: func(g *hostedNPM) (*http.Response, string) {
+				body := []byte(`{
+					"_id": "demo",
+					"name": "demo",
+					"dist-tags": {"latest": "1.0.0"},
+					"versions": {
+						"1.0.0": {"name": "demo", "version": "1.0.0", "deprecated": "old"}
+					}
+				}`)
+				return g.put("/npm-local/demo", string(body))
+			},
+			wantStatus:      http.StatusConflict,
+			wantAuditPrefix: "deprecate refused demo@1.0.0:",
+		},
+		{
+			name: "undeprecate SetState ErrNotDeprecated",
+			setup: func(g *hostedNPM) {
+				g.publish("demo", "1.0.0", "latest")
+				// First deprecate successfully, then set hook to return error on next call
+				depBody := []byte(`{
+					"_id": "demo",
+					"name": "demo",
+					"dist-tags": {"latest": "1.0.0"},
+					"versions": {
+						"1.0.0": {"name": "demo", "version": "1.0.0", "deprecated": "old"}
+					}
+				}`)
+				g.put("/npm-local/demo", string(depBody))
+				g.hook.setState = func(ctx context.Context, c authz.Caller, repo *config.Repo, unit, state, reason string) error {
+					return hosted.ErrNotDeprecated
+				}
+				g.audit.take()
+			},
+			op: func(g *hostedNPM) (*http.Response, string) {
+				body := []byte(`{
+					"_id": "demo",
+					"name": "demo",
+					"dist-tags": {"latest": "1.0.0"},
+					"versions": {
+						"1.0.0": {"name": "demo", "version": "1.0.0", "deprecated": ""}
+					}
+				}`)
+				return g.put("/npm-local/demo", string(body))
+			},
+			wantStatus:      http.StatusBadRequest,
+			wantAuditPrefix: "undeprecate refused demo@1.0.0:",
+		},
+		{
+			name: "deprecate SetState ErrChanged",
+			setup: func(g *hostedNPM) {
+				g.publish("demo", "1.0.0", "latest")
+				g.hook.setState = func(ctx context.Context, c authz.Caller, repo *config.Repo, unit, state, reason string) error {
+					return hosted.ErrChanged
+				}
+				g.audit.take()
+			},
+			op: func(g *hostedNPM) (*http.Response, string) {
+				body := []byte(`{
+					"_id": "demo",
+					"name": "demo",
+					"dist-tags": {"latest": "1.0.0"},
+					"versions": {
+						"1.0.0": {"name": "demo", "version": "1.0.0", "deprecated": "old"}
+					}
+				}`)
+				return g.put("/npm-local/demo", string(body))
+			},
+			wantStatus:      http.StatusConflict,
+			wantAuditPrefix: "deprecate refused demo@1.0.0:",
+		},
+		{
+			name: "deprecate SetState ErrUnreadable",
+			setup: func(g *hostedNPM) {
+				g.publish("demo", "1.0.0", "latest")
+				g.hook.setState = func(ctx context.Context, c authz.Caller, repo *config.Repo, unit, state, reason string) error {
+					return hosted.ErrUnreadable
+				}
+				g.audit.take()
+			},
+			op: func(g *hostedNPM) (*http.Response, string) {
+				body := []byte(`{
+					"_id": "demo",
+					"name": "demo",
+					"dist-tags": {"latest": "1.0.0"},
+					"versions": {
+						"1.0.0": {"name": "demo", "version": "1.0.0", "deprecated": "old"}
+					}
+				}`)
+				return g.put("/npm-local/demo", string(body))
+			},
+			wantStatus:      http.StatusConflict,
+			wantAuditPrefix: "deprecate refused demo@1.0.0:",
+		},
+		{
+			name: "unpublish DeleteUnit ErrNotFound",
+			setup: func(g *hostedNPM) {
+				g.publish("demo", "1.0.0", "latest")
+				g.publish("demo", "2.0.0", "latest")
+				g.hook.deleteUnit = func(ctx context.Context, c authz.Caller, repo *config.Repo, unit string) (int, error) {
+					return 0, hosted.ErrNotFound
+				}
+				g.audit.take()
+			},
+			op: func(g *hostedNPM) (*http.Response, string) {
+				rev := g.rev("demo")
+				body := []byte(`{
+					"_id": "demo",
+					"name": "demo",
+					"dist-tags": {"latest": "2.0.0"},
+					"versions": {
+						"2.0.0": {"name": "demo", "version": "2.0.0"}
+					}
+				}`)
+				return g.put("/npm-local/demo/-rev/"+rev, string(body))
+			},
+			wantStatus:      http.StatusConflict,
+			wantAuditPrefix: "delete refused demo@1.0.0:",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newHostedNPM(t)
+			tc.setup(g)
+			resp, text := tc.op(g)
+			g.want(resp, text, tc.wantStatus, "")
+			audits := g.audit.take()
+			if len(audits) == 0 || !strings.HasPrefix(audits[0], tc.wantAuditPrefix) {
+				t.Fatalf("audit: got %v, want prefix %q", audits, tc.wantAuditPrefix)
+			}
+		})
 	}
 }

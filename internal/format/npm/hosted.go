@@ -94,12 +94,8 @@ func (h *hostedHandler) serve(w http.ResponseWriter, r *http.Request) cache.Outc
 				// Publish PUT: use RefuseUpload to also count refused uploads.
 				h.f.deps.Hosted.RefuseUpload(r.Context(), c, h.repo.Name, name, "invalid name")
 			} else {
-				// Other writes: use RefuseRequest with appropriate action.
-				action := audit.ActionDelete
-				if r.Method == http.MethodPut {
-					action = audit.ActionDelete // metadata PUT with -rev
-				}
-				h.f.deps.Hosted.RefuseRequest(r.Context(), c, h.repo.Name, action, name, "invalid name")
+				// Other writes: use RefuseRequest with ActionDelete (metadata PUT with -rev or DELETE).
+				h.f.deps.Hosted.RefuseRequest(r.Context(), c, h.repo.Name, audit.ActionDelete, name, "invalid name")
 			}
 		}
 		return jsonFail(w, http.StatusBadRequest, "", "not an npm package name")
