@@ -1,0 +1,3 @@
+# The plans embed the code as it was when each was written: a historical log,
+# collapsed in GitHub diffs and left out of the language statistics.
+docs/superpowers/plans/** linguist-generated=true
