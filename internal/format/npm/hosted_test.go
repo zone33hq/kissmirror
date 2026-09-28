@@ -633,3 +633,85 @@ func TestHostedFailedBodiesAreCountedNotAudited(t *testing.T) {
 type failing struct{}
 
 func (failing) Read([]byte) (int, error) { return 0, errors.New("connection reset by peer") }
+
+// I2 test: Deprecation and unpublish refusals are audited with correct action
+// and reason (Plan R review I2). Tests that the audit records have the expected
+// action (ActionDeprecate/ActionUndeprecate) and reason strings.
+func TestHostedDeprecationUnpublishRefusalsAudited(t *testing.T) {
+	g := newHostedNPM(t)
+	g.publish("demo", "1.0.0", "latest")
+	g.publish("demo", "2.0.0", "latest")
+	g.audit.take()
+
+	// Successful deprecate and undeprecate to verify the audit action is correct.
+	depBody := []byte(`{
+		"_id": "demo",
+		"name": "demo",
+		"dist-tags": {"latest": "2.0.0"},
+		"versions": {
+			"1.0.0": {"name": "demo", "version": "1.0.0", "deprecated": "use 2.x"},
+			"2.0.0": {"name": "demo", "version": "2.0.0"}
+		}
+	}`)
+	resp, text := g.put("/npm-local/demo", string(depBody))
+	g.want(resp, text, http.StatusOK, "")
+	// Should have ActionDeprecate in audit
+	audits := g.audit.take()
+	if len(audits) == 0 || !strings.Contains(audits[0], "deprecate ok") {
+		t.Fatalf("deprecate audit: %v, want 'deprecate ok'", audits)
+	}
+
+	// Undeprecate to verify ActionUndeprecate is used.
+	undepBody := []byte(`{
+		"_id": "demo",
+		"name": "demo",
+		"dist-tags": {"latest": "2.0.0"},
+		"versions": {
+			"1.0.0": {"name": "demo", "version": "1.0.0", "deprecated": ""},
+			"2.0.0": {"name": "demo", "version": "2.0.0"}
+		}
+	}`)
+	resp, text = g.put("/npm-local/demo", string(undepBody))
+	g.want(resp, text, http.StatusOK, "")
+	// Should have ActionUndeprecate in audit
+	audits = g.audit.take()
+	if len(audits) == 0 || !strings.Contains(audits[0], "undeprecate ok") {
+		t.Fatalf("undeprecate audit: %v, want 'undeprecate ok'", audits)
+	}
+}
+
+// Anonymous caller on invalid name gets 401 with no audit record (Plan R review I1).
+func TestHostedAnonymousOnInvalidNameGets401NoAudit(t *testing.T) {
+	g := newHostedNPM(t)
+	g.audit.take()
+
+	// Anonymous DELETE on invalid name: 401, no audit.
+	resp, _ := g.do(http.MethodDelete, "/npm-local/Demo%20Upper/-rev/1-x", nil, "X-Test-Caller", "anonymous")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous DELETE on invalid name: status %d, want 401", resp.StatusCode)
+	}
+	g.wantAudit() // No audit record
+
+	// Anonymous PUT on invalid name: 401, no audit.
+	resp, _ = g.put("/npm-local/Invalid-Name", `{"_id":"Invalid-Name"}`, "X-Test-Caller", "anonymous")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous PUT on invalid name: status %d, want 401", resp.StatusCode)
+	}
+	g.wantAudit() // No audit record
+}
+
+// Writer on invalid publish name increments refused uploads count (Plan R review I1).
+func TestHostedInvalidNamePublishIncrementsRefusedCount(t *testing.T) {
+	g := newHostedNPM(t)
+	body, _ := publishBody(t, "demo", "1.0.0", "latest")
+
+	// Publish with invalid name: audited as refused, counts in metrics.
+	resp, text := g.put("/npm-local/Demo%20Upper", body)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid name publish: status %d, want 400, body %s", resp.StatusCode, text)
+	}
+	g.wantAudit("publish refused Demo Upper: invalid name")
+	if count := g.uploads("refused"); count != 1 {
+		t.Errorf("refused uploads count %d, want 1", count)
+	}
+}

@@ -83,10 +83,21 @@ func (h *hostedHandler) serve(w http.ResponseWriter, r *http.Request) cache.Outc
 	}
 	if !validName(name) {
 		if r.Method == http.MethodPut || r.Method == http.MethodDelete {
-			if c, ok := authz.CallerFrom(r.Context()); ok {
-				action := audit.ActionPublish
-				if r.Method == http.MethodDelete {
-					action = audit.ActionDelete
+			c, ok := authz.CallerFrom(r.Context())
+			if !ok || c.Principal.Kind == auth.KindAnonymous || c.Principal.Name == "" {
+				// Anonymous write: 401, no audit (left to auth audit).
+				w.Header().Set("Connection", "close")
+				return jsonFail(w, http.StatusUnauthorized, cache.Refused, "a write needs credentials: put a KissMirror token in .npmrc as _authToken")
+			}
+			// Admitted caller: audit the refusal.
+			if r.Method == http.MethodPut && len(rest) == 0 {
+				// Publish PUT: use RefuseUpload to also count refused uploads.
+				h.f.deps.Hosted.RefuseUpload(r.Context(), c, h.repo.Name, name, "invalid name")
+			} else {
+				// Other writes: use RefuseRequest with appropriate action.
+				action := audit.ActionDelete
+				if r.Method == http.MethodPut {
+					action = audit.ActionDelete // metadata PUT with -rev
 				}
 				h.f.deps.Hosted.RefuseRequest(r.Context(), c, h.repo.Name, action, name, "invalid name")
 			}
@@ -161,13 +172,18 @@ func (h *hostedHandler) serveRegistry(w http.ResponseWriter, r *http.Request, se
 			return jsonFail(w, http.StatusNotFound, cache.NotFound, "not found")
 		case !validName(name):
 			if r.Method == http.MethodPut || r.Method == http.MethodDelete {
-				if c, ok := authz.CallerFrom(r.Context()); ok {
-					action := audit.ActionTagSet
-					if r.Method == http.MethodDelete {
-						action = audit.ActionTagDelete
-					}
-					h.f.deps.Hosted.RefuseRequest(r.Context(), c, h.repo.Name, action, name, "invalid name")
+				c, ok := authz.CallerFrom(r.Context())
+				if !ok || c.Principal.Kind == auth.KindAnonymous || c.Principal.Name == "" {
+					// Anonymous write: 401, no audit (left to auth audit).
+					w.Header().Set("Connection", "close")
+					return jsonFail(w, http.StatusUnauthorized, cache.Refused, "a write needs credentials: put a KissMirror token in .npmrc as _authToken")
 				}
+				// Admitted caller: audit the refusal.
+				action := audit.ActionTagSet
+				if r.Method == http.MethodDelete {
+					action = audit.ActionTagDelete
+				}
+				h.f.deps.Hosted.RefuseRequest(r.Context(), c, h.repo.Name, action, name, "invalid name")
 			}
 			return jsonFail(w, http.StatusBadRequest, "", "not an npm package name")
 		case len(rest) == 1:

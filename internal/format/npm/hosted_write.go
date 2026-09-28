@@ -100,6 +100,11 @@ func (h *hostedHandler) metaPut(w http.ResponseWriter, r *http.Request, c authz.
 		}
 		unit := hosted.NPMUnit(name, v)
 		err := hs.SetState(ctx, c, h.repo, unit, state, msg)
+		// Determine action based on whether we're deprecating or undeprecating.
+		stateAction := audit.ActionDeprecate
+		if state == "" {
+			stateAction = audit.ActionUndeprecate
+		}
 		switch {
 		case errors.Is(err, hosted.ErrInvalid):
 			// What SetState refuses of the message itself (a message of
@@ -109,24 +114,12 @@ func (h *hostedHandler) metaPut(w http.ResponseWriter, r *http.Request, c authz.
 			return jsonFail(w, http.StatusBadRequest, cache.Refused, msg)
 		case errors.Is(err, hosted.ErrNotFound):
 			// Version is gone since the package was read: never a 404.
-			stateAction := audit.ActionDeprecate
-			if state == "" {
-				stateAction = audit.ActionUndeprecate
-			}
 			hs.RefuseRequest(ctx, c, h.repo.Name, stateAction, unit, "not found")
 			return jsonFail(w, http.StatusConflict, cache.Refused, staleRev)
 		case errors.Is(err, hosted.ErrUnreadable):
-			stateAction := audit.ActionDeprecate
-			if state == "" {
-				stateAction = audit.ActionUndeprecate
-			}
 			hs.RefuseRequest(ctx, c, h.repo.Name, stateAction, unit, "unreadable")
 			return h.opFailed(w, r, err, unit)
 		case errors.Is(err, hosted.ErrChanged):
-			stateAction := audit.ActionDeprecate
-			if state == "" {
-				stateAction = audit.ActionUndeprecate
-			}
 			hs.RefuseRequest(ctx, c, h.repo.Name, stateAction, unit, "changed")
 			return h.opFailed(w, r, err, unit)
 		case errors.Is(err, hosted.ErrNotDeprecated):
