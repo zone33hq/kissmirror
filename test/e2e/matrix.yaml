@@ -3242,6 +3242,528 @@ rows:
         - {action: hold, repo: tools-ow, key: "{{.Family}}/held.bin"}
         - {action: overwrite, repo: tools-ow, key: "{{.Family}}/held.bin", result: refused}
 
+  # ------------------------------------------------------- hosted pypi
+  #
+  # The hosted pypi repos of hosted spec §8.2 (test/e2e/hosted_pypi_test.go):
+  # libs, libs-ro (read_only), libs-small (max_upload 1KiB) and libs-ret
+  # (retention keep_last: 1). Each row publishes its own family's project,
+  # {{.App}}, built by mkdist.py; the guides' PACKAGE is what a reader sets.
+
+  - id: hosted-pypi-twine
+    title: "twine publishes to a hosted pypi repo with ~/.pypirc and the CI variables, again with the same files (200), meets PyPI's 400 for other bytes, sends --attestations before the file; pip installs from the repo alone, skips the version an admin yanked, and installs it with =="
+    image: python
+    tag: 3.13-slim
+    digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    tier: full
+    network: "twine is installed from the real PyPI before the guide is applied"
+    auth: token
+    format: pypi
+    repo: libs
+    guide: twine
+    snippets: [pypirc.token, twine.upload, twine.env.token, pip.install.token]
+    env:
+      - NO_COLOR=1
+    # The first run publishes 1.0 and 2.0 and installs 2.0; the harness then
+    # yanks 2.0 as an admin does (Plan Q ruling Q13); the second run publishes
+    # the same files again and installs 1.0, and 2.0 with ==.
+    runs: 2
+    between:
+      - [pypi, yank, libs, "{{.App}}", "2.0", --reason, "e2e: 2.0 is broken, use 1.0"]
+    setup: |
+      python3 -m pip install --quiet --no-cache-dir --root-user-action=ignore twine
+      twine --version
+    script: |
+      python3 {{.Work}}/mkdist.py {{.App}} 1.0 dist > /dev/null
+      python3 {{.Work}}/mkdist.py {{.App}} 2.0 dist > /dev/null
+      sh -e {{.Work}}/snippets/pypirc.token
+      test "$(stat -c %a ~/.pypirc)" = 600 && echo KM-PYPIRC-PRIVATE
+      # The second run sends the same files again: 200, nothing changed, and
+      # no --skip-existing, which twine refuses for this repository.
+      sh -e {{.Work}}/snippets/twine.upload && echo KM-TWINE-PUBLISHED
+      sh -e {{.Work}}/snippets/twine.env.token && echo KM-TWINE-ENV-OK
+      # Other bytes under a file name already published: PyPI's 400.
+      python3 {{.Work}}/mkdist.py {{.App}} 1.0 other other-bytes > /dev/null
+      if twine upload --verbose --disable-progress-bar -r libs other/{{.AppMod}}-1.0-py3-none-any.whl > dup.txt 2>&1; then echo KM-DUP-ACCEPTED; fi
+      cat dup.txt
+      grep -q 'File already exists' dup.txt && echo KM-DUP-400
+      # --attestations adds a form field, which twine sends before the file:
+      # the form must end with the file, so the same wheel again is a 200.
+      echo '{"version": 1}' > dist/{{.AppMod}}-1.0-py3-none-any.whl.publish.attestation
+      twine upload --disable-progress-bar --attestations -r libs \
+        dist/{{.AppMod}}-1.0-py3-none-any.whl dist/{{.AppMod}}-1.0-py3-none-any.whl.publish.attestation && echo KM-ATTESTATIONS-OK
+      # What the PEP 691 page says is yanked, as pip reads it.
+      yanked=$(python3 - <<'PYEOF'
+      import base64, json, os, urllib.request
+      auth = base64.b64encode(("__token__:" + os.environ["KISSMIRROR_TOKEN"]).encode()).decode()
+      req = urllib.request.Request("{{.Host}}/libs/simple/{{.App}}/",
+          headers={"Accept": "application/vnd.pypi.simple.v1+json", "Authorization": "Basic " + auth})
+      doc = json.load(urllib.request.urlopen(req))
+      print(",".join(sorted(f["filename"] for f in doc["files"] if f.get("yanked"))) or "none")
+      PYEOF
+      )
+      echo "KM-YANKED=$yanked"
+      want=2.0
+      [ "$yanked" != none ] && want=1.0
+      python3 -m venv {{.Work}}/venv
+      . {{.Work}}/venv/bin/activate
+      PACKAGE={{.App}} sh -e {{.Work}}/snippets/pip.install.token
+      got=$(python3 -c 'import {{.AppMod}}; print({{.AppMod}}.__version__)')
+      echo "KM-INSTALLED $got"
+      [ "$got" = "$want" ] && echo KM-UNPINNED-RIGHT
+      # == still installs a yanked version, with pip's warning.
+      PACKAGE="{{.App}}==2.0" sh -e {{.Work}}/snippets/pip.install.token > pinned.txt 2>&1
+      cat pinned.txt
+      python3 -c 'import {{.AppMod}}; print("KM-PINNED " + {{.AppMod}}.__version__)'
+      grep -q 'yanked version' pinned.txt && echo KM-YANK-WARNED
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-PYPIRC-PRIVATE, KM-TWINE-PUBLISHED, KM-TWINE-ENV-OK, KM-DUP-400, KM-ATTESTATIONS-OK, KM-UNPINNED-RIGHT, KM-PINNED 2.0, KM-OK]
+      stdout_absent: [KM-DUP-ACCEPTED]
+      last_stdout_contains:
+        - "KM-YANKED={{.AppMod}}-2.0-py3-none-any.whl,{{.AppMod}}-2.0.tar.gz"
+        - KM-INSTALLED 1.0
+        - KM-YANK-WARNED
+      audit:
+        - {action: publish, repo: libs, key: "files/{{.App}}/{{.AppMod}}-1.0-py3-none-any.whl"}
+        - {action: publish, repo: libs, key: "files/{{.App}}/{{.AppMod}}-2.0.tar.gz"}
+        - {action: publish, repo: libs, key: "files/{{.App}}/{{.AppMod}}-1.0-py3-none-any.whl", result: refused}
+        - {action: yank, repo: libs, key: "{{.App}}==2.0"}
+
+  - id: hosted-pypi-uv
+    title: "uv publish --index to a hosted pypi repo, skipping on the second run what it holds (--check-url), again without the check (200), to /legacy/; other bytes refused by the check, and 400 without it; uv add pins the package to the repo, skips the yanked version, installs it with =="
+    image: ghcr.io/astral-sh/uv
+    tag: python3.13-bookworm-slim
+    digest: sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    tier: full
+    auth: token
+    format: pypi
+    repo: libs
+    guide: uv-publish
+    snippets: [uv.index, uv.credentials.token, uv.publish, uv.add]
+    env:
+      - UV_NO_PROGRESS=1
+    runs: 2
+    between:
+      - [pypi, yank, libs, "{{.App}}", "2.0", --reason, "e2e: 2.0 is broken"]
+    script: |
+      uv --version
+      mkdir -p {{.Work}}/lib
+      cd {{.Work}}/lib
+      printf '[project]\nname = "{{.App}}"\nversion = "2.0"\n\n' > pyproject.toml
+      cat {{.Work}}/snippets/uv.index >> pyproject.toml
+      . {{.Work}}/snippets/uv.credentials.token
+      python3 {{.Work}}/mkdist.py {{.App}} 1.0 dist > /dev/null
+      python3 {{.Work}}/mkdist.py {{.App}} 2.0 dist > /dev/null
+      # The second run finds every file already stored with the same bytes.
+      if ! sh -e {{.Work}}/snippets/uv.publish > pub.txt 2>&1; then cat pub.txt; exit 1; fi
+      cat pub.txt
+      echo KM-UV-PUBLISHED
+      [ "$(grep -c 'already exists, skipping' pub.txt)" = 4 ] && echo KM-ALL-SKIPPED
+      # Without the check, the same files again answer 200.
+      uv publish --publish-url {{.Host}}/libs/ --trusted-publishing never -u __token__ -p "$KISSMIRROR_TOKEN" dist/* && echo KM-IDENTICAL-200
+      # The legacy upload URL, which some clients default to.
+      python3 {{.Work}}/mkdist.py {{.App}} 1.1 legacy > /dev/null
+      uv publish --publish-url {{.Host}}/libs/legacy/ --trusted-publishing never -u __token__ -p "$KISSMIRROR_TOKEN" legacy/* && echo KM-LEGACY-OK
+      # Other bytes under a published name: the check finds the stored file's
+      # sha256 and refuses them before sending a byte, and without the check
+      # the instance answers PyPI's 400.
+      python3 {{.Work}}/mkdist.py {{.App}} 1.0 other other-bytes > /dev/null
+      if uv publish --index libs --trusted-publishing never other/{{.AppMod}}-1.0-py3-none-any.whl > check.txt 2>&1; then echo KM-CHECK-ACCEPTED; fi
+      cat check.txt
+      grep -q 'Local file and index file do not match' check.txt && echo KM-CHECK-MISMATCH
+      if uv publish --publish-url {{.Host}}/libs/ --trusted-publishing never -u __token__ -p "$KISSMIRROR_TOKEN" \
+          other/{{.AppMod}}-1.0-py3-none-any.whl > dup.txt 2>&1; then echo KM-DUP-ACCEPTED; fi
+      cat dup.txt
+      grep -q 'File already exists' dup.txt && echo KM-DUP-400
+      # A project that installs the package, pinned to the repo: 2.0, then 1.1
+      # once 2.0 is yanked.
+      want=2.0
+      grep -q 'skipping' pub.txt && want=1.1
+      mkdir -p {{.Work}}/app
+      cd {{.Work}}/app
+      uv init --bare --name km-consumer --no-workspace
+      cat {{.Work}}/snippets/uv.index >> pyproject.toml
+      PACKAGE={{.App}} sh -e {{.Work}}/snippets/uv.add
+      grep -qx '{{.App}} = { index = "libs" }' pyproject.toml && echo KM-PINNED-SOURCE
+      got=$(uv run --no-sync python -c 'import {{.AppMod}}; print({{.AppMod}}.__version__)')
+      echo "KM-UV-INSTALLED $got"
+      [ "$got" = "$want" ] && echo KM-UNPINNED-RIGHT
+      PACKAGE="{{.App}}==2.0" sh -e {{.Work}}/snippets/uv.add > pinned.txt 2>&1
+      cat pinned.txt
+      uv run --no-sync python -c 'import {{.AppMod}}; print("KM-UV-PINNED " + {{.AppMod}}.__version__)'
+      grep -q 'is yanked' pinned.txt && echo KM-UV-YANK-WARNED
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-UV-PUBLISHED, KM-IDENTICAL-200, KM-LEGACY-OK, KM-CHECK-MISMATCH, KM-DUP-400, KM-PINNED-SOURCE, KM-UNPINNED-RIGHT, KM-UV-PINNED 2.0, KM-OK]
+      stdout_absent: [KM-CHECK-ACCEPTED, KM-DUP-ACCEPTED]
+      last_stdout_contains: [KM-ALL-SKIPPED, KM-UV-INSTALLED 1.1, KM-UV-YANK-WARNED]
+      audit:
+        - {action: publish, repo: libs, key: "files/{{.App}}/{{.AppMod}}-2.0-py3-none-any.whl"}
+        - {action: publish, repo: libs, key: "files/{{.App}}/{{.AppMod}}-1.1.tar.gz"}
+        - {action: publish, repo: libs, key: "files/{{.App}}/{{.AppMod}}-1.0-py3-none-any.whl", result: refused}
+        - {action: yank, repo: libs, key: "{{.App}}==2.0"}
+
+  - id: hosted-pypi-poetry
+    title: "poetry publish --build to a hosted pypi repo, again (200), a rebuild with other bytes 400 that --skip-existing skips; a project adds the package from an explicit source"
+    image: python
+    tag: 3.13-slim
+    digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    tier: full
+    network: "poetry itself is installed from the real PyPI before the guide is applied"
+    auth: token
+    format: pypi
+    repo: libs
+    guide: poetry-publish
+    snippets: [poetry.publish.token, poetry.source]
+    env:
+      - POETRY_NO_INTERACTION=1
+      - PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring
+      - POETRY_VIRTUALENVS_IN_PROJECT=true
+    setup: |
+      python3 -m pip install --quiet --no-cache-dir --root-user-action=ignore poetry
+      poetry --version
+    script: |
+      mkdir -p {{.Work}}/lib/{{.AppMod}}
+      cd {{.Work}}/lib
+      echo '__version__ = "1.0"' > {{.AppMod}}/__init__.py
+      cat > pyproject.toml <<'EOF'
+      [project]
+      name = "{{.App}}"
+      version = "1.0"
+      requires-python = ">=3.9"
+
+      [build-system]
+      requires = ["poetry-core>=2.0"]
+      build-backend = "poetry.core.masonry.api"
+      EOF
+      sh -e {{.Work}}/snippets/poetry.publish.token && echo KM-POETRY-PUBLISHED
+      poetry publish -r libs && echo KM-POETRY-IDENTICAL
+      # A rebuild with other bytes under the same version: PyPI's 400, which
+      # --skip-existing skips.
+      echo '# rebuilt' >> {{.AppMod}}/__init__.py
+      poetry build > /dev/null
+      if poetry publish -r libs > dup.txt 2>&1; then echo KM-DUP-ACCEPTED; fi
+      cat dup.txt
+      grep -q 'File already exists' dup.txt && echo KM-DUP-400
+      poetry publish -r libs --skip-existing > skip.txt 2>&1
+      cat skip.txt
+      [ "$(grep -c 'File exists. Skipping' skip.txt)" = 2 ] && echo KM-SKIP-EXISTING
+      mkdir -p {{.Work}}/app
+      cd {{.Work}}/app
+      poetry init -n --name km-consumer --python ">=3.9"
+      PACKAGE={{.App}} sh -e {{.Work}}/snippets/poetry.source
+      poetry source show
+      poetry run python -c "import {{.AppMod}}; print('KM-POETRY-INSTALLED ' + {{.AppMod}}.__version__)"
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-POETRY-PUBLISHED, KM-POETRY-IDENTICAL, KM-DUP-400, KM-SKIP-EXISTING, KM-POETRY-INSTALLED 1.0, KM-OK]
+      stdout_absent: [KM-DUP-ACCEPTED]
+      audit:
+        - {action: publish, repo: libs, key: "files/{{.App}}/{{.AppMod}}-1.0.tar.gz"}
+        - {action: publish, repo: libs, key: "files/{{.App}}/{{.AppMod}}-1.0-py3-none-any.whl"}
+        - {action: publish, repo: libs, key: "files/{{.App}}/{{.AppMod}}-1.0.tar.gz", result: refused}
+
+  - id: hosted-pypi-refused
+    title: "a read_only hosted pypi repo answers 405 to uv publish, audited; one of max_upload 1KiB answers 413 to a larger wheel and takes a small sdist"
+    image: ghcr.io/astral-sh/uv
+    tag: python3.13-bookworm-slim
+    digest: sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    tier: full
+    auth: token
+    format: pypi
+    repo: libs-ro
+    guide: uv-publish
+    snippets: [uv.index, uv.credentials.token, uv.publish]
+    env:
+      - UV_NO_PROGRESS=1
+    script: |
+      mkdir -p {{.Work}}/lib
+      cd {{.Work}}/lib
+      printf '[project]\nname = "{{.App}}"\nversion = "1.0"\n\n' > pyproject.toml
+      cat {{.Work}}/snippets/uv.index >> pyproject.toml
+      . {{.Work}}/snippets/uv.credentials.token
+      python3 {{.Work}}/mkdist.py {{.App}} 1.0 dist > /dev/null
+      if sh -e {{.Work}}/snippets/uv.publish > ro.txt 2>&1; then echo KM-RO-ACCEPTED; fi
+      cat ro.txt
+      # uv's words for a 405 to its POST, with the instance's.
+      grep -q 'POST requests are not supported' ro.txt && grep -q 'Server says: method not allowed' ro.txt && echo KM-READ-ONLY-405
+      # libs-small: a wheel of 4 KiB is cut at 1KiB while it streams.
+      python3 {{.Work}}/mkdist.py {{.App}} 1.0 big "" 4096 > /dev/null
+      if uv publish --publish-url {{.Host}}/libs-small/ --trusted-publishing never -u __token__ -p "$KISSMIRROR_TOKEN" \
+          big/{{.AppMod}}-1.0-py3-none-any.whl > big.txt 2>&1; then echo KM-BIG-ACCEPTED; fi
+      cat big.txt
+      grep -q '413 Payload Too Large' big.txt && echo KM-MAX-UPLOAD-413
+      uv publish --publish-url {{.Host}}/libs-small/ --trusted-publishing never -u __token__ -p "$KISSMIRROR_TOKEN" \
+        dist/{{.AppMod}}-1.0.tar.gz && echo KM-SMALL-PUBLISHED
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-READ-ONLY-405, KM-MAX-UPLOAD-413, KM-SMALL-PUBLISHED, KM-OK]
+      stdout_absent: [KM-RO-ACCEPTED, KM-BIG-ACCEPTED]
+      audit:
+        - {action: publish, repo: libs-ro, key: "", result: refused}
+        - {action: publish, repo: libs-small, key: "files/{{.App}}/{{.AppMod}}-1.0-py3-none-any.whl", result: refused}
+        - {action: publish, repo: libs-small, key: "files/{{.App}}/{{.AppMod}}-1.0.tar.gz"}
+
+  - id: hosted-pypi-scoped
+    title: "a __token__ scoped to tools-ow is refused 403, naming its scope, by the hosted pypi repo libs, which its account may write"
+    image: ghcr.io/astral-sh/uv
+    tag: python3.13-bookworm-slim
+    digest: sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    tier: full
+    auth: scoped
+    format: pypi
+    repo: libs
+    guide: uv-publish
+    snippets: [uv.index, uv.credentials.token, uv.publish]
+    env:
+      - UV_NO_PROGRESS=1
+    script: |
+      mkdir -p {{.Work}}/lib
+      cd {{.Work}}/lib
+      printf '[project]\nname = "{{.App}}"\nversion = "1.0"\n\n' > pyproject.toml
+      cat {{.Work}}/snippets/uv.index >> pyproject.toml
+      . {{.Work}}/snippets/uv.credentials.token
+      python3 {{.Work}}/mkdist.py {{.App}} 1.0 dist > /dev/null
+      if sh -e {{.Work}}/snippets/uv.publish > out.txt 2>&1; then echo KM-ACCEPTED; fi
+      cat out.txt
+      grep -q '403 Forbidden' out.txt && grep -q 'reaches only tools-ow' out.txt && echo KM-OUT-OF-SCOPE-403
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-OUT-OF-SCOPE-403, KM-OK]
+      stdout_absent: [KM-ACCEPTED]
+
+  - id: hosted-pypi-tombstone
+    title: "a version retention deleted leaves a tombstone: publishing its files again answers 400 This filename has already been used, and the page lists the version kept"
+    image: ghcr.io/astral-sh/uv
+    tag: python3.13-bookworm-slim
+    digest: sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    tier: full
+    auth: token
+    format: pypi
+    repo: libs-ret
+    guide: uv-publish
+    snippets: [uv.index, uv.credentials.token, uv.publish]
+    env:
+      - UV_NO_PROGRESS=1
+    # The first run publishes 1.0, then 2.0; the harness runs a retention
+    # pass, which keeps the last version (keep_last: 1) and deletes 1.0 with
+    # its tombstones; the second run publishes the same files again.
+    runs: 2
+    between:
+      - [retention, run, libs-ret]
+    script: |
+      mkdir -p {{.Work}}/lib
+      cd {{.Work}}/lib
+      printf '[project]\nname = "{{.App}}"\nversion = "2.0"\n\n' > pyproject.toml
+      cat {{.Work}}/snippets/uv.index >> pyproject.toml
+      . {{.Work}}/snippets/uv.credentials.token
+      python3 {{.Work}}/mkdist.py {{.App}} 1.0 dist > /dev/null
+      if sh -e {{.Work}}/snippets/uv.publish > pub.txt 2>&1; then echo KM-1.0-PUBLISHED; fi
+      cat pub.txt
+      grep -q 'This filename has already been used' pub.txt && echo KM-TOMBSTONE-400
+      rm -rf dist
+      python3 {{.Work}}/mkdist.py {{.App}} 2.0 dist > /dev/null
+      sh -e {{.Work}}/snippets/uv.publish && echo KM-2.0-PUBLISHED
+      python3 - <<'PYEOF'
+      import base64, json, os, urllib.request
+      auth = base64.b64encode(("__token__:" + os.environ["KISSMIRROR_TOKEN"]).encode()).decode()
+      req = urllib.request.Request("{{.Host}}/libs-ret/simple/{{.App}}/",
+          headers={"Accept": "application/vnd.pypi.simple.v1+json", "Authorization": "Basic " + auth})
+      doc = json.load(urllib.request.urlopen(req))
+      print("KM-FILES=" + ",".join(sorted(f["filename"] for f in doc["files"])))
+      PYEOF
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-2.0-PUBLISHED, KM-OK]
+      last_stdout_contains:
+        - KM-TOMBSTONE-400
+        - "KM-FILES={{.AppMod}}-2.0-py3-none-any.whl,{{.AppMod}}-2.0.tar.gz"
+      audit:
+        - {action: publish, repo: libs-ret, key: "files/{{.App}}/{{.AppMod}}-1.0-py3-none-any.whl"}
+        - {action: retention.delete, repo: libs-ret, key: "files/{{.App}}/{{.AppMod}}-1.0-py3-none-any.whl"}
+        - {action: publish, repo: libs-ret, key: "files/{{.App}}/{{.AppMod}}-1.0-py3-none-any.whl", result: refused}
+
+  - id: hosted-pypi-identity
+    title: "uv publish meets the file a respelling is: a wheel of 1.0.0 beside the one of 1.0 answers 400 File already exists naming it, audited; uv itself refuses to send a .zip sdist (PEP 625)"
+    image: ghcr.io/astral-sh/uv
+    tag: python3.13-bookworm-slim
+    digest: sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    tier: full
+    auth: token
+    format: pypi
+    repo: libs
+    guide: uv-publish
+    snippets: [uv.index, uv.credentials.token, uv.publish]
+    env:
+      - UV_NO_PROGRESS=1
+    script: |
+      mkdir -p {{.Work}}/lib
+      cd {{.Work}}/lib
+      printf '[project]\nname = "{{.App}}"\nversion = "1.0"\n\n' > pyproject.toml
+      cat {{.Work}}/snippets/uv.index >> pyproject.toml
+      . {{.Work}}/snippets/uv.credentials.token
+      python3 {{.Work}}/mkdist.py {{.App}} 1.0 dist > /dev/null
+      sh -e {{.Work}}/snippets/uv.publish && echo KM-PUBLISHED
+      # 1.0.0 is 1.0 for pip and uv (PEP 440): the wheel of 1.0.0 is the file
+      # already published as the wheel of 1.0, whatever its bytes.
+      python3 {{.Work}}/mkdist.py {{.App}} 1.0.0 respelled > /dev/null
+      if uv publish --publish-url {{.Host}}/libs/ --trusted-publishing never -u __token__ -p "$KISSMIRROR_TOKEN" \
+          respelled/{{.AppMod}}-1.0.0-py3-none-any.whl > respelled.txt 2>&1; then echo KM-RESPELLED-ACCEPTED; fi
+      cat respelled.txt
+      grep -q 'File already exists' respelled.txt && grep -q 'is the file {{.AppMod}}-1.0-py3-none-any.whl' respelled.txt && echo KM-RESPELLED-400
+      # A legacy .zip sdist: sdists are .tar.gz (PEP 625), and uv sends none
+      # (the instance's 400 is hosted-pypi-delete's, with curl).
+      mkdir -p zipdist
+      python3 - <<'PYEOF'
+      import zipfile
+      with zipfile.ZipFile("zipdist/{{.AppMod}}-1.5.zip", "w") as z:
+          z.writestr("{{.AppMod}}-1.5/PKG-INFO", "Metadata-Version: 2.1\nName: {{.App}}\nVersion: 1.5\n")
+      PYEOF
+      if uv publish --publish-url {{.Host}}/libs/ --trusted-publishing never -u __token__ -p "$KISSMIRROR_TOKEN" \
+          zipdist/{{.AppMod}}-1.5.zip > zip.txt 2>&1; then echo KM-ZIP-ACCEPTED; fi
+      cat zip.txt
+      grep -q 'Only files ending in `.tar.gz` are valid source distributions' zip.txt && echo KM-UV-NO-ZIP
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-PUBLISHED, KM-RESPELLED-400, KM-UV-NO-ZIP, KM-OK]
+      stdout_absent: [KM-RESPELLED-ACCEPTED, KM-ZIP-ACCEPTED]
+      audit:
+        - {action: publish, repo: libs, key: "files/{{.App}}/{{.AppMod}}-1.0-py3-none-any.whl"}
+        - {action: publish, repo: libs, key: "files/{{.App}}/{{.AppMod}}-1.0.0-py3-none-any.whl", result: refused}
+
+  - id: hosted-pypi-delete
+    title: "curl deletes a file of a hosted pypi repo with a delete-level __token__ (204, audited); the file answers 404, and its upload again, or spelt 1.0.0, answers 400 This filename has already been used; a legacy .zip sdist, which uv refuses to send, answers 400 (PEP 625), audited"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: full
+    auth: token
+    format: pypi
+    repo: libs
+    guide: twine
+    snippets: [pypi.delete.token]
+    script: |
+      cd {{.Work}}
+      # The legacy upload form by hand, as twine sends it: the fields, then
+      # the file, last. An sdist is a .tar.gz of <name>-<version>/PKG-INFO.
+      upload() {
+        mkdir -p "$1"
+        printf 'Metadata-Version: 2.1\nName: {{.App}}\nVersion: %s\n' "$2" > "$1/PKG-INFO"
+        tar -czf "$1.tar.gz" "$1"
+        curl -sS -o up.txt -w '%{http_code}' -u "__token__:$KISSMIRROR_TOKEN" \
+          -F ':action=file_upload' -F protocol_version=1 -F metadata_version=2.1 \
+          -F 'name={{.App}}' -F "version=$2" -F filetype=sdist -F pyversion=source \
+          -F "content=@$1.tar.gz" "{{.Host}}/libs/"
+      }
+      code=$(upload {{.AppMod}}-1.0 1.0); cat up.txt; echo
+      [ "$code" = 200 ] && echo KM-PUBLISHED
+      deleted=$(PROJECT={{.App}} FILE={{.AppMod}}-1.0.tar.gz sh -e {{.Work}}/snippets/pypi.delete.token)
+      echo "KM-DELETE=$deleted"
+      code=$(curl -sS -o /dev/null -w '%{http_code}' -u "__token__:$KISSMIRROR_TOKEN" "{{.Host}}/libs/files/_hosted/{{.App}}/{{.AppMod}}-1.0.tar.gz")
+      [ "$code" = 404 ] && echo KM-GONE-404
+      code=$(upload {{.AppMod}}-1.0 1.0); cat up.txt; echo
+      [ "$code" = 400 ] && grep -q 'This filename has already been used' up.txt && echo KM-AGAIN-400
+      code=$(upload {{.AppMod}}-1.0.0 1.0.0); cat up.txt; echo
+      [ "$code" = 400 ] && grep -q 'This filename has already been used' up.txt && echo KM-RESPELLED-400
+      # A legacy .zip sdist: its name alone refuses it (PEP 625).
+      printf 'PK\005\006' > {{.AppMod}}-1.5.zip
+      code=$(curl -sS -o up.txt -w '%{http_code}' -u "__token__:$KISSMIRROR_TOKEN" \
+        -F ':action=file_upload' -F protocol_version=1 -F 'name={{.App}}' -F version=1.5 -F filetype=sdist \
+        -F pyversion=source -F "content=@{{.AppMod}}-1.5.zip" "{{.Host}}/libs/")
+      cat up.txt; echo
+      [ "$code" = 400 ] && grep -q 'sdists are .tar.gz (PEP 625)' up.txt && echo KM-ZIP-400
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-PUBLISHED, KM-DELETE=204, KM-GONE-404, KM-AGAIN-400, KM-RESPELLED-400, KM-ZIP-400, KM-OK]
+      audit:
+        - {action: publish, repo: libs, key: "files/{{.App}}/{{.AppMod}}-1.0.tar.gz"}
+        - {action: delete, repo: libs, key: "files/{{.App}}/{{.AppMod}}-1.0.tar.gz"}
+        - {action: publish, repo: libs, key: "files/{{.App}}/{{.AppMod}}-1.0.0.tar.gz", result: refused}
+        - {action: publish, repo: libs, key: "{{.AppMod}}-1.5.zip", result: refused}
+
+  - id: hosted-pypi-release-ops
+    title: "kissmirror pypi delete removes a release from the page, and its upload again answers 400; a wheel uploaded after its release was yanked is yanked with it, so pip still skips the release unpinned, and installs it with =="
+    image: ghcr.io/astral-sh/uv
+    tag: python3.13-bookworm-slim
+    digest: sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    tier: full
+    auth: token
+    format: pypi
+    repo: libs
+    guide: uv-publish
+    snippets: [uv.credentials.token, twine/pip.install.token]
+    env:
+      - UV_NO_PROGRESS=1
+    # The first run publishes 1.0 and 2.0 whole and the sdist of 3.0; the
+    # harness then deletes the release 1.0, named 1.0.0 (one release), and
+    # yanks 3.0 as an admin does (Plan Q rulings Q31, Q33); the second run
+    # uploads the wheel of 3.0, which pip would take unpinned were it not
+    # yanked with its release.
+    runs: 2
+    between:
+      - [pypi, delete, libs, "{{.App}}", "1.0.0"]
+      - [pypi, yank, libs, "{{.App}}", "3.0", --reason, "e2e: 3.0 is broken"]
+    script: |
+      mkdir -p {{.Work}}/lib
+      cd {{.Work}}/lib
+      . {{.Work}}/snippets/uv.credentials.token
+      publish() { uv publish --publish-url {{.Host}}/libs/ --trusted-publishing never -u __token__ -p "$KISSMIRROR_TOKEN" "$@"; }
+      page() {
+        python3 - <<'PYEOF'
+      import base64, json, os, urllib.error, urllib.request
+      auth = base64.b64encode(("__token__:" + os.environ["KISSMIRROR_TOKEN"]).encode()).decode()
+      req = urllib.request.Request("{{.Host}}/libs/simple/{{.App}}/",
+          headers={"Accept": "application/vnd.pypi.simple.v1+json", "Authorization": "Basic " + auth})
+      try:
+          doc = json.load(urllib.request.urlopen(req))
+      except urllib.error.HTTPError as e:
+          if e.code != 404:
+              raise
+          doc = {"files": []}
+      print(",".join(sorted(f["filename"] + ("(yanked)" if f.get("yanked") else "") for f in doc["files"])) or "none")
+      PYEOF
+      }
+      for v in 1.0 2.0 3.0; do python3 {{.Work}}/mkdist.py {{.App}} $v dist > /dev/null; done
+      files=$(page)
+      if [ "$files" = none ]; then
+        publish dist/{{.AppMod}}-1.0* dist/{{.AppMod}}-2.0* dist/{{.AppMod}}-3.0.tar.gz && echo KM-PUBLISHED
+        echo KM-OK
+        exit 0
+      fi
+      echo "KM-PAGE=$files"
+      if publish dist/{{.AppMod}}-1.0-py3-none-any.whl > again.txt 2>&1; then echo KM-DELETED-ACCEPTED; fi
+      cat again.txt
+      grep -q 'This filename has already been used' again.txt && echo KM-DELETED-400
+      publish dist/{{.AppMod}}-3.0-py3-none-any.whl && echo KM-LATE-PUBLISHED
+      echo "KM-PAGE-AFTER=$(page)"
+      python3 -m venv {{.Work}}/venv
+      . {{.Work}}/venv/bin/activate
+      PACKAGE={{.App}} sh -e {{.Work}}/snippets/pip.install.token
+      echo "KM-INSTALLED $(python3 -c 'import {{.AppMod}}; print({{.AppMod}}.__version__)')"
+      PACKAGE="{{.App}}==3.0" sh -e {{.Work}}/snippets/pip.install.token > pinned.txt 2>&1
+      cat pinned.txt
+      echo "KM-PINNED $(python3 -c 'import {{.AppMod}}; print({{.AppMod}}.__version__)')"
+      grep -q 'yanked version' pinned.txt && echo KM-YANK-WARNED
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-OK]
+      stdout_absent: [KM-DELETED-ACCEPTED]
+      last_stdout_contains:
+        - "KM-PAGE={{.AppMod}}-2.0-py3-none-any.whl,{{.AppMod}}-2.0.tar.gz,{{.AppMod}}-3.0.tar.gz(yanked)"
+        - KM-DELETED-400
+        - KM-LATE-PUBLISHED
+        - "KM-PAGE-AFTER={{.AppMod}}-2.0-py3-none-any.whl,{{.AppMod}}-2.0.tar.gz,{{.AppMod}}-3.0-py3-none-any.whl(yanked),{{.AppMod}}-3.0.tar.gz(yanked)"
+        - KM-INSTALLED 2.0
+        - KM-PINNED 3.0
+        - KM-YANK-WARNED
+      audit:
+        - {action: publish, repo: libs, key: "files/{{.App}}/{{.AppMod}}-1.0-py3-none-any.whl"}
+        - {action: delete, repo: libs, key: "files/{{.App}}/{{.AppMod}}-1.0-py3-none-any.whl"}
+        - {action: delete, repo: libs, key: "files/{{.App}}/{{.AppMod}}-1.0.tar.gz"}
+        - {action: yank, repo: libs, key: "{{.App}}==3.0"}
+        - {action: publish, repo: libs, key: "files/{{.App}}/{{.AppMod}}-3.0-py3-none-any.whl"}
+        - {action: publish, repo: libs, key: "files/{{.App}}/{{.AppMod}}-1.0-py3-none-any.whl", result: refused}
+
   - id: dockerd-token
     title: "Docker Engine 27.5.1 with a token: docker login on both ports, a pull by a reference that names the instance"
     image: docker

@@ -213,6 +213,10 @@ func (in *instance) repoFor(t *testing.T, r *Row, snippet string) *config.Repo {
 		if r.Repo != "" {
 			repo = in.byName[r.Repo]
 		}
+	case "pypi":
+		if r.hostedPyPI() {
+			repo = in.byName[r.Repo]
+		}
 	}
 	if repo == nil {
 		t.Fatalf("row %s: no repo for snippet %q in the configuration", r.ID, snippet)
@@ -248,7 +252,9 @@ func (in *instance) prelude(t *testing.T, r *Row, v vars, snips map[string]guide
 	if r.Check {
 		heredoc(&b, workDir+"/snippets/check.sh", in.checkBlock(t, r)+"\n")
 	}
-	if r.Format == "pypi" {
+	if r.hostedPyPI() {
+		hostedPyPIPrelude(&b)
+	} else if r.Format == "pypi" {
 		heredoc(&b, workDir+"/requirements.txt", v.App+"\n")
 		heredoc(&b, workDir+"/requirements-hashes.txt", in.hashedRequirements(t, r, v))
 	}

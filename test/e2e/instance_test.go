@@ -129,6 +129,7 @@ func start(t *testing.T, m *Matrix) *instance {
 		case r.Format == "npm":
 			npmPublic = append(npmPublic, r.Family)
 		case r.Format != "pypi": // raw is served by the public fixture, apt below
+		case r.hostedPyPI(): // a hosted pypi row publishes its own projects
 		case r.Upstream == "internal":
 			internalFamilies = append(internalFamilies, r.Family)
 		default:

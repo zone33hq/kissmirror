@@ -78,7 +78,7 @@ func TestMatrixRunsEverySnippet(t *testing.T) {
 	// And the other way round: a row that names a snippet no guide has.
 	for _, r := range m.Rows {
 		repo := repos[r.Format]
-		if h := hosted[r.Repo]; r.Format == "raw" && h != nil {
+		if h := hosted[r.Repo]; h != nil && h.Format == r.Format {
 			repo = h
 		}
 		if repo == nil {
@@ -302,6 +302,9 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 		}
 		if i == 1 && r.Hold != nil {
 			in.hold(t, r, v)
+		}
+		if i == 1 && len(r.Between) > 0 {
+			in.between(t, r, v)
 		}
 		if i == 1 && r.APTGeneration != "" {
 			in.aptPush(t, r)

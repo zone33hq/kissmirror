@@ -113,6 +113,11 @@ type Row struct {
 	// first and second runs (hosted spec §9.5, Plan P ruling R28), through
 	// the CLI as an operator would (hosted_test.go).
 	Hold *Hold `yaml:"hold"`
+	// Between are kissmirror commands, templated like the script, that the
+	// harness runs as an admin between the first and second runs, through
+	// the CLI on the admin listener (hosted_pypi_test.go): a yank of a
+	// release, a release's delete, a retention pass that leaves a tombstone.
+	Between [][]string `yaml:"between"`
 
 	// APTPreset is the preset of an apt row's repo: the harness gives each
 	// apt row a repo of its own, Repo, with that preset and its URL pointed
@@ -477,6 +482,12 @@ func (r *Row) normalise() error {
 	}
 	if r.Format == "raw" && r.Repo != "" && r.Registry == "" && len(r.SnippetRepos) == 0 && r.MoveTag == nil {
 		return nil // a row of a hosted raw repo names it (hosted_test.go)
+	}
+	if len(r.Between) > 0 && r.Runs < 2 {
+		return fmt.Errorf("between runs between the first and second runs: the row needs two")
+	}
+	if r.hostedPyPI() && r.Registry == "" && len(r.SnippetRepos) == 0 && r.MoveTag == nil {
+		return nil // a row of a hosted pypi repo names it (hosted_pypi_test.go)
 	}
 	if r.Format != "oci" {
 		if r.Repo != "" || r.Registry != "" || len(r.SnippetRepos) > 0 || r.MoveTag != nil {

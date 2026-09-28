@@ -47,7 +47,7 @@ func (in *instance) hostedConfig() string {
     type: hosted
     format: raw
     max_upload: 1KiB
-`
+` + in.hostedPyPIConfig()
 }
 
 // closeHosted gives the matrix's group the delete level on every hosted repo
@@ -58,9 +58,12 @@ func (in *instance) closeHosted(t *testing.T) {
 	for _, repo := range hostedRepos {
 		in.cli(t, "group", "grant", matrixGroup, repo, "delete")
 	}
+	for _, repo := range hostedPyPIRepos {
+		in.cli(t, "group", "grant", matrixGroup, repo, "delete")
+	}
 	in.scoped = in.cli(t, "token", "create", matrixAccount, "--name", "client matrix, "+scopedRepo+" only", "--repos", scopedRepo)
 	t.Logf("closed %s: %s may delete in %s; token %s reaches %s alone",
-		in.addr, matrixAccount, strings.Join(hostedRepos, ", "), auth.TokenID(in.scoped), scopedRepo)
+		in.addr, matrixAccount, strings.Join(append(append([]string{}, hostedRepos...), hostedPyPIRepos...), ", "), auth.TokenID(in.scoped), scopedRepo)
 }
 
 // openMetrics makes the open instance's metrics token. Once a hosted repo
@@ -83,12 +86,16 @@ func (in *instance) openMetrics(t *testing.T) {
 // referenceHosted are the hosted repos the reference registry renders a
 // scoped guide for (Plan P ruling R18), by name, shaped like hostedConfig's.
 func referenceHosted() map[string]*config.Repo {
-	return map[string]*config.Repo{
+	hosted := referenceHostedPyPI()
+	for name, repo := range map[string]*config.Repo{
 		"tools":       {Name: "tools", Format: config.FormatRaw, Type: config.TypeHosted, MaxUpload: 10 << 30},
 		"tools-ro":    {Name: "tools-ro", Format: config.FormatRaw, Type: config.TypeHosted, MaxUpload: 10 << 30, ReadOnly: true},
 		"tools-ow":    {Name: "tools-ow", Format: config.FormatRaw, Type: config.TypeHosted, MaxUpload: 10 << 30, Overwrite: true},
 		"tools-small": {Name: "tools-small", Format: config.FormatRaw, Type: config.TypeHosted, MaxUpload: 1 << 10},
+	} {
+		hosted[name] = repo
 	}
+	return hosted
 }
 
 // referenceFor is the repo a guide environment is rendered for in
@@ -115,7 +122,8 @@ func referenceFor(reg *guides.Registry, env string, repo *config.Repo, hosted ma
 // AuditAssert is one record a row's writes must have left in the audit log
 // of the instance it ran against: the action, the repo (the target
 // "repo:<repo>"), the key, templated like the script, and the result
-// ("ok" when empty).
+// ("ok" when empty). An empty key is a record without one: a refusal before
+// the upload named a file (a read_only pypi repo's 405).
 type AuditAssert struct {
 	Action string `yaml:"action"`
 	Repo   string `yaml:"repo"`
@@ -155,7 +163,7 @@ func (in *instance) audited(t *testing.T, action, repo, key, result string) bool
 			t.Fatal(err)
 		}
 		for _, rec := range recs {
-			if rec.Target == "repo:"+repo && rec.Detail["key"] == key {
+			if rec.Target == "repo:"+repo && (rec.Detail["key"] == key || key == "" && rec.Detail["key"] == nil) {
 				return true
 			}
 		}
