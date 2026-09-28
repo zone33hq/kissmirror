@@ -4,11 +4,16 @@
 // removals, reconcile and accept-missing. An npm repo's unit, a version, is
 // named <package>@<version> (Plan R ruling R13); its deprecations, dist-tags
 // and unpublishes are the clients' (npm deprecate, dist-tag, unpublish), so
-// no endpoint here does them. Ops checks the admin right
+// no endpoint here does them. An oci repo's unit is a tag,
+// <image>:<tag>, or a manifest by its digest, <image>@sha256:<hex> (Plan S
+// ruling S12); its pushes, tags and client deletes are the clients', and
+// the one oci operation here is an admin's delete of a unit (`kissmirror
+// oci delete`), which removes an immutable tag too (ruling S27). Ops
+// checks the admin right
 // through authz and calls the hosted service and the workers, which audit
 // what they change; Handler serves Ops on the admin socket for `kissmirror
 // retention`, `hold`, `release`, `pypi yank`, `unyank` and `delete`,
-// `tombstone` and `admin reconcile`, and the admin UI calls Ops with the
+// `oci delete`, `tombstone` and `admin reconcile`, and the admin UI calls Ops with the
 // session's caller.
 //
 // It is a package of its own because it needs authz, the hosted service and
@@ -27,6 +32,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/format/oci"
 	"github.com/jonhicks/kissmirror/internal/format/pypi"
 	"github.com/jonhicks/kissmirror/internal/hosted"
 	"github.com/jonhicks/kissmirror/internal/semver"
@@ -46,6 +52,7 @@ const (
 	PathYank            = "/hosted/pypi/yank"
 	PathUnyank          = "/hosted/pypi/unyank"
 	PathPyPIDelete      = "/hosted/pypi/delete"
+	PathOCIDelete       = "/hosted/oci/delete"
 )
 
 // Workers is what Ops needs of the workers: a retention pass of one repo and
@@ -119,14 +126,26 @@ func (o *Ops) Run(ctx context.Context, c authz.Caller, repo string, confirm bool
 // "<package>@<version>" (Plan R ruling R13), and may be written as a person
 // types it: it is normalised first (unitName).
 func (o *Ops) Hold(ctx context.Context, c authz.Caller, repo, unit, reason string) error {
+	_, err := o.HoldUnit(ctx, c, repo, unit, reason)
+	return err
+}
+
+// HoldUnit is Hold, and returns the manifest an oci repo's tag held, the
+// one it points to now, <image>@sha256:<hex> (Plan S ruling S96); "" for
+// any other unit, which holds itself.
+func (o *Ops) HoldUnit(ctx context.Context, c authz.Caller, repo, unit, reason string) (string, error) {
 	r, err := o.repo(ctx, c, audit.ActionHold, repo)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if unit, err = unitName(r, unit); err != nil {
-		return err
+		return "", err
 	}
-	return o.Hosted.Hold(ctx, c, r, unit, reason)
+	held, err := o.Hosted.HoldUnit(ctx, c, r, unit, reason)
+	if held == unit {
+		held = ""
+	}
+	return held, err
 }
 
 // Release lifts a unit's hold.
@@ -197,6 +216,9 @@ func (o *Ops) DeleteRelease(ctx context.Context, c authz.Caller, repo, project, 
 		// it, and the operator is told which one does it.
 		return res, fmt.Errorf("%w: only the releases of a pypi repo are deleted whole; an npm version is deleted by "+
 			"npm unpublish <package>@<version> with a token that has the delete right on %s", admin.ErrInvalid, repo)
+	case config.FormatOCI:
+		return res, fmt.Errorf("%w: only the releases of a pypi repo are deleted whole; a unit of an oci repo is deleted by "+
+			"kissmirror oci delete %s <image>:<tag> (or <image>@sha256:<hex>)", admin.ErrInvalid, repo)
 	default:
 		return res, fmt.Errorf("%w: only the releases of a pypi repo are deleted whole, and %s is a %s repo", admin.ErrInvalid, repo, r.Format)
 	}
@@ -260,17 +282,25 @@ func validProject(s string) bool {
 // yanked: an npm version is deprecated instead, by a client at the write
 // level (Plan R ruling R10), which the refusal names.
 func yankable(r *config.Repo) error {
-	if r.Format == config.FormatNPM {
+	switch r.Format {
+	case config.FormatNPM:
 		return fmt.Errorf("%w: only the versions of a pypi repo are yanked; an npm version is deprecated by "+
 			"npm deprecate <package>@<version> <message> with a token that has the write right on %s", admin.ErrInvalid, r.Name)
+	case config.FormatOCI:
+		// An oci repo has no yank: what a pull finds is its tags, which
+		// the clients move and remove (Plan S ruling S14).
+		return fmt.Errorf("%w: only the versions of a pypi repo are yanked; an oci repo has no yank: a tag is moved by a push "+
+			"(docker push, crane tag) with the write right on %s, removed by crane delete <image>:<tag> with the delete right, "+
+			"and an admin deletes a unit by kissmirror oci delete %s <image>:<tag>", admin.ErrInvalid, r.Name, r.Name)
 	}
 	return nil
 }
 
 // unitName is the unit name a hold or a release gives, normalised for a
 // pypi repo, whose units are "<project>==<version>", and for an npm repo,
-// whose units are "<package>@<version>"; a raw repo's unit, a path, is its
-// own name.
+// whose units are "<package>@<version>", checked for an oci repo, whose
+// units are "<image>:<tag>" and "<image>@sha256:<hex>"; a raw repo's unit, a
+// path, is its own name.
 func unitName(r *config.Repo, unit string) (string, error) {
 	switch r.Format {
 	case config.FormatPyPI:
@@ -281,6 +311,8 @@ func unitName(r *config.Repo, unit string) (string, error) {
 		return pypiUnit(project, version)
 	case config.FormatNPM:
 		return npmUnit(unit)
+	case config.FormatOCI:
+		return ociUnit(unit)
 	}
 	return unit, nil
 }
@@ -315,6 +347,93 @@ func npmUnit(unit string) (string, error) {
 	return hosted.NPMUnit(pkg, v), nil
 }
 
+// DeleteOCI deletes a unit of a hosted oci repo as an admin (Plan S
+// rulings S12, S27, S28): a tag unit, <image>:<tag>, loses its tag, then
+// its manifest when no other tag, no index of the image and no subject
+// keeps it; a manifest by its digest, <image>@sha256:<hex>, loses its tags,
+// then goes, refused when it is held or an index of the image lists it.
+// Each manifest goes with the child manifests and referrers nothing else
+// keeps. immutable_tags does not stop it: it is how an immutable tag is
+// removed, which a client cannot do. Nothing leaves a tombstone (ruling
+// S2), and the layers go at the blob collection of a later pass (ruling
+// S6). The hosted service audits each tag and each manifest, fail closed.
+// It returns the unit and how many manifests went.
+func (o *Ops) DeleteOCI(ctx context.Context, c authz.Caller, repo, unit string) (OCIDeleteResult, error) {
+	res := OCIDeleteResult{Repo: repo}
+	r, err := o.repo(ctx, c, audit.ActionDelete, repo)
+	if err != nil {
+		return res, err
+	}
+	if r.Format != config.FormatOCI {
+		what := "a pypi release is deleted by kissmirror pypi delete"
+		switch r.Format {
+		case config.FormatNPM:
+			what = "an npm version is deleted by npm unpublish <package>@<version> with a token that has the delete right"
+		case config.FormatRaw:
+			what = "a raw file is deleted by an HTTP DELETE of its URL with a token that has the delete right"
+		}
+		return res, fmt.Errorf("%w: %s is a %s repo, not an oci one: %s", admin.ErrInvalid, repo, r.Format, what)
+	}
+	if res.Unit, err = ociUnit(unit); err != nil {
+		return res, err
+	}
+	res.Manifests, err = o.Hosted.DeleteUnit(ctx, c, r, res.Unit)
+	if err != nil && res.Manifests > 0 {
+		// As for a pypi release (Plan Q final review M7): the answer of a
+		// failure carries only its error, which says what went.
+		err = fmt.Errorf("%w (%d manifests were deleted before it stopped: run the delete again to finish it)", err, res.Manifests)
+	}
+	return res, err
+}
+
+// maxOCIUnit bounds an oci unit as a request gives it: an image name of at
+// most 255 bytes, then ":" and a tag of at most 128 bytes, or "@" and a
+// digest of 71.
+const maxOCIUnit = 255 + 1 + 128
+
+// ociUnitForm is the unit's form an error names, with examples.
+const ociUnitForm = "an oci unit is <image>:<tag> or <image>@sha256:<hex> (app:1.2, team/app@sha256:<64 hex digits>)"
+
+// ociUnit checks the unit of an oci repo as the hosted service names it
+// (Plan S ruling S12): <image>:<tag> or <image>@sha256:<hex>, the image by
+// the rules of a push's name (oci.CheckPushName: lower case, no segment
+// ending in .json), the tag by the distribution grammar, the digest sha256
+// with 64 lower-case hexadecimal digits. Only surrounding space is dropped:
+// nothing else is folded or rewritten, as a push folds nothing (Plan S
+// ruling S34), so that the unit named is the one the plan lists, and the
+// error says which part is wrong.
+func ociUnit(unit string) (string, error) {
+	unit = strings.TrimSpace(unit)
+	if len(unit) > maxOCIUnit {
+		return "", fmt.Errorf("%w: the unit is longer than %d bytes", admin.ErrInvalid, maxOCIUnit)
+	}
+	if _, _, _, ok := hosted.SplitOCIUnit(unit); ok {
+		return unit, nil
+	}
+	i, digest := strings.IndexByte(unit, '@'), true
+	if i < 0 {
+		i, digest = strings.IndexByte(unit, ':'), false
+	}
+	switch {
+	case i < 0:
+		return "", fmt.Errorf("%w: %q is not a unit of an oci repo: %s", admin.ErrInvalid, unit, ociUnitForm)
+	case oci.CheckPushName(unit[:i]) != nil:
+		return "", fmt.Errorf("%w: %q is not an image name (lower-case letters and digits, joined by '.', '_', '__' or '-', "+
+			"segments of at most 250 bytes separated by '/', none ending in .json): %s", admin.ErrInvalid, unit[:i], ociUnitForm)
+	case digest && !strings.HasPrefix(unit[i+1:], "sha256:"):
+		return "", fmt.Errorf("%w: %q is not a sha256 digest: only sha256 digests are supported; %s", admin.ErrInvalid, unit[i+1:], ociUnitForm)
+	case digest:
+		return "", fmt.Errorf("%w: %q is not a digest (sha256: and 64 lower-case hexadecimal digits): %s", admin.ErrInvalid, unit[i+1:], ociUnitForm)
+	}
+	if _, _, _, ok := hosted.SplitOCIUnit("a:" + unit[i+1:]); ok {
+		// The tag is one, and the push's rules took the image the hosted
+		// service refuses: the two grammars differ (Plan S ruling S44).
+		return "", fmt.Errorf("%w: %q is not a unit of an oci repo: %s", admin.ErrInvalid, unit, ociUnitForm)
+	}
+	return "", fmt.Errorf("%w: %q is not a tag (letters, digits, '_', '.' and '-', not starting with '.' or '-', at most 128 bytes): %s",
+		admin.ErrInvalid, unit[i+1:], ociUnitForm)
+}
+
 // RemoveTombstone frees a deleted key for reuse (hosted spec §9.3). The
 // tombstone of an npm version is named by its key (a path with "/-/") or by
 // its unit, <package>@<version>, normalised as for a hold (Plan R ruling
@@ -323,6 +442,13 @@ func (o *Ops) RemoveTombstone(ctx context.Context, c authz.Caller, repo, key str
 	r, err := o.repo(ctx, c, audit.ActionTombstoneRemove, repo)
 	if err != nil {
 		return err
+	}
+	if r.Format == config.FormatOCI {
+		// Nothing of an oci repo leaves a tombstone (Plan S ruling S2): a
+		// digest names its bytes, so that the same one pushed again is the
+		// same content, and a tag is a pointer that moves.
+		return fmt.Errorf("%w: %s is an oci repo, which keeps no tombstones: a deleted manifest or layer can be pushed again as it is, "+
+			"and a deleted tag set again by a push", admin.ErrInvalid, repo)
 	}
 	if r.Format == config.FormatNPM && !strings.Contains(key, "/-/") {
 		if key, err = npmUnit(key); err != nil {
@@ -355,9 +481,10 @@ func (o *Ops) AcceptMissing(ctx context.Context, c authz.Caller, repo string) (h
 // held, one not yanked, one whose sidecar cannot be read, one whose package
 // or files changed while its lock was taken, a delete of a held release or
 // of one whose tombstone could not be written, a yank of a read_only repo or a
-// reconcile pass already running 409, a release of more than 10,000 files,
-// which no unit operation reads whole, 507, and 503 when the audit log
-// cannot be written (nothing was changed) or the index is being built
+// reconcile pass already running, a delete of an oci manifest an index of
+// its image lists (Plan S ruling S14) 409, a release of more than 10,000
+// files, which no unit operation reads whole, 507, and 503 when the audit
+// log cannot be written (nothing was changed) or the index is being built
 // (Plan Q review M3). What is left, hosted.ErrInternal among it, is 500.
 //
 // A read_only repo's refusal is 409 here, where a client's upload gets 405
@@ -375,7 +502,7 @@ func Status(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, hosted.ErrNotHeld), errors.Is(err, workers.ErrReconcileRunning), errors.Is(err, hosted.ErrUnreadable),
 		errors.Is(err, hosted.ErrNotYanked), errors.Is(err, hosted.ErrReadOnly), errors.Is(err, hosted.ErrChanged),
-		errors.Is(err, hosted.ErrHeld), errors.Is(err, hosted.ErrTombstoneConflict):
+		errors.Is(err, hosted.ErrHeld), errors.Is(err, hosted.ErrTombstoneConflict), errors.Is(err, hosted.ErrReferenced):
 		return http.StatusConflict
 	case errors.Is(err, hosted.ErrTooManyFiles):
 		return http.StatusInsufficientStorage
@@ -398,6 +525,9 @@ type HoldRequest struct {
 	Repo   string `json:"repo"`
 	Unit   string `json:"unit"`
 	Reason string `json:"reason,omitempty"`
+	// Held, in the answer to a hold of an oci tag, is the manifest it
+	// held, <image>@sha256:<hex> (Plan S ruling S96).
+	Held string `json:"held,omitempty"`
 }
 
 // YankRequest yanks (Reason optional) or unyanks a version of a project of a
@@ -423,6 +553,22 @@ type DeleteResult struct {
 	Repo  string `json:"repo"`
 	Unit  string `json:"unit"`
 	Files int    `json:"files"`
+}
+
+// OCIDeleteRequest deletes a unit of a hosted oci repo, <image>:<tag> or
+// <image>@sha256:<hex>; the answer is an OCIDeleteResult.
+type OCIDeleteRequest struct {
+	Repo string `json:"repo"`
+	Unit string `json:"unit"`
+}
+
+// OCIDeleteResult names the unit a delete removed and how many manifests
+// went with it: 0 for a tag whose manifest another tag, an index or a
+// subject still keeps (some, when it failed half way: the error says why).
+type OCIDeleteResult struct {
+	Repo      string `json:"repo"`
+	Unit      string `json:"unit"`
+	Manifests int    `json:"manifests"`
 }
 
 // UnitResult names the unit a yank or an unyank changed, normalised.
@@ -474,7 +620,9 @@ func Handler(o *Ops, cfg *config.Config) http.Handler {
 	route(PathHold, func(w http.ResponseWriter, r *http.Request) {
 		var req HoldRequest
 		if admin.Decode(w, r, &req) {
-			answer(w, req, o.Hold(r.Context(), caller(r), req.Repo, req.Unit, req.Reason))
+			held, err := o.HoldUnit(r.Context(), caller(r), req.Repo, req.Unit, req.Reason)
+			req.Held = held
+			answer(w, req, err)
 		}
 	})
 	route(PathRelease, func(w http.ResponseWriter, r *http.Request) {
@@ -504,6 +652,13 @@ func Handler(o *Ops, cfg *config.Config) http.Handler {
 			answer(w, res, err)
 		}
 	})
+	route(PathOCIDelete, func(w http.ResponseWriter, r *http.Request) {
+		var req OCIDeleteRequest
+		if admin.Decode(w, r, &req) {
+			res, err := o.DeleteOCI(r.Context(), caller(r), req.Repo, req.Unit)
+			answer(w, res, err)
+		}
+	})
 	route(PathTombstoneRemove, func(w http.ResponseWriter, r *http.Request) {
 		var req TombstoneRequest
 		if admin.Decode(w, r, &req) {
@@ -529,7 +684,8 @@ func Handler(o *Ops, cfg *config.Config) http.Handler {
 // Paths are the paths Handler serves, for the socket's router.
 func Paths() []string {
 	return []string{PathRetentionPlan, PathRetentionRun, PathHold, PathRelease, PathTombstoneRemove, PathReconcile,
-		PathYank, PathUnyank, PathPyPIDelete}
+		PathYank, PathUnyank, PathPyPIDelete,
+		PathOCIDelete}
 }
 
 func caller(r *http.Request) authz.Caller {

@@ -24,7 +24,8 @@ import (
 // The usage of the hosted repos' commands is one reviewable file.
 func TestHostedCommandsUsage(t *testing.T) {
 	var all strings.Builder
-	for _, cmd := range [][]string{{"retention"}, {"hold"}, {"release"}, {"tombstone"}} {
+	for _, cmd := range [][]string{{"retention"}, {"hold"}, {"release"}, {"tombstone"},
+		{"oci"}} {
 		code, out, errs := runCLI(cmd...)
 		if code != 2 || out != "" {
 			t.Errorf("%s: code %d, stdout %q", cmd, code, out)
@@ -36,6 +37,7 @@ func TestHostedCommandsUsage(t *testing.T) {
 		{"retention", "plan"}, {"retention", "nope", "files"}, {"retention", "plan", "a", "b"},
 		{"hold", "files", "a.txt"}, {"hold", "files", "--reason", "x"}, {"release", "files"},
 		{"tombstone", "files", "a.txt"}, {"tombstone", "rm", "files"}, {"admin", "reconcile", "extra"},
+		{"oci", "delete", "images"}, {"oci", "rm", "images", "app:1"}, {"oci", "delete", "images", "app:1", "extra"},
 	} {
 		if code, _, _ := runCLI(args...); code != 2 {
 			t.Errorf("%v: code %d, want 2", args, code)

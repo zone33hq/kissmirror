@@ -4,6 +4,7 @@
 <section class="panel">
 <h3>rules, the first that matches a unit decides</h3>
 {{if .Rules}}<ul>{{range .Rules}}<li>{{.}}</li>{{end}}</ul>{{else}}<p class="muted">None: every unit is kept.</p>{{end}}
+{{if .OCI}}<p class="muted">A unit is a tag, &lt;image&gt;:&lt;tag&gt;, or a manifest no tag points to, &lt;image&gt;@sha256:&lt;hex&gt;, which only an untagged_days rule deletes; a manifest goes with the child manifests and referrers nothing else keeps. A unit's size is its manifests' bytes. Layers are shared by the repo's images and are not units: the blob collection of the nightly pass removes a layer no manifest references, 24 hours after its upload at the earliest, and the plan does not preview it. Tags are pushed, moved and removed by the clients (docker push, crane tag, crane delete), with a token that has the write or the delete right; an admin deletes a unit, an immutable tag included, with kissmirror oci delete {{.Repo}} &lt;unit&gt;.</p>{{end}}
 {{if .NPM}}<p class="muted">A unit is a version, &lt;package&gt;@&lt;version&gt;. A version a dist-tag points to is kept. Dist-tags and deprecations are changed by the clients, with a token that has the write right: npm dist-tag add, npm dist-tag rm, npm deprecate; a version is deleted by npm unpublish, with the delete right.</p>{{end}}
 <dl class="report">
   <dt>units</dt><dd>{{.Total}}</dd>
@@ -21,12 +22,12 @@
 </section>
 <section class="panel">
 <h3>deleted by the next pass</h3>
-{{if .Deleted}}{{template "unitrows" (unitTable .Deleted .CSRF .Action .PyPI .NPM .Frozen)}}{{if .MoreDeleted}}<p class="muted">and {{.MoreDeleted}} more: kissmirror retention plan {{.Repo}} lists every unit.</p>{{end}}
+{{if .Deleted}}{{template "unitrows" (unitTable .Deleted .CSRF .Action .PyPI .NPM .OCI .Frozen)}}{{if .MoreDeleted}}<p class="muted">and {{.MoreDeleted}} more: kissmirror retention plan {{.Repo}} lists every unit.</p>{{end}}
 {{else}}<p class="muted">Nothing.</p>{{end}}
 </section>
 <section class="panel">
 <h3>kept</h3>
-{{if .Kept}}{{template "unitrows" (unitTable .Kept .CSRF .Action .PyPI .NPM .Frozen)}}{{if .MoreKept}}<p class="muted">and {{.MoreKept}} more: kissmirror retention plan {{.Repo}} lists every unit.</p>{{end}}
+{{if .Kept}}{{template "unitrows" (unitTable .Kept .CSRF .Action .PyPI .NPM .OCI .Frozen)}}{{if .MoreKept}}<p class="muted">and {{.MoreKept}} more: kissmirror retention plan {{.Repo}} lists every unit.</p>{{end}}
 {{else}}<p class="muted">Nothing.</p>{{end}}
 </section>
 {{end}}{{end}}
@@ -34,8 +35,8 @@
 {{define "unitrows"}}
 <div class="scroll">
 <table>
-  <tr><th>unit</th><th>size</th><th>age</th><th>last use</th><th>why</th>{{if .NPM}}<th>dist-tags</th><th>deprecated</th>{{end}}<th>hold</th>{{if .PyPI}}<th>yank</th>{{end}}</tr>
-  {{range .Rows}}<tr><td class="key">{{.Name}}</td><td>{{.Size}}</td><td>{{.Age}}</td><td>{{.LastUse}}</td><td>{{.Reason}}</td>{{if $.NPM}}<td>{{.Tags}}</td><td>{{.Deprecated}}</td>{{end}}
+  <tr>{{if .OCI}}<th>image</th><th>tag or digest</th>{{else}}<th>unit</th>{{end}}<th>size</th><th>age</th><th>last use</th><th>why</th>{{if .OCI}}<th>kept by</th>{{end}}{{if .NPM}}<th>dist-tags</th><th>deprecated</th>{{end}}<th>hold</th>{{if .PyPI}}<th>yank</th>{{end}}</tr>
+  {{range .Rows}}<tr>{{if $.OCI}}<td class="key">{{.Image}}</td><td class="key"{{if .Digest}} title="{{.Digest}}"{{end}}>{{.Ref}}</td>{{else}}<td class="key">{{.Name}}</td>{{end}}<td>{{.Size}}</td><td>{{.Age}}</td><td>{{.LastUse}}</td><td>{{.Reason}}</td>{{if $.OCI}}<td class="key">{{.KeptBy}}</td>{{end}}{{if $.NPM}}<td>{{.Tags}}</td><td>{{.Deprecated}}</td>{{end}}
   <td>{{if .Held}}<form method="post" action="{{$.Action}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="do" value="release"><input type="hidden" name="unit" value="{{.Name}}"><button type="submit">Release</button></form>
   {{else}}<form method="post" action="{{$.Action}}" class="filters"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="do" value="hold"><input type="hidden" name="unit" value="{{.Name}}"><input type="text" name="reason" placeholder="why" maxlength="1000" required><button type="submit">Hold</button></form>{{end}}</td>{{if $.PyPI}}
   <td>{{if $.Frozen}}{{if .Yanked}}yanked{{end}}

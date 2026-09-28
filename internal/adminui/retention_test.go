@@ -26,6 +26,10 @@ type fakeHosted struct {
 	pypi *hosted.RetentionPlan
 	// npm is the plan of the hosted npm repo "js", when a test adds it.
 	npm *hosted.RetentionPlan
+	// oci is the plan of the hosted oci repo "images", when a test adds
+	// it, and ociRun the report of its pass.
+	oci    *hosted.RetentionPlan
+	ociRun hosted.RetentionReport
 }
 
 func (f *fakeHosted) Repos() []*config.Repo {
@@ -58,12 +62,17 @@ func (f *fakeHosted) Plan(_ context.Context, _ authz.Caller, repo string) (hoste
 		return *f.pypi, nil
 	case repo == "js" && f.npm != nil:
 		return *f.npm, nil
+	case repo == "images" && f.oci != nil:
+		return *f.oci, nil
 	}
 	return hosted.RetentionPlan{}, fmt.Errorf("%w: %q", hosted.ErrInvalid, repo)
 }
 
 func (f *fakeHosted) Run(_ context.Context, c authz.Caller, repo string, confirm bool) (hosted.RetentionReport, error) {
 	f.note(c, "run %s %v", repo, confirm)
+	if repo == "images" {
+		return f.ociRun, nil
+	}
 	return hosted.RetentionReport{Repo: repo, Deleted: 1, Keys: 1, Bytes: 2048, Units: 3}, nil
 }
 

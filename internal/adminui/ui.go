@@ -590,10 +590,11 @@ var pageNames = []string{
 var funcs = template.FuncMap{
 	// unitTable gives the retention page's unit rows the form token and the
 	// action their hold, release, yank and unyank forms post to, and whether
-	// the repo's units are PyPI versions, which have a yank column, and its
-	// writes frozen, which leaves that column without forms.
-	"unitTable": func(rows []unitRow, csrf, action string, pypi, npm, frozen bool) unitTable {
-		return unitTable{Rows: rows, CSRF: csrf, Action: action, PyPI: pypi, NPM: npm, Frozen: frozen}
+	// the repo's units are PyPI versions, which have a yank column, npm
+	// versions or OCI tags and manifests, which have columns of their own,
+	// and its writes frozen, which leaves the yank column without forms.
+	"unitTable": func(rows []unitRow, csrf, action string, pypi, npm, oci, frozen bool) unitTable {
+		return unitTable{Rows: rows, CSRF: csrf, Action: action, PyPI: pypi, NPM: npm, OCI: oci, Frozen: frozen}
 	},
 	// objects says "1 object" and "3 objects". Counts on these pages are
 	// plain integers: "5000 or more" must read as the bound it is.
