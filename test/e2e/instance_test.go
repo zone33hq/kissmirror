@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -86,6 +87,9 @@ type instance struct {
 	admin    string // the admin listener, 127.0.0.1:port
 	data     string // the data directory, where blobs/ is
 	repoPort string // the port of the docker repo's own listener (OCI spec §4.4)
+	// repoPorts are the ports of every repo's own listener, by repo: the
+	// docker repo's and the hosted oci repos' (hosted_oci_test.go).
+	repoPorts map[string]string
 
 	stopInternal sync.Once
 
@@ -250,6 +254,7 @@ func (in *instance) launch(t *testing.T, upgrade bool) {
 	// The docker repo's listener is on port 0, like the main one; the guide
 	// is rendered for the port it took, as a user's own file would name it.
 	in.byName["docker"].Listen = net.JoinHostPort("0.0.0.0", in.repoPort)
+	in.setRepoListeners()
 
 	// Ruling 7: on Linux the containers share the host's network stack; on
 	// macOS they reach the host by name, and the listener is on 0.0.0.0 for
@@ -377,7 +382,7 @@ func (in *instance) serve(t *testing.T, cfgPath string) {
 	var (
 		done     = make(chan struct{})
 		listened = make(chan listening, 1)
-		repoLn   = make(chan listening, 1)
+		repoLn   = make(chan listening, len(repoListeners()))
 	)
 	go func() {
 		defer close(done)
@@ -433,18 +438,22 @@ func (in *instance) serve(t *testing.T, cfgPath string) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("kissmirror serve never logged a listening address")
 	}
-	select {
-	case rec := <-repoLn:
-		_, port, err := net.SplitHostPort(rec.Addr)
-		if err != nil || rec.Repo != "docker" {
-			t.Fatalf("the repo listener line %+v is not the docker repo's host:port", rec)
+	in.repoPorts = map[string]string{}
+	for len(in.repoPorts) < len(repoListeners()) {
+		select {
+		case rec := <-repoLn:
+			_, port, err := net.SplitHostPort(rec.Addr)
+			if err != nil || !slices.Contains(repoListeners(), rec.Repo) {
+				t.Fatalf("the repo listener line %+v is not the host:port of a repo of %v", rec, repoListeners())
+			}
+			in.repoPorts[rec.Repo] = port
+		case <-done:
+			t.Fatalf("kissmirror serve exited before the own listeners of %v were up", repoListeners())
+		case <-time.After(30 * time.Second):
+			t.Fatalf("kissmirror serve never logged the own listeners of %v: %v", repoListeners(), in.repoPorts)
 		}
-		in.repoPort = port
-	case <-done:
-		t.Fatal("kissmirror serve exited before the docker repo's own listener was up")
-	case <-time.After(30 * time.Second):
-		t.Fatal("kissmirror serve never logged the docker repo's own listener")
 	}
+	in.repoPort = in.repoPorts["docker"]
 	in.waitHealthy(t)
 }
 

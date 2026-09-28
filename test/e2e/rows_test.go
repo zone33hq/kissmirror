@@ -49,6 +49,9 @@ type vars struct {
 	// PortHostPort is the docker repo's own listener (OCI spec §4.4) as
 	// the container reaches it, host:port.
 	PortHostPort string
+	// Push is where a row of a hosted oci repo names its images, as the
+	// repo's guides write it (hosted_oci_test.go).
+	Push string
 
 	// The npm rows' registry, the repo's URL with its slash as the guides
 	// write it, and the row's packages (npm spec §9.2): the app, the
@@ -144,6 +147,7 @@ func (in *instance) varsFor(r *Row) vars {
 		}
 		v.Platform, v.OtherPlatform = nativePlatform(), otherPlatform()
 		v.PortHostPort = net.JoinHostPort(hostname, in.repoPort)
+		v.hostedOCIVars(in, r)
 		return v
 	}
 	if p := in.fixtureFor(r).Project(app); p != nil {

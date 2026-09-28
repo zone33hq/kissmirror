@@ -6364,3 +6364,377 @@ rows:
     assert:
       stdout_contains: [KM-OUT-OF-SCOPE-403, KM-OK]
       stdout_absent: [KM-ACCEPTED]
+
+  # ------------------------------------------------------- hosted oci
+  #
+  # The hosted oci repos of hosted spec §8.4 (test/e2e/hosted_oci_test.go),
+  # as the Hosted guide lays them out: apps, a release repo on a port of its
+  # own (Plan S ruling S48) with immutable release tags 'v\d+\.\d+\.\d+', and
+  # buildcache, BuildKit's registry cache on the main listener. Each row
+  # pushes its own family's images, runs its guide's snippets as they stand
+  # with the token in KISSMIRROR_TOKEN, and pulls back what it pushed; the
+  # images it copies are its family's on registry 1, through the docker
+  # repo. .Push is where the row's repo names its images, as its guides
+  # write it. The guides' IMAGE, TAG, SOURCE, ... are what a reader sets.
+
+  - id: hosted-oci-docker
+    title: "Docker Engine 29.8.1 pushes to a hosted oci repo on its own port with a token: an immutable release tag, the same image again accepted, another image under it refused 409 as docker 29 prints it, a mutable tag moved, pulled back into an empty daemon"
+    image: docker
+    tag: 29-dind
+    digest: sha256:3f3c01aaaebf7cce837356b688b7c059a4749f10bd7660dec7c58fc454a283f0
+    tier: quick
+    privileged: true
+    auth: token
+    format: oci
+    repo: apps
+    guide: docker-push
+    snippets: [daemon.json.push, docker.login.push, docker.push, docker.pull.hosted]
+    place:
+      daemon.json.push: /etc/docker/daemon.json
+    setup: *dockerd
+    script: |
+      sh -e {{.Work}}/snippets/docker.login.push
+      mkdir -p {{.Work}}/ctx
+      cd {{.Work}}/ctx
+      printf 'FROM scratch\nCOPY hello.txt /hello.txt\n' > Dockerfile
+      echo one > hello.txt
+      docker build -q -t {{.Family}}:v1.0.0 .
+      IMAGE={{.Family}} TAG=v1.0.0 sh -e {{.Work}}/snippets/docker.push > push.txt 2>&1
+      cat push.txt
+      grep -q '^v1.0.0: digest: sha256:' push.txt && echo KM-PUSHED
+      # The same image again, as a CI job that runs twice pushes it: accepted.
+      IMAGE={{.Family}} TAG=v1.0.0 sh -e {{.Work}}/snippets/docker.push && echo KM-SAME-AGAIN
+      # Another image under the release tag: 409, as docker 29 prints it.
+      echo two > hello.txt
+      docker build -q -t {{.Family}}:v1.0.0 .
+      if IMAGE={{.Family}} TAG=v1.0.0 sh -e {{.Work}}/snippets/docker.push > refused.txt 2>&1; then echo KM-IMMUTABLE-MOVED; fi
+      cat refused.txt
+      grep -q 'error from registry: tag v1.0.0 is immutable (immutable_tags)' refused.txt && echo KM-IMMUTABLE-REFUSED
+      # A tag immutable_tags does not cover moves with each push.
+      docker tag {{.Family}}:v1.0.0 {{.Family}}:latest
+      IMAGE={{.Family}} TAG=latest sh -e {{.Work}}/snippets/docker.push > /dev/null && echo KM-LATEST-MOVED
+      # Pulled back into a daemon that holds none of it: the release tag
+      # still holds the first image.
+      docker image rm -f $(docker image ls -q) > /dev/null
+      IMAGE={{.Family}} TAG=v1.0.0 sh -e {{.Work}}/snippets/docker.pull.hosted
+      id=$(docker create {{.Push}}/{{.Family}}:v1.0.0 true)
+      echo "KM-RELEASE-HOLDS $(docker cp $id:/hello.txt - | tar -xO)"
+      IMAGE={{.Family}} TAG=latest sh -e {{.Work}}/snippets/docker.pull.hosted
+      id=$(docker create {{.Push}}/{{.Family}}:latest true)
+      echo "KM-LATEST-HOLDS $(docker cp $id:/hello.txt - | tar -xO)"
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-PUSHED, KM-SAME-AGAIN, KM-IMMUTABLE-REFUSED, KM-LATEST-MOVED, "KM-RELEASE-HOLDS one", "KM-LATEST-HOLDS two", KM-OK]
+      stdout_absent: [KM-IMMUTABLE-MOVED]
+      audit:
+        - {action: tag.set, repo: apps, key: "{{.Family}}"}
+        - {action: tag.set, repo: apps, key: "{{.Family}}", result: refused}
+
+  - id: hosted-oci-buildx
+    title: "docker buildx 0.37.1 on Docker Engine 29.8.1 (containerd image store): a two-platform image pushed to a hosted oci repo on the main listener, and the BuildKit registry cache of hosted spec §10 written, the local cache pruned, and read back"
+    image: docker
+    tag: 29-dind
+    digest: sha256:3f3c01aaaebf7cce837356b688b7c059a4749f10bd7660dec7c58fc454a283f0
+    privileged: true
+    auth: token
+    format: oci
+    repo: buildcache
+    guide: buildx-push
+    snippets: [docker-push/daemon.json.push, docker-push/docker.login.push, buildx.push, buildx.cache]
+    place:
+      docker-push/daemon.json.push: /etc/docker/daemon.json
+    setup: *dockerd
+    script: |
+      docker buildx version
+      sh -e {{.Work}}/snippets/docker.login.push
+      mkdir -p {{.Work}}/ctx
+      cd {{.Work}}/ctx
+      # The base image through the proxy repo docker, both platforms; the
+      # build copies a file, which needs no emulation of the other one.
+      printf 'FROM {{.HostPort}}/{{.BaseImage}}:latest\nCOPY hello.txt /hello.txt\n' > Dockerfile
+      echo hello > hello.txt
+      IMAGE={{.Family}} TAG=1.0.0 sh -e {{.Work}}/snippets/buildx.push > push.txt 2>&1
+      cat push.txt
+      grep -q 'pushing manifest for {{.Push}}/{{.Family}}:1.0.0' push.txt && echo KM-PUSHED
+      docker manifest inspect --insecure {{.Push}}/{{.Family}}:1.0.0 > index.json
+      cat index.json
+      grep -q '"architecture": "amd64"' index.json && grep -q '"architecture": "arm64"' index.json && echo KM-TWO-PLATFORMS
+      # The cache: written by the first build, read by the second once the
+      # builder's own cache is gone.
+      IMAGE={{.Family}} BRANCH=main sh -e {{.Work}}/snippets/buildx.cache > first.txt 2>&1
+      cat first.txt
+      grep -q 'writing cache image manifest' first.txt && echo KM-CACHE-WRITTEN
+      docker buildx prune -af > /dev/null
+      IMAGE={{.Family}} BRANCH=main sh -e {{.Work}}/snippets/buildx.cache > second.txt 2>&1
+      cat second.txt
+      grep -q 'importing cache manifest from {{.Push}}/{{.Family}}:main' second.txt && grep -q 'CACHED' second.txt && echo KM-CACHE-HIT
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-PUSHED, KM-TWO-PLATFORMS, KM-CACHE-WRITTEN, KM-CACHE-HIT, KM-OK]
+      audit:
+        - {action: tag.set, repo: buildcache, key: "{{.Family}}"}
+
+  - id: hosted-oci-crane
+    title: "crane copies an index into a hosted oci repo with a token, its digest kept; tags it, lists the tags and the catalog, removes a tag with the manifest kept, and is refused the removal of an immutable one"
+    image: gcr.io/go-containerregistry/crane
+    tag: debug
+    digest: sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b
+    tier: quick
+    entrypoint: /busybox/sh
+    auth: token
+    format: oci
+    repo: apps
+    guide: crane
+    snippets: [crane.login, crane.copy, crane.ls, crane.tag, crane.delete]
+    script: |
+      crane version
+      sh -e {{.Work}}/snippets/crane.login
+      # The source's login: the proxy repo docker, on the main listener.
+      printf '%s\n' "$KISSMIRROR_TOKEN" | crane auth login {{.HostPort}} --username token --password-stdin
+      SOURCE={{.HostPort}}/{{.Image}}:latest IMAGE={{.Family}}/app TAG=1.0.0 sh -e {{.Work}}/snippets/crane.copy
+      [ "$(crane digest --insecure {{.Push}}/{{.Family}}/app:1.0.0)" = "{{.IndexDigest}}" ] && echo KM-COPIED-AS-IS
+      IMAGE={{.Family}}/app TAG=1.0.0 NEWTAG=stable sh -e {{.Work}}/snippets/crane.tag
+      IMAGE={{.Family}}/app sh -e {{.Work}}/snippets/crane.ls > ls.txt
+      cat ls.txt
+      grep -qx 1.0.0 ls.txt && grep -qx stable ls.txt && echo KM-TAGS-LISTED
+      grep -qx '{{.Family}}/app' ls.txt && echo KM-CATALOG
+      IMAGE={{.Family}}/app NEWTAG=stable sh -e {{.Work}}/snippets/crane.delete && echo KM-UNTAGGED
+      crane ls --insecure {{.Push}}/{{.Family}}/app | grep -qx stable || echo KM-TAG-GONE
+      [ "$(crane digest --insecure {{.Push}}/{{.Family}}/app:1.0.0)" = "{{.IndexDigest}}" ] && echo KM-MANIFEST-KEPT
+      # A release tag: no client removes it.
+      IMAGE={{.Family}}/app TAG=1.0.0 NEWTAG=v1.0.0 sh -e {{.Work}}/snippets/crane.tag
+      if IMAGE={{.Family}}/app NEWTAG=v1.0.0 sh -e {{.Work}}/snippets/crane.delete > del.txt 2>&1; then echo KM-IMMUTABLE-REMOVED; fi
+      cat del.txt
+      grep -q 'tag v1.0.0 is immutable (immutable_tags)' del.txt && echo KM-IMMUTABLE-KEPT
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-COPIED-AS-IS, KM-TAGS-LISTED, KM-CATALOG, KM-UNTAGGED, KM-TAG-GONE, KM-MANIFEST-KEPT, KM-IMMUTABLE-KEPT, KM-OK]
+      stdout_absent: [KM-IMMUTABLE-REMOVED]
+      audit:
+        - {action: tag.delete, repo: apps, key: "{{.Family}}/app"}
+        - {action: tag.delete, repo: apps, key: "{{.Family}}/app", result: refused}
+
+  - id: hosted-oci-admin-delete
+    title: "an immutable release tag pushed with crane, which no client may remove, removed by an admin with kissmirror oci delete between two runs; the same digest is pushed again, since nothing is tombstoned"
+    image: gcr.io/go-containerregistry/crane
+    tag: debug
+    digest: sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b
+    entrypoint: /busybox/sh
+    auth: token
+    format: oci
+    repo: apps
+    guide: crane
+    snippets: [crane.login, crane.copy, crane.delete]
+    runs: 2
+    between:
+      - [oci, delete, apps, "{{.Family}}/app:v1.0.0"]
+    script: |
+      sh -e {{.Work}}/snippets/crane.login
+      printf '%s\n' "$KISSMIRROR_TOKEN" | crane auth login {{.HostPort}} --username token --password-stdin
+      # Before the first run, and after the admin's delete, the tag is not there.
+      if crane digest --insecure {{.Push}}/{{.Family}}/app:v1.0.0 > /dev/null 2>&1; then echo KM-STILL-THERE; fi
+      SOURCE={{.HostPort}}/{{.Image}}:latest IMAGE={{.Family}}/app TAG=v1.0.0 sh -e {{.Work}}/snippets/crane.copy
+      [ "$(crane digest --insecure {{.Push}}/{{.Family}}/app:v1.0.0)" = "{{.IndexDigest}}" ] && echo KM-PUSHED
+      if IMAGE={{.Family}}/app NEWTAG=v1.0.0 sh -e {{.Work}}/snippets/crane.delete > del.txt 2>&1; then echo KM-CLIENT-REMOVED; fi
+      grep -q 'immutable' del.txt && echo KM-CLIENT-REFUSED
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-PUSHED, KM-CLIENT-REFUSED, KM-OK]
+      stdout_absent: [KM-STILL-THERE, KM-CLIENT-REMOVED]
+      audit:
+        - {action: tag.delete, repo: apps, key: "{{.Family}}/app", result: refused}
+        - {action: tag.delete, repo: apps, key: "{{.Family}}/app"}
+
+  - id: hosted-oci-oras
+    title: "ORAS 1.3.0 pushes a file as an artifact to a hosted oci repo with a token, attaches an SBOM as a referrer without a fallback tag (OCI-Subject), discovers it and pulls the artifact back"
+    image: ghcr.io/oras-project/oras
+    tag: v1.3.0
+    digest: sha256:6ce045ce069a89934d6666b8b49f9c4c0145201bd6de6dbe2aee267814c55468
+    entrypoint: /bin/sh
+    auth: token
+    format: oci
+    repo: apps
+    guide: oras
+    snippets: [oras.login, oras.push, oras.attach, oras.discover, oras.pull]
+    script: |
+      oras version | head -1
+      cd {{.Work}}
+      echo "km report of {{.Family}}" > report.txt
+      echo '{"spdxVersion":"SPDX-2.3","name":"{{.Family}}"}' > sbom.spdx.json
+      sh -e {{.Work}}/snippets/oras.login
+      ARTIFACT={{.Family}} TAG=1.0.0 sh -e {{.Work}}/snippets/oras.push && echo KM-PUSHED
+      ARTIFACT={{.Family}} TAG=1.0.0 sh -e {{.Work}}/snippets/oras.attach && echo KM-ATTACHED
+      ARTIFACT={{.Family}} TAG=1.0.0 sh -e {{.Work}}/snippets/oras.discover > discover.txt
+      cat discover.txt
+      grep -q 'application/spdx+json' discover.txt && echo KM-DISCOVERED
+      oras repo tags --plain-http {{.Push}}/{{.Family}} > tags.txt
+      cat tags.txt
+      grep -qx 1.0.0 tags.txt && ! grep -q '^sha256-' tags.txt && echo KM-NO-FALLBACK-TAG
+      rm report.txt
+      ARTIFACT={{.Family}} TAG=1.0.0 OUT=out sh -e {{.Work}}/snippets/oras.pull
+      echo "KM-PULLED $(cat out/report.txt)"
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-PUSHED, KM-ATTACHED, KM-DISCOVERED, KM-NO-FALLBACK-TAG, "KM-PULLED km report of {{.Family}}", KM-OK]
+
+  - id: hosted-oci-helm
+    title: "Helm 3.19.0 pushes a packaged chart to a hosted oci repo with a token, pulls it back by version, and shows it by its tags"
+    image: alpine/helm
+    tag: 3.19.0
+    digest: sha256:aef9b56f64e866207d9591d0abd8f6d767b36aadd12edf68f8a719716d9d29c9
+    entrypoint: /bin/sh
+    auth: token
+    format: oci
+    repo: apps
+    guide: helm
+    snippets: [helm.login, helm.push, helm.pull]
+    script: |
+      helm version --short
+      cd {{.Work}}
+      helm create {{.Family}} > /dev/null
+      helm package {{.Family}} > /dev/null
+      sh -e {{.Work}}/snippets/helm.login
+      CHART={{.Family}}-0.1.0.tgz sh -e {{.Work}}/snippets/helm.push > push.txt 2>&1
+      cat push.txt
+      grep -q 'Pushed: {{.Push}}/charts/{{.Family}}:0.1.0' push.txt && echo KM-PUSHED
+      rm {{.Family}}-0.1.0.tgz
+      NAME={{.Family}} VERSION=0.1.0 sh -e {{.Work}}/snippets/helm.pull
+      tar -xzOf {{.Family}}-0.1.0.tgz {{.Family}}/Chart.yaml | grep -q '^name: {{.Family}}$' && echo KM-PULLED
+      helm show chart --plain-http oci://{{.Push}}/charts/{{.Family}} | grep -q '^version: 0.1.0$' && echo KM-SHOWN
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-PUSHED, KM-PULLED, KM-SHOWN, KM-OK]
+
+  - id: hosted-oci-cosign
+    title: "cosign 3.1.3 signs an image of a hosted oci repo by digest with a key pair, as an OCI 1.1 referrer with no fallback tag, verifies it, then signs and verifies in the legacy .sig tag format"
+    image: ghcr.io/sigstore/cosign/cosign
+    tag: v3.1.3-dev
+    digest: sha256:3b1a2e2742351ab440255626f079a337e6c263249644800a52f5eaa389a5b730
+    entrypoint: /busybox/sh
+    auth: token
+    format: oci
+    repo: apps
+    guide: cosign
+    snippets: [cosign.login, cosign.sign, cosign.verify, cosign.sign.legacy]
+    env: ["COSIGN_PASSWORD=km-e2e", "HOME=/tmp/km"]
+    script: |
+      cosign version 2>&1 | grep GitVersion
+      cd {{.Work}}
+      cosign generate-key-pair > /dev/null 2>&1
+      sh -e {{.Work}}/snippets/cosign.login
+      # The image: the family's index, copied as it is from the proxy repo
+      # docker, so its digest is the registry's.
+      printf '%s\n' "$KISSMIRROR_TOKEN" | cosign login {{.HostPort}} --username token --password-stdin
+      cosign copy --allow-http-registry --allow-insecure-registry {{.HostPort}}/{{.Image}}:latest {{.Push}}/{{.Family}}/app:1.0.0
+      # The tags the copy made (the source's own sha256-<digest> tags come
+      # with it): signing adds none, since the signature is a referrer.
+      auth="Authorization: Basic $(printf 'token:%s' "$KISSMIRROR_TOKEN" | base64 | tr -d '\n')"
+      tags() { wget -qO- --header "$auth" http://{{.Push}}/v2/{{.Family}}/app/tags/list; echo; }
+      tags > before.json
+      IMAGE={{.Family}}/app DIGEST={{.IndexDigest}} sh -e {{.Work}}/snippets/cosign.sign && echo KM-SIGNED
+      IMAGE={{.Family}}/app DIGEST={{.IndexDigest}} sh -e {{.Work}}/snippets/cosign.verify > verify.txt 2>&1
+      cat verify.txt
+      grep -q 'The signatures were verified against the specified public key' verify.txt && echo KM-VERIFIED
+      cosign tree --allow-http-registry --allow-insecure-registry {{.Push}}/{{.Family}}/app@{{.IndexDigest}} > tree.txt 2>&1
+      cat tree.txt
+      grep -q 'via OCI referrer' tree.txt && echo KM-REFERRER
+      tags > after.json
+      cat before.json after.json
+      cmp -s before.json after.json && echo KM-NO-FALLBACK-TAG
+      IMAGE={{.Family}}/app DIGEST={{.IndexDigest}} sh -e {{.Work}}/snippets/cosign.sign.legacy > legacy.txt 2>&1
+      cat legacy.txt
+      grep -q 'The signatures were verified against the specified public key' legacy.txt && echo KM-LEGACY-VERIFIED
+      tags > legacy.json
+      cat legacy.json
+      digest={{.IndexDigest}}
+      grep -q "\"sha256-${digest#sha256:}.sig\"" legacy.json && echo KM-LEGACY-TAG
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-SIGNED, KM-VERIFIED, KM-REFERRER, KM-NO-FALLBACK-TAG, KM-LEGACY-VERIFIED, KM-LEGACY-TAG, KM-OK]
+
+  - id: hosted-oci-podman
+    title: "podman 5.8.7 logs in to a hosted oci repo's own port (Plan S ruling S48), pushes an image it built, is refused another image under a release tag, and pulls the first back"
+    image: quay.io/podman/stable
+    tag: v5.8.7
+    digest: sha256:0da679a76d0ec35880419caeaf89b3627c3fbbc8e6cbf5456b69368b58bac628
+    privileged: true
+    auth: token
+    format: oci
+    repo: apps
+    guide: podman-push
+    snippets: [podman.login.push, podman.push]
+    script: |
+      podman --version
+      mkdir -p {{.Work}}/ctx
+      cd {{.Work}}/ctx
+      printf 'FROM scratch\nCOPY hello.txt /hello.txt\n' > Containerfile
+      echo one > hello.txt
+      podman build -q -t {{.Family}}:v1.0.0 . > /dev/null
+      sh -e {{.Work}}/snippets/podman.login.push
+      IMAGE={{.Family}} TAG=v1.0.0 sh -e {{.Work}}/snippets/podman.push && echo KM-PUSHED
+      echo two > hello.txt
+      podman build -q -t {{.Family}}:v1.0.0 . > /dev/null
+      if IMAGE={{.Family}} TAG=v1.0.0 sh -e {{.Work}}/snippets/podman.push > refused.txt 2>&1; then echo KM-IMMUTABLE-MOVED; else echo "KM-REFUSED-EXIT $?"; fi
+      cat refused.txt
+      grep -q 'denied: tag v1.0.0 is immutable (immutable_tags)' refused.txt && echo KM-IMMUTABLE-REFUSED
+      podman rmi -a -f > /dev/null
+      podman pull -q --tls-verify=false {{.Push}}/{{.Family}}:v1.0.0 > /dev/null
+      id=$(podman create {{.Push}}/{{.Family}}:v1.0.0 true)
+      podman cp $id:/hello.txt {{.Work}}/back.txt
+      echo "KM-PULLED $(cat {{.Work}}/back.txt)"
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-PUSHED, "KM-REFUSED-EXIT 125", KM-IMMUTABLE-REFUSED, "KM-PULLED one", KM-OK]
+      stdout_absent: [KM-IMMUTABLE-MOVED]
+
+  - id: hosted-oci-skopeo
+    title: "skopeo 1.22.3 logs in to a hosted oci repo's own port and copies a two-platform image into it from an OCI layout; inspect --raw and list-tags read it back"
+    image: quay.io/skopeo/stable
+    tag: v1.22.3
+    digest: sha256:6cc6b5002dc40f2adf2b3b32e775c9d50c3cf63e15100f15581be6971ab0c9e5
+    auth: token
+    format: oci
+    repo: apps
+    guide: podman-push
+    snippets: [skopeo.login.push, skopeo.copy.push]
+    script: |
+      skopeo --version
+      sh -e {{.Work}}/snippets/skopeo.login.push
+      # The source: the family's image through the proxy repo docker, both
+      # platforms, into an OCI layout.
+      printf '%s\n' "$KISSMIRROR_TOKEN" | skopeo login --tls-verify=false {{.HostPort}} --username token --password-stdin
+      skopeo copy -q --all --src-tls-verify=false docker://{{.HostPort}}/{{.Image}}:latest oci:{{.Work}}/layout:latest
+      SOURCE=oci:{{.Work}}/layout:latest IMAGE={{.Family}}/app TAG=1.0.0 sh -e {{.Work}}/snippets/skopeo.copy.push && echo KM-COPIED
+      skopeo inspect --raw --tls-verify=false docker://{{.Push}}/{{.Family}}/app:1.0.0 > index.json
+      cat index.json; echo
+      grep -q '"architecture":"amd64"' index.json && grep -q '"architecture":"arm64"' index.json && echo KM-INDEX
+      skopeo list-tags --tls-verify=false docker://{{.Push}}/{{.Family}}/app | grep -q '"1.0.0"' && echo KM-TAGS
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-COPIED, KM-INDEX, KM-TAGS, KM-OK]
+
+  - id: hosted-oci-scoped
+    title: "a token scoped to tools-ow is refused 403 by the hosted oci repo apps, which its account may write, from its first request: crane's push fails"
+    image: gcr.io/go-containerregistry/crane
+    tag: debug
+    digest: sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b
+    entrypoint: /busybox/sh
+    auth: scoped
+    format: oci
+    repo: apps
+    guide: crane
+    snippets: [crane.login]
+    script: |
+      sh -e {{.Work}}/snippets/crane.login
+      # An image of one layer, made here: the scoped token reads nothing
+      # else to copy from.
+      mkdir -p {{.Work}}/img
+      echo scoped > {{.Work}}/img/hello.txt
+      tar -C {{.Work}}/img -cf {{.Work}}/layer.tar hello.txt
+      crane append --insecure -f {{.Work}}/layer.tar -t {{.Push}}/{{.Family}}:1.0.0 > out.txt 2>&1 && echo KM-ACCEPTED
+      cat out.txt
+      grep -q '403 Forbidden' out.txt && echo KM-OUT-OF-SCOPE-403
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-OUT-OF-SCOPE-403, KM-OK]
+      stdout_absent: [KM-ACCEPTED]
