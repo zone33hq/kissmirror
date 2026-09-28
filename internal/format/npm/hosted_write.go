@@ -284,7 +284,11 @@ func (h *hostedHandler) deleteTarball(w http.ResponseWriter, r *http.Request, na
 
 // deletePackage answers DELETE /<name>/-rev/<rev> (Plan R ruling R11): npm
 // unpublish of a package, or of its last version, at the delete level,
-// which admission checked. The rev must be the package's.
+// which admission checked. The rev must be the package's. It is compared
+// here, outside the package lock, on purpose (Plan R Task 10 review,
+// minor): `npm unpublish --force` removes the whole package, whatever is
+// there when DeletePackage takes the lock, so a version published between
+// the check and the lock goes with the rest, as it would a moment later.
 func (h *hostedHandler) deletePackage(w http.ResponseWriter, r *http.Request, name, rev string) cache.Outcome {
 	c, denied := writer(w, r)
 	if denied != nil {
