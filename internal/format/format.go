@@ -110,6 +110,10 @@ type Hosted interface {
 	// BareRows is Rows without the summaries (Plan R ruling R34): what
 	// npm's _rev and deprecations are compared with.
 	BareRows(ctx context.Context, repo, project string) ([]index.Row, error)
+	// FoldedVersion says whether an npm tarball key is another stored or
+	// deleted version's only under ASCII case folding (Plan R final review
+	// M4): no version, whatever a case-insensitive filesystem finds there.
+	FoldedVersion(ctx context.Context, repo *config.Repo, key string) (bool, error)
 }
 
 // Format is one repository format.

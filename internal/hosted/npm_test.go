@@ -1,6 +1,7 @@
 package hosted
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -504,5 +505,94 @@ func TestAnNPMPackageIsBounded(t *testing.T) {
 	p := pypiRig(t)
 	for i := 0; i < 3; i++ {
 		p.mustPublishPyPI("demo", fmt.Sprintf("demo-1.%d.tar.gz", i), fmt.Sprintf("1.%d", i))
+	}
+}
+
+// foldingStore answers for keys as a case-insensitive filesystem does,
+// made by hand on any filesystem: a key that equals another stored one
+// only under ASCII case folding finds the other's files, whose sidecar
+// names the other key (ErrUnreadable), and whose records are the other's.
+type foldingStore struct {
+	Store
+	keys map[string]string // folded key or record key to the one stored
+}
+
+func (f foldingStore) other(key string) (string, bool) {
+	k, ok := f.keys[strings.ToLower(key)]
+	return k, ok && k != key
+}
+
+func (f foldingStore) Stat(ctx context.Context, id store.ID) (*store.Meta, error) {
+	if _, ok := f.other(id.Key); ok {
+		return nil, store.ErrUnreadable
+	}
+	return f.Store.Stat(ctx, id)
+}
+
+func (f foldingStore) Sidecar(ctx context.Context, id store.ID) (*store.Meta, error) {
+	if _, ok := f.other(id.Key); ok {
+		return nil, store.ErrUnreadable
+	}
+	return f.Store.Sidecar(ctx, id)
+}
+
+func (f foldingStore) GetRecord(ctx context.Context, key string) ([]byte, error) {
+	if k, ok := f.other(key); ok {
+		return f.Store.GetRecord(ctx, k)
+	}
+	return f.Store.GetRecord(ctx, key)
+}
+
+// A dist-tag add naming, or a delete of, a version that equals a stored or
+// deleted version of the package only under ASCII case folding is of no
+// version (Plan R final review M4): ErrNotFound, read from the package's
+// rows and tombstones before the store, never the ErrUnreadable of the
+// other version's sidecar that a case-insensitive filesystem answers.
+func TestAVersionThatFoldsToAnotherIsNotFound(t *testing.T) {
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0-rc.1")
+	g.mustPublishNPM("demo", "2.0.0-beta.1")
+	if err := g.svc.Delete(ctx, admin, g.repo, NPMKey("demo", "2.0.0-beta.1"), store.TombstoneDelete); err != nil {
+		t.Fatal(err)
+	}
+	fs := foldingStore{Store: g.st, keys: map[string]string{}}
+	for _, k := range []string{NPMKey("demo", "1.0.0-rc.1"), NPMKey("demo", "2.0.0-beta.1"),
+		store.TombstoneKey("tools", NPMKey("demo", "2.0.0-beta.1"))} {
+		fs.keys[strings.ToLower(k)] = k
+	}
+	svc, err := New(Deps{Config: g.cfg, Store: fs, Index: g.ix, Engine: g.eng, Audit: g.audit, Now: g.clock.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetLatestOf(config.FormatNPM, testLatestOf)
+	g.audit.reset()
+	for _, v := range []string{"1.0.0-RC.1", "2.0.0-BETA.1"} {
+		wantErr(t, svc.SetPointer(ctx, ci, g.repo, "demo", "beta", v), ErrNotFound)
+		err := svc.Delete(ctx, admin, g.repo, NPMKey("demo", v), store.TombstoneDelete)
+		wantErr(t, err, ErrNotFound)
+		if errors.Is(err, ErrUnreadable) {
+			t.Errorf("%s: %v", v, err)
+		}
+		if folded, err := svc.FoldedVersion(ctx, g.repo, NPMKey("demo", v)); !folded || err != nil {
+			t.Errorf("%s: folded %v %v", v, folded, err)
+		}
+	}
+	calls := g.audit.recorded()
+	if len(calls) != 2 || calls[0].detail["reason"] != "no such version" || calls[1].detail["reason"] != "no such version" {
+		t.Fatalf("audit %+v", calls)
+	}
+	// The versions themselves are not folds, and a raw repo has none.
+	if folded, err := svc.FoldedVersion(ctx, g.repo, NPMKey("demo", "1.0.0-rc.1")); folded || err != nil {
+		t.Errorf("rc.1: folded %v %v", folded, err)
+	}
+	if err := svc.SetPointer(ctx, ci, g.repo, "demo", "beta", "1.0.0-rc.1"); err != nil {
+		t.Fatal(err)
+	}
+	// It reads the index, and waits for it.
+	if err := g.ix.MarkHostedStale(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.FoldedVersion(ctx, g.repo, NPMKey("demo", "1.0.0-RC.1")); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("stale: %v", err)
 	}
 }

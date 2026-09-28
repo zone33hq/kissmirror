@@ -296,6 +296,31 @@ func npmSameVersion(key string) func(string) bool {
 	return func(other string) bool { return strings.ToLower(other) == folded }
 }
 
+// FoldedVersion reports whether key, a tarball key of an npm repo, equals
+// another key of its package, a stored or a deleted version, only under
+// ASCII case folding (Plan R final review M4): 1.0.0-RC.1 when 1.0.0-rc.1
+// is or was published. Such a key is no version of the package: a
+// case-insensitive filesystem finds the other version's files there, whose
+// sidecar names the other key, and which a dist-tag add or a delete would
+// otherwise answer as unreadable (409) rather than as not published. It
+// reads the package's rows and tombstones from the index, before the
+// store: ErrIndexNotReady while the index cannot answer. A key of another
+// format, or of no package, is no fold.
+func (s *Service) FoldedVersion(ctx context.Context, repo *config.Repo, key string) (bool, error) {
+	if repo == nil || repo.Format != config.FormatNPM {
+		return false, nil
+	}
+	pkg := PackageOf(repo, key)
+	if pkg == "" {
+		return false, nil
+	}
+	other, _, err := s.sameFile(ctx, repo, key, pkg, npmSameVersion(key))
+	if err != nil {
+		return false, err
+	}
+	return other != "", nil
+}
+
 // LatestOf picks, among the versions a package has left, the one npm's
 // latest moves to when the version it pointed to goes: "" for none (Plan R
 // ruling R9). The version order is the format's (SemVer 2.0, the highest

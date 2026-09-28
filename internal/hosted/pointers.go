@@ -237,6 +237,17 @@ func (s *Service) SetPointer(ctx context.Context, c authz.Caller, repo *config.R
 		return refuse("index not ready", ErrIndexNotReady)
 	}
 	defer s.d.Engine.PackageLock(repo.Name, pkg)()
+	// A version that is another's under ASCII case folding is none, read
+	// from the index before the store, whose case-insensitive filesystem
+	// would find the other's files (Plan R final review M4).
+	switch folded, err := s.FoldedVersion(ctx, repo, NPMKey(pkg, target)); {
+	case errors.Is(err, ErrIndexNotReady):
+		return refuse("index not ready", err)
+	case err != nil:
+		return err
+	case folded:
+		return refuse("no such version", fmt.Errorf("%w: %s", ErrNotFound, NPMUnit(pkg, target)))
+	}
 	there, err := s.targets[repo.Format](ctx, repo, index.Pointer{Repo: repo.Name, Kind: kind, Scope: pkg, Name: name, Target: target})
 	switch {
 	case errors.Is(err, ErrUnreadable):

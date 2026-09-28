@@ -67,6 +67,16 @@ func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 	if tagged && !s.IndexReady() {
 		return ErrIndexNotReady
 	}
+	// An npm key that is another version's under ASCII case folding is no
+	// version, read from the index before the store, whose case-insensitive
+	// filesystem would find the other's files and answer them unreadable
+	// (Plan R final review M4).
+	switch folded, err := s.FoldedVersion(ctx, repo, key); {
+	case err != nil:
+		return err
+	case folded:
+		return fmt.Errorf("%w: %s", ErrNotFound, key)
+	}
 
 	// A sidecar that cannot be read says nothing of what was published
 	// there: the key is refused like a PUT, a hold or a release of it, 409

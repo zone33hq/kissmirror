@@ -556,3 +556,44 @@ func TestHostedMetaPutWhileTheIndexIsNotReadyIsAudited(t *testing.T) {
 		g.wantAudit(tc.want)
 	}
 }
+
+// A dist-tag add naming, or a tarball DELETE of, a version that is a stored
+// or deleted one's only under ASCII case folding answers as a version not
+// published (Plan R final review M4): 404, never the 409 of a sidecar
+// unreadable, nor the 200 of a tombstone, that a case-insensitive
+// filesystem would give by finding the other version's files.
+func TestHostedAVersionThatFoldsToAnotherIsNotPublished(t *testing.T) {
+	g := newHostedNPM(t)
+	g.publish("demo", "1.0.0-rc.1", "latest")
+	g.publish("demo", "2.0.0-beta.1", "next")
+	resp, text := g.do(http.MethodDelete, "/npm-local/demo/-/demo-2.0.0-beta.1.tgz", nil)
+	g.want(resp, text, http.StatusOK, "")
+	g.audit.take()
+	for _, v := range []string{"1.0.0-RC.1", "2.0.0-BETA.1"} {
+		resp, text = g.put("/npm-local/-/package/demo/dist-tags/beta", `"`+v+`"`)
+		g.want(resp, text, http.StatusNotFound, "version "+v+" of demo is not published here")
+		g.wantAudit("tag.set refused demo: no such version")
+		resp, text = g.do(http.MethodDelete, "/npm-local/demo/-/demo-"+v+".tgz", nil)
+		g.want(resp, text, http.StatusNotFound, "not found")
+		g.wantAudit()
+	}
+	if !g.held("demo/-/demo-1.0.0-rc.1.tgz") {
+		t.Fatal("1.0.0-rc.1 went")
+	}
+}
+
+// The DELETE after an unpublish PUT is 200 while the index cannot answer,
+// as it was before the fold check (Plan R final review M4): the tombstone
+// is read from its record; a live tarball's delete waits for the index.
+func TestHostedTarballDeleteOfATombstoneWhileTheIndexIsNotReady(t *testing.T) {
+	g := newHostedNPM(t)
+	g.publish("demo", "1.0.0", "latest")
+	g.publish("demo", "1.1.0", "latest")
+	resp, text := g.do(http.MethodDelete, "/npm-local/demo/-/demo-1.1.0.tgz", nil)
+	g.want(resp, text, http.StatusOK, "")
+	g.ix.unready.Store(true)
+	resp, text = g.do(http.MethodDelete, "/npm-local/demo/-/demo-1.1.0.tgz", nil)
+	g.want(resp, text, http.StatusOK, "")
+	resp, text = g.do(http.MethodDelete, "/npm-local/demo/-/demo-1.0.0.tgz", nil)
+	g.want(resp, text, http.StatusServiceUnavailable, "")
+}

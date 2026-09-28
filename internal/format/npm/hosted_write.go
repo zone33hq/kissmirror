@@ -242,6 +242,20 @@ func (h *hostedHandler) deleteTarball(w http.ResponseWriter, r *http.Request, na
 		hs.RefuseRequest(ctx, c, h.repo.Name, audit.ActionDelete, key, "invalid file")
 		return jsonFail(w, http.StatusBadRequest, "", "not a tarball file name")
 	}
+	// A version that is another's under ASCII case folding was never
+	// published, read from the index before the store, whose
+	// case-insensitive filesystem would find the other's tombstone or files
+	// (Plan R final review M4). While the index cannot answer, the
+	// tombstone still says what it said before, so that the DELETE after an
+	// unpublish PUT is 200 as it was; a live key's delete waits for the
+	// index in Delete.
+	switch folded, err := hs.FoldedVersion(ctx, h.repo, key); {
+	case errors.Is(err, hosted.ErrIndexNotReady):
+	case err != nil:
+		return h.opFailed(w, r, err, key)
+	case folded:
+		return jsonFail(w, http.StatusNotFound, cache.NotFound, "not found")
+	}
 	switch tomb, err := hs.Tombstoned(ctx, h.repo.Name, key); {
 	case err != nil:
 		return h.opFailed(w, r, err, key)
