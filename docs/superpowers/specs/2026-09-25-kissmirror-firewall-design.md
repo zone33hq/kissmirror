@@ -1,6 +1,6 @@
 # KissMirror: a firewall on the proxy, with external scanners
 
-Status: design approved in conversation on 2026-09-25; this document is the spec for the plans that follow.
+Status: design approved in conversation on 2026-09-25; this document is the spec for the plans that follow. Amended on 2026-09-28 (§16): an ICAP driver for file scans, content scans for package files, subjects for RPM, apk and Maven, the verdict at sealing.
 
 Related: the step-1 spec `2026-09-18-kissmirror-core-raw-pypi-design.md` (§6 the fill and page flights, §11 the admin API, dashboard and logs, §13 the client matrix), the OCI spec `2026-09-24-kissmirror-oci-design.md` (§6 manifests and blobs, §8 platforms), the npm spec `2026-09-25-kissmirror-npm-design.md`, the apt spec `2026-09-25-kissmirror-apt-design.md`, the auth spec `2026-09-25-kissmirror-auth-design.md` (§4.2 grants, §8 the audit log, §9 MCP), the HA design `2026-09-18-kissmirror-ha-design.md` (§7.1 compliance processing), and VISION.md §4 (no built-in scanning).
 
@@ -27,7 +27,7 @@ This is what Nexus Repository Firewall and Harbor's "prevent vulnerable images" 
 
 In:
 - Per-repo modes `off`, `audit`, `blocking`, and the `unavailable` state (§4).
-- The gate for PyPI, npm and apt packages by identity, OCI images by content, raw files by antivirus (§6); RPM, apk and Maven get theirs in their own format steps.
+- The gate for PyPI, npm and apt packages by identity, OCI images by content, raw files by antivirus (§6); RPM, apk and Maven get theirs in their own format steps. *(Amended 2026-09-28: those steps merged first; their subjects are in §16.3, and package files of any format can be scanned by content, §16.2.)*
 - Cooldown for PyPI, npm and Maven (Maven when its format step lands).
 - The scanner protocol and the `kissmirror scanner` adapter driving a pinned Trivy and a clamd, shipped as a container image (§5).
 - Findings storage, in-memory verdicts, the rescan worker (§7).
@@ -88,7 +88,7 @@ A subcommand of the same binary, shipped with a pinned Trivy and a clamd as the 
 
 - **Packages**: builds a CycloneDX document of the batch's purls and has Trivy match it against its database; adds `malicious` findings from the OpenSSF malicious-packages dataset (OSV format), matched by exact name and version range.
 - **Images**: Trivy scans the image, pulling it from KissMirror by digest with the scanner's service-account token (§6.5). The adapter keeps the image's CycloneDX SBOM in its own data directory, keyed by digest, so that a later rescan (§7.3) matches the SBOM again without pulling the layers.
-- **Files**: fetches the object from KissMirror and streams it to clamd (`INSTREAM`); a match is a `malware` finding with the signature name as `id`. Files over `files.max_size` are not sent; the answer is a `scan_error` finding "larger than max_size".
+- **Files** *(an ICAP driver beside clamd: §16.1)*: fetches the object from KissMirror and streams it to clamd (`INSTREAM`); a match is a `malware` finding with the signature name as `id`. Files over `files.max_size` are not sent; the answer is a `scan_error` finding "larger than max_size".
 - **Databases**: Trivy's database is an OCI artifact; the adapter pulls it **through a KissMirror OCI repo**, so an air-gapped site serves it from its own mirror. The malicious-packages dataset comes through a raw repo. ClamAV signatures come from `freshclam` pointed at a private mirror (built with `cvdupdate`); the guide explains the set-up for air-gapped sites.
 - `db_version` is the oldest of the databases' build times, so that KissMirror's staleness warning (§9.4) is never optimistic.
 - It listens on loopback or on a private address and requires the bearer secret.
@@ -392,9 +392,81 @@ A fourth act of `./demo/run.sh`: a package version published an hour ago is refu
 ## 15. Assumptions
 
 - The auth step is merged before this one: service accounts, group flags, the audit log and MCP exist.
-- npm and apt are merged; RPM, apk and Maven add their identity extraction in their own format steps and are `unavailable` until then.
+- npm and apt are merged; RPM, apk and Maven add their identity extraction in their own format steps and are `unavailable` until then. *(Amended 2026-09-28: see §16.3.)*
 - Trivy matches a CycloneDX document of a few hundred purls in well under a second in client–server mode; the plan measures it first and, if not, the adapter keeps Trivy's database open in-process. The protocol does not change either way.
 - Trivy's database does not cover malicious packages well enough on its own, hence the OpenSSF malicious-packages dataset; the plan checks the coverage of both on the fixtures.
 - OCI clients wait at least tens of seconds for a manifest answer; §12.3 measures it before `scan_wait` is fixed.
 - A few hundred thousand subjects per instance; the in-memory map holds verdicts only, the findings stay in SQLite.
 - The work is split into two plans: **(1) the package gate**: protocol, adapter with Trivy for packages, policy, cooldown, waivers, rescans, UI, CLI, metrics, audit, for PyPI, npm and apt; **(2) content**: OCI images, ClamAV for raw, the held-request path, the inventory export and the MCP tools.
+
+## 16. Amendments of 2026-09-28
+
+Decided while designing the air-gap bundles (`2026-09-28-kissmirror-airgap-bundles-design.md`), before any plan of this spec was written.
+
+### 16.1 An ICAP driver for file scans
+
+Enterprise antivirus products are reached over ICAP (RFC 3507). The adapter gains a second driver behind `POST /v1/files` (§5.1). KissMirror itself and the protocol do not change.
+
+```yaml
+# the adapter's configuration, not KissMirror's
+files:
+  drivers: [clamd, icap]          # one or both; both: clean only when both say so
+  icap:
+    url: icaps://av.example.internal:11344/avscan
+    method: respmod               # respmod | reqmod
+    timeout: 2m
+    ca_file: /etc/kissmirror/av-ca.pem
+```
+
+- **No new dependency**: the client is written with the standard library.
+- **Negotiation**: an `OPTIONS` call, repeated when its `Options-TTL` ends, gives the preview size, the `Allow: 204` support and the service's `ISTag`.
+- **Clean**: `204 No Content`, or a `200` that returns the body unchanged with none of the headers below.
+- **Infected**: a response carrying `X-Infection-Found`, `X-Virus-ID` or `X-Violations-Found`, or whose encapsulated HTTP status is 403, or whose body was replaced. The finding is `malware`, its `id` the threat name from the header, or `icap-modified` when the service names none.
+- **Not scanned**: a file over `files.max_size`, a timeout, an ICAP `4xx` or `5xx`, a service that refuses the archive. The finding is `scan_error` with the cause as `title`.
+- **The file leaves the adapter's host** for the ICAP service the operator configured. Nothing else does.
+- **`ISTag` is not a date.** `GET /v1/status` reports it as `engines: [{"name": "icap", "istag": "…"}]`, and `db_version` (§5.2) does not include it: the freshness of an enterprise antivirus is its operators'. The staleness warning of §9.4 covers Trivy's database, the malicious-packages dataset and ClamAV only.
+- **Tests**: a fake ICAP server in Go giving each answer above, with the header variants of the vendors' documentation; a fuzz target on the response parser; the adapter contract test (§12.1) runs **c-icap with ClamAV** and refuses the EICAR file. No vendor product runs in CI: the guide lists each one as "reported by users" with the date and the version, never as tested.
+
+### 16.2 Content scans for package files: `scan_content`
+
+```yaml
+firewall:
+  scan_content: false             # the default for every repo
+repos:
+  pypi:
+    firewall:
+      scan_content: true
+```
+
+- Per repo, beside `mode` and `cooldown` (§11). It applies to the **files** of any format: wheels and sdists, tarballs, `.deb`, `.rpm`, `.apk`, Maven artifacts, raw objects. It needs a scanner whose `kinds` include `files`.
+- **Subject**: the file's sha256, of kind `file`, in addition to the package's purl when the format has one. **Verdict**: the stricter of the two.
+- **Path**: a file of such a repo takes the content path of §6.3 on its first fetch in `blocking` mode: it is downloaded and committed, and no client receives a byte before the verdict. Later requests are hits. In `audit` mode it is served as today and scanned afterwards.
+- A raw repo behaves as if `scan_content` were true, as in §6.1.
+- **A format with no identity support** (§4, `unavailable`) can be set to `audit` or `blocking` when `scan_content` is true: its gate is the content verdict alone, and `config show` says so.
+- **Not covered**: OCI layers. Images are judged by Trivy (§5.2); blobs stay ungated (§6.1).
+- Pages, indexes and metadata stay ungated.
+- **Acceptance**, added to §12.5: (11) with `scan_content` in `blocking`, a wheel, an npm tarball, a `.deb`, a `.rpm`, an `.apk` and a jar carrying the EICAR string are refused with a 403 naming the signature, by both drivers; (12) the second request for a clean file of such a repo is within 2 % of a plain hit.
+- **Matrix**, added to §12.3: the first fetch of a package with `scan_content`, per client: whether it waits, and for how long.
+
+### 16.3 Subjects for RPM, apk and Maven
+
+Their format steps merged before this spec's plans, so their identity extraction belongs to the first plan here.
+
+| Format | Gated request | Subject | Identity from | Cooldown date from |
+|---|---|---|---|---|
+| RPM | a `.rpm` | purl `pkg:rpm/<distro>/<name>@<version>-<release>?arch=<arch>&distro=<distro>-<major>` (an epoch as `epoch=`) | the package's entry in the primary index, and the distro from the repo's configuration | none |
+| apk | an `.apk` | purl `pkg:apk/<distro>/<name>@<version>?arch=<arch>&distro=<distro>-<release>` | the package's entry in `APKINDEX`, and the distro from the repo's configuration | none |
+| Maven | an artifact of a release version | purl `pkg:maven/<groupId>/<artifactId>@<version>` | the path | `Last-Modified` of the version's POM, as the upstream gave it |
+
+- A repo whose configuration gives no distro the adapter knows is `unavailable`, as for apt (§6.1).
+- Maven checksum files, `maven-metadata.xml` and SNAPSHOT versions are not gated by identity.
+
+### 16.4 The verdict at sealing
+
+The `firewall` package exposes one function that gives, for a subject and a repo, the verdict **as `blocking` mode would**, whatever the repo's mode, calling the scanner when the subject has no findings yet. The bundles' gate (bundles spec §7.4) is its only other caller. A refusal inside an air gap can also come from a revocation (bundles spec §8.3), with the body of §6.4 and no scanner.
+
+### 16.5 Assumptions added
+
+- Trivy matches `pkg:rpm` and `pkg:apk` purls with a `distro` qualifier as it does `pkg:deb`; the first plan checks it on fixtures, and a distro it cannot match is `unavailable`.
+- The `Last-Modified` of a POM on Maven Central, Google's repository and the Gradle plugin portal is the version's publication time; the first plan checks it on known versions, and Maven has no cooldown if it is not.
+- The ICAP driver and `scan_content` belong to the second plan (content).
