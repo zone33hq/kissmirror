@@ -112,6 +112,61 @@ type diskStore struct {
 	// walkHook runs as a hosted walk starts: a test makes something happen
 	// while the resync walks the store.
 	walkHook func()
+	// stats counts the Stat calls per key, when set.
+	stats map[string]int
+	// recordDeletes counts the DeleteRecord calls, recordBatches the keys
+	// of each DeleteRecords call (Plan S ruling S103).
+	recordDeletes int
+	recordBatches []int
+	// putMetas counts the sidecar rewrites per key (PutMeta), when set.
+	putMetas map[string]int
+	// deleteRecordsFailAt makes DeleteRecords remove that many records of
+	// a batch and fail on the next, as a store that cannot remove one does;
+	// negative, it does not fail.
+	deleteRecordsFailAt int
+}
+
+func (s *diskStore) PutMeta(ctx context.Context, id store.ID, m *store.Meta) error {
+	s.mu.Lock()
+	if s.putMetas != nil {
+		s.putMetas[id.Key]++
+	}
+	s.mu.Unlock()
+	return s.FS.PutMeta(ctx, id, m)
+}
+
+func (s *diskStore) DeleteRecord(ctx context.Context, key string) error {
+	s.mu.Lock()
+	s.recordDeletes++
+	s.mu.Unlock()
+	return s.FS.DeleteRecord(ctx, key)
+}
+
+// errRecordRemoval is the failure deleteRecordsFailAt injects.
+var errRecordRemoval = errors.New("injected: the record cannot be removed")
+
+func (s *diskStore) DeleteRecords(ctx context.Context, keys []string) (int, error) {
+	s.mu.Lock()
+	s.recordBatches = append(s.recordBatches, len(keys))
+	at := s.deleteRecordsFailAt
+	s.mu.Unlock()
+	if at >= 0 && at < len(keys) {
+		n, err := s.FS.DeleteRecords(ctx, keys[:at])
+		if err != nil {
+			return n, err
+		}
+		return n, errRecordRemoval
+	}
+	return s.FS.DeleteRecords(ctx, keys)
+}
+
+func (s *diskStore) Stat(ctx context.Context, id store.ID) (*store.Meta, error) {
+	s.mu.Lock()
+	if s.stats != nil {
+		s.stats[id.Key]++
+	}
+	s.mu.Unlock()
+	return s.FS.Stat(ctx, id)
 }
 
 func (s *diskStore) WalkHosted(ctx context.Context, fn func(*store.Meta) error) error {
@@ -197,7 +252,7 @@ func newRig(t *testing.T, mods ...func(*config.Repo)) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &rig{t: t, st: &diskStore{FS: fs}, ix: ix, audit: &fakeAuditor{}, events: metrics.NewEvents(),
+	g := &rig{t: t, st: &diskStore{FS: fs, deleteRecordsFailAt: -1}, ix: ix, audit: &fakeAuditor{}, events: metrics.NewEvents(),
 		reg: metrics.NewRegistry(), clock: &clock{t: time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)}}
 	g.st.setUsage(100<<30, 200<<30)
 	if _, err := ix.Rebuild(ctx, fs, g.clock.now()); err != nil {

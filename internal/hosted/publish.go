@@ -95,6 +95,32 @@ type Upload struct {
 	// refuses the upload, audited. Without it, Key and Package are known
 	// before a byte is read, as for raw and pypi.
 	Resolve func(staged Staged) (Resolved, error)
+	// Staged, when set, is the body already received whole into a file of
+	// the store's tmp/, and hashed while it was written: an OCI upload
+	// session's (Plan S ruling S4), which PATCHes built over many requests.
+	// Body and Length are then not read; Publish owns the file from the
+	// call, commits it or discards it, whatever it answers.
+	Staged *StagedFile
+	// Touch, when set, runs under the package lock when Publish answers
+	// ErrIdentical: an OCI layer uploaded again is a use, which the blob
+	// collection must see before it can take the layer's lock (Plan S
+	// ruling S87).
+	Touch func()
+	// Locked says that the caller holds the package lock of Package, and
+	// whatever it takes after it (Plan S ruling S5): an OCI manifest is
+	// published under its image's lock and the repo's blob collection lock,
+	// taken before its checks, and its tag set under them after. Publish
+	// then takes no lock of its own.
+	Locked bool
+}
+
+// StagedFile is an upload's body received whole before Publish is called
+// (Upload.Staged): the file, from Store.TempFile, and the sha256 and the
+// size its writer computed as it wrote it.
+type StagedFile struct {
+	File   *os.File
+	SHA256 string
+	Size   int64
 }
 
 // Resolved is what a format's Resolve read from a staged upload (Plan R
@@ -161,6 +187,17 @@ type Staged struct {
 // ErrIdentical the one that was already there. Any other error means that
 // nothing was stored.
 func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
+	// A staged file is the call's from here: every answer before it is
+	// taken for the commit discards it.
+	stagedTaken := false
+	if u.Staged != nil {
+		defer func() {
+			if !stagedTaken {
+				store.Discard(u.Staged.File)
+			}
+		}()
+		u.Length = u.Staged.Size
+	}
 	if err := s.hostedRepo(u.Repo); err != nil {
 		return nil, err
 	}
@@ -261,6 +298,11 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	if want < 0 {
 		want = 0
 	}
+	if u.Staged != nil {
+		// A session's bytes are on the disk already (Plan S ruling S4):
+		// their commit is a rename, and each chunk asked for its room.
+		want = 0
+	}
 	if err := s.CanStore(ctx, want); err != nil {
 		if errors.Is(err, ErrNoSpace) {
 			s.setFull(repo, true)
@@ -269,7 +311,17 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		return nil, err
 	}
 
-	tmp, staged, err := s.stage(u.Body, u.Length, limit)
+	var tmp *os.File
+	var staged Staged
+	var err error
+	if u.Staged != nil {
+		// Received and hashed already (Plan S ruling S4); its size was
+		// held to max_upload above, as a declared length is.
+		stagedTaken = true
+		tmp, staged = u.Staged.File, Staged{SHA256: u.Staged.SHA256, Size: u.Staged.Size, Path: u.Staged.File.Name()}
+	} else {
+		tmp, staged, err = s.stage(u.Body, u.Length, limit)
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrTooLarge):
@@ -321,8 +373,11 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 
 	// Everything from the checks to the commit happens under the package
 	// lock, so that two uploads of one name never both pass (hosted spec
-	// §6.1 step 6). The object lock is taken inside, by CommitStaged.
-	defer s.d.Engine.PackageLock(repo, u.Package)()
+	// §6.1 step 6). The object lock is taken inside, by CommitStaged. A
+	// caller that holds it already says so (Upload.Locked).
+	if !u.Locked {
+		defer s.d.Engine.PackageLock(repo, u.Package)()
+	}
 
 	// The same file under another spelling of its name, stored or deleted,
 	// is that key's, which neither a new upload nor a reupload of a deleted
@@ -383,6 +438,9 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 			// A retried job: the answer the public registries give, and
 			// nothing written or audited (hosted spec §8.1).
 			s.uploads.Inc(repo, resultIdentical)
+			if u.Touch != nil {
+				u.Touch()
+			}
 			return existing, ErrIdentical
 		}
 	case errors.Is(err, store.ErrNotDescribed) && existing != nil:
@@ -467,6 +525,9 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		switch {
 		case errors.Is(err, ErrIdentical) && existing != nil && !undescribed && !lost:
 			s.uploads.Inc(repo, resultIdentical)
+			if u.Touch != nil {
+				u.Touch()
+			}
 			return existing, ErrIdentical
 		case errors.Is(err, ErrIdentical):
 			// Nothing described is stored under the key for the upload to
@@ -720,6 +781,9 @@ func summaryBound(format string) int {
 	if format == config.FormatNPM {
 		return store.MaxRecordSummaryNPM
 	}
+	if format == config.FormatOCI {
+		return store.MaxRecordSummaryOCI
+	}
 	return store.MaxRecordSummary
 }
 
@@ -793,6 +857,9 @@ func copyStaged(dst io.Writer, src io.Reader) (int64, error) {
 // tombstoneRoom checks that the tombstone of a key could be written: nil,
 // ErrTombstoneConflict, or the error of a store that could not look.
 func (s *Service) tombstoneRoom(ctx context.Context, repo, key string) error {
+	if s.noTombstones(repo) {
+		return nil // no tombstone is ever written (Plan S ruling S2)
+	}
 	switch err := s.d.Store.RecordConflict(ctx, store.TombstoneKey(repo, key)); {
 	case errors.Is(err, store.ErrConflict):
 		return fmt.Errorf("%w: %s", ErrTombstoneConflict, key)
@@ -810,6 +877,9 @@ func (s *Service) tombstoneRoom(ctx context.Context, repo, key string) error {
 func (s *Service) Tombstoned(ctx context.Context, repo, key string) (bool, error) {
 	if _, err := hostedID(repo, key); err != nil {
 		return false, err
+	}
+	if s.noTombstones(repo) {
+		return false, nil // content-addressed: none stands (Plan S ruling S2)
 	}
 	_, err := s.d.Store.GetRecord(ctx, store.TombstoneKey(repo, key))
 	switch {
@@ -840,3 +910,15 @@ func (e *PackageFullError) Error() string {
 }
 
 func (e *PackageFullError) Unwrap() error { return ErrPackageFull }
+
+// noTombstones reports whether the keys of a hosted repo are content
+// addressed, and so leave no tombstone (hosted spec §9.3, Plan S ruling S2):
+// an OCI digest names its bytes, and the same bytes pushed again after a
+// delete, a BuildKit cache's layer or a re-pushed image, are the same object.
+// Its deletes write none, and its publishes read none: a per-format
+// property, not Overwrite, which audits an overwrite and removes a
+// tombstone.
+func (s *Service) noTombstones(repo string) bool {
+	r := s.d.Config.Repo(repo)
+	return r != nil && r.Format == config.FormatOCI
+}
