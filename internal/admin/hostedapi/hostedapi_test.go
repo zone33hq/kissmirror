@@ -272,6 +272,7 @@ func TestOpsNeedTheAdminRight(t *testing.T) {
 	g.publishPyPI("demo", "demo-1.0.tar.gz", "1.0")
 	_, checks["yank"] = g.ops.Yank(ctx, alice, "libs", "demo", "1.0", "x")
 	_, checks["unyank"] = g.ops.Unyank(ctx, alice, "libs", "demo", "1.0")
+	_, checks["delete"] = g.ops.DeleteRelease(ctx, alice, "libs", "demo", "1.0")
 	_, checks["reconcile"] = g.ops.Reconcile(ctx, alice)
 	_, checks["accept"] = g.ops.AcceptMissing(ctx, alice, "files")
 	for op, err := range checks {
@@ -299,7 +300,7 @@ func TestOpsNeedTheAdminRight(t *testing.T) {
 	if st, _ := g.state("files/demo/demo-1.0.tar.gz"); st != "" {
 		t.Errorf("a refused yank yanked: %q", st)
 	}
-	want := "retention.pass refused|hold refused|release refused|tombstone.remove refused|yank refused|unyank refused|reconcile.accept_missing refused"
+	want := "retention.pass refused|hold refused|release refused|tombstone.remove refused|yank refused|unyank refused|delete refused|reconcile.accept_missing refused"
 	if strings.Join(refused, "|") != want {
 		t.Errorf("audit %q, want %q", strings.Join(refused, "|"), want)
 	}
