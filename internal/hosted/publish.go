@@ -68,6 +68,11 @@ type Upload struct {
 	// allows, as a *SameFileError. The index must be ready
 	// (ErrIndexNotReady): the keys of a package are listed from it.
 	SameFile func(key string) bool
+	// Tags are the pointers set to the upload's version once it is
+	// committed, under the same package lock: npm's dist-tags (Plan R ruling
+	// R9), the body's one tag, and latest too when the package has none.
+	// Each is audited tag.set, fail closed, before the commit.
+	Tags []string
 }
 
 // SameFileError is an upload refused because another key of its package
@@ -171,6 +176,18 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	}
 	if u.Length > limit {
 		return refuse(resultTooLarge, "too large", ErrTooLarge, map[string]any{"size": u.Length, "max_upload": limit})
+	}
+	// The tags are checked before a byte is read (Plan R ruling R9): a
+	// format without tags takes none, and a name no pointer can carry is
+	// refused.
+	if len(u.Tags) > 0 && pointerKind(u.Repo.Format) == "" {
+		return refuse(resultRefused, "tags", fmt.Errorf("%w: tags for a %s repo, which has none", ErrInternal, u.Repo.Format), nil)
+	}
+	for _, name := range u.Tags {
+		if !validPointerName(name) {
+			return refuse(resultRefused, "invalid tag", fmt.Errorf("%w: the tag %.220q (1 to %d letters, digits and -_.!~*'())",
+				ErrInvalid, name, maxPointerName), nil)
+		}
 	}
 
 	// An upload whose checks read the index (the same file, a release's
@@ -382,6 +399,14 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 			formatDoc = derived.Format
 		}
 		summary = derived.Summary
+		// The summary is held to its format's bound (Plan R ruling R5):
+		// npm's render slice may be 64 KiB, every other format's 1 KiB,
+		// which the sidecar alone cannot tell apart. Measured as the
+		// sidecar holds it, before the audit record.
+		if max := summaryBound(u.Repo.Format); store.SummaryOver(summary, max) {
+			return refuse(resultRefused, "invalid record",
+				fmt.Errorf("hosted: the record summary of %s is larger than %d bytes", u.Key, max), map[string]any{"sha256": staged.SHA256})
+		}
 	}
 	// A file published into a release takes the release's yank and hold
 	// (Plan Q ruling Q31): a yank is of the version, which a resolver would
@@ -430,6 +455,17 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	if _, err := m.Encode(); err != nil {
 		return refuse(resultRefused, "invalid record", fmt.Errorf("hosted: %w", err), nil)
 	}
+	// The tags the version takes, read from their records under the
+	// package lock (Plan R ruling R9): what it is asked for, and npm's
+	// latest when the package has none.
+	tags, err := s.publishTags(ctx, u.Repo, u.Package, version, u.Tags)
+	switch {
+	case errors.Is(err, ErrInternal):
+		return refuse(resultRefused, "tags", err, map[string]any{"sha256": staged.SHA256})
+	case err != nil:
+		s.uploads.Inc(repo, resultFailed)
+		return nil, err
+	}
 
 	action := audit.ActionPublish
 	detail := map[string]any{"sha256": staged.SHA256, "size": staged.Size}
@@ -460,6 +496,17 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	if err := s.d.Audit.Audit(ctx, u.Caller, action, repo, u.Key, audit.ResultOK, detail); err != nil {
 		s.uploads.Inc(repo, resultFailed)
 		return nil, fmt.Errorf("%w: %w", ErrUnaudited, err)
+	}
+	// So is each tag's, before anything is committed: a tag whose record
+	// cannot be written stops the publish, and the publish record is
+	// followed by the one that says it did not happen.
+	if err := s.auditTags(ctx, u.Caller, repo, u.Package, tags); err != nil {
+		s.uploads.Inc(repo, resultFailed)
+		fd := map[string]any{"sha256": staged.SHA256, "error": err.Error()}
+		if aerr := s.d.Audit.Audit(context.WithoutCancel(ctx), u.Caller, audit.ActionPublishFailed, repo, u.Key, audit.ResultFailed, fd); aerr != nil {
+			s.log.Warn("publish.failed could not be audited", "repo", repo, "key", u.Key, "err", aerr)
+		}
+		return nil, err
 	}
 
 	// The record is written: the commit goes through even if the client
@@ -500,7 +547,22 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	}
 	s.setFull(repo, false)
 	s.uploads.Inc(repo, resultPublished)
+	// The tags land with the version, under its lock (Plan R ruling R9). A
+	// crash before them leaves a version without its tags, which loses
+	// nothing: a packument's latest falls back to the highest version.
+	if err := s.applyTagsLocked(cctx, u.Caller, u.Repo, pointerKind(u.Repo.Format), u.Package, tags); err != nil {
+		return m, fmt.Errorf("%w: %w", ErrPointerNotSet, err)
+	}
 	return m, nil
+}
+
+// summaryBound is the largest record summary of a format (Plan R ruling
+// R5): npm's render slice, or the 1 KiB of every other.
+func summaryBound(format string) int {
+	if format == config.FormatNPM {
+		return store.MaxRecordSummaryNPM
+	}
+	return store.MaxRecordSummary
 }
 
 // stageWriter is where stage writes the staged file's bytes: the file

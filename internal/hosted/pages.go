@@ -110,15 +110,17 @@ func (s *Service) Generation(repo, project string) uint64 {
 	return g + s.gens.buckets[genBucket(repo, project)].Load()
 }
 
-// Rows returns the index rows of the files of one project of a hosted pypi
-// repo, ordered by key: what the project's page is rendered from (hosted
-// spec §8.2, Plan Q rulings Q12, Q20). A page is rendered from the index,
-// never from the sidecars, whose format documents can be a megabyte each:
-// the row carries the record's version, state and its reason, and summary.
-// project is the key's segment, normalised by the format. A project of more
-// than 10,000 files is ErrTooManyFiles; ErrIndexNotReady while the index is
-// being built. Read the project's Generation first, and cache what is
-// rendered under it.
+// Rows returns the index rows of the files of one package of a hosted pypi
+// or npm repo, ordered by key: what the package's page is rendered from
+// (hosted spec §8.2, §8.3, Plan Q rulings Q12, Q20, Plan R ruling R5). A page
+// is rendered from the index, never from the sidecars, whose format
+// documents can be a megabyte each: the row carries the record's version,
+// state and its reason, and summary. project is the key's package segment,
+// normalised by the format: a PyPI project, or an npm name, a scope kept
+// (@corp/lib). A package of more than 10,000 files is ErrTooManyFiles;
+// ErrIndexNotReady while the index is being built or its hosted part is
+// stale. Read the package's Generation first, and cache what is rendered
+// under it.
 //
 // A row whose object was lost stays until reconcile reports it: its link
 // then answers 404, as a proxy page's link to a file its upstream lost.
@@ -127,13 +129,14 @@ func (s *Service) Rows(ctx context.Context, repo, project string) ([]index.Row, 
 	if err := s.hostedRepo(r); err != nil {
 		return nil, err
 	}
-	if r.Format != config.FormatPyPI {
-		return nil, fmt.Errorf("%w: %s is a %s repo, not a pypi one", ErrInvalid, repo, r.Format)
+	if r.Format != config.FormatPyPI && r.Format != config.FormatNPM {
+		return nil, fmt.Errorf("%w: %s is a %s repo, which has no packages", ErrInvalid, repo, r.Format)
 	}
-	if project == "" || strings.Contains(project, "/") {
-		return nil, fmt.Errorf("%w: project %q", ErrInvalid, project)
+	prefix, ok := packagePrefix(r, project)
+	if !ok {
+		return nil, fmt.Errorf("%w: package %q", ErrInvalid, project)
 	}
-	if _, err := hostedID(repo, pypiFiles+project+"/x"); err != nil {
+	if _, err := hostedID(repo, prefix+"x"); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -142,7 +145,11 @@ func (s *Service) Rows(ctx context.Context, repo, project string) ([]index.Row, 
 	if !s.IndexReady() {
 		return nil, ErrIndexNotReady
 	}
-	return projectRows(s.d.Index, repo, project, maxProjectFiles)
+	what := "the package " + project
+	if r.Format == config.FormatPyPI {
+		what = "the project " + project
+	}
+	return packageRows(s.d.Index, repo, prefix, what, maxProjectFiles)
 }
 
 // Record returns the sidecar of one hosted object, with its record: what a

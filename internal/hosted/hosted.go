@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -134,8 +135,13 @@ type Index interface {
 	// judges and accept-missing removes (hosted spec §11).
 	Pointers(repo, kind, scope string) ([]index.Pointer, error)
 	DeletePointer(repo, kind, scope, name string) error
-	// PutPointer writes a pointer the resync found in records/.
+	// PutPointer writes a pointer the resync found in records/, or that
+	// SetPointer set.
 	PutPointer(p index.Pointer) error
+	// PointersTo are the pointers of one kind whose target is a version or
+	// a digest, any scope's: the dist-tags that protect a version from
+	// retention (hosted spec §9.2, Plan R ruling R13).
+	PointersTo(repo, kind, target string) ([]index.Pointer, error)
 }
 
 // Auditor writes one audit record of a hosted action (Plan P design §5.1):
@@ -262,6 +268,7 @@ func New(d Deps) (*Service, error) {
 	}
 	s := &Service{d: d, log: d.Logger, now: d.Now, full: map[string]bool{}, targets: map[string]PointerTarget{},
 		cleaning: make(chan struct{}, 1), gens: newGenerations(d.Config)}
+	s.targets[config.FormatNPM] = s.npmTarget
 	s.uploads = d.Metrics.Counter("kissmirror_hosted_uploads_total", "Uploads to hosted repos, by result.", "repo", "result")
 	s.retained = d.Metrics.Counter("kissmirror_retention_deleted_units_total",
 		"Units of hosted repos deleted by retention, by repo.", "repo")
@@ -299,9 +306,11 @@ func publisher(c authz.Caller) store.Publisher {
 // raw is still the directory (rawUnits). A PyPI file's package is its
 // project, the segment of files/<project>/<file> as the key writes it (Plan
 // Q ruling Q3): the pypi format normalises the project before it writes the
-// key, and this reads it back unchanged. A key of no project is its own
-// package. The later formats add their case, one line each (an npm
-// tarball's package).
+// key, and this reads it back unchanged. An npm tarball's package is its
+// name, the part of <name>/-/<file> before "/-/", a scope kept (@corp/lib,
+// Plan R ruling R1): the scope of its dist-tags, whose lock reconcile takes
+// too. A key of no project or package is its own package. The later formats
+// add their case, one line each.
 func PackageOf(repo *config.Repo, key string) string {
 	switch repo.Format {
 	case config.FormatPyPI:
@@ -309,9 +318,33 @@ func PackageOf(repo *config.Repo, key string) string {
 			return project
 		}
 		return key
+	case config.FormatNPM:
+		if pkg, ok := npmPackage(key); ok {
+			return pkg
+		}
+		return key
 	default: // raw
 		return key
 	}
+}
+
+// packagePrefix is the prefix every key of one package of a hosted repo
+// starts with, and false for a format of no packages (raw) or a name that is
+// no package of its format: files/<project>/ for pypi, <name>/-/ for npm.
+func packagePrefix(repo *config.Repo, pkg string) (string, bool) {
+	switch repo.Format {
+	case config.FormatPyPI:
+		if pkg == "" || strings.Contains(pkg, "/") {
+			return "", false
+		}
+		return pypiFiles + pkg + "/", true
+	case config.FormatNPM:
+		if !npmPackageName(pkg) {
+			return "", false
+		}
+		return pkg + npmSep, true
+	}
+	return "", false
 }
 
 // hostedID is the store ID of a key of a hosted repo, validated.
