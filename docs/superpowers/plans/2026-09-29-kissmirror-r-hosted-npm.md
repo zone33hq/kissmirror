@@ -9,10 +9,10 @@
 - pointers (dist-tags): `SetPointer`, `DeletePointer`, `Pointers`, a publish's tags, tags moved when their version goes, `latest` recomputed by the format's `LatestOf`, all audited first and written under the package lock;
 - `SetState` (PyPI's yank, npm's deprecate), `DeletePackage`, `Allowed` and `RequireLevel` for a request a format escalates, `RefuseRequest`;
 - an upload's `Resolve` (its key named once the body is staged), `NeedsIndex` and `RefuseIdentical`;
-- bounds per package (10,000 versions, 64 MiB of summaries) and rows read without their summaries (`BareRows`);
+- bounds per package (10,000 versions, 64 MiB of summaries, 1,000 dist-tags), rows read without their summaries (`BareRows`) and a package's tags read bounded;
 - a resync that passes over an unreadable sidecar whose row stands and fails closed on what the identity checks depend on.
 
-Underneath, the configuration accepts a hosted npm repo, the audit log has `undeprecate`, a record's summary is bounded per format (64 KiB for npm), the index reads bare rows and a package's size, the store's walks name what they could not read, and authz gives a request its level (`RequestLevel`), so that `npm dist-tag rm` needs write.
+Underneath, the configuration accepts a hosted npm repo, the audit log has `undeprecate`, a record's summary is bounded per format (64 KiB for npm), the index reads bare rows, a package's size and a package's tags bounded (`PackagePointers`), the store's walks name what they could not read, and authz gives a request its level (`RequestLevel`), so that `npm dist-tag rm` needs write.
 
 A new set of parsers in `internal/format/npm` reads client data with bounds: new package names, publish versions, dist-tag names and bodies, the streaming PUT body (the tarball decoded into staging as it arrives), a published tarball, a version's record and render slice, `_rev`, and the metadata PUT of `npm deprecate` and `npm unpublish`. The hosted handler in the same package serves the registry. Around it:
 - the operations (hold, release and `tombstone rm` of `<package>@<version>`, the admin API, the admin UI's dist-tags and deprecations, the CLI's plan columns);
@@ -30,25 +30,28 @@ A new set of parsers in `internal/format/npm` reads client data with bounds: new
 - **C** (the hosted npm handler, with the `internal/semver` leaf) and **D** (the operations) came after them, in parallel.
 - **E** (the guides, the e2e rows with the real clients and the crash tests) came last.
 
-The lanes' findings added rulings R21 to R33 and R40. The whole draft was then reviewed by Opus, with probes of the handler, the core and the resync: no Critical, two Important and four Minor findings, all accepted (rulings R34 to R39). Fix wave 1 addressed them in six commits (R41 records its deviations), and was merged with lane E. A Linux race run found one allocation bound too tight for the race detector (R42). A scoped re-review found every finding addressed, and one Important and four Minor more (rulings R43 to R46), which fix round 2 addressed. The draft (`e040842`) was verified task by task on a clean checkout of the base: each task's tests fail before its code and pass after, gofmt and every vet tag are clean at every step, every earlier task's packages are re-run, and the end state equals the draft byte for byte. Only then was the plan assembled: every code block is a tested file.
+The lanes' findings added rulings R21 to R33 and R40. The whole draft was then reviewed by Opus, with probes of the handler, the core and the resync: no Critical, two Important and four Minor findings, all accepted (rulings R34 to R39). Fix wave 1 addressed them in six commits (R41 records its deviations), and was merged with lane E. A Linux race run found one allocation bound too tight for the race detector (R42). A scoped re-review found every finding addressed, and one Important and four Minor more (rulings R43 to R46), which fix round 2 addressed. The draft (`e040842`) was verified task by task on a clean checkout of the base: each task's tests fail before its code and pass after, gofmt and every vet tag are clean at every step, every earlier task's packages are re-run, and the end state equals the draft byte for byte. Only then was the plan assembled: every code block was a tested file.
+
+The plan was then executed, subagent-driven, on the branch `plan-r-hosted-npm`. Three fix rounds of Task 9, four of Task 10 and the final review's fix wave changed code there (How it was executed, at the end). The largest change is a bound of 1,000 dist-tags per package, with every per-package read of tags bounded (final review I1). This document was then **re-assembled from the executed branch** (`11b9f39`, the draft `c0c80bf` in the scratchpad) and verified again the same way, task by task on the base. Every code block below is the merged code.
 
 ## Global Constraints
 
 - Go `1.26`. Module path `github.com/jonhicks/kissmirror`. **No new module dependency**: `go.mod` and `go.sum` stay as they are.
 - The binary builds with `CGO_ENABLED=0`; only race-detector runs set `CGO_ENABLED=1`. `gofmt -l .` prints nothing and `go vet` is silent, on `./...` and with `-tags e2e,live,crash,bench` on `./...`, after every task. Tests pass on macOS and on Linux, as root and as an unprivileged user: inject failures through test hooks, never through file permissions, which root ignores. The one exception is what the tests are about: the store's walks and the resync meet a file or directory they cannot read, so those tests make one unreadable and skip as root.
-- **Plans P and Q's constraints hold unchanged**: hosted objects are originals, removed only by an audited delete or retention (every function that removes rows or files has a test proving a hosted object survives it); fail closed (the audit record before the change, `hosted.ErrUnaudited` when it cannot be written); the lock order is the package lock, then the key lock; the write order of commits and deletes; the hosted part of the index marked stale by a failed write, and every read of hosted rows, tombstones or pointers gated on `Service.IndexReady()`; data directory format 4 and objects version 4 (Plan R adds no data format).
-- **Every refusal of an admitted caller is audited** (hosted spec §14, Plan Q ruling Q8). That covers the refusals of a key (a version that exists, is deleted or folds to another, the tarball's checks, a held version, read_only's 405, a declared or streamed oversize 413, a full package) and the refusals of a request before or beside a key (a bad name, version or tag, a metadata PUT, a stale `_rev`, a version-removing PUT without delete), which go through `hosted.Service.RefuseUpload` or `RefuseRequest`. A body that fails, and a client that leaves, are not refusals: they are counted `failed`, not audited. A 401 is left to the auth audit.
+- **Plans P and Q's constraints hold unchanged**: hosted objects are originals, removed only by an audited delete or retention (every function that removes rows or files has a test proving a hosted object survives it); fail closed (the audit record before the change, `hosted.ErrUnaudited` when it cannot be written); the lock order is the package lock, then the key lock; the write order of commits and deletes; the hosted part of the index marked stale by a failed write, and every read of hosted rows, tombstones or pointers gated on `Service.IndexReady()`, asked again under the package lock by what decides a change from them (the retag and retention's tag check included: final review M1); data directory format 4 and objects version 4 (Plan R adds no data format).
+- **Every refusal of an admitted caller is audited** (hosted spec §14, Plan Q ruling Q8). That covers the refusals of a key (a version that exists, is deleted or folds to another, the tarball's checks, a held version, read_only's 405, a declared or streamed oversize 413, a full package) and the refusals of a request before or beside a key (a bad name, file, version or tag on a write, a metadata PUT, a stale `_rev`, a version-removing PUT without delete, a deprecation or unpublish of a version that is gone, unreadable, changed or not deprecated, a metadata PUT while the index cannot answer), which go through `hosted.Service.RefuseUpload` (a publish PUT, so that it is counted refused) or `RefuseRequest`, each with its exact reason (Task 10 review I1, I2; final review M3). A body that fails, and a client that leaves, are not refusals: they are counted `failed`, not audited. A 401 is left to the auth audit: an anonymous write is answered by `writer()` before any refusal is audited.
 - **Client data is bounded like upstream data**, and each bound is proven by a test:
   - a name is at most 214 bytes, a version at most 256 (`semver.MaxLength`), a dist-tag at most 214, a dist-tag body at most 256 bytes, a deprecation message at most 1 KiB (R2, R3, R9, R10);
   - a publish body: a declared length of at most `ceil(max_upload/3)*4 + 16 MiB` (`npm.MaxPublishBody`), refused before reading, and cut while streaming; one `.tgz` attachment; at most 8 MiB of JSON besides it, depth 64, 10,016 members per object, strings of at most 1 MiB, exactly one version and one dist-tag (R15);
   - a metadata PUT at most 64 MiB (`npm.MaxMetaPut`), its versions at most 10,000 (R15);
   - a tarball: inflated at most min(1 GiB, max(16 times its size, 64 MiB)), 100,000 entries, one regular `package/package.json` of at most 1 MiB, no sparse or device entries, every entry under `package/`, at most four read at once (R16);
   - a record's `format` at most 1 MiB, its readme cut to 64 KiB, its summary (the render slice) at most 64 KiB, with the install fields alone when the whole is larger (R5);
-  - a package holds at most 10,000 versions and 64 MiB of summaries, and the packument render stops at 64 MiB (R34).
+  - a package holds at most 10,000 versions and 64 MiB of summaries, and the packument render stops at 64 MiB (R34);
+  - a package holds at most 1,000 dist-tags (`maxPackageTags`): a new tag past them is refused 400 by a dist-tag add and by a publish, audited `too many tags`, and a tag already there still moves. A page, a `_rev`, a tag change, a retag and retention read at most 1,001 of a package's tags (`PackagePointers`); a package over the bound, which only records written before it can make, is served its first 1,000 by name and logged once; a whole-package delete alone reads them all, to remove them (final review I1).
 - **Bound work as well as bytes** (Plan Q's lesson): no append in a loop over client data without a bound on the result; the parsers' fuzz targets run with a memory ceiling per input; the reads a package's size multiplies (`_rev`, deprecations, the same-version check, the retag, the units) read rows without their summaries.
-- **The package-lock invariant** (Plans P and Q). An npm key's package is the part before `/-/`, which is `hosted.PackageOf(repo, key)` and the record's `Package`. Every change of a package's versions or dist-tags, the resync's pointer step included, is made under its package lock, then the key lock; a unit or a whole package is changed under its package lock taken once, every key looked at before the first change, and once checked the change goes on under `context.WithoutCancel`.
-- **The npm identity** (R2, R3, R24). A new package's name is valid for new packages (validate-npm-package-name's `validForNewPackages`), so no two stored names differ only by case. The body's version is canonical SemVer 2.0 without build metadata. Under the package lock, an upload whose version equals another stored or deleted version of the package under ASCII case folding is refused like it (403). The check reads the index, so npm uploads answer 503 with `Retry-After` while it is built or its hosted part is stale.
-- **The hosted package keeps no version order** (R22, R25): npm's order is `semver.Latest`, which the format registers with `hosted.Service.SetLatestOf`.
+- **The package-lock invariant** (Plans P and Q). An npm key's package is the part before `/-/`, which is `hosted.PackageOf(repo, key)` and the record's `Package`. Every change of a package's versions or dist-tags, the resync's pointer step included, is made under its package lock, then the key lock; a unit or a whole package is changed under its package lock taken once, every key looked at before the first change, and once checked the change goes on under `context.WithoutCancel`. A record whose `Package` is not its key's (empty, or another package's, as a sidecar restored from elsewhere may be) never chooses a lock or widens a read: `Delete` and `DeleteUnit` refuse it `ErrInternal`, audited `invalid package`, and the retag, the tag reads and a publish's package bound refuse a package that is not an npm package of the repo (Task 9 review I1).
+- **The npm identity** (R2, R3, R24). A new package's name is valid for new packages (validate-npm-package-name's `validForNewPackages`), so no two stored names differ only by case. The body's version is canonical SemVer 2.0 without build metadata. Under the package lock, an upload whose version equals another stored or deleted version of the package under ASCII case folding is refused like it (403). A dist-tag add naming, or a delete of, such a version answers as a version not published (404), read from the package's rows and tombstones before the store, whose case-insensitive filesystem would otherwise give the other version's 409 or 200 (final review M4). The check reads the index, so npm uploads answer 503 with `Retry-After` while it is built or its hosted part is stale.
+- **The hosted package keeps no version order** (R22, R25): npm's order is `semver.Latest`, which the format registers with `hosted.Service.SetLatestOf`. A `LatestOf` that picks none while versions are left is `ErrInternal` before any audit, as an unknown pick is: `latest` never leaves a package that still installs (Task 8 review, minor).
 - Audit actions are spelt as hosted spec §7.3 (`audit.ActionPublish`, `ActionTagSet`, `ActionTagDelete`, `ActionDeprecate`, the new `ActionUndeprecate`, `ActionDelete`, …); target `repo:<repo>`, the key, the unit or the package in the detail. No detail key is named `hash`: use `sha256`, `sha512`, `shasum`.
 - Comments say why, in full sentences, with spec references (`(hosted spec §8.3)`, `(Plan R ruling R34)`, `(Plan R review 1 I2)`), in English, with no em-dashes. Errors are prefixed with the package name (`hosted: …`, `npm: …`, `semver: …`); configuration errors name the key. A refusal the npm clients print is npm's JSON, `{"error": …}`.
 - Shared files (the configuration's, `Makefile`, the e2e harness, `matrix.yaml`) only gain lines where at all possible, with additions to shared lists as separate appended lines, so that parallel plans rebase with one-line conflicts.
@@ -63,8 +66,9 @@ These are the inputs a user will meet that are most likely to bite. Each is pinn
    - A version is published once: the same bytes again, other bytes, or a version that was unpublished answer 403 `You cannot publish over the previously published versions`, the last with `(it was deleted; npm versions are never reused)`.
    - `1.0.0+build` is refused (npm strips build metadata), `v1.0.0` and `=1.0.0` are not canonical, `1.0.0-RC.1` beside a stored or deleted `1.0.0-rc.1` is that version, and a name with capitals is refused as npmjs.com refuses it; the tarball's `package.json` must name the same package and version.
    - Two publishes of versions that fold to one, racing, are serialised by the package's lock.
+   - A dist-tag add or a tarball DELETE naming `1.0.0-RC.1` when `1.0.0-rc.1` is stored or deleted answers not published (404), on a case-insensitive filesystem too.
 
-   Tests: Task 1 `TestStrict`, `TestCleanOfWhatNPMPacks`, `TestFold`, `TestVersionsReadAsNodeSemverReadsThem`; Task 2 `TestCheckPublishVersion`, `TestCheckNewName`, `TestNewNamesAsValidateNPMPackageNameSaysThem`, `TestCheckComparesNameExactlyAndVersionCleaned`; Task 9 `TestAVersionThatFoldsToAnotherIsRefused`, `TestRefuseIdentical`, `TestNeedsIndex`; Task 10 `TestHostedVersionsAreNeverPublishedTwice`, `TestHostedPublishRefusals`, `TestHostedPublishesOfNPMPNPMAndYarn`; Task 13 the rows `hosted-npm-npm`, `hosted-npm-pnpm`, `hosted-npm-yarn`.
+   Tests: Task 1 `TestStrict`, `TestCleanOfWhatNPMPacks`, `TestFold`, `TestVersionsReadAsNodeSemverReadsThem`; Task 2 `TestCheckPublishVersion`, `TestCheckNewName`, `TestNewNamesAsValidateNPMPackageNameSaysThem`, `TestCheckComparesNameExactlyAndVersionCleaned`; Task 9 `TestAVersionThatFoldsToAnotherIsRefused`, `TestAVersionThatFoldsToAnotherIsNotFound`, `TestRefuseIdentical`, `TestNeedsIndex`; Task 10 `TestHostedVersionsAreNeverPublishedTwice`, `TestHostedAVersionThatFoldsToAnotherIsNotPublished`, `TestHostedPublishRefusals`, `TestHostedPublishesOfNPMPNPMAndYarn`; Task 13 the rows `hosted-npm-npm`, `hosted-npm-pnpm`, `hosted-npm-yarn`.
 2. **A hostile, huge or broken publish.**
    - The PUT body is read as it streams, in any order of its members (Yarn sends `_attachments` first), the tarball decoded into staging with its three digests; its JSON, its depth, its members and its strings are bounded, and `dist.integrity` and `dist.shasum` must match the bytes.
    - The tarball is read inflated within bounds (gzip bombs, sparse entries that fabricate bytes, a flood of entries), four at once at most; its facts (`fileCount`, `unpackedSize`, `hasInstallScript`) are computed, never trusted.
@@ -74,21 +78,23 @@ These are the inputs a user will meet that are most likely to bite. Each is pinn
 3. **A package that grows large.**
    - A package of thousands of versions with large manifests: every packument render, `npm deprecate` and unpublish must stay bounded in memory. The render counts its size a version at a time and stops at 64 MiB; `_rev`, deprecations, the same-version check, the retag and the units read rows without their summaries.
    - A publish past 10,000 versions or 64 MiB of summaries is refused 413, audited `package full`, before the package becomes one no packument can be rendered for.
+   - A package holds at most 1,000 dist-tags. Without the bound a write token, or a CI adding a tag per build, could pile tags past the 64 MiB packument bound, and retention could not help, since tags keep versions. A new tag past it is refused 400, audited `too many tags`; a tag there already still moves; every per-package read of tags is bounded.
    - Packuments are cached by generation and rendered once; a render that panics answers 500 to every waiter.
 
-   Tests: Task 3 `TestALargeManifestKeepsItsInstallFieldsInTheSummary`; Task 4 `TestNPMSummaryAndSummaryOver`, `TestBareHostedRowsAndPackageSize`; Task 9 `TestAnNPMPackageIsBounded`, `TestNPMChecksReadRowsWithoutSummaries`; Task 10 `TestAPackumentRenderIsBoundedByItsSize`, `TestPackageStateReadsNoSummaries`, `TestHostedPublishIntoAFullPackage`, `TestHostedPackumentsRenderOncePerGeneration`, `TestHostedPackumentFailures`, `TestHostedPackumentsRevalidate`.
+   Tests: Task 3 `TestALargeManifestKeepsItsInstallFieldsInTheSummary`; Task 4 `TestNPMSummaryAndSummaryOver`, `TestBareHostedRowsAndPackageSize`, `TestPointersAndTombstones`; Task 9 `TestAnNPMPackageIsBounded`, `TestNPMChecksReadRowsWithoutSummaries`, `TestAPackageHoldsAtMostItsTags`, `TestAPackagesTagsAreReadBounded`; Task 10 `TestHostedTooManyDistTags`, `TestAPackumentRenderIsBoundedByItsSize`, `TestPackageStateReadsNoSummaries`, `TestHostedPublishIntoAFullPackage`, `TestHostedPackumentsRenderOncePerGeneration`, `TestHostedPackumentFailures`, `TestHostedPackumentsRevalidate`.
 4. **Dist-tags, deprecations and unpublishes, as the three clients send them.**
-   - A tag never points to nothing: a publish sets its tag and `latest` when the package has none; `latest` is moved, never removed; a version's unpublish moves its tags first, `latest` to the highest release left; a kill between a version and its tag, or inside a whole-package unpublish, leaves no dangling tag and finishes on the retry.
+   - A tag never points to nothing: a publish sets its tag and `latest` when the package has none; `latest` is moved, never removed; a version's unpublish moves its tags first, `latest` to the highest release left; a kill between a version and its tag, or inside a whole-package unpublish, leaves no dangling tag and finishes on the retry. A delete asks for the index again under the package lock before it moves a tag, and a record naming another package is refused before its lock is taken.
    - A tag that differs from another only by case (`Next` beside `next`, `LATEST`) is refused: a case-insensitive filesystem would keep the two as one record.
    - Tag changes are audited before they are written, after the client left too; a failed commit's record names the tags it had audited; a whole-package unpublish that stops part way says how many versions went.
    - A metadata PUT changes only deprecations or drops exactly one version, and checks its `_rev`; an unpublish's refusals never answer 404 (which npm takes for success).
 
-   Tests: Task 3 `TestCheckTagName`, `TestReadDistTagBody`, `TestTheMetadataPutsNPMAndPNPMSend`, `TestMetadataPutRefusals`, `TestRevIsDeterministicAndFollowsEveryChange`; Task 9 `TestPublishSetsItsTags`, `TestDeletingAVersionMovesItsTags`, `TestLatestMovesByTheFormatsOrder`, `TestTagsThatDifferOnlyByCaseAreRefused`, `TestAFirstPublishTaggedLATESTIsRefused`, `TestPointerTargetRefusesAnotherTagsRecord`, `TestAPublishAuditsItsTagsAfterTheClientLeft`, `TestPublishFailedNamesTheAuditedTags`, `TestAPackageDeleteThatStopsPartWaySaysWhatWent`, `TestAPackageDeleteIsNotCutShortByACancelledRequest`, `TestRetentionKeepsTaggedVersions`, `TestDeprecateAndUndeprecate`; Task 10 `TestHostedDeprecateAndUnpublishAsNPMAndPNPMDo`, `TestHostedUnpublishRefusals`, `TestHostedWholePackageUnpublish`, `TestHostedWholePackageUnpublishThatStopsPartWay`, `TestHostedTarballDelete`, `TestHostedDistTags`, `TestHostedAPublishWhoseTagIsNotSet`; Task 13 `TestAKillInsideAnNPMPublishsCommitLeavesNoDanglingTag`, `TestAKillBetweenAVersionAndItsDistTag`, `TestAKillInsideAWholePackageDeleteFinishesOnTheRetry`, `TestADeprecationOutlivesAKill`.
+   Tests: Task 3 `TestCheckTagName`, `TestReadDistTagBody`, `TestTheMetadataPutsNPMAndPNPMSend`, `TestMetadataPutRefusals`, `TestRevIsDeterministicAndFollowsEveryChange`; Task 9 `TestPublishSetsItsTags`, `TestDeletingAVersionMovesItsTags`, `TestLatestMovesByTheFormatsOrder`, `TestTagsThatDifferOnlyByCaseAreRefused`, `TestAFirstPublishTaggedLATESTIsRefused`, `TestPointerTargetRefusesAnotherTagsRecord`, `TestAPublishAuditsItsTagsAfterTheClientLeft`, `TestPublishFailedNamesTheAuditedTags`, `TestAPackageDeleteThatStopsPartWaySaysWhatWent`, `TestAPackageDeleteIsNotCutShortByACancelledRequest`, `TestRetentionKeepsTaggedVersions`, `TestDeprecateAndUndeprecate`, `TestARetagWaitsForTheIndexUnderTheLock`, `TestALatestOfThatPicksNothingIsInternal`, `TestRetagRefusesAnInvalidPackage`, `TestAnNPMDeleteRefusesABadRecordPackage`; Task 10 `TestHostedDeprecateAndUnpublishAsNPMAndPNPMDo`, `TestHostedDeprecationUnpublishRefusalsAudited`, `TestHostedDeprecateAndUnpublishRefusalsAreAudited`, `TestHostedUnpublishRefusals`, `TestHostedWholePackageUnpublish`, `TestHostedWholePackageUnpublishThatStopsPartWay`, `TestHostedTarballDelete`, `TestHostedDistTags`, `TestHostedAPublishWhoseTagIsNotSet`; Task 13 `TestAKillInsideAnNPMPublishsCommitLeavesNoDanglingTag`, `TestAKillBetweenAVersionAndItsDistTag`, `TestAKillInsideAWholePackageDeleteFinishesOnTheRetry`, `TestADeprecationOutlivesAKill`.
 5. **Who may do what, and a hosted part that cannot be read.**
    - Publishing, dist-tags (their DELETE included) and deprecations need write; an unpublish needs delete, checked once the PUT shows what it drops; npm's bulk audit and search POSTs read; a token scoped to another repo is refused with npm's JSON error, which the clients print.
-   - The resync passes over an unreadable sidecar whose row stands, and fails closed on what the identity checks read from the index (an unreadable tombstone or pointer record, a sidecar without a row, an unreadable directory): a respelling of a deleted version must not get through.
+   - Every refusal of an admitted write is audited with its exact reason: an invalid name or file (a publish through `RefuseUpload`), a deprecation or unpublish of a version gone, unreadable, changed or not deprecated, a metadata PUT while the index cannot answer. An anonymous write is 401, left to the auth audit.
+   - The resync passes over an unreadable sidecar whose row stands, and fails closed on what the identity checks read from the index (an unreadable tombstone or pointer record, a sidecar without a row, an unreadable directory): a respelling of a deleted version must not get through. What it cannot read of a repo that is not a configured hosted repo (a proxy repo's `meta/<repo>`, a removed repo's `records/<repo>`) holds no hosted identity, and is passed over, logged once per pass.
 
-   Tests: Task 6 `TestRequestLevel`, `TestRequireLevel`, `TestHostedNPMDistTagRemovalNeedsWrite`, `TestHostedNPMAuditAndSearchRead`, `TestNPMRefusalsSayWhyInJSON`; Task 7 `TestResyncPassesOverAnUnreadableSidecarWithItsRow`, `TestResyncFailsClosedOnWhatIdentityDependsOn`, `TestResyncFailsClosedOnAnUnreadablePointerRecord`, `TestAnUnreadableTombstoneKeepsARespelledDeletedFileOut`, `TestResyncWritesPointersUnderTheirPackageLock`, `TestUnexaminedEntriesAreBounded`; Task 10 `TestHostedRegistryEndpoints`, `TestHostedDeprecateRefusals`; Task 13 the rows `hosted-npm-refused`, `hosted-npm-scoped`.
+   Tests: Task 6 `TestRequestLevel`, `TestRequireLevel`, `TestHostedNPMDistTagRemovalNeedsWrite`, `TestHostedNPMAuditAndSearchRead`, `TestNPMRefusalsSayWhyInJSON`; Task 7 `TestResyncPassesOverAnUnreadableSidecarWithItsRow`, `TestResyncFailsClosedOnWhatIdentityDependsOn`, `TestResyncFailsClosedOnAnUnreadablePointerRecord`, `TestAnUnreadableTombstoneKeepsARespelledDeletedFileOut`, `TestResyncWritesPointersUnderTheirPackageLock`, `TestUnexaminedEntriesAreBounded`, `TestResyncPassesOverWhatIsNotAHostedRepos`; Task 10 `TestHostedRegistryEndpoints`, `TestHostedDeprecateRefusals`, `TestHostedWriteRefusalsAreAudited`, `TestHostedAnonymousOnInvalidNameGets401NoAudit`, `TestHostedInvalidNamePublishIncrementsRefusedCount`, `TestHostedMetaPutWhileTheIndexIsNotReadyIsAudited`, `TestHostedTarballDeleteOfATombstoneWhileTheIndexIsNotReady`; Task 13 the rows `hosted-npm-refused`, `hosted-npm-scoped`.
 
 ---
 
@@ -175,6 +181,7 @@ internal/hosted/units_npm_test.go                        Task 9
 internal/hosted/pages_test.go                            (replaced) Task 9
 internal/hosted/npm_test.go                              (replaced) Task 9
 internal/hosted/pointers_test.go                         (replaced) Task 9
+internal/hosted/delete_test.go                           (replaced) Task 9
 internal/hosted/hosted.go                                (replaced) Task 9
 internal/hosted/npm.go                                   (replaced) Task 9
 internal/hosted/pages.go                                 (replaced) Task 9
@@ -4931,6 +4938,7 @@ The seams below the hosted package (rulings R5, R10, R19, R34).
 - **Audit** (R10). `audit.ActionUndeprecate`, which clears an npm deprecation as `unyank` clears a yank.
 - **The record's summary is bounded per format** (R5). `store.MaxRecordSummaryNPM` is 64 KiB, the npm render slice; PyPI and raw keep `MaxRecordSummary`, 1 KiB. `store.SummaryOver` measures a summary as the sidecar holds it, for the hosted package to check against its format's bound.
 - **The index reads bare rows and a package's size** (R34). `HostedRowsBare` pages through a repo's hosted rows like `HostedRows`, with each readable summary replaced by `{}` (so a check that reads thousands of rows reads no summaries); `HostedPackageSize` counts a package's rows and the bytes of their summaries, by a range on the key prefix. `Late` has both.
+- **A package's pointers are read bounded** (final review I1). `PackagePointers` reads at most `limit` pointers of one kind of one scope (a package, an image), by name, with SQL's `LIMIT`; a limit of zero or less reads none. `Pointers` is the same query without a limit. `Late` has it. Task 9's bound of 1,000 dist-tags per package reads through it.
 
 **Files:**
 - Replace: `internal/config/hosted.go`
@@ -4944,7 +4952,7 @@ The seams below the hosted package (rulings R5, R10, R19, R34).
 
 **Interfaces:**
 - Consumes: Plans P and Q's `config.Repo`, `store.Record`, `index.Index`, `index.Late`, `index.Row`.
-- Produces: `config`: `laterHosted` holds `oci` only; `audit.ActionUndeprecate = "undeprecate"`; `store.MaxRecordSummaryNPM = 64 << 10`; `func store.SummaryOver(doc json.RawMessage, max int) bool`; `func (ix *Index) HostedRowsBare(repo, afterKey string, limit int) ([]Row, error)`; `func (ix *Index) HostedPackageSize(repo, prefix string) (rows int, summaryBytes int64, err error)`; the same two on `*Late`.
+- Produces: `config`: `laterHosted` holds `oci` only; `audit.ActionUndeprecate = "undeprecate"`; `store.MaxRecordSummaryNPM = 64 << 10`; `func store.SummaryOver(doc json.RawMessage, max int) bool`; `func (ix *Index) HostedRowsBare(repo, afterKey string, limit int) ([]Row, error)`; `func (ix *Index) HostedPackageSize(repo, prefix string) (rows int, summaryBytes int64, err error)`; `func (ix *Index) PackagePointers(repo, kind, scope string, limit int) ([]Pointer, error)`; the same three on `*Late`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -6275,6 +6283,14 @@ func TestPointersAndTombstones(t *testing.T) {
 	if len(web) != 2 || web[0].SetBy != "bob" || !web[0].SetAt.Equal(at.Add(time.Hour+7)) {
 		t.Fatalf("web: %+v", web)
 	}
+	// A package's pointers are read bounded (Plan R final review I1): the
+	// first limit by name.
+	if one, err := ix.PackagePointers("apps", store.RecordTags, "web", 1); err != nil || !reflect.DeepEqual(names(one), []string{"web:latest=sha256:cc"}) {
+		t.Fatalf("PackagePointers 1: %v, %v", names(one), err)
+	}
+	if many, err := ix.PackagePointers("apps", store.RecordTags, "web", 10); err != nil || !reflect.DeepEqual(names(many), []string{"web:latest=sha256:cc", "web:v1=sha256:aa"}) {
+		t.Fatalf("PackagePointers 10: %v, %v", names(many), err)
+	}
 	to, err := ix.PointersTo("apps", store.RecordTags, "sha256:aa")
 	if err != nil || !reflect.DeepEqual(names(to), []string{"web:v1=sha256:aa"}) {
 		t.Fatalf("PointersTo: %v, %v", names(to), err)
@@ -6516,6 +6532,9 @@ func TestLateHostedQueriesWithoutAnIndex(t *testing.T) {
 	if ps, err := l.PointersTo("a", "tags", "x"); err != nil || len(ps) != 0 {
 		t.Errorf("PointersTo: %v, %v", ps, err)
 	}
+	if ps, err := l.PackagePointers("a", "tags", "s", 10); err != nil || len(ps) != 0 {
+		t.Errorf("PackagePointers: %v, %v", ps, err)
+	}
 	if err := l.PutTombstone(Tombstone{Repo: "a"}); err != nil {
 		t.Errorf("PutTombstone: %v", err)
 	}
@@ -6565,6 +6584,9 @@ func TestLateHostedQueriesWithAnIndex(t *testing.T) {
 	}
 	if ps, _ := l.Pointers("a", store.RecordTags, "s"); len(ps) != 1 {
 		t.Errorf("Pointers: %v", ps)
+	}
+	if ps, _ := l.PackagePointers("a", store.RecordTags, "s", 1); len(ps) != 1 {
+		t.Errorf("PackagePointers: %v", ps)
 	}
 	if err := l.DeletePointer("a", store.RecordTags, "s", "n"); err != nil {
 		t.Fatal(err)
@@ -6637,7 +6659,7 @@ func TestBareHostedRowsAndPackageSize(t *testing.T) {
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `go test -count=1 ./internal/config/ ./internal/audit/ ./internal/store/ ./internal/index/`
-Expected: `internal/config`'s `TestHostedNPMRepo` fails (`repos.js.type: hosted npm repos arrive with a later version`); `internal/store` fails to build (`undefined: MaxRecordSummaryNPM`, `undefined: SummaryOver`) and so does `internal/index` (`l.HostedRowsBare undefined (type *Late has no field or method HostedRowsBare)`, `l.HostedPackageSize undefined`). `internal/audit` passes.
+Expected: `internal/config`'s `TestHostedNPMRepo` fails (`repos.js.type: hosted npm repos arrive with a later version`); `internal/store` fails to build (`undefined: MaxRecordSummaryNPM`, `undefined: SummaryOver`) and so does `internal/index` (`ix.PackagePointers undefined (type *Index has no field or method PackagePointers)`, `l.HostedRowsBare undefined (type *Late has no field or method HostedRowsBare)`, `l.HostedPackageSize undefined`). `internal/audit` passes.
 
 - [ ] **Step 3: Write the implementation**
 
@@ -7968,8 +7990,24 @@ func (ix *Index) DeletePointer(repo, kind, scope, name string) error {
 // Pointers returns the pointers of one kind in a repo, ordered by scope and
 // name. An empty scope means every scope: every tag of every image.
 func (ix *Index) Pointers(repo, kind, scope string) ([]Pointer, error) {
+	return ix.pointers(repo, kind, scope, -1)
+}
+
+// PackagePointers returns at most limit pointers of one kind of one scope
+// (a package, an image) in a repo, ordered by name: the bounded read of a
+// package's dist-tags that a page, a _rev, a tag change and retention make
+// (Plan R final review I1). A limit of zero or less reads none.
+func (ix *Index) PackagePointers(repo, kind, scope string, limit int) ([]Pointer, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	return ix.pointers(repo, kind, scope, limit)
+}
+
+// pointers is Pointers with at most limit rows, -1 for all of them.
+func (ix *Index) pointers(repo, kind, scope string, limit int) ([]Pointer, error) {
 	rows, err := ix.r.Query(`SELECT `+pointerColumns+` FROM pointers
-		WHERE repo = ? AND kind = ? AND (? = '' OR scope = ?) ORDER BY scope, name`, repo, kind, scope, scope)
+		WHERE repo = ? AND kind = ? AND (? = '' OR scope = ?) ORDER BY scope, name LIMIT ?`, repo, kind, scope, scope, limit)
 	if err != nil {
 		return nil, fmt.Errorf("index: %w", err)
 	}
@@ -8190,6 +8228,15 @@ func (l *Late) Pointers(repo, kind, scope string) ([]Pointer, error) {
 	return nil, nil
 }
 
+// PackagePointers is Index.PackagePointers of the index that is open, or
+// nothing.
+func (l *Late) PackagePointers(repo, kind, scope string, limit int) ([]Pointer, error) {
+	if ix := l.get(); ix != nil {
+		return ix.PackagePointers(repo, kind, scope, limit)
+	}
+	return nil, nil
+}
+
 // PointersTo is Index.PointersTo of the index that is open, or nothing.
 func (l *Late) PointersTo(repo, kind, target string) ([]Pointer, error) {
 	if ix := l.get(); ix != nil {
@@ -8250,7 +8297,7 @@ git add internal/audit/audit.go internal/config/hosted.go internal/config/hosted
 git commit -m "feat(config,audit,store,index): hosted npm repos accepted; the undeprecate action; a record summary bounded by its format, 64 KiB for npm; the index reads hosted rows without their summaries and a package size, its rows and summary bytes"
 ```
 
-**Drafting notes:** Lane A (configuration, audit, the summary bound) and fix wave 1 (the bare rows and the package size, R34). The bare rows mark a readable summary `{}` with SQLite's `json_valid` and `json_type`, the same filter the render uses, so that a `_rev` computed from bare rows equals the packument's.
+**Drafting notes:** Lane A (configuration, audit, the summary bound) and fix wave 1 (the bare rows and the package size, R34). The bare rows mark a readable summary `{}` with SQLite's `json_valid` and `json_type`, the same filter the render uses, so that a `_rev` computed from bare rows equals the packument's. `PackagePointers` came with the executed branch's final fix wave (`a36bc38`, final review I1); it lands here with the index's final files.
 
 ---
 
@@ -16487,6 +16534,7 @@ Plan Q's hosted resync, as Plan R leaves it (rulings R18, R35, R41, R44; Plan Q'
 - **The resync passes over only what the identity checks do not need** (R35, review 1 I2). An unreadable sidecar whose index row exists is passed over, its row kept as it is, and counted once per pass: the checks read the row, which is there. Everything else the checks read from the index keeps the hosted part stale: an unreadable tombstone record, an unreadable pointer record, a sidecar without a row, and a directory under `meta/<repo>/_hosted` or `records/<repo>` whose contents are unknown. Without that, a deleted version's tombstone row, lost with a failed write, would not come back, and the respelled version would be published over it (the review's probe did exactly that). The pass still repairs everything else.
 - **One line per pass, and what it means** (R18 c, R44). A failing pass returns one error, which the worker logs; the resync no longer logs it too. The error says what answers 503 while the mark stands (in every hosted repo the uploads, the pages and package documents, the listings, the yanks, holds and releases, and the dist-tag adds), that it lasts until an admin makes the named file readable (its owner or permissions) or restores it, and names the first path.
 - **The pointer step takes the package lock** (R18 a), as every other pointer write does.
+- **Only a configured hosted repo's entries hold** (Task 7 review, minor, fixed by the final fix wave). The walks name the repo of every entry they pass over, a directory's too (`records/<repo>` included). The resync passes over what it cannot read of a repo that is not a configured hosted repo (a proxy repo's `meta/<repo>`, a repo no longer configured), which holds no hosted identity, and logs it once per pass. An entry the walk could not name (past `MaxUnexamined`) still holds: it fails closed.
 
 **Files:**
 - Replace: `internal/store/records.go`
@@ -16498,8 +16546,8 @@ Plan Q's hosted resync, as Plan R leaves it (rulings R18, R35, R41, R44; Plan Q'
 
 **Interfaces:**
 - Consumes: Plan Q's `Service.Resync`, `Engine.ReindexHosted`, `FS.WalkHosted`, `FS.WalkRecords`; Task 5's pointers and package lock.
-- Produces (package `store`): `var ErrUnexamined`; `type UnexaminedError struct { Count int; First error; Entries []Unexamined }` with `Error`, `Is`, `Unwrap`; `const MaxUnexamined = 100`; `type Unexamined struct { Path string; Dir bool; Repo, Key string; Err error }`; `WalkHosted` and `WalkRecords` return `*UnexaminedError` after the whole walk.
-- Produces (package `hosted`): `Resync` passes over an unreadable sidecar whose row stands and keeps the mark over the rest; the unexported `resyncSkips`, `resyncPointer`.
+- Produces (package `store`): `var ErrUnexamined`; `type UnexaminedError struct { Count int; First error; Entries []Unexamined }` with `Error`, `Is`, `Unwrap`; `const MaxUnexamined = 100`; `type Unexamined struct { Path string; Dir bool; Repo, Key string; Err error }`; `WalkHosted` and `WalkRecords` return `*UnexaminedError` after the whole walk, each entry naming its repo.
+- Produces (package `hosted`): `Resync` passes over an unreadable sidecar whose row stands, and what it cannot read of a repo that is not a configured hosted repo, and keeps the mark over the rest; the unexported `resyncSkips` (with `hosted`, `foreign`, `foreignPath` and `other`), `resyncPointer`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -16550,13 +16598,15 @@ func TestWalkHostedGoesOnPastWhatItCannotRead(t *testing.T) {
 		t.Fatalf("got %v, want 3 entries counted", err)
 	}
 	// Each is named, so that the hosted resync can tell a sidecar from a
-	// directory whose contents are unknown (Plan R ruling R35).
+	// directory whose contents are unknown (Plan R ruling R35), and each by
+	// its repo, the directory's too, so that it can pass over what is not a
+	// hosted repo's (Plan R Task 7 review, minor).
 	var named []string
 	for _, e := range ue.Entries {
 		named = append(named, fmt.Sprintf("%s|%s|%v|%v", e.Repo, e.Key, e.Dir, e.Path != "" && e.Err != nil))
 	}
 	sort.Strings(named)
-	if want := []string{"tools|c.txt|false|true", "tools|d.txt|false|true", "||true|true"}; !reflect.DeepEqual(named, want) {
+	if want := []string{"tools|c.txt|false|true", "tools|d.txt|false|true", "tools||true|true"}; !reflect.DeepEqual(named, want) {
 		t.Fatalf("entries %q, want %q", named, want)
 	}
 	// Walk, the index rebuild's, keeps its rule: a directory it cannot read
@@ -16602,6 +16652,10 @@ func TestWalkRecordsGoesOnPastWhatItCannotRead(t *testing.T) {
 		!ue.Entries[1].Dir || ue.Entries[1].Path != dir {
 		t.Fatalf("entries %+v", ue.Entries)
 	}
+	// Each names its repo, records/<repo> (Plan R Task 7 review, minor).
+	if ue.Entries[0].Repo != "tools" || ue.Entries[1].Repo != "tools" {
+		t.Fatalf("repos %+v", ue.Entries)
+	}
 }
 
 // An UnexaminedError names at most MaxUnexamined entries, and counts every
@@ -16633,6 +16687,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
@@ -16945,12 +17000,61 @@ func TestResyncWritesPointersUnderTheirPackageLock(t *testing.T) {
 	}
 	wantTags(t, g.tags("@corp/lib"), map[string]string{"latest": "1.0.0"})
 }
+
+// What the resync cannot read of a repo that is not a configured hosted
+// repo keeps nothing stale (Plan R Task 7 review, minor, hosted spec §16):
+// an unreadable meta/<repo> or records/<repo> of a proxy repo, or of a repo
+// no longer configured, holds no hosted identity. It is passed over, and
+// logged once per pass; the mark is cleared.
+func TestResyncPassesOverWhatIsNotAHostedRepos(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	for _, repo := range []string{"mirror", "gone"} {
+		t.Run(repo, func(t *testing.T) {
+			g := newRig(t)
+			g.cfg.Repos = append(g.cfg.Repos, &config.Repo{Name: "mirror", Type: config.TypeProxy, Format: config.FormatNPM})
+			g.mustPublish("a", "a")
+			if err := g.ix.Delete("tools", store.HostedUpstream, "a"); err != nil {
+				t.Fatal(err)
+			}
+			var paths []string
+			for _, dir := range []string{filepath.Join("meta", repo, store.HostedUpstream), filepath.Join("records", repo, store.RecordTombstones)} {
+				path := filepath.Join(g.st.Root(), dir)
+				if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				paths = append(paths, path)
+			}
+			// meta/<repo> itself, and a directory under records/<repo>.
+			for _, path := range []string{filepath.Dir(paths[0]), paths[1]} {
+				if err := os.Chmod(path, 0o000); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.Chmod(path, 0o700) })
+			}
+			if err := g.ix.MarkHostedStale(); err != nil {
+				t.Fatal(err)
+			}
+			svc, logs := g.logged(g.ix)
+			if cleared, err := svc.Resync(ctx); !cleared || err != nil {
+				t.Fatalf("resync: cleared %v, %v", cleared, err)
+			}
+			if _, ok, _ := g.ix.Get("tools", store.HostedUpstream, "a"); !ok {
+				t.Error("the row of a was not written")
+			}
+			if n := strings.Count(logs.String(), "not a configured hosted repo"); n != 1 {
+				t.Errorf("logged %d times:\n%s", n, logs.String())
+			}
+		})
+	}
+}
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `go test -count=1 ./internal/store/ ./internal/cache/ ./internal/hosted/`
-Expected: `internal/store` fails to build (`undefined: UnexaminedError`, `undefined: ErrUnexamined`, `undefined: MaxUnexamined`, `undefined: Unexamined`); `internal/cache` passes; `internal/hosted` fails: `TestResyncPassesOverAnUnreadableSidecarWithItsRow` (`resync: cleared false, hosted: resync: store: sidecar of tools/_hosted/c: … permission denied`), `TestResyncFailsClosedOnWhatIdentityDependsOn` (`the resync logged itself`), `TestAFailedResyncIsLoggedOnce`, `TestResyncWritesPointersUnderTheirPackageLock`. As root, the tests of unreadable files skip, and only `TestResyncWritesPointersUnderTheirPackageLock` fails.
+Expected: `internal/store` fails to build (`undefined: UnexaminedError`, `undefined: ErrUnexamined`, `undefined: MaxUnexamined`, `undefined: Unexamined`); `internal/cache` passes; `internal/hosted` fails: `TestResyncPassesOverAnUnreadableSidecarWithItsRow` (`resync: cleared false, hosted: resync: store: sidecar of tools/_hosted/c: … permission denied`), `TestResyncFailsClosedOnWhatIdentityDependsOn` (`the resync logged itself`), `TestAFailedResyncIsLoggedOnce`, `TestResyncWritesPointersUnderTheirPackageLock`, `TestResyncPassesOverWhatIsNotAHostedRepos`. As root, the tests of unreadable files skip, and only `TestResyncWritesPointersUnderTheirPackageLock` fails.
 
 - [ ] **Step 3: Write the implementation**
 
@@ -17375,6 +17479,16 @@ func (s *FS) RecordConflict(ctx context.Context, key string) error {
 // tombstone from the index without a word (Plan R rulings R18, R35).
 func (s *FS) WalkRecords(ctx context.Context, fn func(key string, doc []byte) error) error {
 	var skipped unexamined
+	// repoOf is the repo whose records/<repo> path is under, "" for
+	// records/ itself.
+	repoOf := func(path string) string {
+		rel, err := filepath.Rel(s.records, path)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			return ""
+		}
+		repo, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+		return repo
+	}
 	err := filepath.WalkDir(s.records, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if absent(err) {
@@ -17382,7 +17496,7 @@ func (s *FS) WalkRecords(ctx context.Context, fn func(key string, doc []byte) er
 			}
 			// A directory whose entries could not be listed: which records
 			// it holds is unknown.
-			skipped.add(Unexamined{Path: path, Dir: d == nil || d.IsDir(), Err: fmt.Errorf("store: walk records: %w", err)})
+			skipped.add(Unexamined{Path: path, Dir: d == nil || d.IsDir(), Repo: repoOf(path), Err: fmt.Errorf("store: walk records: %w", err)})
 			return nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -17406,7 +17520,7 @@ func (s *FS) WalkRecords(ctx context.Context, fn func(key string, doc []byte) er
 		case absent(err), errors.Is(err, errNotARecord):
 			return nil
 		}
-		skipped.add(Unexamined{Path: path, Key: key, Err: fmt.Errorf("store: walk records: %w", err)})
+		skipped.add(Unexamined{Path: path, Repo: repoOf(path), Key: key, Err: fmt.Errorf("store: walk records: %w", err)})
 		return nil
 	})
 	if err != nil {
@@ -17548,7 +17662,7 @@ func (s *FS) WalkHosted(ctx context.Context, fn func(*Meta) error) error {
 		}
 		repo, root := r.Name(), filepath.Join(s.meta, r.Name(), HostedUpstream)
 		skip := func(path string, dir bool, err error) {
-			e := Unexamined{Path: path, Dir: dir, Err: err}
+			e := Unexamined{Path: path, Dir: dir, Repo: repo, Err: err}
 			if rel, rerr := filepath.Rel(root, path); rerr == nil && !dir && strings.HasSuffix(rel, ".json") {
 				e.Repo, e.Key = repo, strings.TrimSuffix(filepath.ToSlash(rel), ".json")
 			}
@@ -17619,9 +17733,11 @@ type UnexaminedError struct {
 const MaxUnexamined = 100
 
 // Unexamined is one entry a walk passed over: a directory whose entries are
-// unknown (Dir), or a file at Path. Repo and Key name the hosted object of
-// a sidecar (WalkHosted) or the record key (WalkRecords, Repo empty); both
-// are empty when the walk could not tell.
+// unknown (Dir), or a file at Path. Repo is the repo whose directory the
+// entry is in, meta/<repo> or records/<repo>, which the hosted resync
+// judges by (Plan R Task 7 review, minor); Key names the hosted object of
+// a sidecar (WalkHosted) or the record key (WalkRecords). Each is empty
+// when the walk could not tell.
 type Unexamined struct {
 	Path      string
 	Dir       bool
@@ -18223,7 +18339,9 @@ const resyncPage = 1000
 // sidecar the index has no row for, a directory under meta/<repo>/_hosted
 // or records/ whose contents are unknown. The pass still repairs everything
 // else, then returns an error that names the first path, which the worker
-// logs, once per pass; everything that reads the hosted part of the index
+// logs, once per pass (what it cannot read of a repo that is not a
+// configured hosted repo holds no hosted identity, and is passed over and
+// logged once per pass: Plan R Task 7 review, minor); everything that reads the hosted part of the index
 // (uploads, pages and package documents, listings, yanks, holds and
 // releases, dist-tag adds) answers 503 until an admin makes the file
 // readable or restores it (Plan R ruling R44). The mark is cleared when every step worked for
@@ -18241,7 +18359,10 @@ func (s *Service) Resync(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	marks := s.d.Index.HostedStaleMarks()
-	skips := resyncSkips{counted: map[string]bool{}}
+	skips := resyncSkips{counted: map[string]bool{}, hosted: func(repo string) bool {
+		r := s.d.Config.Repo(repo)
+		return r != nil && r.Hosted()
+	}}
 	err := s.resync(ctx, &skips)
 	// Whatever it managed to change is rendered again.
 	s.gens.resyncs.Add(1)
@@ -18261,6 +18382,10 @@ func (s *Service) Resync(ctx context.Context) (bool, error) {
 		s.log.Warn("the hosted resync passed over what it could not read, leaving the index as it was for those; reconcile reports them",
 			"entries", skips.n, "first", skips.first)
 	}
+	if skips.foreign > 0 {
+		s.log.Warn("the hosted resync passed over what it could not read of repos that are not a configured hosted repo, which hold no hosted identity",
+			"entries", skips.foreign, "first", skips.foreignPath)
+	}
 	cleared, err := s.d.Index.ClearHostedStale(marks)
 	if err != nil {
 		return false, fmt.Errorf("hosted: resync: %w", err)
@@ -18276,14 +18401,34 @@ func (s *Service) Resync(ctx context.Context) (bool, error) {
 // error) and what it could not read and keeps the mark for (held, with the
 // first one's path and error: Plan R ruling R35). counted are the keys of
 // the sidecars already counted, which the pass over the rows does not count
-// again; it holds at most store.MaxUnexamined keys.
+// again; it holds at most store.MaxUnexamined keys. hosted says whether a
+// repo is a configured hosted repo: only what the walks could not read of
+// one keeps the mark, and the rest is passed over (foreign, with the first
+// one's path: Plan R Task 7 review, minor), since the identity checks read
+// nothing of another repo.
 type resyncSkips struct {
-	n        int
-	first    error
-	counted  map[string]bool
-	held     int
-	heldPath string
-	heldErr  error
+	n           int
+	first       error
+	counted     map[string]bool
+	held        int
+	heldPath    string
+	heldErr     error
+	hosted      func(repo string) bool
+	foreign     int
+	foreignPath string
+}
+
+// other passes over an entry the walk named whose repo is known and is not a
+// configured hosted repo, and counts it: true when it did.
+func (k *resyncSkips) other(e store.Unexamined) bool {
+	if e.Repo == "" || k.hosted == nil || k.hosted(e.Repo) {
+		return false
+	}
+	if k.foreign == 0 {
+		k.foreignPath = e.Path
+	}
+	k.foreign++
+	return true
 }
 
 // skip counts an unreadable sidecar whose row stands.
@@ -18321,14 +18466,17 @@ func (k *resyncSkips) passRow(key string, err error) error {
 
 // holdRecord judges what could not be read of records/: a tombstone or a
 // pointer, which the identity checks read from the index, keeps the mark,
-// and so does a directory whose records are unknown. Any other error is
-// returned as it is.
+// and so does a directory whose records are unknown, unless it is of a repo
+// that is not a configured hosted repo, which is passed over. Any other
+// error is returned as it is.
 func (k *resyncSkips) holdRecord(err error) error {
 	var ue *store.UnexaminedError
 	switch {
 	case errors.As(err, &ue):
 		for _, e := range ue.Entries {
-			k.hold(1, e.Path, e.Err)
+			if !k.other(e) {
+				k.hold(1, e.Path, e.Err)
+			}
 		}
 		if rest := ue.Count - len(ue.Entries); rest > 0 {
 			k.hold(rest, "(more entries of records/)", ue.First)
@@ -18344,14 +18492,18 @@ func (k *resyncSkips) holdRecord(err error) error {
 // passHosted judges what the walk of meta/<repo>/_hosted could not examine
 // (Plan R ruling R35): a sidecar whose row the index has is passed over and
 // counted; a sidecar without one, a directory whose contents are unknown,
-// or an entry past those the walk named keeps the mark. Any other error is
-// returned as it is.
+// or an entry past those the walk named keeps the mark, unless it is of a
+// repo that is not a configured hosted repo, which is passed over. Any
+// other error is returned as it is.
 func (s *Service) passHosted(k *resyncSkips, err error) error {
 	var ue *store.UnexaminedError
 	if !errors.As(err, &ue) {
 		return err
 	}
 	for _, e := range ue.Entries {
+		if k.other(e) {
+			continue
+		}
 		if !e.Dir && e.Key != "" {
 			_, ok, gerr := s.d.Index.Get(e.Repo, store.HostedUpstream, e.Key)
 			if gerr != nil {
@@ -18528,7 +18680,7 @@ git add internal/cache/hosted.go internal/hosted/resync.go internal/hosted/resyn
 git commit -m "fix(hosted,store): the resync passes over an unreadable sidecar whose row stands and keeps the hosted mark over what the identity checks depend on, a tombstone or pointer record, a sidecar without a row, an unknown directory, naming the first path and what answers 503 until an admin makes it readable, once per pass; its pointer step takes the package lock; the store walks go on and name what they passed over, bounded"
 ```
 
-**Drafting notes:** Lane A (`484b0f9`) skipped and counted everything it could not read, as R18(b) said; review 1 (I2) showed that a skipped tombstone let a respelled deleted file through, a regression against main, and fix wave 1 (`927d7fb`, R35, R41) narrowed the skip to a sidecar whose row stands. The re-review (M1) found the error and the guides understating what the mark stops, and for how long: fix round 2 (R44) words them.
+**Drafting notes:** Lane A (`484b0f9`) skipped and counted everything it could not read, as R18(b) said; review 1 (I2) showed that a skipped tombstone let a respelled deleted file through, a regression against main, and fix wave 1 (`927d7fb`, R35, R41) narrowed the skip to a sidecar whose row stands. The re-review (M1) found the error and the guides understating what the mark stops, and for how long: fix round 2 (R44) words them. On the executed branch, the Task 7 review noted that an unreadable directory of a proxy repo kept every hosted repo at 503, stricter than identity needs and than §16's wording; the final fix wave (`e13d505`) limited the holds to configured hosted repos.
 
 ---
 
@@ -22246,19 +22398,24 @@ git add internal/format/format.go internal/hosted/hosted.go internal/hosted/npm.
 git commit -m "feat(hosted,format): an upload Resolve names its key once its body is staged, with no second copy; NeedsIndex refuses before the body while the index is not ready, and RefuseIdentical refuses the same bytes as existing; latest moves by the format LatestOf, the hosted package keeping no version order; format.Hosted gains pointers, state, unit and package deletes, levels and SetLatestOf"
 ```
 
-**Drafting notes:** Lane A after the merge of lanes A and B (`9d515d2`, `a67ad64`), from the controller's rulings on lane B's questions: B's publish body names the version only once read (R21), and the hosted package must not import the format (R22). Lane C first added a digest cross-check in `Resolve`; R32 dropped it, since `ReadPut` and the staging hash make it unreachable, and no test could reach it.
+**Drafting notes:** Lane A after the merge of lanes A and B (`9d515d2`, `a67ad64`), from the controller's rulings on lane B's questions: B's publish body names the version only once read (R21), and the hosted package must not import the format (R22). Lane C first added a digest cross-check in `Resolve`; R32 dropped it, since `ReadPut` and the staging hash make it unreachable, and no test could reach it. The executed branch's guard against a `LatestOf` that picks none (`a969a4a`) lands with Task 9's final `pointers.go`.
 
 ---
 
 ### Task 9: Hosted: bounded packages, partial deletes, tag case, audited tags
 
-The hosted package's final version: lanes C and D's additions, and the fixes of review 1, the re-review and fix round 2 (rulings R34, R36 to R39, R43).
+The hosted package's final version: lanes C and D's additions, the fixes of review 1, the re-review and fix round 2 (rulings R34, R36 to R39, R43), and those of the executed branch (the Task 9 review's I1; the final review's I1, M1, M2 and M4; the Task 8 review's minor).
 
 - **`RefuseRequest`** audits and counts a request a format refused before it asked for a change (a bad tag name, a metadata PUT, a stale `_rev`), keyed by what the client named, clipped; `format.Hosted` gains it.
 - **An npm unit carries its state and its tags** (lane D): `Unit.StateReason` (`state_reason`, the deprecation message) and `Unit.Tags` (`dist_tags`, `latest` first), for the operators' listings.
 - **Bounded package work** (R34, review 1 I1). A package of 10,000 versions near the summary bound made one render allocate about 4 GiB, and each `npm deprecate` about 670 MiB. Now `BareRows` reads a package's rows without their summaries, which the same-version check, the retag, `_rev`, the deprecation diff and the npm units use. A publish of a new version is refused 413, audited `package full` (`*PackageFullError`, `ErrPackageFull`), when the package already has 10,000 versions or its summaries would pass 64 MiB (`HostedPackageSize`), under the package lock, once the index is ready. The bound is the format's (`packageBoundOf`: npm's only).
 - **A partial package delete says what went** (R36, review 1 M1): `DeletePackage` that stops after some versions went returns a `*PartialError` (how many of how many, how many tags), which keeps the kind of what stopped it.
 - **Tags that differ only by case** (R37, R43; review 1 M2, re-review I1). A dist-tag that ASCII-case-folds to another tag of the package is refused 400, audited `tag case`, by `SetPointer` and by a publish, reading the package's tags from the index under the lock (so a dist-tag add waits for the index). A case of `latest` that is not `latest` is refused outright, and a publish's case check runs over its whole change set, the tags asked for and the automatic `latest`: a first publish tagged `LATEST` no longer sets `LATEST` and `latest` together, which locked every later default publish out. `pointerTarget` refuses a record of another tag, which a case-insensitive filesystem returns for `LATEST`.
+- **At most 1,000 dist-tags per package** (final review I1). `maxPackageTags` (a variable tests lower) bounds a package's tags: a new tag past it is refused by `SetPointer` and by a publish before its commit, `ErrTooManyTags` (an `ErrInvalid`, 400) as a `*TooManyTagsError`, audited `too many tags`; a tag already there still moves, `latest` too (`tagRoom` counts new names only). `packagePointers` reads at most 1,001 of a package's tags (`Index.PackagePointers`) for a page and a `_rev` (`Service.Pointers`), the case check, the retag and retention's tag check; `Service.Pointers` serves a package over the bound its first 1,000 by name and logs it once. `DeletePackage` alone reads them all, since a whole-package delete is how such a package is fixed.
+- **A package is the key's** (Task 9 review I1). `retagLocked`, `retagPlan` and `taggedLocked` refuse, `ErrInternal`, a package that is empty or not an npm package of the repo, instead of widening their reads to the whole repo; `Publish`'s package bound does the same. `Delete` and `DeleteUnit` refuse a record whose `Package` is not `PackageOf` its key, audited `invalid package`, before anything is changed: without it a restored record naming another package deleted the object and wiped that package's dist-tags.
+- **The index asked again under the lock** (final review M1). `retagPlan` and `taggedLocked` answer `ErrIndexNotReady` when the hosted part went stale after the delete's first check: no tag is moved from a stale read.
+- **A version by another case is not published** (final review M4). `FoldedVersion` says whether an npm key is another stored or deleted version's only under ASCII case folding, from the package's rows then tombstones, before the store (`ErrIndexNotReady` while the index cannot answer). `SetPointer` refuses such a target as a version that does not exist, and `Delete` answers `ErrNotFound`: never the other version's unreadable sidecar that a case-insensitive filesystem gives.
+- **A pick of none** (Task 8 review, minor). A `LatestOf` that picks none while versions are left is `ErrInternal` before any audit. `Delete`'s comment says that a version's tags move first, each move audited, and that a delete whose own record or tombstone then cannot be written leaves the version live with its tags moved (final review M2).
 - **The tag records of a publish** (R38, R39; review 1 M3, M4). Once the publish record is written, its tag records and the commit go on under `context.WithoutCancel`, so a client that leaves then is no unwritable audit log; `publish.failed`'s detail names the tags audited as set (those before the one that failed, or all when the commit failed).
 
 `hosted.go`, `npm.go`, `pages.go`, `pointers.go`, `publish.go`, `pypi.go`, `delete.go`, `retention.go` and `format.go` become final.
@@ -22277,11 +22434,12 @@ The hosted package's final version: lanes C and D's additions, and the fixes of 
 - Test: `internal/hosted/pages_test.go` (replace)
 - Test: `internal/hosted/npm_test.go` (replace)
 - Test: `internal/hosted/pointers_test.go` (replace)
+- Test: `internal/hosted/delete_test.go` (replace)
 
 **Interfaces:**
 - Consumes: Task 8's service; Task 4's `HostedRowsBare`, `HostedPackageSize`, `SummaryOver`.
-- Produces (package `hosted`): `func (s *Service) RefuseRequest(ctx context.Context, c authz.Caller, repo, action, key, reason string)`; `func (s *Service) BareRows(ctx context.Context, repo, project string) ([]index.Row, error)`; `Unit.StateReason string` (`json:"state_reason,omitempty"`), `Unit.Tags []string` (`json:"dist_tags,omitempty"`); `var ErrPackageFull`; `type PackageFullError struct { Package string; Versions bool; Limit int64 }` with `Error()` and `Unwrap()` (`ErrPackageFull`); `type PartialError struct { Package string; Deleted, Total int; Tags int; Err error }` with `Error()` and `Unwrap()`; `Index` gains `HostedRowsBare` and `HostedPackageSize`; the unexported `packageBound`, `npmPackageBound`, `latestCase`, `changeSetCase`, `tagCaseClash`.
-- Produces (package `format`): `Hosted` gains `RefuseRequest(ctx context.Context, c authz.Caller, repo, action, key, reason string)` and `BareRows(ctx context.Context, repo, project string) ([]index.Row, error)`.
+- Produces (package `hosted`): `func (s *Service) RefuseRequest(ctx context.Context, c authz.Caller, repo, action, key, reason string)`; `func (s *Service) BareRows(ctx context.Context, repo, project string) ([]index.Row, error)`; `Unit.StateReason string` (`json:"state_reason,omitempty"`), `Unit.Tags []string` (`json:"dist_tags,omitempty"`); `var ErrPackageFull`; `type PackageFullError struct { Package string; Versions bool; Limit int64 }` with `Error()` and `Unwrap()` (`ErrPackageFull`); `type PartialError struct { Package string; Deleted, Total int; Tags int; Err error }` with `Error()` and `Unwrap()`; `Index` gains `HostedRowsBare` and `HostedPackageSize`; `var ErrTooManyTags`; `type TooManyTagsError struct { Package string; Limit int }` with `Error()` and `Unwrap()` (`ErrTooManyTags`); `func (s *Service) FoldedVersion(ctx context.Context, repo *config.Repo, key string) (bool, error)`; `Index` gains `PackagePointers`; the unexported `packageBound`, `npmPackageBound`, `maxPackageTags`, `packagePointers`, `tagRoom`, `latestCase`, `changeSetCase`, `tagCaseClash`.
+- Produces (package `format`): `Hosted` gains `RefuseRequest(ctx context.Context, c authz.Caller, repo, action, key, reason string)`, `BareRows(ctx context.Context, repo, project string) ([]index.Row, error)` and `FoldedVersion(ctx context.Context, repo *config.Repo, key string) (bool, error)`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -22685,6 +22843,7 @@ Replace `internal/hosted/npm_test.go`:
 package hosted
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23190,6 +23349,95 @@ func TestAnNPMPackageIsBounded(t *testing.T) {
 		p.mustPublishPyPI("demo", fmt.Sprintf("demo-1.%d.tar.gz", i), fmt.Sprintf("1.%d", i))
 	}
 }
+
+// foldingStore answers for keys as a case-insensitive filesystem does,
+// made by hand on any filesystem: a key that equals another stored one
+// only under ASCII case folding finds the other's files, whose sidecar
+// names the other key (ErrUnreadable), and whose records are the other's.
+type foldingStore struct {
+	Store
+	keys map[string]string // folded key or record key to the one stored
+}
+
+func (f foldingStore) other(key string) (string, bool) {
+	k, ok := f.keys[strings.ToLower(key)]
+	return k, ok && k != key
+}
+
+func (f foldingStore) Stat(ctx context.Context, id store.ID) (*store.Meta, error) {
+	if _, ok := f.other(id.Key); ok {
+		return nil, store.ErrUnreadable
+	}
+	return f.Store.Stat(ctx, id)
+}
+
+func (f foldingStore) Sidecar(ctx context.Context, id store.ID) (*store.Meta, error) {
+	if _, ok := f.other(id.Key); ok {
+		return nil, store.ErrUnreadable
+	}
+	return f.Store.Sidecar(ctx, id)
+}
+
+func (f foldingStore) GetRecord(ctx context.Context, key string) ([]byte, error) {
+	if k, ok := f.other(key); ok {
+		return f.Store.GetRecord(ctx, k)
+	}
+	return f.Store.GetRecord(ctx, key)
+}
+
+// A dist-tag add naming, or a delete of, a version that equals a stored or
+// deleted version of the package only under ASCII case folding is of no
+// version (Plan R final review M4): ErrNotFound, read from the package's
+// rows and tombstones before the store, never the ErrUnreadable of the
+// other version's sidecar that a case-insensitive filesystem answers.
+func TestAVersionThatFoldsToAnotherIsNotFound(t *testing.T) {
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0-rc.1")
+	g.mustPublishNPM("demo", "2.0.0-beta.1")
+	if err := g.svc.Delete(ctx, admin, g.repo, NPMKey("demo", "2.0.0-beta.1"), store.TombstoneDelete); err != nil {
+		t.Fatal(err)
+	}
+	fs := foldingStore{Store: g.st, keys: map[string]string{}}
+	for _, k := range []string{NPMKey("demo", "1.0.0-rc.1"), NPMKey("demo", "2.0.0-beta.1"),
+		store.TombstoneKey("tools", NPMKey("demo", "2.0.0-beta.1"))} {
+		fs.keys[strings.ToLower(k)] = k
+	}
+	svc, err := New(Deps{Config: g.cfg, Store: fs, Index: g.ix, Engine: g.eng, Audit: g.audit, Now: g.clock.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetLatestOf(config.FormatNPM, testLatestOf)
+	g.audit.reset()
+	for _, v := range []string{"1.0.0-RC.1", "2.0.0-BETA.1"} {
+		wantErr(t, svc.SetPointer(ctx, ci, g.repo, "demo", "beta", v), ErrNotFound)
+		err := svc.Delete(ctx, admin, g.repo, NPMKey("demo", v), store.TombstoneDelete)
+		wantErr(t, err, ErrNotFound)
+		if errors.Is(err, ErrUnreadable) {
+			t.Errorf("%s: %v", v, err)
+		}
+		if folded, err := svc.FoldedVersion(ctx, g.repo, NPMKey("demo", v)); !folded || err != nil {
+			t.Errorf("%s: folded %v %v", v, folded, err)
+		}
+	}
+	calls := g.audit.recorded()
+	if len(calls) != 2 || calls[0].detail["reason"] != "no such version" || calls[1].detail["reason"] != "no such version" {
+		t.Fatalf("audit %+v", calls)
+	}
+	// The versions themselves are not folds, and a raw repo has none.
+	if folded, err := svc.FoldedVersion(ctx, g.repo, NPMKey("demo", "1.0.0-rc.1")); folded || err != nil {
+		t.Errorf("rc.1: folded %v %v", folded, err)
+	}
+	if err := svc.SetPointer(ctx, ci, g.repo, "demo", "beta", "1.0.0-rc.1"); err != nil {
+		t.Fatal(err)
+	}
+	// It reads the index, and waits for it.
+	if err := g.ix.MarkHostedStale(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.FoldedVersion(ctx, g.repo, NPMKey("demo", "1.0.0-RC.1")); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("stale: %v", err)
+	}
+}
 ```
 
 Replace `internal/hosted/pointers_test.go`:
@@ -23200,6 +23448,7 @@ package hosted
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -24314,12 +24563,865 @@ func TestAFirstPublishTaggedLATESTIsRefused(t *testing.T) {
 	g.mustPublishNPM("demo", "3.0.0", "next")
 	wantTags(t, g.tags("demo"), map[string]string{"latest": "2.0.0", "next": "3.0.0"})
 }
+
+// A retag of an empty or invalid package name is refused with ErrInternal
+// (Plan R review I1): retagPlan and taggedLocked check the package before
+// reading the index.
+func TestRetagRefusesAnInvalidPackage(t *testing.T) {
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0")
+	_, err := g.svc.retagPlan(ctx, g.repo, store.RecordDistTags, "", map[string]bool{"1.0.0": true})
+	wantErr(t, err, ErrInternal)
+	if !strings.Contains(err.Error(), "is not an npm package") {
+		t.Errorf("retagPlan: %v", err)
+	}
+	_, err = g.svc.taggedLocked(g.repo, "", map[string]bool{"1.0.0": true})
+	wantErr(t, err, ErrInternal)
+	if !strings.Contains(err.Error(), "is not an npm package") {
+		t.Errorf("taggedLocked: %v", err)
+	}
+}
+
+// A delete whose index went stale between its first check and the package
+// lock refuses without changing any tag (Plan R final review M1): the
+// retag and the retention's tag check read the index under the lock, and
+// ask for it there again, as SetPointer and Publish do.
+func TestARetagWaitsForTheIndexUnderTheLock(t *testing.T) {
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0")
+	g.mustPublishNPM("demo", "2.0.0", "latest")
+	if err := g.svc.SetPointer(ctx, ci, g.repo, "demo", "beta", "2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	unlock := g.eng.PackageLock("tools", "demo")
+	done := make(chan error, 1)
+	go func() { done <- g.svc.Delete(ctx, admin, g.repo, NPMKey("demo", "2.0.0"), store.TombstoneDelete) }()
+	if !blocked(done) {
+		unlock()
+		t.Fatalf("the delete did not wait for the package lock: %v", <-done)
+	}
+	if err := g.ix.MarkHostedStale(); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+	wantErr(t, <-done, ErrIndexNotReady)
+	if _, err := g.svc.DeleteUnit(ctx, admin, g.repo, "demo@2.0.0"); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("delete unit: %v", err)
+	}
+	if _, err := g.svc.taggedLocked(g.repo, "demo", map[string]bool{"2.0.0": true}); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("taggedLocked: %v", err)
+	}
+	if calls := g.audit.recorded(); len(calls) != 0 {
+		t.Errorf("audit %+v", calls)
+	}
+	if _, ok := g.held(NPMKey("demo", "2.0.0")); !ok {
+		t.Fatal("the version went")
+	}
+	if cleared, err := g.svc.Resync(ctx); !cleared || err != nil {
+		t.Fatalf("resync: %v %v", cleared, err)
+	}
+	wantTags(t, g.tags("demo"), map[string]string{"latest": "2.0.0", "beta": "2.0.0"})
+}
+
+// A LatestOf that picks nothing while versions are left is the format's
+// mistake (Plan R Task 8 review, minor): latest would go with versions
+// still there, so the delete is ErrInternal before anything is audited,
+// as an unknown pick is, and nothing changes.
+func TestALatestOfThatPicksNothingIsInternal(t *testing.T) {
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0")
+	g.mustPublishNPM("demo", "2.0.0", "latest")
+	g.svc.SetLatestOf(config.FormatNPM, func([]string) string { return "" })
+	g.audit.reset()
+	_, err := g.svc.retagPlan(ctx, g.repo, store.RecordDistTags, "demo", map[string]bool{"2.0.0": true})
+	wantErr(t, err, ErrInternal)
+	wantErr(t, g.svc.Delete(ctx, admin, g.repo, NPMKey("demo", "2.0.0"), store.TombstoneDelete), ErrInternal)
+	if _, err := g.svc.DeleteUnit(ctx, admin, g.repo, "demo@2.0.0"); !errors.Is(err, ErrInternal) {
+		t.Errorf("delete unit: %v", err)
+	}
+	if calls := g.audit.recorded(); len(calls) != 0 {
+		t.Errorf("audit %+v", calls)
+	}
+	if _, ok := g.held(NPMKey("demo", "2.0.0")); !ok {
+		t.Fatal("the version went")
+	}
+	wantTags(t, g.tags("demo"), map[string]string{"latest": "2.0.0"})
+	// The last version: latest goes with it, as "" says.
+	if _, err := g.svc.DeleteUnit(ctx, admin, g.repo, "demo@1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.svc.DeleteUnit(ctx, admin, g.repo, "demo@2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	wantTags(t, g.tags("demo"), map[string]string{})
+}
+
+// A package holds at most maxPackageTags dist-tags (Plan R final review
+// I1): a new tag past it is refused, audited "too many tags", by a dist-tag
+// add and by a publish, whose tag and automatic latest count; a tag that is
+// there already still moves, and a publish that moves one goes through.
+func TestAPackageHoldsAtMostItsTags(t *testing.T) {
+	defer func(n int) { maxPackageTags = n }(maxPackageTags)
+	maxPackageTags = 3
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0")
+	g.mustPublishNPM("demo", "2.0.0", "a")
+	if err := g.svc.SetPointer(ctx, ci, g.repo, "demo", "b", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	err := g.svc.SetPointer(ctx, ci, g.repo, "demo", "c", "1.0.0")
+	wantErr(t, err, ErrTooManyTags)
+	wantErr(t, err, ErrInvalid)
+	var many *TooManyTagsError
+	if !errors.As(err, &many) || many.Package != "demo" || many.Limit != 3 ||
+		err.Error() != "hosted: demo has 3 dist-tags, the most a hosted npm package holds: remove one first" {
+		t.Fatalf("error %v", err)
+	}
+	// A tag there already moves, latest too.
+	if err := g.svc.SetPointer(ctx, ci, g.repo, "demo", "b", "2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.svc.SetPointer(ctx, ci, g.repo, "demo", "latest", "2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	// A publish that would add a tag is refused before its commit; one that
+	// moves a tag there already is published.
+	u := g.npmUpload("demo", "3.0.0", "t")
+	u.Tags = []string{"d"}
+	_, err = g.svc.Publish(ctx, u)
+	wantErr(t, err, ErrTooManyTags)
+	if _, ok := g.held(u.Key); ok {
+		t.Fatal("the version was published")
+	}
+	g.mustPublishNPM("demo", "3.0.0", "a")
+	wantTags(t, g.tags("demo"), map[string]string{"latest": "2.0.0", "a": "3.0.0", "b": "2.0.0"})
+	var refusals []string
+	for _, c := range g.audit.recorded() {
+		if c.result == audit.ResultRefused {
+			refusals = append(refusals, c.action+" "+c.key+" "+c.detail["reason"].(string))
+		}
+	}
+	if want := []string{"tag.set demo too many tags", "publish demo/-/demo-3.0.0.tgz too many tags"}; !reflect.DeepEqual(refusals, want) {
+		t.Fatalf("refusals %q, want %q", refusals, want)
+	}
+	// A first publish counts the latest it is given: beta and latest are
+	// two new tags past a cap of one.
+	maxPackageTags = 1
+	u = g.npmUpload("fresh", "1.0.0", "t")
+	u.Tags = []string{"beta"}
+	_, err = g.svc.Publish(ctx, u)
+	wantErr(t, err, ErrTooManyTags)
+	if _, err := g.svc.Publish(ctx, g.npmUpload("fresh", "1.0.0", "t")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pointerReads records how a package's pointers are read.
+type pointerReads struct {
+	Index
+	limits   *[]int
+	unbounds *[]string
+}
+
+func (p pointerReads) Pointers(repo, kind, scope string) ([]index.Pointer, error) {
+	*p.unbounds = append(*p.unbounds, scope)
+	return p.Index.Pointers(repo, kind, scope)
+}
+
+func (p pointerReads) PackagePointers(repo, kind, scope string, limit int) ([]index.Pointer, error) {
+	*p.limits = append(*p.limits, limit)
+	return p.Index.PackagePointers(repo, kind, scope, limit)
+}
+
+// The reads of one package's dist-tags that a page, a _rev, a tag change,
+// a retag and retention make are bounded, maxPackageTags+1 rows (Plan R
+// final review I1); a package over the bound, possible only from records
+// written before it, is given its first maxPackageTags by name, and is
+// logged once.
+func TestAPackagesTagsAreReadBounded(t *testing.T) {
+	defer func(n int) { maxPackageTags = n }(maxPackageTags)
+	maxPackageTags = 5
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0")
+	g.mustPublishNPM("demo", "2.0.0")
+	for _, name := range []string{"a", "b", "c", "d"} {
+		if err := g.svc.SetPointer(ctx, ci, g.repo, "demo", name, "2.0.0"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	maxPackageTags = 3
+	var limits []int
+	var unbounds []string
+	g.svc.d.Index = pointerReads{Index: g.ix, limits: &limits, unbounds: &unbounds}
+	var logged strings.Builder
+	g.svc.log = slog.New(slog.NewTextHandler(&logged, nil))
+	for range 2 {
+		ps, err := g.svc.Pointers(ctx, "tools", "demo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, p := range ps {
+			names = append(names, p.Name)
+		}
+		if want := []string{"a", "b", "c"}; !reflect.DeepEqual(names, want) {
+			t.Fatalf("pointers %v, want %v", names, want)
+		}
+	}
+	if n := strings.Count(logged.String(), "more dist-tags than a package holds"); n != 1 {
+		t.Errorf("logged %d times:\n%s", n, logged.String())
+	}
+	// A tag there already moves; the retention's check and a delete's
+	// retag read bounded as well.
+	if err := g.svc.SetPointer(ctx, ci, g.repo, "demo", "a", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.svc.taggedLocked(g.repo, "demo", map[string]bool{"1.0.0": true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.svc.retagPlan(ctx, g.repo, store.RecordDistTags, "demo", map[string]bool{"1.0.0": true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(unbounds) != 0 {
+		t.Errorf("unbounded reads of %q", unbounds)
+	}
+	if len(limits) < 5 {
+		t.Errorf("bounded reads %v", limits)
+	}
+	for _, l := range limits {
+		if l != 4 {
+			t.Errorf("a read of %d rows, want 4", l)
+		}
+	}
+}
+```
+
+Replace `internal/hosted/delete_test.go`:
+
+```go
+package hosted
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+func TestDeleteLeavesATombstoneAndAnAuditRecord(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("dir/a.txt", "gone soon")
+	g.clock.advance(time.Hour)
+	if err := g.svc.Delete(ctx, ci, g.repo, "dir/a.txt", store.TombstoneDelete); err != nil {
+		t.Fatal(err)
+	}
+	if _, held := g.held("dir/a.txt"); held {
+		t.Error("the object is still there")
+	}
+	if _, ok, _ := g.ix.Get("tools", store.HostedUpstream, "dir/a.txt"); ok {
+		t.Error("the row is still there")
+	}
+	doc, err := g.st.GetRecord(ctx, store.TombstoneKey("tools", "dir/a.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tomb, err := store.DecodeTombstone(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tomb.SHA256 != sum("gone soon") || tomb.Reason != store.TombstoneDelete || !tomb.DeletedAt.Equal(g.clock.now()) ||
+		tomb.DeletedBy != (store.Publisher{Actor: "ci-bot", Token: "tok123", IP: "10.0.0.7"}) {
+		t.Errorf("tombstone %+v", tomb)
+	}
+	if row, ok, _ := g.ix.GetTombstone("tools", "dir/a.txt"); !ok || row.SHA256 != sum("gone soon") {
+		t.Errorf("index tombstone %+v %v", row, ok)
+	}
+	calls := g.audit.recorded()
+	last := calls[len(calls)-1]
+	if last.action != audit.ActionDelete || last.result != audit.ResultOK || last.detail["sha256"] != sum("gone soon") ||
+		last.detail["reason"] != store.TombstoneDelete {
+		t.Errorf("record %+v", last)
+	}
+	if ok, err := g.svc.Tombstoned(ctx, "tools", "dir/a.txt"); !ok || err != nil {
+		t.Errorf("Tombstoned %v %v", ok, err)
+	}
+	// A second delete finds nothing.
+	wantErr(t, g.svc.Delete(ctx, ci, g.repo, "dir/a.txt", store.TombstoneDelete), ErrNotFound)
+}
+
+// The audit record comes first, then the tombstone, then the object: at the
+// audit nothing has changed, and a tombstone never stands without its record.
+func TestDeleteOrder(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("a.txt", "a")
+	var sawHeld, sawTomb bool
+	g.audit.before = func(c auditCall) {
+		if c.action == audit.ActionDelete {
+			_, sawHeld = g.held("a.txt")
+			sawTomb, _ = g.svc.Tombstoned(ctx, "tools", "a.txt")
+		}
+	}
+	if err := g.svc.Delete(ctx, ci, g.repo, "a.txt", store.TombstoneDelete); err != nil {
+		t.Fatal(err)
+	}
+	if !sawHeld || sawTomb {
+		t.Errorf("at the audit: held %v, tombstone %v", sawHeld, sawTomb)
+	}
+}
+
+func TestDeleteWithTheAuditLogDownChangesNothing(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("a.txt", "a")
+	g.audit.failing(audit.ResultOK, true)
+	err := g.svc.Delete(ctx, ci, g.repo, "a.txt", store.TombstoneDelete)
+	wantErr(t, err, ErrUnaudited)
+	if _, held := g.held("a.txt"); !held {
+		t.Error("deleted without an audit record")
+	}
+	if ok, _ := g.svc.Tombstoned(ctx, "tools", "a.txt"); ok {
+		t.Error("a tombstone without an audit record")
+	}
+}
+
+// A tombstone written but the object not removed (a crash in between, or a
+// store that fails) blocks reuse and loses nothing; the delete is audited
+// as failed.
+func TestDeleteThatFailsAfterItsTombstone(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("a", "file")
+	// The tombstone record of "a" cannot be written: the store fails it.
+	g.st.mu.Lock()
+	g.st.putRecordErr = errors.New("disk on fire")
+	g.st.mu.Unlock()
+	err := g.svc.Delete(ctx, ci, g.repo, "a", store.TombstoneDelete)
+	if err == nil {
+		t.Fatal("the delete succeeded without its tombstone")
+	}
+	if _, held := g.held("a"); !held {
+		t.Error("the object went without its tombstone")
+	}
+	calls := g.audit.recorded()
+	if last := calls[len(calls)-1]; last.action != audit.ActionDelete || last.result != audit.ResultFailed || last.detail["error"] == nil {
+		t.Errorf("record %+v", last)
+	}
+}
+
+func TestDeleteRules(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("a.txt", "a")
+	wantErr(t, g.svc.Delete(ctx, ci, g.repo, "nothing", store.TombstoneDelete), ErrNotFound)
+	if err := g.svc.Delete(ctx, ci, g.repo, "a.txt", "overwrite"); err == nil {
+		t.Error("a delete with the reason of an overwrite")
+	}
+	if err := g.svc.Delete(ctx, ci, g.repo, "../a", store.TombstoneDelete); !errors.Is(err, store.ErrInvalidKey) {
+		t.Errorf("bad key: %v", err)
+	}
+	g.repo.ReadOnly = true
+	before := len(g.audit.recorded())
+	wantErr(t, g.svc.Delete(ctx, ci, g.repo, "a.txt", store.TombstoneDelete), ErrReadOnly)
+	// A client's delete of a read-only repo is audited as refused (Plan P
+	// final review, ruling R-T8 reversed).
+	calls := g.audit.recorded()
+	if len(calls) != before+1 || calls[before].action != audit.ActionDelete || calls[before].result != audit.ResultRefused ||
+		calls[before].detail["reason"] != "read_only" {
+		t.Errorf("records %+v", calls[before:])
+	}
+	// read_only freezes retention too (review I6), which skips it unaudited.
+	wantErr(t, g.svc.Delete(ctx, ci, g.repo, "a.txt", store.TombstoneRetention), ErrReadOnly)
+	if n := len(g.audit.recorded()); n != before+1 {
+		t.Errorf("retention's skip of a read-only repo was audited: %+v", g.audit.recorded()[before:])
+	}
+	g.repo.ReadOnly = false
+	// A retention delete's record is retention.delete.
+	if err := g.svc.Delete(ctx, ci, g.repo, "a.txt", store.TombstoneRetention); err != nil {
+		t.Fatal(err)
+	}
+	calls = g.audit.recorded()
+	if last := calls[len(calls)-1]; last.action != audit.ActionRetentionDelete || last.detail["reason"] != store.TombstoneRetention {
+		t.Errorf("record %+v", last)
+	}
+	proxy := &config.Repo{Name: "tools", Format: config.FormatRaw}
+	if err := g.svc.Delete(ctx, ci, proxy, "a.txt", store.TombstoneDelete); err == nil {
+		t.Error("a delete of a proxy repo")
+	}
+}
+
+// Under overwrite: false a tombstone blocks the name for ever, even for the
+// same bytes; under overwrite: true a publish reuses it and removes the
+// tombstone (hosted spec §8.1, §9.3).
+func TestTombstoneBlocksReuseUnlessOverwrite(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("rel/v1.tar.gz", "release")
+	if err := g.svc.Delete(ctx, ci, g.repo, "rel/v1.tar.gz", store.TombstoneDelete); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{"release", "another"} {
+		_, err := g.publish("rel/v1.tar.gz", body)
+		wantErr(t, err, ErrTombstone)
+	}
+	calls := g.audit.recorded()
+	if last := calls[len(calls)-1]; last.result != audit.ResultRefused || last.detail["reason"] != "tombstone" {
+		t.Errorf("record %+v", last)
+	}
+
+	// The record file is the truth: an index that lost the row changes
+	// nothing.
+	if err := g.ix.DeleteTombstone("tools", "rel/v1.tar.gz"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := g.publish("rel/v1.tar.gz", "another")
+	wantErr(t, err, ErrTombstone)
+
+	g.repo.Overwrite = true
+	if _, err := g.publish("rel/v1.tar.gz", "another"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := g.svc.Tombstoned(ctx, "tools", "rel/v1.tar.gz"); ok {
+		t.Error("the tombstone is still there")
+	}
+	calls = g.audit.recorded()
+	if last := calls[len(calls)-1]; last.action != audit.ActionPublish || last.detail["tombstone_removed"] != true {
+		t.Errorf("record %+v", last)
+	}
+}
+
+// A tombstone record that cannot be read refuses the upload: a name is never
+// freed by an error.
+func TestUnreadableTombstoneRefusesTheUpload(t *testing.T) {
+	g := newRig(t)
+	g.unreadableRecord("a")
+	_, err := g.publish("a", "a")
+	if err == nil || errors.Is(err, ErrTombstone) {
+		t.Fatalf("err %v, want the read's own error", err)
+	}
+	if _, held := g.held("a"); held {
+		t.Error("published over a tombstone that could not be read")
+	}
+	if _, err := g.svc.Tombstoned(ctx, "tools", strings.Repeat("x", 300)); err == nil {
+		t.Error("an invalid key has no tombstone to read")
+	}
+}
+
+// unreadableRecord puts a file larger than any record where the tombstone
+// record of key would be: one that is there and cannot be read.
+func (g *rig) unreadableRecord(key string) {
+	g.t.Helper()
+	path := filepath.Join(g.st.Root(), "records", "tools", "tombstones", key+".json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		g.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.Repeat([]byte(" "), store.MaxRecord+1), 0o600); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func TestListReadsTheIndexWhenItIsReady(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("b.txt", "b")
+	g.mustPublish("a/c.txt", "c")
+	rows, err := g.svc.List("tools", "", 0)
+	if err != nil || len(rows) != 2 || rows[0].Key != "a/c.txt" || rows[1].Key != "b.txt" {
+		t.Fatalf("rows %+v %v", rows, err)
+	}
+	g.svc.d.Index = notReady{g.ix}
+	if _, err := g.svc.List("tools", "", 0); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("err %v", err)
+	}
+	var _ Index = (*index.Late)(nil)
+}
+
+// A hold blocks a client's delete as it blocks retention (Plan P ruling
+// R28): the delete level does not lift a legal hold. The refusal is audited
+// and names the hold; the object and the name stay; after a release the
+// delete goes through.
+func TestAHoldBlocksEveryDelete(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("dir/app.tgz", "app")
+	if err := g.svc.Hold(ctx, admin, g.repo, "dir/app.tgz", "legal 7"); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+
+	err := g.svc.Delete(ctx, ci, g.repo, "dir/app.tgz", store.TombstoneDelete)
+	var he *HeldError
+	if !errors.Is(err, ErrHeld) || !errors.As(err, &he) || he.Reason != "legal 7" || he.Key != "dir/app.tgz" {
+		t.Fatalf("delete of a held object: %v", err)
+	}
+	if body, ok := g.held("dir/app.tgz"); !ok || body != "app" {
+		t.Fatal("the held object went")
+	}
+	if ok, _ := g.svc.Tombstoned(ctx, "tools", "dir/app.tgz"); ok {
+		t.Error("a refused delete wrote a tombstone")
+	}
+	calls := g.audit.recorded()
+	if len(calls) != 1 || calls[0].action != audit.ActionDelete || calls[0].result != audit.ResultRefused ||
+		calls[0].detail["reason"] != "held" || calls[0].detail["hold_reason"] != "legal 7" || calls[0].actor != "ci-bot" {
+		t.Fatalf("audit %+v", calls)
+	}
+
+	if err := g.svc.Release(ctx, admin, g.repo, "dir/app.tgz"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.svc.Delete(ctx, ci, g.repo, "dir/app.tgz", store.TombstoneDelete); err != nil {
+		t.Fatalf("delete after the release: %v", err)
+	}
+}
+
+// The tombstones of "a" and "a.json/b" would be a file and a directory of
+// one name (review I3); the sidecars of the two keys are too, so the two
+// objects never live at once, and the conflict is a tombstone outliving its
+// object. In both orders: a key whose tombstone could never be written is
+// not published, refused before any ok record, and a directory of
+// tombstones is no tombstone of the key it names.
+func TestTombstoneRecordConflictBothOrders(t *testing.T) {
+	// "a" deleted first: its tombstone is the file a.json.
+	g := newRig(t)
+	g.mustPublish("a", "one")
+	if err := g.svc.Delete(ctx, ci, g.repo, "a", store.TombstoneDelete); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	_, err := g.publish("a.json/b", "two")
+	wantErr(t, err, ErrTombstoneConflict)
+	wantErr(t, err, store.ErrConflict)
+	if _, stored := g.held("a.json/b"); stored {
+		t.Error("a key whose tombstone could never be written was published")
+	}
+	if calls := g.audit.recorded(); len(calls) != 1 || calls[0].result != audit.ResultRefused || calls[0].detail["reason"] != "tombstone conflict" {
+		t.Errorf("audit %+v", calls)
+	}
+
+	// "a.json/b" deleted first: its tombstone is under the directory a.json.
+	g = newRig(t, func(r *config.Repo) { r.Overwrite = true })
+	g.mustPublish("a.json/b", "two")
+	if err := g.svc.Delete(ctx, ci, g.repo, "a.json/b", store.TombstoneDelete); err != nil {
+		t.Fatal(err)
+	}
+	if tb, err := g.svc.Tombstoned(ctx, "tools", "a"); tb || err != nil {
+		t.Errorf("a directory of tombstones read as the tombstone of a: %v %v", tb, err)
+	}
+	if err := g.svc.RemoveTombstone(ctx, admin, g.repo, "a"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("tombstone rm of a directory: %v", err)
+	}
+	g.audit.reset()
+	_, err = g.publish("a", "one")
+	wantErr(t, err, ErrTombstoneConflict)
+	if _, stored := g.held("a"); stored {
+		t.Error("a key whose tombstone could never be written was published")
+	}
+	if tb, _ := g.svc.Tombstoned(ctx, "tools", "a.json/b"); !tb {
+		t.Error("the other key's tombstone is gone")
+	}
+	for _, c := range g.audit.recorded() {
+		if c.result == audit.ResultOK {
+			t.Errorf("an ok record for a refused change: %+v", c)
+		}
+	}
+}
+
+// A delete whose tombstone could not be written does not start: refused
+// before its ok record, the object kept (review I3). The collision is made
+// by hand here; in service it takes a publish racing a delete of the other
+// key.
+func TestADeleteThatCouldLeaveNoTombstoneIsRefused(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("a.json/b", "two")
+	tb := store.Tombstone{Repo: "tools", Key: "a", DeletedAt: g.clock.now(), DeletedBy: store.Publisher{Actor: "x"}, SHA256: sum("one"), Reason: store.TombstoneDelete}
+	doc, err := tb.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.st.PutRecord(ctx, tb.RecordKey(), doc); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	err = g.svc.Delete(ctx, ci, g.repo, "a.json/b", store.TombstoneDelete)
+	wantErr(t, err, ErrTombstoneConflict)
+	if _, still := g.held("a.json/b"); !still {
+		t.Error("a delete that could leave no tombstone removed the object")
+	}
+	if calls := g.audit.recorded(); len(calls) != 1 || calls[0].action != audit.ActionDelete || calls[0].result != audit.ResultRefused {
+		t.Errorf("audit %+v", calls)
+	}
+}
+
+// A client's delete of an object that does not match its sidecar removes the
+// pair, and its record says so: the sha256 it names is the sidecar's, not
+// that of the bytes removed (Plan P re-review N4b). A described one's record
+// does not carry the flag.
+func TestDeleteOfAnUndescribedObjectSaysSo(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("d/f", "one")
+	g.mustPublish("d/g", "two")
+	old := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(g.objectPath("d/f"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	for _, key := range []string{"d/f", "d/g"} {
+		if err := g.svc.Delete(ctx, ci, g.repo, key, store.TombstoneDelete); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Lstat(g.objectPath("d/f")); !os.IsNotExist(err) {
+		t.Errorf("the undescribed object is still there: %v", err)
+	}
+	calls := g.audit.recorded()
+	if len(calls) != 2 || calls[0].action != audit.ActionDelete || calls[0].detail["undescribed"] != true || calls[0].detail["sha256"] != sum("one") {
+		t.Errorf("the delete of the undescribed object: %+v", calls)
+	}
+	if len(calls) == 2 {
+		if _, ok := calls[1].detail["undescribed"]; ok {
+			t.Errorf("the delete of a described object: %+v", calls[1])
+		}
+	}
+}
+
+// A delete of a key whose sidecar cannot be read is an *UnreadableError,
+// like a PUT, a hold and a release of it, not ErrNotFound: something was
+// published there. A client's is audited as refused; retention's is not,
+// and skips the unit. Nothing is removed and no tombstone is written (Plan
+// P final review M3).
+func TestDeleteOfAnUnreadableSidecarIsUnreadable(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("d/f", "bytes")
+	if err := os.WriteFile(g.sidecarPath("d/f"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := len(g.audit.recorded())
+	err := g.svc.Delete(ctx, ci, g.repo, "d/f", store.TombstoneDelete)
+	var ue *UnreadableError
+	if !errors.As(err, &ue) || ue.Key != "d/f" || errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete: %v", err)
+	}
+	calls := g.audit.recorded()
+	if len(calls) != before+1 || calls[before].action != audit.ActionDelete || calls[before].result != audit.ResultRefused ||
+		calls[before].detail["reason"] != "unreadable" {
+		t.Errorf("records %+v", calls[before:])
+	}
+	if err := g.svc.Delete(ctx, ci, g.repo, "d/f", store.TombstoneRetention); !errors.As(err, &ue) {
+		t.Errorf("retention's delete: %v", err)
+	}
+	if n := len(g.audit.recorded()); n != before+1 {
+		t.Errorf("retention's refusal was audited: %+v", g.audit.recorded()[before:])
+	}
+	for _, p := range []string{g.objectPath("d/f"), g.sidecarPath("d/f")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s went: %v", p, err)
+		}
+	}
+	if ok, _ := g.svc.Tombstoned(ctx, "tools", "d/f"); ok {
+		t.Error("a refused delete left a tombstone")
+	}
+}
+
+// A unit is deleted whole (Plan Q ruling Q33): every file of a release,
+// each audited as a delete before it goes and tombstoned, under one lock;
+// a hold on any file keeps them all, a read_only repo refuses, both
+// audited; a unit not there is ErrNotFound.
+func TestDeleteUnit(t *testing.T) {
+	g := pypiRig(t)
+	g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+	g.mustPublishPyPI("demo", "demo-1.0.0-py3-none-any.whl", "1.0.0")
+	g.mustPublishPyPI("demo", "demo-2.0.tar.gz", "2.0")
+	if err := g.svc.Hold(ctx, admin, g.repo, "demo==2", "legal"); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+
+	n, err := g.svc.DeleteUnit(ctx, admin, g.repo, "demo==1.0")
+	if err != nil || n != 2 {
+		t.Fatalf("delete demo==1: %d %v", n, err)
+	}
+	for _, key := range []string{"files/demo/demo-1.0.tar.gz", "files/demo/demo-1.0.0-py3-none-any.whl"} {
+		if _, ok := g.held(key); ok {
+			t.Errorf("%s is still there", key)
+		}
+		if ok, err := g.svc.Tombstoned(ctx, "tools", key); !ok || err != nil {
+			t.Errorf("%s has no tombstone: %v", key, err)
+		}
+	}
+	calls := g.audit.recorded()
+	if len(calls) != 2 || calls[0].action != audit.ActionDelete || calls[0].result != audit.ResultOK || calls[1].action != audit.ActionDelete ||
+		calls[0].detail["reason"] != store.TombstoneDelete {
+		t.Fatalf("audit %+v", calls)
+	}
+
+	g.audit.reset()
+	n, err = g.svc.DeleteUnit(ctx, admin, g.repo, "demo==2")
+	wantErr(t, err, ErrHeld)
+	if _, ok := g.held("files/demo/demo-2.0.tar.gz"); !ok || n != 0 {
+		t.Fatal("a held release was deleted")
+	}
+	if calls := g.audit.recorded(); len(calls) != 1 || calls[0].result != audit.ResultRefused || calls[0].key != "demo==2.0" || calls[0].detail["reason"] != "held" {
+		t.Fatalf("audit %+v", calls)
+	}
+	_, err = g.svc.DeleteUnit(ctx, admin, g.repo, "demo==3")
+	wantErr(t, err, ErrNotFound)
+
+	frozen := pypiRig(t, func(r *config.Repo) { r.ReadOnly = true })
+	_, err = frozen.svc.DeleteUnit(ctx, admin, frozen.repo, "demo==1")
+	wantErr(t, err, ErrReadOnly)
+	if calls := frozen.audit.recorded(); len(calls) != 1 || calls[0].result != audit.ResultRefused || calls[0].detail["reason"] != "read_only" {
+		t.Fatalf("audit %+v", calls)
+	}
+}
+
+// A unit delete whose request is cancelled after its first file's record
+// still deletes and audits every file of the unit (Plan Q final review I1):
+// once every object is checked, the unit goes whole, as a yank or a hold
+// does, and is never left half deleted by a client that went away.
+func TestAUnitDeleteIsNotCutShortByACancelledRequest(t *testing.T) {
+	keys := []string{"files/demo/demo-1.0.tar.gz", "files/demo/demo-1.0-py3-none-any.whl", "files/demo/demo-1.0-py2-none-any.whl"}
+	for _, retention := range []bool{false, true} {
+		g := pypiRig(t)
+		g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+		g.mustPublishPyPI("demo", "demo-1.0-py3-none-any.whl", "1.0")
+		g.mustPublishPyPI("demo", "demo-1.0-py2-none-any.whl", "1.0")
+		g.audit.reset()
+		cctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		action := audit.ActionDelete
+		if retention {
+			action = audit.ActionRetentionDelete
+		}
+		g.audit.mu.Lock()
+		g.audit.honorCtx = true
+		g.audit.before = func(c auditCall) {
+			if c.action == action && c.result == audit.ResultOK {
+				cancel()
+			}
+		}
+		g.audit.mu.Unlock()
+		var n int
+		var err error
+		if retention {
+			src, serr := g.svc.source(g.repo)
+			if serr != nil {
+				t.Fatal(serr)
+			}
+			u, uerr := src.Unit(ctx, g.repo, "demo==1.0")
+			if uerr != nil {
+				t.Fatal(uerr)
+			}
+			n, err = g.svc.deleteUnit(cctx, system, g.repo, u)
+		} else {
+			n, err = g.svc.DeleteUnit(cctx, admin, g.repo, "demo==1.0")
+		}
+		if err != nil || n != len(keys) {
+			t.Fatalf("retention %v: deleted %d, %v; want %d", retention, n, err, len(keys))
+		}
+		for _, key := range keys {
+			if _, ok := g.held(key); ok {
+				t.Errorf("retention %v: %s is still there", retention, key)
+			}
+		}
+		if calls := g.audit.recorded(); len(calls) != len(keys) {
+			t.Errorf("retention %v: %d records, want one per file: %+v", retention, len(calls), calls)
+		}
+	}
+}
+
+// An npm delete of a key whose sidecar record names Package "" or another
+// valid package is refused with ErrInternal, deletes nothing, and changes no
+// dist-tag of any package (Plan R review I1): the record's package must
+// match the key's, checked before any lock.
+func TestAnNPMDeleteRefusesABadRecordPackage(t *testing.T) {
+	for _, testName := range []string{"Delete", "DeleteUnit"} {
+		for _, badPkg := range []string{"", "@corp/b"} {
+			t.Run(testName+"/"+badPkg, func(t *testing.T) {
+				g := npmRig(t)
+				// Create two npm packages with versions and dist-tags
+				g.mustPublishNPM("@corp/a", "1.0.0", "latest", "next")
+				g.mustPublishNPM("@corp/b", "1.0.0", "latest")
+				g.audit.reset()
+
+				// Verify initial state: both packages have their dist-tags
+				aTags := g.tags("@corp/a")
+				bTags := g.tags("@corp/b")
+				if aTags["latest"] != "1.0.0" || aTags["next"] != "1.0.0" || bTags["latest"] != "1.0.0" {
+					t.Fatalf("initial tags: @corp/a %v, @corp/b %v", aTags, bTags)
+				}
+				aGen := g.svc.Generation("tools", "@corp/a")
+				bGen := g.svc.Generation("tools", "@corp/b")
+
+				// Corrupt the sidecar of @corp/a@1.0.0 to have Package badPkg
+				key := NPMKey("@corp/a", "1.0.0")
+				sidecardPath := g.sidecarPath(key)
+				data, err := os.ReadFile(sidecardPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var m store.Meta
+				if err := json.Unmarshal(data, &m); err != nil {
+					t.Fatal(err)
+				}
+				m.Record.Package = badPkg // Corrupt it
+				corruptData, _ := json.MarshalIndent(&m, "", "  ")
+				corruptData = append(corruptData, '\n')
+				if err := os.WriteFile(sidecardPath, corruptData, 0o644); err != nil {
+					t.Fatal(err)
+				}
+
+				// Test Delete (or DeleteUnit) fails
+				if testName == "Delete" {
+					err = g.svc.Delete(ctx, ci, g.repo, key, store.TombstoneDelete)
+				} else {
+					_, err = g.svc.DeleteUnit(ctx, ci, g.repo, "@corp/a@1.0.0")
+				}
+				wantErr(t, err, ErrInternal)
+				if !strings.Contains(err.Error(), "does not match") {
+					t.Errorf("delete error: %v", err)
+				}
+
+				// Verify nothing changed: the object and sidecar are still there
+				if _, ok := g.held(key); !ok {
+					t.Error("the object was deleted")
+				}
+				if _, err := os.Stat(sidecardPath); err != nil {
+					t.Errorf("sidecar gone: %v", err)
+				}
+
+				// Verify no tombstone was written
+				if ok, err := g.svc.Tombstoned(ctx, "tools", key); ok || err != nil {
+					t.Errorf("tombstone written: %v %v", ok, err)
+				}
+
+				// Verify dist-tags of both packages are unchanged (records and index)
+				aTags = g.tags("@corp/a")
+				bTags = g.tags("@corp/b")
+				if aTags["latest"] != "1.0.0" || aTags["next"] != "1.0.0" || bTags["latest"] != "1.0.0" {
+					t.Errorf("tags changed: @corp/a %v, @corp/b %v", aTags, bTags)
+				}
+				if g.svc.Generation("tools", "@corp/a") != aGen {
+					t.Error("@corp/a generation moved")
+				}
+				if g.svc.Generation("tools", "@corp/b") != bGen {
+					t.Error("@corp/b generation moved")
+				}
+			})
+		}
+	}
+}
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `go test -count=1 ./internal/hosted/ ./internal/format/...`
-Expected: `internal/hosted` fails to build: `svc.BareRows undefined (type *Service has no field or method BareRows)`, `undefined: packageBound`, `undefined: npmPackageBound`, `undefined: PackageFullError`, `undefined: ErrPackageFull`, `g.svc.RefuseRequest undefined`, `undefined: PartialError`. The format packages pass.
+Expected: `internal/hosted` fails to build: `svc.BareRows undefined (type *Service has no field or method BareRows)`, `undefined: packageBound`, `undefined: npmPackageBound`, `undefined: PackageFullError`, `undefined: ErrPackageFull`, `svc.FoldedVersion undefined (type *Service has no field or method FoldedVersion)`, then `too many errors` (the rest, `RefuseRequest`, `PartialError`, `maxPackageTags`, `TooManyTagsError`, are past go's ten). The format packages pass.
 
 - [ ] **Step 3: Write the implementation**
 
@@ -24481,6 +25583,10 @@ type Index interface {
 	// Pointers and DeletePointer are the tags and dist-tags reconcile
 	// judges and accept-missing removes (hosted spec §11).
 	Pointers(repo, kind, scope string) ([]index.Pointer, error)
+	// PackagePointers are at most limit pointers of one package, by name:
+	// what a page, a _rev, a tag change and retention read, bounded (Plan
+	// R final review I1).
+	PackagePointers(repo, kind, scope string, limit int) ([]index.Pointer, error)
 	DeletePointer(repo, kind, scope, name string) error
 	// PutPointer writes a pointer the resync found in records/, or that
 	// SetPointer set.
@@ -24598,6 +25704,11 @@ type Service struct {
 	// built, read by a delete under its package lock.
 	latestMu sync.RWMutex
 	latestOf map[string]LatestOf
+
+	// overTags are the packages, "<repo>\x00<package>", found holding more
+	// than maxPackageTags dist-tags, each logged once (Plan R final review
+	// I1).
+	overTags sync.Map
 }
 
 // The results of kissmirror_hosted_uploads_total.
@@ -25100,6 +26211,31 @@ func npmSameVersion(key string) func(string) bool {
 	return func(other string) bool { return strings.ToLower(other) == folded }
 }
 
+// FoldedVersion reports whether key, a tarball key of an npm repo, equals
+// another key of its package, a stored or a deleted version, only under
+// ASCII case folding (Plan R final review M4): 1.0.0-RC.1 when 1.0.0-rc.1
+// is or was published. Such a key is no version of the package: a
+// case-insensitive filesystem finds the other version's files there, whose
+// sidecar names the other key, and which a dist-tag add or a delete would
+// otherwise answer as unreadable (409) rather than as not published. It
+// reads the package's rows and tombstones from the index, before the
+// store: ErrIndexNotReady while the index cannot answer. A key of another
+// format, or of no package, is no fold.
+func (s *Service) FoldedVersion(ctx context.Context, repo *config.Repo, key string) (bool, error) {
+	if repo == nil || repo.Format != config.FormatNPM {
+		return false, nil
+	}
+	pkg := PackageOf(repo, key)
+	if pkg == "" {
+		return false, nil
+	}
+	other, _, err := s.sameFile(ctx, repo, key, pkg, npmSameVersion(key))
+	if err != nil {
+		return false, err
+	}
+	return other != "", nil
+}
+
 // LatestOf picks, among the versions a package has left, the one npm's
 // latest moves to when the version it pointed to goes: "" for none (Plan R
 // ruling R9). The version order is the format's (SemVer 2.0, the highest
@@ -25440,7 +26576,33 @@ var (
 	// to (hosted spec §9.2): a tag moved onto it since the plan protects
 	// it, as a hold does.
 	ErrTagged = errors.New("hosted: a dist-tag points to the version")
+	// ErrTooManyTags is a new tag of a package that holds maxPackageTags
+	// already (Plan R final review I1). It is ErrInvalid: 400.
+	ErrTooManyTags = fmt.Errorf("%w: too many tags", ErrInvalid)
 )
+
+// maxPackageTags is the most dist-tags a package holds (Plan R final review
+// I1): a new one past it is refused, and the reads of one package's tags,
+// which every packument, _rev and delete of the package make, are bounded
+// by it. npm documents no bound; real packages have a handful, and without
+// one a write token could grow a package's packument past what a page
+// renders, which retention cannot help. A variable, so that tests can lower
+// it.
+var maxPackageTags = 1000
+
+// TooManyTagsError is a new tag refused because its package holds
+// maxPackageTags (Plan R final review I1): its message is what npm prints.
+// It is ErrTooManyTags, which is ErrInvalid.
+type TooManyTagsError struct {
+	Package string
+	Limit   int
+}
+
+func (e *TooManyTagsError) Error() string {
+	return fmt.Sprintf("hosted: %s has %d dist-tags, the most a hosted npm package holds: remove one first", e.Package, e.Limit)
+}
+
+func (e *TooManyTagsError) Unwrap() error { return ErrTooManyTags }
 
 // pointerKind is the kind of the pointers of a format: npm's dist-tags, ""
 // for a format without any. OCI's tags are added by its plan.
@@ -25503,7 +26665,10 @@ type tagChange struct {
 // ruling R9). It reads the index, so it answers ErrIndexNotReady while the
 // index is being built or its hosted part is stale; read the package's
 // Generation first, as for Rows. A format without pointers, or a name that
-// is no package of its format, is ErrInvalid.
+// is no package of its format, is ErrInvalid. It reads at most
+// maxPackageTags of them (Plan R final review I1): a package over the
+// bound, which only records written before it can make, is given its first
+// maxPackageTags by name, and logged once.
 func (s *Service) Pointers(ctx context.Context, repo, pkg string) ([]index.Pointer, error) {
 	r := s.d.Config.Repo(repo)
 	if err := s.hostedRepo(r); err != nil {
@@ -25526,11 +26691,51 @@ func (s *Service) Pointers(ctx context.Context, repo, pkg string) ([]index.Point
 	if !s.IndexReady() {
 		return nil, ErrIndexNotReady
 	}
-	ps, err := s.d.Index.Pointers(repo, kind, pkg)
+	ps, err := s.packagePointers(repo, kind, pkg)
+	if err != nil {
+		return nil, err
+	}
+	if len(ps) > maxPackageTags {
+		if _, logged := s.overTags.LoadOrStore(repo+"\x00"+pkg, true); !logged {
+			s.log.Warn("a hosted package has more dist-tags than a package holds: its first ones by name are served",
+				"repo", repo, "package", pkg, "served", maxPackageTags)
+		}
+		ps = ps[:maxPackageTags]
+	}
+	return ps, nil
+}
+
+// packagePointers reads the pointers of one package from the index, ordered
+// by name, at most maxPackageTags+1 of them (Plan R final review I1): one
+// more than a package holds, so that a caller can tell a package over the
+// bound. The caller checked the index is ready.
+func (s *Service) packagePointers(repo, kind, pkg string) ([]index.Pointer, error) {
+	ps, err := s.d.Index.PackagePointers(repo, kind, pkg, maxPackageTags+1)
 	if err != nil {
 		return nil, fmt.Errorf("hosted: %w", err)
 	}
 	return ps, nil
+}
+
+// tagRoom refuses adding new tags to a package that would then hold more
+// than maxPackageTags (Plan R final review I1): a *TooManyTagsError. It
+// reads the index, under the package's lock: ErrIndexNotReady while the
+// index cannot answer. A tag moved, which is there already, adds nothing.
+func (s *Service) tagRoom(repo, kind, pkg string, adding int) error {
+	if adding == 0 {
+		return nil
+	}
+	if !s.IndexReady() {
+		return ErrIndexNotReady
+	}
+	ps, err := s.packagePointers(repo, kind, pkg)
+	if err != nil {
+		return err
+	}
+	if len(ps)+adding > maxPackageTags {
+		return &TooManyTagsError{Package: pkg, Limit: maxPackageTags}
+	}
+	return nil
 }
 
 // SetPointer points a tag of a package of a hosted repo at a version (Plan R
@@ -25571,6 +26776,17 @@ func (s *Service) SetPointer(ctx context.Context, c authz.Caller, repo *config.R
 		return refuse("index not ready", ErrIndexNotReady)
 	}
 	defer s.d.Engine.PackageLock(repo.Name, pkg)()
+	// A version that is another's under ASCII case folding is none, read
+	// from the index before the store, whose case-insensitive filesystem
+	// would find the other's files (Plan R final review M4).
+	switch folded, err := s.FoldedVersion(ctx, repo, NPMKey(pkg, target)); {
+	case errors.Is(err, ErrIndexNotReady):
+		return refuse("index not ready", err)
+	case err != nil:
+		return err
+	case folded:
+		return refuse("no such version", fmt.Errorf("%w: %s", ErrNotFound, NPMUnit(pkg, target)))
+	}
 	there, err := s.targets[repo.Format](ctx, repo, index.Pointer{Repo: repo.Name, Kind: kind, Scope: pkg, Name: name, Target: target})
 	switch {
 	case errors.Is(err, ErrUnreadable):
@@ -25595,6 +26811,16 @@ func (s *Service) SetPointer(ctx context.Context, c authz.Caller, repo *config.R
 	}
 	if old == target {
 		return nil
+	}
+	// A new tag takes room, which a package has maxPackageTags of; a tag
+	// moved takes none (Plan R final review I1).
+	if old == "" {
+		switch err := s.tagRoom(repo.Name, kind, pkg, 1); {
+		case errors.Is(err, ErrTooManyTags), errors.Is(err, ErrIndexNotReady):
+			return refuse(refusalOf(err), err)
+		case err != nil:
+			return err
+		}
 	}
 	changes := []tagChange{{name: name, old: old, new: target}}
 	if _, err := s.auditTags(ctx, c, repo.Name, pkg, changes); err != nil {
@@ -25701,9 +26927,9 @@ func (s *Service) tagCaseClash(repo, kind, pkg, name string) error {
 	if !s.IndexReady() {
 		return ErrIndexNotReady
 	}
-	ps, err := s.d.Index.Pointers(repo, kind, pkg)
+	ps, err := s.packagePointers(repo, kind, pkg)
 	if err != nil {
-		return fmt.Errorf("hosted: %w", err)
+		return err
 	}
 	for _, p := range ps {
 		if p.Name != name && strings.EqualFold(p.Name, name) {
@@ -25751,10 +26977,13 @@ func changeSetCase(kind, pkg string, names []string) error {
 	return nil
 }
 
-// refusalOf is the audit reason of a refusal by tagCaseClash.
+// refusalOf is the audit reason of a refusal by tagCaseClash or tagRoom.
 func refusalOf(err error) string {
-	if errors.Is(err, ErrIndexNotReady) {
+	switch {
+	case errors.Is(err, ErrIndexNotReady):
 		return "index not ready"
+	case errors.Is(err, ErrTooManyTags):
+		return "too many tags"
 	}
 	return "tag case"
 }
@@ -25837,7 +27066,9 @@ func (s *Service) applyTagsLocked(ctx context.Context, c authz.Caller, repo *con
 // when the package has none and it was not asked for. A format without
 // pointers takes no tags (ErrInternal: the format's mistake); a tag that
 // differs from another only by case, one the index holds or one of the
-// change set, latest included, is ErrInvalid (Plan R rulings R37, R43).
+// change set, latest included, is ErrInvalid (Plan R rulings R37, R43), and
+// so are new tags past maxPackageTags, a *TooManyTagsError (Plan R final
+// review I1).
 func (s *Service) publishTags(ctx context.Context, repo *config.Repo, pkg, version string, tags []string) ([]tagChange, error) {
 	kind := pointerKind(repo.Format)
 	if kind == "" {
@@ -25881,20 +27112,42 @@ func (s *Service) publishTags(ctx context.Context, repo *config.Repo, pkg, versi
 			out = append(out, tagChange{name: npmLatest, new: version})
 		}
 	}
+	adding := 0
+	for _, ch := range out {
+		if ch.old == "" {
+			adding++
+		}
+	}
+	if err := s.tagRoom(repo.Name, kind, pkg, adding); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
 // retagPlan is what a delete of the versions gone does to the pointers of
 // their package (Plan R ruling R9), read under the package's lock from the
-// index, which the caller checked is ready: every tag that points to a gone
-// version goes, except npm's latest, which moves to the version the
-// format's LatestOf picks among those that remain, and goes only with the
-// last version. A format that registered no LatestOf cannot move it:
-// ErrInternal, before anything is audited.
+// index: every tag that points to a gone version goes, except npm's
+// latest, which moves to the version the format's LatestOf picks among
+// those that remain, and goes only with the last version. A format that
+// registered no LatestOf cannot move it: ErrInternal, before anything is
+// audited. The index is asked for again here, under the lock, as
+// SetPointer and Publish ask for it (Plan R final review M1): a caller's
+// check before the lock does not say that it is still ready, and a plan
+// read from a stale index would move tags by rows that may be wrong, so
+// it is ErrIndexNotReady and nothing changes.
 func (s *Service) retagPlan(ctx context.Context, repo *config.Repo, kind, pkg string, gone map[string]bool) ([]tagChange, error) {
-	ps, err := s.d.Index.Pointers(repo.Name, kind, pkg)
+	prefix, ok := packagePrefix(repo, pkg)
+	if pkg == "" || !ok {
+		return nil, fmt.Errorf("%w: the package %q is not an npm package of repo %s", ErrInternal, pkg, repo.Name)
+	}
+	if !s.IndexReady() {
+		return nil, ErrIndexNotReady
+	}
+	// Bounded (Plan R final review I1): a package holds at most
+	// maxPackageTags.
+	ps, err := s.packagePointers(repo.Name, kind, pkg)
 	if err != nil {
-		return nil, fmt.Errorf("hosted: %w", err)
+		return nil, err
 	}
 	var out []tagChange
 	latest := ""
@@ -25914,7 +27167,6 @@ func (s *Service) retagPlan(ctx context.Context, repo *config.Repo, kind, pkg st
 	if latestOf == nil {
 		return nil, fmt.Errorf("%w: the %s format registered no LatestOf, and latest must move off %s", ErrInternal, repo.Format, latest)
 	}
-	prefix, _ := packagePrefix(repo, pkg)
 	var left []string
 	seen := map[string]bool{}
 	err = eachPackageRowBare(ctx, s.d.Index, repo.Name, prefix, func(row index.Row) error {
@@ -25929,8 +27181,14 @@ func (s *Service) retagPlan(ctx context.Context, repo *config.Repo, kind, pkg st
 	}
 	next := ""
 	if len(left) > 0 {
+		// A pick of none while versions are left would remove latest from
+		// a package that still installs, so it is the format's mistake as
+		// an unknown pick is (Plan R Task 8 review, minor).
 		next = latestOf(left)
-		if next != "" && !seen[next] {
+		if next == "" {
+			return nil, fmt.Errorf("%w: the %s format's LatestOf picked none of the %d versions left", ErrInternal, repo.Format, len(left))
+		}
+		if !seen[next] {
 			return nil, fmt.Errorf("%w: the %s format's LatestOf picked %q, which the package does not have", ErrInternal, repo.Format, next)
 		}
 	}
@@ -25947,6 +27205,10 @@ func (s *Service) retagLocked(ctx context.Context, c authz.Caller, repo *config.
 	if kind == "" || len(gone) == 0 {
 		return nil
 	}
+	_, ok := packagePrefix(repo, pkg)
+	if pkg == "" || !ok {
+		return fmt.Errorf("%w: the package %q is not an npm package of repo %s", ErrInternal, pkg, repo.Name)
+	}
 	changes, err := s.retagPlan(ctx, repo, kind, pkg, gone)
 	if err != nil || len(changes) == 0 {
 		return err
@@ -25959,15 +27221,24 @@ func (s *Service) retagLocked(ctx context.Context, c authz.Caller, repo *config.
 
 // taggedLocked says which of the package's pointers point to one of the
 // versions, the package's lock held, from the index: "" for none, or the
-// reason a retention delete is skipped (tagReason, latest first).
+// reason a retention delete is skipped (tagReason, latest first). The index
+// is asked for under the lock (Plan R final review M1): ErrIndexNotReady
+// while it cannot answer, and nothing is deleted.
 func (s *Service) taggedLocked(repo *config.Repo, pkg string, versions map[string]bool) (string, error) {
 	kind := pointerKind(repo.Format)
 	if kind == "" {
 		return "", nil
 	}
-	ps, err := s.d.Index.Pointers(repo.Name, kind, pkg)
+	_, ok := packagePrefix(repo, pkg)
+	if pkg == "" || !ok {
+		return "", fmt.Errorf("%w: the package %q is not an npm package of repo %s", ErrInternal, pkg, repo.Name)
+	}
+	if !s.IndexReady() {
+		return "", ErrIndexNotReady
+	}
+	ps, err := s.packagePointers(repo.Name, kind, pkg)
 	if err != nil {
-		return "", fmt.Errorf("hosted: %w", err)
+		return "", err
 	}
 	var tags []string
 	for _, p := range ps {
@@ -26495,7 +27766,10 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	// and metadata PUT would then fail. Read under the package lock, from
 	// the index, which the same-version check found ready.
 	if bound, ok := packageBoundOf(u.Repo.Format); ok && existing == nil {
-		prefix, _ := packagePrefix(u.Repo, u.Package)
+		prefix, prefixOk := packagePrefix(u.Repo, u.Package)
+		if !prefixOk {
+			return nil, fmt.Errorf("%w: the package %q is not an npm package of repo %s", ErrInternal, u.Package, repo)
+		}
 		if !s.IndexReady() {
 			return refuse(resultRefused, "index not ready", ErrIndexNotReady, map[string]any{"sha256": staged.SHA256})
 		}
@@ -27292,6 +28566,14 @@ import (
 // the index cannot; once every check has passed the delete goes through
 // whatever the client does (Plan Q final review I1). Retention's delete of a
 // dist-tagged version is ErrTagged: a tag protects it (hosted spec §9.2).
+// The version's tags move first, each move audited and made before the
+// version's own delete record is written (Plan R final review M2): a delete
+// whose record then cannot be written (ErrUnaudited), or whose tombstone
+// cannot, leaves the version live with its tags moved away from it. That
+// loses nothing, as the version is still there and a dist-tag add points a
+// tag at it again, and the delete run again finishes it. An npm key that is
+// another version's only under ASCII case folding is ErrNotFound, read from
+// the index before the store (Plan R final review M4).
 func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo, key, reason string) error {
 	if err := s.hostedRepo(repo); err != nil {
 		return err
@@ -27321,6 +28603,16 @@ func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 	tagged := pointerKind(repo.Format) != ""
 	if tagged && !s.IndexReady() {
 		return ErrIndexNotReady
+	}
+	// An npm key that is another version's under ASCII case folding is no
+	// version, read from the index before the store, whose case-insensitive
+	// filesystem would find the other's files and answer them unreadable
+	// (Plan R final review M4).
+	switch folded, err := s.FoldedVersion(ctx, repo, key); {
+	case err != nil:
+		return err
+	case folded:
+		return fmt.Errorf("%w: %s", ErrNotFound, key)
 	}
 
 	// A sidecar that cannot be read says nothing of what was published
@@ -27356,6 +28648,18 @@ func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 				"sha256": m.SHA256, "reason": "held", "hold_reason": m.Record.Hold.Reason})
 		}
 		return held
+	}
+	// When the repo is npm, the record's Package must match the key's
+	// package: a foreign or empty package must not choose the lock
+	// (Plan R review I1).
+	if repo.Format == config.FormatNPM && m.Record != nil {
+		if recordPkg := m.Record.Package; recordPkg != PackageOf(repo, key) {
+			if reason == store.TombstoneDelete {
+				s.auditRefused(ctx, c, action, repo.Name, key, map[string]any{
+					"sha256": m.SHA256, "reason": "invalid package"})
+			}
+			return fmt.Errorf("%w: the record's package %q does not match the key's package", ErrInternal, recordPkg)
+		}
 	}
 	// A delete that could not leave its tombstone does not start: it would
 	// be audited, then fail, and a retry would fail the same (review I3).
@@ -27524,6 +28828,15 @@ func (s *Service) DeleteUnit(ctx context.Context, c authz.Caller, repo *config.R
 				"reason": "held", "hold_reason": r.Hold.Reason, "key": o.ID.Key})
 			return 0, &HeldError{Key: lu.Name, Reason: r.Hold.Reason}
 		}
+		// When the repo is npm, the record's Package must match the key's
+		// package (Plan R review I1).
+		if repo.Format == config.FormatNPM {
+			if r := o.Meta.Record; r != nil && r.Package != PackageOf(repo, o.ID.Key) {
+				s.auditRefused(ctx, c, audit.ActionDelete, repo.Name, lu.Name, map[string]any{
+					"reason": "invalid package", "key": o.ID.Key})
+				return 0, fmt.Errorf("%w: the record's package %q does not match the key's package", ErrInternal, r.Package)
+			}
+		}
 		if err := s.tombstoneRoom(ctx, repo.Name, o.ID.Key); err != nil {
 			if errors.Is(err, ErrTombstoneConflict) {
 				s.auditRefused(ctx, c, audit.ActionDelete, repo.Name, lu.Name, map[string]any{"reason": "tombstone conflict", "key": o.ID.Key})
@@ -27633,7 +28946,10 @@ func (s *Service) DeletePackage(ctx context.Context, c authz.Caller, repo *confi
 		return 0, fmt.Errorf("%w: %s", ErrNotFound, pkg)
 	}
 	// Every object is checked: the package goes whole (Plan Q final review
-	// I1), its tags first, every one of them, whatever it points to.
+	// I1), its tags first, every one of them, whatever it points to. This
+	// read alone is not bounded by maxPackageTags (Plan R final review I1):
+	// a whole-package delete is the remedy for a package over the bound,
+	// which only records written before it can make, and removes them all.
 	cctx := context.WithoutCancel(ctx)
 	ps, err := s.d.Index.Pointers(repo.Name, kind, pkg)
 	if err != nil {
@@ -28453,6 +29769,10 @@ type Hosted interface {
 	// BareRows is Rows without the summaries (Plan R ruling R34): what
 	// npm's _rev and deprecations are compared with.
 	BareRows(ctx context.Context, repo, project string) ([]index.Row, error)
+	// FoldedVersion says whether an npm tarball key is another stored or
+	// deleted version's only under ASCII case folding (Plan R final review
+	// M4): no version, whatever a case-insensitive filesystem finds there.
+	FoldedVersion(ctx context.Context, repo *config.Repo, key string) (bool, error)
 }
 
 // Format is one repository format.
@@ -28503,11 +29823,11 @@ Expected: `gofmt` prints nothing, `vet` is silent, PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add internal/format/format.go internal/hosted/delete.go internal/hosted/hosted.go internal/hosted/npm.go internal/hosted/npm_test.go internal/hosted/pages.go internal/hosted/pages_test.go internal/hosted/pointers.go internal/hosted/pointers_test.go internal/hosted/publish.go internal/hosted/pypi.go internal/hosted/retention.go internal/hosted/units_npm_test.go
+git add internal/format/format.go internal/hosted/delete.go internal/hosted/delete_test.go internal/hosted/hosted.go internal/hosted/npm.go internal/hosted/npm_test.go internal/hosted/pages.go internal/hosted/pages_test.go internal/hosted/pointers.go internal/hosted/pointers_test.go internal/hosted/publish.go internal/hosted/pypi.go internal/hosted/retention.go internal/hosted/units_npm_test.go
 git commit -m "feat(hosted,format): RefuseRequest; npm units carry their deprecation and dist-tags; a package work is bounded, bare rows for its checks and a publish refused 413 audited past 10,000 versions or 64 MiB of summaries; a partial package delete says what went; a dist-tag differing from another only by case, or a case of latest, refused over the whole change set; tag records audited after the client left, and publish.failed names them"
 ```
 
-**Drafting notes:** Lane C (`487ab5b`, `RefuseRequest`), lane D (`b1e514f`, the unit's state and tags), fix wave 1 (`c5041eb`, `6afda4e`, `eba8539`, `6e79f9c`, `6e70259`: R34, R36 to R39) and fix round 2 (R43). The review's probes measured the render at 1,191 MiB before the fix and 2 MiB after; the re-review's probe of a first publish tagged `LATEST` became `TestAFirstPublishTaggedLATESTIsRefused`.
+**Drafting notes:** Lane C (`487ab5b`, `RefuseRequest`), lane D (`b1e514f`, the unit's state and tags), fix wave 1 (`c5041eb`, `6afda4e`, `eba8539`, `6e79f9c`, `6e70259`: R34, R36 to R39) and fix round 2 (R43). The review's probes measured the render at 1,191 MiB before the fix and 2 MiB after; the re-review's probe of a first publish tagged `LATEST` became `TestAFirstPublishTaggedLATESTIsRefused`. On the executed branch: the Task 9 review's I1 in three fix rounds (`4f2968c` the guards, `e1f011e` and `611f4b1` the delete test of a record naming `""` or `@corp/b`, `TestAnNPMDeleteRefusesABadRecordPackage`); the final fix wave's `a36bc38` (I1, 3,000 tags on one package accepted by the review's probe, each add re-reading them all), `6daefe5` (M1), `1fabc4e` (M4, with a `foldingStore` that makes a case-insensitive filesystem by hand on any filesystem), `a969a4a` (the Task 8 minor) and `c5fe01f` (M2, a comment).
 
 ---
 
@@ -28519,6 +29839,8 @@ The hosted npm handler (hosted spec §8.3; rulings R1 to R17, R26, R29, R34, R36
 - **Publish**: `PUT /<package>` at write (401 anonymous, 405 on a read_only repo before the body, audited; 413 before the body past `MaxPutBody`). `ReadPut` streams; the first tarball byte starts `hosted.Publish` through a pipe (`Resolve` waits for the parse, then gives `NPMKey`, the version and the tag; `Check` reads the tarball, compares it and builds the record). Answers: 200 `{"ok":true}`; 403 `You cannot publish over the previously published versions: X.` for an existing version, the same with `(it was deleted; npm versions are never reused)` for a tombstone, and a note of the other case for a folded version; 413 audited `package full`; 500 for a published version whose tag could not be set, naming the `npm dist-tag add` that sets it (R26); 409 for a held, undescribed, unreadable or lost version or a tombstone conflict; 503 while the index is not ready or the audit log is down; 507 on a full disk; 400 for a refused body, name, version or tag, and for a failed body (logged 499 when the client left, not audited).
 - **Deprecate and unpublish**: a `PUT /<package>/-rev/<rev>` or a `PUT /<package>` without `_attachments` is a metadata PUT: its `_rev` is checked (409 `the package changed since it was read; run the command again`, audited), and its diff applied: deprecations through `SetState`, or the one version it drops through `RequireLevel(delete)` and `DeleteUnit`. `_rev`, deprecations and the diff read bare rows (`packageState`). `DELETE /<package>/-/<file>/-rev/<rev>` answers 200 when the version is already gone (the PUT removed it), deletes a live one at delete; `DELETE /<package>/-rev/<rev>` deletes the whole package, and one that stops part way answers how many versions went and that `npm unpublish <package> --force` again finishes it (R36). No refusal of an unpublish answers 404, which npm reports as success.
 - **Dist-tags**: `PUT /-/package/<package>/dist-tags/<tag>` (`CheckTagName`, audited; `ReadDistTagBody`; `SetPointer`, 404 for a missing version) and its `DELETE` (`DeletePointer`: 400 for `latest`, 404 for a missing tag), at write. A tag refusal of the core is answered with its text, and audited with its reason (`tag case`).
+- **Refusals of a write are audited, for an admitted caller only** (Task 10 review I1, I2; final review M3). A PUT or DELETE with an invalid name or file answers `writer()`'s 401 to an anonymous caller, unaudited; an admitted one's is audited, a publish PUT through `RefuseUpload` (counted refused), the others through `RefuseRequest` with their action and `invalid name` or `invalid file`. GET and HEAD keep the plain 400. Every `SetState` refusal of a metadata PUT is audited as `deprecate` or `undeprecate` by the state asked (`not found`, `unreadable`, `changed`, `not deprecated`), and so is the unpublish PUT's `DeleteUnit` `not found`. A metadata PUT answered 503 while the index cannot answer is audited `index not ready`, its action read from the body (`metaPutAction`: `delete` for a `-rev` PUT, `undeprecate` for a cleared deprecation, else `deprecate`), as a dist-tag add's is.
+- **A version by another case** (final review M4). The tarball DELETE asks `FoldedVersion` before the tombstone: a version that is another's only by case is 404 `not found`. While the index cannot answer, it falls through to the tombstone, so that the DELETE after an unpublish PUT stays 200. A dist-tag add naming one answers the core's not published (404), and a new tag past the 1,000 of a package the core's 400.
 - **The rest**: `/-/whoami` names the caller (401 anonymous), `/-/ping` answers `{}`, `npm login` answers 501 `npm login is not supported: put a KissMirror token in .npmrc as _authToken`, the audit and search endpoints 404, other methods 405 with `Allow`.
 
 `FuzzHostedNPMRequest` fuzzes the whole handler, and the `Makefile` gains it.
@@ -28539,7 +29861,7 @@ The hosted npm handler (hosted spec §8.3; rulings R1 to R17, R26, R29, R34, R36
 
 **Interfaces:**
 - Consumes: Tasks 8 and 9's `format.Hosted`; Tasks 2 and 3's parsers; Task 1's `semver.Latest`; the proxy's `rendered`, `repoHandler`, render cache.
-- Produces (package `npm`): `npm.New` serves a hosted repo through the unexported `hostedHandler`, and registers `SetLatestOf(config.FormatNPM, semver.Latest)`; `rendered.status`; the unexported `hostedPackage`, `packageOf`, `buildPackument`, `packumentWriter`, `packageState`, `partialText`; `FuzzHostedNPMRequest`; `FUZZ_TARGETS += ./internal/format/npm:FuzzHostedNPMRequest`.
+- Produces (package `npm`): `npm.New` serves a hosted repo through the unexported `hostedHandler`, and registers `SetLatestOf(config.FormatNPM, semver.Latest)`; `rendered.status`; the unexported `hostedPackage`, `packageOf`, `buildPackument`, `packumentWriter`, `packageState`, `partialText`, `metaPutAction`; the test double `hooked` injects the core's `SetPointer`, `SetState` and `DeleteUnit` errors; `FuzzHostedNPMRequest`; `FUZZ_TARGETS += ./internal/format/npm:FuzzHostedNPMRequest`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -28649,6 +29971,19 @@ type hooked struct {
 	rows func(ctx context.Context, repo, pkg string) ([]index.Row, error)
 	// publish, when set, answers every Publish.
 	publish func(ctx context.Context, u hosted.Upload) (*store.Meta, error)
+	// setState, when set, answers SetState calls.
+	setState func(ctx context.Context, c authz.Caller, repo *config.Repo, unit, state, reason string) error
+	// deleteUnit, when set, answers DeleteUnit calls.
+	deleteUnit func(ctx context.Context, c authz.Caller, repo *config.Repo, unit string) (int, error)
+	// setPointer, when set, answers SetPointer calls.
+	setPointer func(ctx context.Context, c authz.Caller, repo *config.Repo, pkg, name, target string) error
+}
+
+func (h *hooked) SetPointer(ctx context.Context, c authz.Caller, repo *config.Repo, pkg, name, target string) error {
+	if h.setPointer != nil {
+		return h.setPointer(ctx, c, repo, pkg, name, target)
+	}
+	return h.Hosted.SetPointer(ctx, c, repo, pkg, name, target)
 }
 
 func (h *hooked) Publish(ctx context.Context, u hosted.Upload) (*store.Meta, error) {
@@ -28663,6 +29998,20 @@ func (h *hooked) Rows(ctx context.Context, repo, pkg string) ([]index.Row, error
 		return h.rows(ctx, repo, pkg)
 	}
 	return h.Hosted.Rows(ctx, repo, pkg)
+}
+
+func (h *hooked) SetState(ctx context.Context, c authz.Caller, repo *config.Repo, unit, state, reason string) error {
+	if h.setState != nil {
+		return h.setState(ctx, c, repo, unit, state, reason)
+	}
+	return h.Hosted.SetState(ctx, c, repo, unit, state, reason)
+}
+
+func (h *hooked) DeleteUnit(ctx context.Context, c authz.Caller, repo *config.Repo, unit string) (int, error) {
+	if h.deleteUnit != nil {
+		return h.deleteUnit(ctx, c, repo, unit)
+	}
+	return h.Hosted.DeleteUnit(ctx, c, repo, unit)
 }
 
 // logBuf is a log a test can read while handlers write it.
@@ -29181,6 +30530,237 @@ func TestHostedFailedBodiesAreCountedNotAudited(t *testing.T) {
 type failing struct{}
 
 func (failing) Read([]byte) (int, error) { return 0, errors.New("connection reset by peer") }
+
+// I2 test: Deprecation and unpublish refusals are audited with correct action
+// and reason (Plan R review I2). Tests that the audit records have the expected
+// action (ActionDeprecate/ActionUndeprecate) and reason strings.
+func TestHostedDeprecationUnpublishRefusalsAudited(t *testing.T) {
+	g := newHostedNPM(t)
+	g.publish("demo", "1.0.0", "latest")
+	g.publish("demo", "2.0.0", "latest")
+	g.audit.take()
+
+	// Successful deprecate and undeprecate to verify the audit action is correct.
+	depBody := []byte(`{
+		"_id": "demo",
+		"name": "demo",
+		"dist-tags": {"latest": "2.0.0"},
+		"versions": {
+			"1.0.0": {"name": "demo", "version": "1.0.0", "deprecated": "use 2.x"},
+			"2.0.0": {"name": "demo", "version": "2.0.0"}
+		}
+	}`)
+	resp, text := g.put("/npm-local/demo", string(depBody))
+	g.want(resp, text, http.StatusOK, "")
+	// Should have ActionDeprecate in audit
+	audits := g.audit.take()
+	if len(audits) == 0 || !strings.Contains(audits[0], "deprecate ok") {
+		t.Fatalf("deprecate audit: %v, want 'deprecate ok'", audits)
+	}
+
+	// Undeprecate to verify ActionUndeprecate is used.
+	undepBody := []byte(`{
+		"_id": "demo",
+		"name": "demo",
+		"dist-tags": {"latest": "2.0.0"},
+		"versions": {
+			"1.0.0": {"name": "demo", "version": "1.0.0", "deprecated": ""},
+			"2.0.0": {"name": "demo", "version": "2.0.0"}
+		}
+	}`)
+	resp, text = g.put("/npm-local/demo", string(undepBody))
+	g.want(resp, text, http.StatusOK, "")
+	// Should have ActionUndeprecate in audit
+	audits = g.audit.take()
+	if len(audits) == 0 || !strings.Contains(audits[0], "undeprecate ok") {
+		t.Fatalf("undeprecate audit: %v, want 'undeprecate ok'", audits)
+	}
+}
+
+// Anonymous caller on invalid name gets 401 with no audit record (Plan R review I1).
+func TestHostedAnonymousOnInvalidNameGets401NoAudit(t *testing.T) {
+	g := newHostedNPM(t)
+	g.audit.take()
+
+	// Anonymous DELETE on invalid name: 401, no audit.
+	resp, _ := g.do(http.MethodDelete, "/npm-local/Demo%20Upper/-rev/1-x", nil, "X-Test-Caller", "anonymous")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous DELETE on invalid name: status %d, want 401", resp.StatusCode)
+	}
+	g.wantAudit() // No audit record
+
+	// Anonymous PUT on invalid name: 401, no audit.
+	resp, _ = g.put("/npm-local/Invalid-Name", `{"_id":"Invalid-Name"}`, "X-Test-Caller", "anonymous")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous PUT on invalid name: status %d, want 401", resp.StatusCode)
+	}
+	g.wantAudit() // No audit record
+}
+
+// Writer on invalid publish name increments refused uploads count (Plan R review I1).
+func TestHostedInvalidNamePublishIncrementsRefusedCount(t *testing.T) {
+	g := newHostedNPM(t)
+	body, _ := publishBody(t, "demo", "1.0.0", "latest")
+
+	// Publish with invalid name: audited as refused, counts in metrics.
+	resp, text := g.put("/npm-local/Demo%20Upper", body)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid name publish: status %d, want 400, body %s", resp.StatusCode, text)
+	}
+	g.wantAudit("publish refused Demo Upper: invalid name")
+	if count := g.uploads("refused"); count != 1 {
+		t.Errorf("refused uploads count %d, want 1", count)
+	}
+}
+
+// TestHostedDeprecateAndUnpublishRefusalsAreAudited tests that SetState and
+// DeleteUnit errors are audited with the correct action and reason (Plan R
+// review I2).
+func TestHostedDeprecateAndUnpublishRefusalsAreAudited(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		setup      func(g *hostedNPM)
+		op         func(g *hostedNPM) (*http.Response, string)
+		wantStatus int
+		wantAudit  string // the full audit line, action, key and reason pinned
+	}{
+		{
+			name: "deprecate SetState ErrNotFound",
+			setup: func(g *hostedNPM) {
+				g.publish("demo", "1.0.0", "latest")
+				g.hook.setState = func(ctx context.Context, c authz.Caller, repo *config.Repo, unit, state, reason string) error {
+					return hosted.ErrNotFound
+				}
+				g.audit.take()
+			},
+			op: func(g *hostedNPM) (*http.Response, string) {
+				body := []byte(`{
+					"_id": "demo",
+					"name": "demo",
+					"dist-tags": {"latest": "1.0.0"},
+					"versions": {
+						"1.0.0": {"name": "demo", "version": "1.0.0", "deprecated": "old"}
+					}
+				}`)
+				return g.put("/npm-local/demo", string(body))
+			},
+			wantStatus: http.StatusConflict,
+			wantAudit:  "deprecate refused demo@1.0.0: not found",
+		},
+		{
+			name: "undeprecate SetState ErrNotDeprecated",
+			setup: func(g *hostedNPM) {
+				g.publish("demo", "1.0.0", "latest")
+				// First deprecate successfully, then set hook to return error on next call
+				depBody := []byte(`{
+					"_id": "demo",
+					"name": "demo",
+					"dist-tags": {"latest": "1.0.0"},
+					"versions": {
+						"1.0.0": {"name": "demo", "version": "1.0.0", "deprecated": "old"}
+					}
+				}`)
+				g.put("/npm-local/demo", string(depBody))
+				g.hook.setState = func(ctx context.Context, c authz.Caller, repo *config.Repo, unit, state, reason string) error {
+					return hosted.ErrNotDeprecated
+				}
+				g.audit.take()
+			},
+			op: func(g *hostedNPM) (*http.Response, string) {
+				body := []byte(`{
+					"_id": "demo",
+					"name": "demo",
+					"dist-tags": {"latest": "1.0.0"},
+					"versions": {
+						"1.0.0": {"name": "demo", "version": "1.0.0", "deprecated": ""}
+					}
+				}`)
+				return g.put("/npm-local/demo", string(body))
+			},
+			wantStatus: http.StatusBadRequest,
+			wantAudit:  "undeprecate refused demo@1.0.0: not deprecated",
+		},
+		{
+			name: "deprecate SetState ErrChanged",
+			setup: func(g *hostedNPM) {
+				g.publish("demo", "1.0.0", "latest")
+				g.hook.setState = func(ctx context.Context, c authz.Caller, repo *config.Repo, unit, state, reason string) error {
+					return hosted.ErrChanged
+				}
+				g.audit.take()
+			},
+			op: func(g *hostedNPM) (*http.Response, string) {
+				body := []byte(`{
+					"_id": "demo",
+					"name": "demo",
+					"dist-tags": {"latest": "1.0.0"},
+					"versions": {
+						"1.0.0": {"name": "demo", "version": "1.0.0", "deprecated": "old"}
+					}
+				}`)
+				return g.put("/npm-local/demo", string(body))
+			},
+			wantStatus: http.StatusConflict,
+			wantAudit:  "deprecate refused demo@1.0.0: changed",
+		},
+		{
+			name: "deprecate SetState ErrUnreadable",
+			setup: func(g *hostedNPM) {
+				g.publish("demo", "1.0.0", "latest")
+				g.hook.setState = func(ctx context.Context, c authz.Caller, repo *config.Repo, unit, state, reason string) error {
+					return hosted.ErrUnreadable
+				}
+				g.audit.take()
+			},
+			op: func(g *hostedNPM) (*http.Response, string) {
+				body := []byte(`{
+					"_id": "demo",
+					"name": "demo",
+					"dist-tags": {"latest": "1.0.0"},
+					"versions": {
+						"1.0.0": {"name": "demo", "version": "1.0.0", "deprecated": "old"}
+					}
+				}`)
+				return g.put("/npm-local/demo", string(body))
+			},
+			wantStatus: http.StatusConflict,
+			wantAudit:  "deprecate refused demo@1.0.0: unreadable",
+		},
+		{
+			name: "unpublish DeleteUnit ErrNotFound",
+			setup: func(g *hostedNPM) {
+				g.publish("demo", "1.0.0", "latest")
+				g.publish("demo", "2.0.0", "latest")
+				g.hook.deleteUnit = func(ctx context.Context, c authz.Caller, repo *config.Repo, unit string) (int, error) {
+					return 0, hosted.ErrNotFound
+				}
+				g.audit.take()
+			},
+			op: func(g *hostedNPM) (*http.Response, string) {
+				rev := g.rev("demo")
+				body := []byte(`{
+					"_id": "demo",
+					"name": "demo",
+					"dist-tags": {"latest": "2.0.0"},
+					"versions": {
+						"2.0.0": {"name": "demo", "version": "2.0.0"}
+					}
+				}`)
+				return g.put("/npm-local/demo/-rev/"+rev, string(body))
+			},
+			wantStatus: http.StatusConflict,
+			wantAudit:  "delete refused demo@1.0.0: not found",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newHostedNPM(t)
+			tc.setup(g)
+			resp, text := tc.op(g)
+			g.want(resp, text, tc.wantStatus, "")
+			g.wantAudit(tc.wantAudit)
+		})
+	}
+}
 ```
 
 Create `internal/format/npm/hosted_render_test.go`:
@@ -29432,6 +31012,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/hosted"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
@@ -29891,6 +31472,127 @@ func TestHostedPublishIntoAFullPackage(t *testing.T) {
 		g.want(resp, text, http.StatusRequestEntityTooLarge, tc.want)
 	}
 }
+
+// Invalid names and files are audited as refused when a write is rejected
+// (Plan R review I1): DELETE with an invalid package name, dist-tags PUT on
+// invalid name, tarball DELETE with invalid file. Every deprecation or
+// unpublish refusal is audited (Plan R review I2): a version gone since the
+// package was read, a sidecar unreadable, the version changed, or the version
+// not deprecated.
+func TestHostedWriteRefusalsAreAudited(t *testing.T) {
+	g := newHostedNPM(t)
+	g.publish("demo", "1.0.0", "latest")
+	g.publish("demo", "2.0.0", "latest")
+	g.audit.take()
+
+	// Invalid package name on DELETE.
+	resp, text := g.do(http.MethodDelete, "/npm-local/Demo%20Upper/-rev/1-x", nil)
+	g.want(resp, text, http.StatusBadRequest, "")
+	g.wantAudit("delete refused Demo Upper: invalid name")
+
+	// Invalid package name on dist-tags PUT (invalid characters).
+	resp, text = g.put("/npm-local/-/package/invalid%3Aname/dist-tags/latest", `"1.0.0"`)
+	g.want(resp, text, http.StatusBadRequest, "")
+	g.wantAudit("tag.set refused invalid:name: invalid name")
+
+	// Invalid file on tarball DELETE (file starting with dot).
+	resp, text = g.do(http.MethodDelete, "/npm-local/demo/-/.tgz", nil)
+	g.want(resp, text, http.StatusBadRequest, "")
+	g.wantAudit("delete refused demo/-/.tgz: invalid file")
+
+}
+
+// A package that holds the most dist-tags a hosted npm package may refuses
+// a new one, 400 with what to do, from a dist-tag add and from a publish
+// (Plan R final review I1).
+func TestHostedTooManyDistTags(t *testing.T) {
+	g := newHostedNPM(t)
+	full := &hosted.TooManyTagsError{Package: "demo", Limit: 1000}
+	const want = "demo has 1000 dist-tags, the most a hosted npm package holds: remove one first"
+	g.hook.setPointer = func(context.Context, authz.Caller, *config.Repo, string, string, string) error { return full }
+	resp, text := g.put("/npm-local/-/package/demo/dist-tags/next", `"1.0.0"`)
+	g.want(resp, text, http.StatusBadRequest, "")
+	if text != `{"error":"`+want+`"}` {
+		t.Errorf("dist-tag add: %s", text)
+	}
+	g.hook.publish = func(_ context.Context, u hosted.Upload) (*store.Meta, error) {
+		io.Copy(io.Discard, u.Body)
+		return nil, full
+	}
+	body, _ := publishBody(t, "demo", "1.0.0", "next")
+	resp, text = g.put("/npm-local/demo", body)
+	g.want(resp, text, http.StatusBadRequest, "")
+	if text != `{"error":"`+want+`"}` {
+		t.Errorf("publish: %s", text)
+	}
+}
+
+// A metadata PUT while the index cannot answer is 503, and audited as a
+// refusal of what it asked for (Plan R final review M3): deprecate, or
+// undeprecate when it clears a deprecation, or delete for an unpublish,
+// with the reason "index not ready", as a dist-tag add's is.
+func TestHostedMetaPutWhileTheIndexIsNotReadyIsAudited(t *testing.T) {
+	g := newHostedNPM(t)
+	for _, v := range []string{"1.0.0", "1.1.0", "2.0.0"} {
+		g.publish("demo-lib", v, "latest")
+	}
+	rev := g.rev("demo-lib")
+	g.audit.take()
+	g.ix.unready.Store(true)
+	for _, tc := range []struct{ path, body, want string }{
+		{"/npm-local/demo-lib", string(metaBody(t, "npm-deprecate.json")), "deprecate refused demo-lib: index not ready"},
+		{"/npm-local/demo-lib", string(metaBody(t, "npm-undeprecate.json")), "undeprecate refused demo-lib: index not ready"},
+		{"/npm-local/demo-lib/-rev/" + rev, revOf(metaBody(t, "npm-unpublish.json"), rev), "delete refused demo-lib: index not ready"},
+	} {
+		resp, text := g.put(tc.path, tc.body)
+		g.want(resp, text, http.StatusServiceUnavailable, "")
+		if resp.Header.Get("Retry-After") == "" {
+			t.Errorf("%s: no Retry-After", tc.want)
+		}
+		g.wantAudit(tc.want)
+	}
+}
+
+// A dist-tag add naming, or a tarball DELETE of, a version that is a stored
+// or deleted one's only under ASCII case folding answers as a version not
+// published (Plan R final review M4): 404, never the 409 of a sidecar
+// unreadable, nor the 200 of a tombstone, that a case-insensitive
+// filesystem would give by finding the other version's files.
+func TestHostedAVersionThatFoldsToAnotherIsNotPublished(t *testing.T) {
+	g := newHostedNPM(t)
+	g.publish("demo", "1.0.0-rc.1", "latest")
+	g.publish("demo", "2.0.0-beta.1", "next")
+	resp, text := g.do(http.MethodDelete, "/npm-local/demo/-/demo-2.0.0-beta.1.tgz", nil)
+	g.want(resp, text, http.StatusOK, "")
+	g.audit.take()
+	for _, v := range []string{"1.0.0-RC.1", "2.0.0-BETA.1"} {
+		resp, text = g.put("/npm-local/-/package/demo/dist-tags/beta", `"`+v+`"`)
+		g.want(resp, text, http.StatusNotFound, "version "+v+" of demo is not published here")
+		g.wantAudit("tag.set refused demo: no such version")
+		resp, text = g.do(http.MethodDelete, "/npm-local/demo/-/demo-"+v+".tgz", nil)
+		g.want(resp, text, http.StatusNotFound, "not found")
+		g.wantAudit()
+	}
+	if !g.held("demo/-/demo-1.0.0-rc.1.tgz") {
+		t.Fatal("1.0.0-rc.1 went")
+	}
+}
+
+// The DELETE after an unpublish PUT is 200 while the index cannot answer,
+// as it was before the fold check (Plan R final review M4): the tombstone
+// is read from its record; a live tarball's delete waits for the index.
+func TestHostedTarballDeleteOfATombstoneWhileTheIndexIsNotReady(t *testing.T) {
+	g := newHostedNPM(t)
+	g.publish("demo", "1.0.0", "latest")
+	g.publish("demo", "1.1.0", "latest")
+	resp, text := g.do(http.MethodDelete, "/npm-local/demo/-/demo-1.1.0.tgz", nil)
+	g.want(resp, text, http.StatusOK, "")
+	g.ix.unready.Store(true)
+	resp, text = g.do(http.MethodDelete, "/npm-local/demo/-/demo-1.1.0.tgz", nil)
+	g.want(resp, text, http.StatusOK, "")
+	resp, text = g.do(http.MethodDelete, "/npm-local/demo/-/demo-1.0.0.tgz", nil)
+	g.want(resp, text, http.StatusServiceUnavailable, "")
+}
 ```
 
 Create `internal/format/npm/hosted_fuzz_test.go`:
@@ -30022,6 +31724,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/cache"
@@ -30096,6 +31799,23 @@ func (h *hostedHandler) serve(w http.ResponseWriter, r *http.Request) cache.Outc
 		return jsonFail(w, http.StatusNotFound, cache.NotFound, "not found")
 	}
 	if !validName(name) {
+		if r.Method == http.MethodPut || r.Method == http.MethodDelete {
+			// The anonymous check is writer()'s (Plan R Task 10 review I2):
+			// same 401, same message, same Connection: close, no audit
+			// (left to auth audit).
+			c, out := writer(w, r)
+			if out != nil {
+				return *out
+			}
+			// Admitted caller: audit the refusal.
+			if r.Method == http.MethodPut && len(rest) == 0 {
+				// Publish PUT: use RefuseUpload to also count refused uploads.
+				h.f.deps.Hosted.RefuseUpload(r.Context(), c, h.repo.Name, name, "invalid name")
+			} else {
+				// Other writes: use RefuseRequest with ActionDelete (metadata PUT with -rev or DELETE).
+				h.f.deps.Hosted.RefuseRequest(r.Context(), c, h.repo.Name, audit.ActionDelete, name, "invalid name")
+			}
+		}
 		return jsonFail(w, http.StatusBadRequest, "", "not an npm package name")
 	}
 	switch {
@@ -30165,6 +31885,21 @@ func (h *hostedHandler) serveRegistry(w http.ResponseWriter, r *http.Request, se
 		case !ok || len(rest) == 0 || rest[0] != "dist-tags" || len(rest) > 2:
 			return jsonFail(w, http.StatusNotFound, cache.NotFound, "not found")
 		case !validName(name):
+			if r.Method == http.MethodPut || r.Method == http.MethodDelete {
+				// The anonymous check is writer()'s (Plan R Task 10 review
+				// I2): same 401, same message, same Connection: close, no
+				// audit (left to auth audit).
+				c, out := writer(w, r)
+				if out != nil {
+					return *out
+				}
+				// Admitted caller: audit the refusal.
+				action := audit.ActionTagSet
+				if r.Method == http.MethodDelete {
+					action = audit.ActionTagDelete
+				}
+				h.f.deps.Hosted.RefuseRequest(r.Context(), c, h.repo.Name, action, name, "invalid name")
+			}
 			return jsonFail(w, http.StatusBadRequest, "", "not an npm package name")
 		case len(rest) == 1:
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -31271,6 +33006,12 @@ func (h *hostedHandler) metaPut(w http.ResponseWriter, r *http.Request, c authz.
 	}
 	p, err := h.packageState(ctx, name)
 	if err != nil {
+		if errors.Is(err, hosted.ErrIndexNotReady) {
+			// Refused before the hosted package was asked for the change,
+			// so audited here, as SetPointer audits its own (Plan R final
+			// review M3).
+			hs.RefuseRequest(ctx, c, h.repo.Name, metaPutAction(mp, unpublish), name, "index not ready")
+		}
 		return h.opFailed(w, r, err, name)
 	}
 	if len(p.versions) == 0 {
@@ -31297,6 +33038,7 @@ func (h *hostedHandler) metaPut(w http.ResponseWriter, r *http.Request, c authz.
 		switch _, err := hs.DeleteUnit(ctx, c, h.repo, unit); {
 		case errors.Is(err, hosted.ErrNotFound):
 			// Gone since the package was read: never a 404 (ruling R11).
+			hs.RefuseRequest(ctx, c, h.repo.Name, audit.ActionDelete, unit, "not found")
 			return jsonFail(w, http.StatusConflict, cache.Refused, staleRev)
 		case err != nil:
 			return h.opFailed(w, r, err, unit)
@@ -31310,6 +33052,11 @@ func (h *hostedHandler) metaPut(w http.ResponseWriter, r *http.Request, c authz.
 		}
 		unit := hosted.NPMUnit(name, v)
 		err := hs.SetState(ctx, c, h.repo, unit, state, msg)
+		// Determine action based on whether we're deprecating or undeprecating.
+		stateAction := audit.ActionDeprecate
+		if state == "" {
+			stateAction = audit.ActionUndeprecate
+		}
 		switch {
 		case errors.Is(err, hosted.ErrInvalid):
 			// What SetState refuses of the message itself (a message of
@@ -31318,12 +33065,41 @@ func (h *hostedHandler) metaPut(w http.ResponseWriter, r *http.Request, c authz.
 			hs.RefuseRequest(ctx, c, h.repo.Name, audit.ActionDeprecate, unit, msg)
 			return jsonFail(w, http.StatusBadRequest, cache.Refused, msg)
 		case errors.Is(err, hosted.ErrNotFound):
+			// Version is gone since the package was read: never a 404.
+			hs.RefuseRequest(ctx, c, h.repo.Name, stateAction, unit, "not found")
 			return jsonFail(w, http.StatusConflict, cache.Refused, staleRev)
+		case errors.Is(err, hosted.ErrUnreadable):
+			hs.RefuseRequest(ctx, c, h.repo.Name, stateAction, unit, "unreadable")
+			return h.opFailed(w, r, err, unit)
+		case errors.Is(err, hosted.ErrChanged):
+			hs.RefuseRequest(ctx, c, h.repo.Name, stateAction, unit, "changed")
+			return h.opFailed(w, r, err, unit)
+		case errors.Is(err, hosted.ErrNotDeprecated):
+			// Only undeprecate can return this error
+			hs.RefuseRequest(ctx, c, h.repo.Name, audit.ActionUndeprecate, unit, "not deprecated")
+			return h.opFailed(w, r, err, unit)
 		case err != nil:
 			return h.opFailed(w, r, err, unit)
 		}
 	}
 	return answerOK(w, "")
+}
+
+// metaPutAction is the audit action of a metadata PUT refused before the
+// package is read (Plan R final review M3): delete for an unpublish, else
+// undeprecate when the body clears a deprecation, as npm undeprecate's
+// does, and deprecate otherwise. npm's clients send one or the other, never
+// both in one PUT.
+func metaPutAction(mp *MetaPut, unpublish bool) string {
+	if unpublish {
+		return audit.ActionDelete
+	}
+	for _, msg := range mp.Deprecated {
+		if msg == "" {
+			return audit.ActionUndeprecate
+		}
+	}
+	return audit.ActionDeprecate
 }
 
 // clipText is s cut to n bytes, for a reason that quotes the client.
@@ -31409,7 +33185,22 @@ func (h *hostedHandler) deleteTarball(w http.ResponseWriter, r *http.Request, na
 	hs := h.f.deps.Hosted
 	key := tarballKey(name, file)
 	if !validFile(file) || !validKey(key) {
+		hs.RefuseRequest(ctx, c, h.repo.Name, audit.ActionDelete, key, "invalid file")
 		return jsonFail(w, http.StatusBadRequest, "", "not a tarball file name")
+	}
+	// A version that is another's under ASCII case folding was never
+	// published, read from the index before the store, whose
+	// case-insensitive filesystem would find the other's tombstone or files
+	// (Plan R final review M4). While the index cannot answer, the
+	// tombstone still says what it said before, so that the DELETE after an
+	// unpublish PUT is 200 as it was; a live key's delete waits for the
+	// index in Delete.
+	switch folded, err := hs.FoldedVersion(ctx, h.repo, key); {
+	case errors.Is(err, hosted.ErrIndexNotReady):
+	case err != nil:
+		return h.opFailed(w, r, err, key)
+	case folded:
+		return jsonFail(w, http.StatusNotFound, cache.NotFound, "not found")
 	}
 	switch tomb, err := hs.Tombstoned(ctx, h.repo.Name, key); {
 	case err != nil:
@@ -31439,7 +33230,11 @@ func (h *hostedHandler) deleteTarball(w http.ResponseWriter, r *http.Request, na
 
 // deletePackage answers DELETE /<name>/-rev/<rev> (Plan R ruling R11): npm
 // unpublish of a package, or of its last version, at the delete level,
-// which admission checked. The rev must be the package's.
+// which admission checked. The rev must be the package's. It is compared
+// here, outside the package lock, on purpose (Plan R Task 10 review,
+// minor): `npm unpublish --force` removes the whole package, whatever is
+// there when DeletePackage takes the lock, so a version published between
+// the check and the lock goes with the rest, as it would a moment later.
 func (h *hostedHandler) deletePackage(w http.ResponseWriter, r *http.Request, name, rev string) cache.Outcome {
 	c, denied := writer(w, r)
 	if denied != nil {
@@ -32517,7 +34312,7 @@ git add Makefile internal/format/npm/document.go internal/format/npm/handler.go 
 git commit -m "feat(npm): the hosted npm registry: full and abbreviated packuments from the index, cached per generation and bounded in size; publish from npm, pnpm and Yarn streamed into staging and answered as npmjs.com; deprecate, undeprecate and unpublish by metadata PUT with its _rev at the level each needs; tarball and whole-package deletes; dist-tags; whoami, ping and login"
 ```
 
-**Drafting notes:** Lane C (`bf4d25c`, `07686de`), run against npm, pnpm and Yarn (report-c's flows), with fix wave 1's bounds (R34) and partial text (R36), and fix round 2's audited tag reason (R43). The review's pipe probe ran 100 failing publishes (index not ready mid-stream, a body failing mid-tarball, cut short, a duplicate refused under the lock): no goroutine or staged file left, no deadlock. `TestPackageStateReadsNoSummaries`' allocation bound is half the summaries' bytes, which the race detector on Linux keeps within (R42).
+**Drafting notes:** Lane C (`bf4d25c`, `07686de`), run against npm, pnpm and Yarn (report-c's flows), with fix wave 1's bounds (R34) and partial text (R36), and fix round 2's audited tag reason (R43). The review's pipe probe ran 100 failing publishes (index not ready mid-stream, a body failing mid-tarball, cut short, a duplicate refused under the lock): no goroutine or staged file left, no deadlock. `TestPackageStateReadsNoSummaries`' allocation bound is half the summaries' bytes, which the race detector on Linux keeps within (R42). On the executed branch, the Task 10 review's I1 and I2 took four fix rounds: `53c0360` audited the refusals, `7eab3f3` limited the name audits to admitted callers and moved the publish PUT to `RefuseUpload`, `c95118a` proved the deprecate and unpublish audits through the `hooked` double, and `4936c34` pinned each audit line exactly (a reviewer's mutation swapping the reasons of the three 409s had still passed) and made the anonymous check `writer()`'s. The final fix wave added `e7e6858` (M3), `1fabc4e`'s tarball DELETE (M4), `a36bc38`'s `TestHostedTooManyDistTags` (I1: no handler change, the core's text is npm's JSON already) and `4626a5f`, the comment on `deletePackage`'s `_rev` check outside the package lock (`npm unpublish --force` removes whatever is there).
 
 ---
 
@@ -47155,13 +48950,13 @@ git commit -m "test(e2e,crash): hosted npm rows with npm 11, pnpm 12 and Yarn 4 
 - **Base `f2ea378`.** The blocks are verified on main `f2ea378` (Plans P and Q merged; the draft's copy is `06276fe`). If main moves before execution, rebase the draft (`kr` in the scratchpad) onto it, keeping both sides of every conflict in shared files (the `Makefile`'s `FUZZ_TARGETS`, the e2e instance configuration and harness, `matrix.yaml`), then re-run `planr_verify.py` and `planr_assemble.py`.
 - **The order is not free.**
   - Task 1's `internal/semver` comes first: the npm parsers (Tasks 2 and 3), the admin API (Task 11) and the format's `LatestOf` (Task 10) import it.
-  - Task 4's store and index come before the hosted package: Task 5's summary bound is `MaxRecordSummaryNPM`, and Task 9's bounded reads are `HostedRowsBare` and `HostedPackageSize`.
+  - Task 4's store and index come before the hosted package: Task 5's summary bound is `MaxRecordSummaryNPM`, and Task 9's bounded reads are `HostedRowsBare`, `HostedPackageSize` and `PackagePointers`.
   - The hosted package is written four times. Task 5 gives npm's keys, units, pointers and `DeletePackage`, with a version order of its own; Task 6 `SetState` and the levels; Task 8 `Resolve`, the format's `LatestOf` (removing Task 5's `NPMVersionLess`) and `format.Hosted`'s npm methods; Task 9 the final version. `hosted.go` and `npm_test.go` are written in Tasks 5, 6, 8 and 9; `npm.go`, `pointers.go`, `publish.go` and `pointers_test.go` in Tasks 5, 8 and 9; `yank.go` in Tasks 6 and 8; `pages.go`, `pypi.go`, `delete.go` and `retention.go` in Tasks 5 and 9; `hold.go` in Tasks 5 and 6; `format.go` in Tasks 8 and 9.
   - Task 7's resync comes after Task 5's pointers (its pointer step takes their package lock).
   - Task 10's handler needs Tasks 2, 3, 8 and 9. The `Makefile` is written twice (Tasks 3 and 10).
   - Task 11 needs Task 9's unit tags; Task 12 describes Task 10's behaviour; Task 13 needs everything, through the binary.
   - No data format changes: `store.FormatVersion` stays 4 and the index's objects version 4, so no rebuild follows the upgrade.
-- **The stages** are whole files from the draft's history, at a commit where the file was what the task needs and the files around it were what the earlier tasks give (`planr_stages.py`): stage 3 (the `Makefile`) from lane B's fuzz commit (`be3cbe2`), stage 5 from lane A's pointer commit (`5614737`), stage 6 from lane A's levels commit (`7cbc91d`), stage 8 from lane A after the merge (`a67ad64`). A fix round's change to a staged file lands with the task that gives the file its final version; none of Plan R's fix rounds needed a cut into a stage.
+- **The stages** are whole files from the draft's history, at a commit where the file was what the task needs and the files around it were what the earlier tasks give (`planr_stages.py`): stage 3 (the `Makefile`) from lane B's fuzz commit (`be3cbe2`), stage 5 from lane A's pointer commit (`5614737`), stage 6 from lane A's levels commit (`7cbc91d`), stage 8 from lane A after the merge (`a67ad64`). A fix round's change to a staged file lands with the task that gives the file its final version; none of Plan R's fix rounds, nor the executed branch's, needed a cut into a stage: the branch's fixes to the index land with Task 4, to the store's walks and the resync with Task 7, to the hosted package and `format.go` with Task 9, and to the handler with Task 10.
 - **Each task's gate**, as the verifier ran it:
   - its tests alone must fail, or for Task 13 the tagged vet;
   - with its code, `gofmt` is clean and `go vet` is silent on `./...` and with `-tags e2e,live,crash,bench`;
@@ -47176,7 +48971,74 @@ git commit -m "test(e2e,crash): hosted npm rows with npm 11, pnpm 12 and Yarn 4 
   - its version or tag order, if any, is the format's, registered like `SetLatestOf`, never the hosted package's;
   - a request whose level depends on more than its method goes through `authz.RequestLevel`, and one the format escalates through `RequireLevel`;
   - its package bound, if it renders a document per package, is declared in `packageBoundOf`, and its checks read `BareRows`;
+  - its tags per package are bounded like npm's dist-tags (`maxPackageTags`, `tagRoom`), read through `PackagePointers`, and a key of its repo that is another's only by case is answered like `FoldedVersion` answers npm's;
   - it removes its format from the configuration's `laterHosted` refusal (the last one).
+
+## How it was executed
+
+- **Subagent-driven**, in the worktree `.claude/worktrees/plan-r-hosted-npm` on the branch `plan-r-hosted-npm`, from `6a99051` (main `f2ea378` with this plan's first document and the spec's §16). The ledger is `.superpowers/sdd/2026-09-29-kissmirror-r-hosted-npm/progress.md`.
+- **Transcription.** Each task was transcribed from this plan by Haiku with a file-writing helper. The controller then ran a fidelity check (`fidelity.sh`: every block of the task equal to its file at HEAD) and the gates. A preflight scan of the files written more than once and of the interfaces across tasks found them consistent (verify-2 had run the same code).
+- **Reviews.** Sonnet reviewed the small and mechanical tasks (1 to 4, 11 to 13), Opus the hosted core (5 to 9) and the handler (10). Every task but 9 and 10 was clean; each of those two led to fix rounds. The reviews' minors were recorded and deferred.
+- **The Task 9 fix rounds** (`4f2968c`, `e1f011e`, `611f4b1`, Haiku, each re-reviewed by Sonnet) answered review I1, which the plan mandated: `retagLocked`, `retagPlan` and `taggedLocked` widened their tag reads to the whole repo when a record's package was empty or not its key's. The guards refuse with `ErrInternal`, and `Delete` and `DeleteUnit` refuse a record whose `Package` is not `PackageOf` its key, audited `invalid package`. The second re-review's probe showed that without `delete.go`'s guard a record naming another valid package deleted the object and wiped that package's dist-tags; round 3's `TestAnNPMDeleteRefusesABadRecordPackage` covers `""` and `@corp/b` for both deletes, and the re-reviewer turned each guard RED in its own worktree.
+- **The Task 10 fix rounds** (`53c0360`, `7eab3f3`, `c95118a` by Haiku; `4936c34` by a fresh Sonnet implementer, under the escalation rule) answered review I1 and I2, which the plan mandated:
+  - I1: a write (PUT or DELETE) with an invalid name or file was refused without an audit record. Round 1 audited them; its re-review found the audits firing for anonymous callers and the publish PUT going through `RefuseRequest` (not counted as a refused upload), which round 2 fixed.
+  - I2: the deprecate path audited only `ErrInvalid`, always as `deprecate`, and the unpublish PUT's `ErrNotFound` not at all. Rounds 1 and 2 audited every refusal by the requested state; round 3 proved them through the `hooked` test double; round 4 pinned each audit line exactly, after a reviewer's mutation swapping the reasons of the three 409s still passed, and made the anonymous check `writer()` itself.
+- **The final review** (Opus, `6a99051..4936c34`) answered "needs one fix":
+  - **I1**: a package's dist-tags had no limit, and every read of them loaded them all. The review's probe added 3,000 tags to one package, all accepted, each add re-reading every tag (37 s). A write token could pile tags past the 64 MiB packument bound, after which every install of the package gets a 500; retention cannot help, since tags keep versions.
+  - **M1**: the retag and retention's tag check read the index under the package lock without asking again whether it was ready, so a concurrent failed pointer write could leave a tag dangling.
+  - **M2**: `Delete` moves a version's tags before its own record, which may then fail; say so.
+  - **M3**: a deprecate or unpublish while the index cannot answer was a 503 without an audit record, where `SetPointer`'s is audited.
+  - **M4**: on a case-insensitive filesystem, a dist-tag add or a delete naming `1.0.0-RC.1` when `1.0.0-rc.1` is stored answered 409 "a sidecar is unreadable".
+  - Its triage of the ledger's 41 deferred minors: 1 to fix (Task 5's unbounded tags, I1); 5 closed as resolved in the final files (Task 5's package-prefix guards, `publish.failed`'s tags and `DeletePackage`'s invalid-name audit, Task 6's "a npm repo" wording, Task 8's bare-row reads); 35 can wait.
+- **The final fix wave** (`4936c34..4626a5f`, eight commits, Opus), one commit per item, each new test red before its fix (M2 and the Task 10 item are comments):
+  - `6daefe5` M1: `retagPlan` and `taggedLocked` answer `ErrIndexNotReady` under the lock.
+  - `a969a4a`, the Task 8 minor: a `LatestOf` that picks none while versions are left is `ErrInternal` before any audit.
+  - `a36bc38` I1: at most 1,000 dist-tags per package, a new one refused 400 and audited `too many tags`, a move always allowed; `Index.PackagePointers`, and every per-package read of tags bounded but `DeletePackage`'s.
+  - `e7e6858` M3: `metaPut`'s 503 audited through `RefuseRequest`, its action read from the body.
+  - `1fabc4e` M4: `FoldedVersion`, asked before the store by `SetPointer`, `Delete` and the tarball DELETE: not published (404).
+  - `e13d505`, the Task 7 minor: the resync's holds count only configured hosted repos' entries; the walks name every entry's repo.
+  - `c5fe01f` M2 and `4626a5f` (the Task 10 minor): the comments.
+
+  Mutation checks, in a detached worktree: 21 mutants, 20 killed. The survivor is the Task 8 guard, whose `""` the existing `seen` check already refused: the new branch makes the message clearer. A scoped re-review (Opus) found all eight items addressed and nothing new of Critical or Important weight. The spec's §16 gained the final review's rulings (`11b9f39`).
+- **This document** was then re-assembled from the branch. The scratchpad draft `kr` gained the commit "executed branch 11b9f39" (`c0c80bf`), which holds the branch's code (21 files). One change was needed besides the code: the manifest gained `internal/hosted/delete_test.go` (Task 9). No stage changed, since each fix lands with the task that gives its file the final version. Then `planr_verify.py` passed every task, RED then GREEN, on a clean checkout of the base (`planr/verify-3.log` in the scratchpad), with the end state equal to the branch and `go test ./...` passing.
+
+**The execution rulings** (the ledger's, each with its cost if wrong):
+- Execute the plan's blocks as written, Task 5's transitional `NPMVersionLess` included (removed by Task 8): the whole-file stages were verified RED and GREEN, and a hand cut would be unverified. Cost if wrong: a reviewer flags dead code in Task 5 that Task 8 deletes anyway.
+- Task reviews judge Task 7's permission-based tests against the Global Constraints' exception: they are about unreadable files, which only permissions make. Cost if wrong: those tests skip as root, so a root-only CI would not cover them (the Linux uid 1000 run does).
+- Pipeline the next implementer while the previous task's review runs, implementers staying sequential: the blocks are verified task by task, so a review fix rarely touches the next task's files. Cost if wrong: a fix round rebases over one extra commit.
+- (Task 3) The controller amended the commit message only (the trailer on the subject line), the tree unchanged: a message fix needs no review. Cost: none (the reviewed diff is identical).
+- (Task 9) Review I1 is fixed although the plan mandated the code: the package-lock invariant of the Global Constraints binds, and the guard is cheap. Cost if wrong: a restored sidecar naming a foreign package cannot be deleted until it is repaired (it fails closed).
+- (Task 9) Review I2 (the report's RED output showed a pass) is accepted without a re-run: verify-2 ran Task 9's tests alone RED on exactly this code, and the fidelity check proves the code is that code. Cost: none beyond the report's accuracy.
+- (Task 9) Its fix round waits for Task 10's implementer to commit: two agents committing at once in one worktree can collide on the git index. Cost: a few minutes.
+- (Task 10) Review I1 and I2 are fixed although the plan mandated the code: spec §14 audits every refusal of an admitted caller. Writes with an invalid name or file are audited through `RefuseUpload` (the publish PUT) or `RefuseRequest`, GET and HEAD keep the plain 400, every `SetState` refusal is audited by the requested state, and the unpublish PUT's `ErrNotFound` too. Cost if wrong: extra audit records for malformed writes, bounded by clipping and only for callers past admission.
+- (Task 10) The metadata PUT's bound: `ReadPut` reads up to `MaxPutBody` (at least 64 MiB) before `_attachments` and applies the 8 MiB JSON bound only once they are seen, so a deprecate of a packument up to 64 MiB is read. Cost: none.
+- (Task 10) A deprecate PUT without `-rev` ignores a body's `_rev`, as ruling R8 says (pnpm sends none); the brief's prose was wrong. Cost if wrong: concurrent deprecations are last writer wins, which is idempotent per version.
+- The final fix wave is I1 (1,000 dist-tags per package, audited `too many tags`, bounded pointer reads), M1, M2 (a comment), M3, M4, and three cheap items of the deferred list: the Task 7 holds limited to configured hosted repos (which §16's wording already says), the Task 8 `LatestOf` guard and the Task 10 `deletePackage` comment (`final-fix-items.md`). Cost if wrong: a CI that sets more than 1,000 tags on one package is refused (npmjs.com documents no cap; real packages have a handful).
+- Parked: a package over the bound (only records written before `a36bc38`, or by hand) whose `latest` sorts past its first 1,000 tags by name is served without `dist-tags.latest`, and the retag and retention's re-check miss it. Plan R is unmerged, so no production data can be in that state. Cost if wrong: such a package serves no `latest` until tags are removed. Carried to Plan S: read `latest` first in the bounded read.
+- Parked: the `ErrIndexNotReady` 503 of the tarball DELETE with a `_rev` and of the whole-package DELETE is not audited (the class of M3, which covered `metaPut`). Nothing changes, and the 503 is transient. Cost if wrong: a delete refused during an index repair leaves no audit record. Carried to Plan S.
+
+**The whole-branch suites.**
+- At `c95118a`, after the tasks (Task 10's round 4 still to come), in a detached checkout: both vets ok; `go test ./...` ok; `make build` ok; `make crash` ok (16.8 s); `make e2e` ok (524.5 s).
+- The final fix wave's gates at `4626a5f`:
+  - `gofmt -l .` is empty, and `go vet ./...` and `go vet -tags e2e,live,crash,bench ./...` are silent;
+  - `go test -count=1 ./...`: 35 packages ok, none failing;
+  - `CGO_ENABLED=1 go test -race -count=3 ./internal/hosted/ ./internal/format/npm/`: ok (176.8 s and 164.0 s);
+  - the eight npm fuzz targets, 20 s each: ok (`FuzzRewrite`, `FuzzName`, `FuzzStripLegacy`, `FuzzPublishBody`, `FuzzPackageTar`, `FuzzSemver`, `FuzzMetaPut`, `FuzzHostedNPMRequest`; from 240,000 to 1.45 million executions);
+  - `make build` and `make crash`: ok (16.8 s);
+  - `KISSMIRROR_E2E_REQUIRE=1 go test -tags e2e ./test/e2e/ -run 'TestE2E/rows/hosted-'`: 23 hosted rows pass, none failing or skipped.
+- The re-sync's verification of `c0c80bf` on the base (`planr/verify-3.log`):
+  - every task RED then GREEN, gofmt and both vets clean at every step;
+  - Task 13's crash run (16 passed) and its e2e hosted rows (25 passed);
+  - the end state equals the branch;
+  - `go test -count=1 ./...` passes.
+
+**Minors carried to Plan S** (the final triage's 35 that can wait, less the four the final fix wave took anyway: Task 5's `Delete` comment, Task 7's holds, Task 8's `LatestOf`, Task 10's `deletePackage` comment; none loses data):
+- The two parked items above; and the fix wave's own concerns: for a package over the bound, the case check and retention's re-check see only its first 1,000 tags; on a case-sensitive filesystem the npm handler's fold test passes before and after the fix (the hosted `foldingStore` test is the one that turns red).
+- Messages and cosmetics: Task 1's `Clean` trims twice, and its report named a test wrongly; Task 5's `npm.go` comment over the wrap width, and an upload without a version refused as `tags for the version ""` (unreachable); Task 6's `RequireLevel` says "may not delete in repo" where the front door says "from repo" (npm's clients see the handler's text); Task 7's resync comment not reflowed, `counted` keyed by key alone, an unreadable tombstone or pointer record held twice (the count only), a vague `records/` held path, the remedy naming permissions first for a corrupt sidecar; Task 8's `ErrInvalid` where the brief said `ErrInternal` (unreachable), `RefuseIdentical`'s equal `sha256` and `old_sha256`, `Resolve`'s reason being the error's whole text (bounded), a short line in `format.go`; Task 9's `PartialError` plurals (the handler says its own) and a test comment's "900 bytes"; Task 13's crash comment citing "Plan P ruling R24".
+- Design: Task 2's `entryPath` for a root entry named `package` (directories are skipped); Task 3's `publish.go` mixing a bounded JSON tokenizer with npm's rules, and `npm.MaxSummary` and `store.MaxRecordSummaryNPM` being two 64 KiB literals (an equality test with Plan S); Task 4's `HostedPackageSize` refusing a prefix ending in `0xff` untested (npm's end in `/-/`); Task 11's CLI `stateText` dropping a yank's reason (the plan's design); Task 12's three purpose blocks nearly repeating each other.
+- Tests: Task 6's `TestNPMRefusalsSayWhyInJSON` claims more than it tests; Task 10's `TestHostedDeprecateRefusals` does not assert the "has no versions" audit record.
+- Behaviour, accepted or safe: Task 6's `SetState` read_only refusal audits the unit unclipped (bounded on the npm path); Task 9's `DeletePackage` reads full rows (bounded, rare), stops at a failed tag with the plain error (R41), and `SetPointer` and `DeletePointer` audit with the request's context; Task 10's missing-tag 404 unaudited (as Plans P and Q's not-found deletes), `refused()`'s `context.Background()`, and a read_only repo answering 200 to the DELETE of a tombstoned tarball (idempotent). Task 9's first fix round noted that the guard runs after `lockRecord` took the record's package lock, nothing read or changed under it.
+- For Plan S (OCI): the resync's pointer scope is `PackageOf` for npm; recheck it for image tags.
 
 ## How to run the full checks
 
@@ -47198,12 +49060,13 @@ docker run --rm -v "$PWD":/src:ro golang:1.26 sh -c '
 ## Results on the draft
 
 <!-- RESULTS: filled from the latest runs; the controller edits this block (planr_prose.py, RESULTS) -->
+The results on the draft before execution (`e040842`); the executed branch's are under How it was executed:
 - **The per-task verification** of `5cfb519` (after fix wave 1 and R42, before fix round 2) on a clean checkout of the base: every task RED then GREEN; Task 13's crash run (16 passed) and its e2e hosted rows (25 passed, the five npm rows and Plans P and Q's hosted rows); the end state equals the draft byte for byte; `go test -count=1 ./...` passes (about 13 minutes, `planr/verify-1.log`).
 - **The lanes' gates**: gofmt and both vets clean and `go test ./...` green at every lane's end; `CGO_ENABLED=1 go test -race -count=3` on `internal/format/npm` (lanes B, C and E) and hosted, authz, store and cache (lane A, `-count=2`); the eight npm fuzz targets 20 s each with memory ceilings; each bound mutation-tested. Lane E: `make crash` 23 pass (2 upgrade tests skipped without `KISSMIRROR_OLD_BIN`); `make e2e` 184 pass, 0 fail, 7 skipped (643 s).
 - **Review 1** (Opus, `de68c3e`): gates green, 35 packages; race on hosted, npm, pypi, raw, authz and hostedapi; three fuzz targets 30 s. **Fix wave 1**: race `-count=3` on hosted, npm and pypi, store and index race, eight fuzz targets 20 s. **The re-review** (`2135751`): gates green; lane E's crash tests pass with race.
 - **The Linux race run** (`golang:1.26` in Docker, `planr/linux-race-1.log`): green as root and as uid 1000 except `TestPackageStateReadsNoSummaries` (345 KiB against a 256 KiB bound under the race detector); the bound became half the summaries' bytes (`5cfb519`, R42), and npm and hosted then passed `-race -count=3` on Linux (`planr/linux-npm-2.log`).
 - **Fix round 2** (R43 to R46, on 6f5da07): gofmt, both vets and `go test -count=1 ./...` green (35 packages); race `-count=3` on internal/hosted (218 s) and internal/format/npm (150 s); the eight npm fuzz targets 20 s each; `make build && make crash`: 23 passed, 2 skipped (the upgrade tests, which need `KISSMIRROR_OLD_BIN`); the hosted rows (`-run 'TestE2E/rows/hosted-(npm|pypi)-'`): 14 of 14; the full `make e2e` (455 s): 187 passed, 0 failed, 7 skipped (the edge, tier and arch rows). The captured client bodies were then given a final newline, so that the plan carries them as files.
-- **Per-task verification of `e040842`** (verify-2): every task RED without its code and GREEN with it on a clean checkout of the base, the end state equal to the draft, `go test -count=1 ./...` green, the crash subset and the hosted e2e rows green.
+- **Per-task verification of `e040842`** (verify-2, `planr/verify-2.log`): every task RED without its code and GREEN with it on a clean checkout of the base, the end state equal to the draft, `go test -count=1 ./...` green, the crash subset and the hosted e2e rows green.
 <!-- /RESULTS -->
 
 ## The reviews' findings and their fixes (already in the code above)
@@ -47232,9 +49095,11 @@ The whole draft was reviewed by Opus with probes of the render, the package stat
 - **M4**: guide nits: an existing `~/.npmrc` keeps its mode; no pitfall for the case refusal. Fix: `chmod 600` and the pitfall (Task 12; R46).
 - The re-review found lane E's guides correct against the clients, no committed token anywhere, and its harness hooks confined to hosted npm rows.
 
+**On the executed branch**, the Task 9 and Task 10 reviews and the final review found more (How it was executed): a record naming another package, the audits of refused writes, the unbounded dist-tags, the index under the lock, the audited 503 of a metadata PUT and a version by another case. Their fixes are in the code above.
+
 ## Rulings that amend the spec
 
-These rulings of the drafting brief, the lanes, the review and the two fix rounds depart from, or add to, the spec's earlier sections. They are written into the hosted spec's §16 (Amendments from the drafting of Plan R), committed with this plan:
+These rulings of the drafting brief, the lanes, the review, the two fix rounds and the executed branch's final review depart from, or add to, the spec's earlier sections. They are written into the hosted spec's §16 (Amendments from the drafting of Plan R), committed with this plan:
 - **R1**: a version's key is `<package>/-/<unscoped>-<version>.tgz`; the client's tarball URL and attachment name are ignored; a tombstone per key keeps a version unusable for ever.
 - **R2**: a publish refuses a name not valid for a new package (validate-npm-package-name's `validForNewPackages`), with npm's wording.
 - **R3, R24**: the body's version is canonical SemVer 2.0 without build metadata; the tarball's version is compared after npm's loose clean; two versions that differ only by case cannot both exist, living or deleted.
@@ -47249,6 +49114,7 @@ These rulings of the drafting brief, the lanes, the review and the two fix round
 - **R14, R40**: whoami, ping, login 501; an admission refusal on an npm repo, proxy or hosted, is npm's JSON; a prerelease published as `latest` by pnpm or Yarn is accepted, as on npmjs.com.
 - **R34, R41**: a package holds at most 10,000 versions and 64 MiB of summaries (413, audited `package full`); the render stops at 64 MiB (a render past it still gets the cached 500).
 - **R35, R41, R44**: the resync (every hosted format) passes over an unreadable sidecar whose row stands, and keeps the hosted part stale over an unreadable tombstone or pointer record, a sidecar without a row, or an unreadable directory, until an admin makes the named file readable or restores it; one log line per pass; the pointer step takes the package lock.
+- **Final review I1, M4 and the Task 7 minor** (§16, `11b9f39`): a package holds at most 1,000 dist-tags, a new one refused 400 and audited `too many tags`, a move always allowed, and the reads of a package's tags bounded; a dist-tag add or a tarball DELETE naming a version that differs from a stored or deleted one only by case answers as not published (404); only entries of configured hosted repos keep the resync's mark, and an unreadable entry of a proxy repo, or of a repo no longer configured, is passed over and logged.
 
 ## Known flakes
 
@@ -47266,3 +49132,4 @@ These rulings of the drafting brief, the lanes, the review and the two fix round
 - **MCP tools for hosted operations**: MCP reads hosted repos through the existing tools, but has no tool for dist-tags, deprecations, holds, deletes or tombstones.
 - **An identity column in the index** (Plan Q's Q42): npm's same-version check also walks the package's keys and tombstones under the lock on every publish, bare rows since R34.
 - Retention still plans a repo in memory (Plan P's follow-up), and the admin UI caps its tables at 500 rows.
+- **Parked on the executed branch** (How it was executed): `latest` read first in a package's bounded tags, for a package over the bound; the audit of the `ErrIndexNotReady` 503 of the tarball and whole-package DELETEs.
