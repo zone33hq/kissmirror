@@ -489,6 +489,9 @@ func (r *Row) normalise() error {
 	if r.hostedPyPI() && r.Registry == "" && len(r.SnippetRepos) == 0 && r.MoveTag == nil {
 		return nil // a row of a hosted pypi repo names it (hosted_pypi_test.go)
 	}
+	if r.hostedNPM() && r.Registry == "" && len(r.SnippetRepos) == 0 && r.MoveTag == nil && !r.Lockfile {
+		return nil // a row of a hosted npm repo names it (hosted_npm_test.go)
+	}
 	if r.Format != "oci" {
 		if r.Repo != "" || r.Registry != "" || len(r.SnippetRepos) > 0 || r.MoveTag != nil {
 			return fmt.Errorf("repo, registry, snippet_repos and move_tag are for oci rows")

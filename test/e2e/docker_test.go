@@ -159,6 +159,9 @@ func (in *instance) runArgs(r *Row) []string {
 		// The value comes from the docker command's environment (dockerEnv).
 		args = append(args, "-e", tokenEnv)
 	}
+	if r.Auth != "" && r.hostedNPM() {
+		args = append(args, "-e", writeTokenEnv)
+	}
 	args = append(args, "--entrypoint", r.Entrypoint, r.Ref(), "-s")
 	return args
 }

@@ -150,6 +150,9 @@ func (in *instance) secretFor(r *Row) string {
 // by name.
 func (in *instance) tokenEnv(r *Row) []string {
 	if s := in.secretFor(r); s != "" {
+		if r.hostedNPM() && in.writer != "" {
+			return []string{tokenEnv + "=" + s, writeTokenEnv + "=" + in.writer}
+		}
 		return []string{tokenEnv + "=" + s}
 	}
 	return nil
@@ -230,6 +233,9 @@ func (in *instance) assertCredentialsKept(t *testing.T) {
 	}
 	if c.scoped != "" {
 		secrets["the scoped token"] = c.scoped
+	}
+	if c.writer != "" {
+		secrets["the npm writer's token"] = c.writer
 	}
 	type sent interface{ Containing(string) []string }
 	fixtures := map[string]sent{

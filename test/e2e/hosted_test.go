@@ -47,7 +47,7 @@ func (in *instance) hostedConfig() string {
     type: hosted
     format: raw
     max_upload: 1KiB
-` + in.hostedPyPIConfig()
+` + in.hostedPyPIConfig() + in.hostedNPMConfig()
 }
 
 // closeHosted gives the matrix's group the delete level on every hosted repo
@@ -61,6 +61,7 @@ func (in *instance) closeHosted(t *testing.T) {
 	for _, repo := range hostedPyPIRepos {
 		in.cli(t, "group", "grant", matrixGroup, repo, "delete")
 	}
+	in.closeHostedNPM(t)
 	in.scoped = in.cli(t, "token", "create", matrixAccount, "--name", "client matrix, "+scopedRepo+" only", "--repos", scopedRepo)
 	t.Logf("closed %s: %s may delete in %s; token %s reaches %s alone",
 		in.addr, matrixAccount, strings.Join(append(append([]string{}, hostedRepos...), hostedPyPIRepos...), ", "), auth.TokenID(in.scoped), scopedRepo)
@@ -87,6 +88,9 @@ func (in *instance) openMetrics(t *testing.T) {
 // scoped guide for (Plan P ruling R18), by name, shaped like hostedConfig's.
 func referenceHosted() map[string]*config.Repo {
 	hosted := referenceHostedPyPI()
+	for name, repo := range referenceHostedNPM() {
+		hosted[name] = repo
+	}
 	for name, repo := range map[string]*config.Repo{
 		"tools":       {Name: "tools", Format: config.FormatRaw, Type: config.TypeHosted, MaxUpload: 10 << 30},
 		"tools-ro":    {Name: "tools-ro", Format: config.FormatRaw, Type: config.TypeHosted, MaxUpload: 10 << 30, ReadOnly: true},
