@@ -147,6 +147,50 @@ repos:
 	}
 }
 
+// A hosted oci repo is accepted now that its plan has landed (Plan S): with
+// the defaults of hosted spec §4, and as oci.default_repo (Plan S ruling
+// S22), which an oci repo needs as a proxy one does.
+func TestHostedOCIRepo(t *testing.T) {
+	cfg, err := loadString(t, "data: /d\noci: { default_repo: apps }\nrepos: { apps: { type: hosted, format: oci } }\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &Repo{Name: "apps", Type: TypeHosted, Format: FormatOCI, MaxUpload: 10 << 30, RetentionMaxFraction: 0.5}
+	if got := cfg.Repo("apps"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("apps:\n got %+v\nwant %+v", got, want)
+	}
+	if cfg.OCI.DefaultRepo != "apps" {
+		t.Fatalf("default_repo %q", cfg.OCI.DefaultRepo)
+	}
+	text := `data: /d
+oci: { default_repo: apps }
+repos:
+  apps:
+    type: hosted
+    format: oci
+    immutable_tags: 'v\d+\.\d+\.\d+'
+    retention:
+      - untagged_days: 1
+      - keep_days: 14
+        keep_if_used_days: 7
+  cache:
+    type: hosted
+    format: oci
+    listen: ":5001"
+`
+	cfg, err = loadString(t, text, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.Repo("apps")
+	if !r.ImmutableTags.MatchString("v1.2.3") || r.ImmutableTags.MatchString("latest") || len(r.Retention) != 2 || r.Retention[0].UntaggedDays != 1 {
+		t.Fatalf("apps: %+v", r)
+	}
+	if c := cfg.Repo("cache"); c == nil || c.Listen != ":5001" || !c.Hosted() {
+		t.Fatalf("cache: %+v", c)
+	}
+}
+
 // Each refusal of Plan P ruling R2 has its own message, which names the key.
 func TestHostedRefusals(t *testing.T) {
 	hosted := func(fields string) string {
@@ -190,7 +234,7 @@ func TestHostedRefusals(t *testing.T) {
 		{"hosted rpm", "data: /d\nrepos: { rpms: { type: hosted, format: rpm } }\n", "repos.rpms.type: hosted repos are raw, pypi, npm or oci"},
 		{"hosted maven", "data: /d\nrepos: { jars: { type: hosted, format: maven } }\n", "repos.jars.type: hosted repos are raw, pypi, npm or oci"},
 		{"hosted unknown format", "data: /d\nrepos: { tools: { type: hosted, format: conda } }\n", "format must be"},
-		{"hosted oci", "data: /d\nrepos: { apps: { type: hosted, format: oci } }\n", "repos.apps.type: hosted oci repos arrive with a later version"},
+		{"hosted oci without default_repo beside a proxy one", "data: /d\nrepos: { apps: { type: hosted, format: oci }, ghcr: }\n", "oci.default_repo: required while a proxy oci repo is enabled; name the repo that serves bare /v2/<name>, such as ghcr"},
 		{"read_only on proxy", proxy("    read_only: true\n"), "repos.tools.read_only: only a hosted repo (type: hosted) has read_only"},
 		{"max_upload on proxy", proxy("    max_upload: 1GiB\n"), "repos.tools.max_upload: only a hosted repo (type: hosted) has max_upload"},
 		{"overwrite on proxy", proxy("    overwrite: false\n"), "repos.tools.overwrite: only a hosted repo (type: hosted) has overwrite"},
@@ -427,4 +471,22 @@ func FuzzRetentionRules(f *testing.F) {
 			t.Fatalf("the rules changed through Show:\n%+v\n%+v\n%s", r.Retention, r2.Retention, out)
 		}
 	})
+}
+
+// Hosted oci repos alone need no oci.default_repo (Plan S ruling S32): the
+// clients that push name the repo, and only dockerd's registry-mirrors,
+// which pulls through a proxy repo, needs bare /v2/<name>. A proxy oci repo
+// beside them still asks for it.
+func TestHostedOCIReposAloneNeedNoDefaultRepo(t *testing.T) {
+	cfg, err := loadString(t, "data: /d\nrepos: { apps: { type: hosted, format: oci }, cache: { type: hosted, format: oci } }\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.OCI.DefaultRepo != "" {
+		t.Fatalf("default_repo %q", cfg.OCI.DefaultRepo)
+	}
+	if _, err := loadString(t, "data: /d\noci: { default_repo: nope }\nrepos: { apps: { type: hosted, format: oci } }\n", nil); err == nil ||
+		!strings.Contains(err.Error(), `oci.default_repo: "nope" is not an enabled oci repo`) {
+		t.Fatalf("a default that names nothing: %v", err)
+	}
 }

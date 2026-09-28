@@ -150,10 +150,10 @@ func TestOCIValidationFailures(t *testing.T) {
 		// oci.default_repo
 		{"default repo unknown", "data: /d\noci: { default_repo: nope }\n", `oci.default_repo: "nope" is not an enabled oci repo`},
 		{"default repo not oci", "data: /d\noci: { default_repo: pypi }\n", `oci.default_repo: "pypi" is not an enabled oci repo`},
-		{"default repo disabled", "data: /d\nrepos: { docker: { enabled: false }, ghcr: }\n", "oci.default_repo: required while an oci repo is enabled"},
-		{"default repo not listed", "data: /d\nrepos: { ghcr: }\n", "oci.default_repo: required while an oci repo is enabled; name the repo that serves bare /v2/<name>, such as ghcr"},
+		{"default repo disabled", "data: /d\nrepos: { docker: { enabled: false }, ghcr: }\n", "oci.default_repo: required while a proxy oci repo is enabled"},
+		{"default repo not listed", "data: /d\nrepos: { ghcr: }\n", "oci.default_repo: required while a proxy oci repo is enabled; name the repo that serves bare /v2/<name>, such as ghcr"},
 		{"default repo empty with oci repos", "data: /d\noci: { default_repo: \"\" }\n", "oci.default_repo: required"},
-		{"default repo missing with an own oci repo alone", oci(""), "oci.default_repo: required while an oci repo is enabled"},
+		{"default repo missing with an own oci repo alone", oci(""), "oci.default_repo: required while a proxy oci repo is enabled"},
 		{"default repo named and disabled", "data: /d\noci: { default_repo: docker }\nrepos: { docker: { enabled: false } }\n", `oci.default_repo: "docker" is not an enabled oci repo`},
 		{"unknown oci key", "data: /d\noci: { default: docker }\n", "default"},
 		// listen
@@ -209,7 +209,7 @@ func TestDefaultRepoRequiredForOwnOCIRepos(t *testing.T) {
 	if err == nil {
 		t.Fatal("want an error")
 	}
-	if msg := err.Error(); !strings.Contains(msg, "oci.default_repo: required while an oci repo is enabled") ||
+	if msg := err.Error(); !strings.Contains(msg, "oci.default_repo: required while a proxy oci repo is enabled") ||
 		!strings.Contains(msg, "such as hub") || strings.Contains(msg, "docker") {
 		t.Fatalf("error %q", msg)
 	}
