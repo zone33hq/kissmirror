@@ -35,6 +35,7 @@
   <div class="fact"><small>downloads in flight</small><b>{{.Downloads}}</b></div>
   <div class="fact"><small>figures</small><b>{{.FiguresAt}}</b></div>
   {{if .Store.Hosted}}<p class="dedup"><b>{{.Store.Hosted}}</b> <span class="muted">published objects are originals: back up the data directory, as the hosted guide says</span></p>{{end}}
+  {{if .OpenProbe}}<p class="dedup"><span class="badge warn">oci pushes</span> <b>{{.OpenProbe}}</b></p>{{end}}
   {{if .Store.Dedup}}<p class="dedup"><b>{{.Store.Dedup}}</b> <span class="muted">by sharing image layers; the store size counts each blob once, each repo's size counts it once per reference</span></p>{{end}}
 </section>
 
