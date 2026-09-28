@@ -91,6 +91,30 @@ func (s *Service) ociMark(ctx context.Context, repo *config.Repo) (*ociSweep, er
 	return sw, nil
 }
 
+// OCIMarkedLayers is ociMarked over every hosted oci repo of the
+// configuration, each hex with the first repo, in the configuration's order,
+// whose manifests name it: what reconcile keeps of the blobs no sidecar
+// references (Plan S final review I1). The first repo it cannot judge stops
+// it, the error naming the repo and the key.
+func (s *Service) OCIMarkedLayers(ctx context.Context, settle time.Duration) (map[string]string, error) {
+	out := map[string]string{}
+	for _, repo := range s.d.Config.Repos {
+		if !repo.Hosted() || repo.Format != config.FormatOCI {
+			continue
+		}
+		marked, err := s.ociMarked(ctx, repo.Name, settle)
+		if err != nil {
+			return nil, fmt.Errorf("hosted: the layers the manifests of %s name cannot be told: %w", repo.Name, err)
+		}
+		for h := range marked {
+			if _, ok := out[h]; !ok {
+				out[h] = repo.Name
+			}
+		}
+	}
+	return out, nil
+}
+
 // ociMarked is the hex of every config and layer the manifest records of a
 // hosted oci repo in the store name. It fails closed, the error naming the
 // key, on what it cannot judge: a record it cannot read, a sidecar under

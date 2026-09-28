@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -199,5 +201,103 @@ func TestReconcileKeepsTheBytesOfAHostedLayerThatLostItsSidecar(t *testing.T) {
 	}
 	if rr.Orphans != 0 || rr.HostedNoSidecar != 1 || rr.FinishedDeletes != 0 {
 		t.Fatalf("report %+v", rr)
+	}
+}
+
+// A hosted layer whose reference sidecar is lost and whose index row is
+// gone too, after a rebuild or the hosted resync that runs at start after a
+// kill, keeps its bytes through a reconcile pass while a stored manifest
+// names it (Plan S final review I1): phase 2 has no row to find it by, so
+// phase 3 asks the manifest records of every hosted oci repo, and keeps and
+// reports as a hosted object without a sidecar every blob they name.
+func TestReconcileKeepsTheBytesOfAManifestsLayerThatLostItsSidecarAndItsRow(t *testing.T) {
+	g := newOCIRig(t)
+	svc, _ := g.withHosted()
+	caller := authz.Caller{Principal: auth.Principal{Name: "ci-bot", Kind: auth.KindServiceAccount}}
+	repo := g.cfg.Repo("apps")
+	var digests []string
+	for _, body := range []string{"a config", "a layer whose reference is lost"} {
+		sum := sha256.Sum256([]byte(body))
+		d := "sha256:" + hex.EncodeToString(sum[:])
+		if _, err := svc.PublishBlob(ctx, hosted.OCIBlobUpload{Repo: repo, Digest: d, Body: strings.NewReader(body), Length: int64(len(body)), Caller: caller}); err != nil {
+			t.Fatal(err)
+		}
+		digests = append(digests, d)
+	}
+	man := hosted.OCIManifest{MediaType: "application/vnd.oci.image.manifest.v1+json",
+		Config: hosted.OCIDescriptor{Digest: digests[0], MediaType: "application/vnd.oci.image.config.v1+json"},
+		Layers: []hosted.OCIDescriptor{{Digest: digests[1], MediaType: "application/vnd.oci.image.layer.v1.tar+gzip"}}}
+	if _, err := svc.PublishManifest(ctx, hosted.OCIManifestUpload{Repo: repo, Image: "app", Tag: "v1", Body: []byte(`{"a":"manifest"}`), Manifest: man, Caller: caller}); err != nil {
+		t.Fatal(err)
+	}
+	layer := strings.TrimPrefix(digests[1], "sha256:")
+	id := store.ID{Repo: "apps", Upstream: store.HostedUpstream, Key: "blobs/sha256/" + layer}
+	if err := os.Remove(g.fs.Root() + "/meta/apps/" + store.HostedUpstream + "/" + id.Key + ".json"); err != nil {
+		t.Fatal(err)
+	}
+	// The row goes as the hosted resync removes the row of a key whose
+	// sidecar is gone.
+	if err := g.ix.Delete(id.Repo, id.Upstream, id.Key); err != nil {
+		t.Fatal(err)
+	}
+	g.index(base)
+	if _, ok := g.row(id); ok {
+		t.Fatal("the rebuild wrote a row for a layer without its sidecar")
+	}
+	w := g.start()
+	old := time.Now().Add(-2 * store.OrphanGrace)
+	if err := os.Chtimes(g.fs.BlobPath(layer), old, old); err != nil {
+		t.Fatal(err)
+	}
+	rr, err := w.RunReconcile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(g.fs.BlobPath(layer)); err != nil {
+		t.Fatalf("reconcile removed the bytes of a layer a stored manifest names: %v (%+v)", err, rr)
+	}
+	if rr.Orphans != 0 || rr.HostedNoSidecar != 1 {
+		t.Fatalf("report %+v", rr)
+	}
+}
+
+// The mark of the manifest records fails closed (Plan S final review I1):
+// a record that cannot be read keeps every blob no sidecar references for
+// the pass; once it is gone, a blob no manifest names is removed.
+func TestReconcileKeepsUnreferencedBlobsWhenTheManifestsCannotBeRead(t *testing.T) {
+	g := newOCIRig(t)
+	id, digest := g.putHostedBlob("apps", "a layer no manifest names")
+	if err := os.Remove(g.fs.Root() + "/meta/apps/" + store.HostedUpstream + "/" + id.Key + ".json"); err != nil {
+		t.Fatal(err)
+	}
+	garbled := g.fs.Root() + "/meta/apps/" + store.HostedUpstream + "/manifests/app/-/sha256/" + strings.Repeat("a", 64) + ".json"
+	if err := os.MkdirAll(filepath.Dir(garbled), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(garbled, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.index(base)
+	g.withHosted()
+	w := g.start()
+	old := time.Now().Add(-2 * store.OrphanGrace)
+	if err := os.Chtimes(g.fs.BlobPath(digest), old, old); err != nil {
+		t.Fatal(err)
+	}
+	rr, err := w.RunReconcile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(g.fs.BlobPath(digest)); err != nil || rr.Orphans != 0 || rr.Errors == 0 {
+		t.Fatalf("a pass that could not read the manifests: %v %+v", err, rr)
+	}
+	if err := os.Remove(garbled); err != nil {
+		t.Fatal(err)
+	}
+	if rr, err = w.RunReconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(g.fs.BlobPath(digest)); err == nil || rr.Orphans != 1 {
+		t.Fatalf("a blob no manifest names: %+v", rr)
 	}
 }

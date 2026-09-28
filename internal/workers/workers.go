@@ -149,6 +149,12 @@ type Hosted interface {
 	// ExpireOCIUploads ends the blob upload sessions of hosted oci repos
 	// idle for an hour, with their files in tmp/ (Plan S ruling S4).
 	ExpireOCIUploads() int
+	// OCIMarkedLayers is the hex of every config and layer the manifest
+	// records of the hosted oci repos name, each with the first repo that
+	// names it, and fails closed on what it cannot judge (Plan S final
+	// review I1): reconcile keeps the bytes of a layer that lost both its
+	// reference and its row while a stored manifest names it.
+	OCIMarkedLayers(ctx context.Context, settle time.Duration) (map[string]string, error)
 }
 
 // Engine is what the workers need of the cache engine: the batch of access
