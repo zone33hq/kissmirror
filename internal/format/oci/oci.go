@@ -11,6 +11,7 @@ package oci
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/jonhicks/kissmirror/internal/hosted"
 )
 
 // engine is what the format asks of the cache engine. *cache.Engine is the
@@ -43,6 +45,14 @@ type Format struct {
 	// one of the image's tags, so that its manifests and blobs are asked
 	// from where the tag was found (see upstreamFor).
 	origins *lru
+
+	// deps, cache and hosted serve the hosted oci repos (hosted.go, Plan
+	// S): the engine itself, whose ServeStored answers from the store, and
+	// the hosted service; nil where nothing is served, and a hosted repo
+	// then answers 503.
+	deps   format.Deps
+	cache  *cache.Engine
+	hosted hostedOCI
 }
 
 // New builds the format. Deps.Engine may be nil for a caller that only
@@ -55,7 +65,15 @@ func New(d format.Deps) *Format {
 	if d.Engine != nil {
 		eng = d.Engine
 	}
-	return newFormat(eng)
+	f := newFormat(eng)
+	f.deps, f.cache = d, d.Engine
+	if f.deps.Logger == nil {
+		f.deps.Logger = slog.New(slog.DiscardHandler)
+	}
+	if h, ok := d.Hosted.(hostedOCI); ok {
+		f.hosted = h
+	}
+	return f
 }
 
 func newFormat(eng engine) *Format {
@@ -88,8 +106,12 @@ func (f *Format) PackageName(key string) string {
 	return ""
 }
 
-// Handler serves one repo's share of /v2/.
+// Handler serves one repo's share of /v2/: a hosted repo's push and pull
+// (hosted.go), a proxy repo's pull.
 func (f *Format) Handler(repo *config.Repo) http.Handler {
+	if repo.Hosted() {
+		return &hostedHandler{f: f, repo: repo, idle: hosted.UploadIdle}
+	}
 	return &repoHandler{f: f, repo: repo}
 }
 
