@@ -32,7 +32,11 @@ import (
 // Errors of the hosted operations. The formats map them to statuses: 409 for
 // ErrExists, ErrTombstone, ErrTombstoneConflict and ErrUnreadable, 200 for ErrIdentical, 405 for ErrReadOnly, 413
 // for ErrTooLarge, 507 for ErrNoSpace, 503 for ErrUnaudited, 400 for ErrBody,
-// 404 for ErrNotFound.
+// 404 for ErrNotFound. Plan R adds 403 for ErrForbidden, 400 for ErrLatest
+// (an ErrInvalid) and ErrNotDeprecated, and npm's own texts: 403 for a
+// version published before (ErrExists, ErrTombstone, a *SameFileError),
+// never 404 in an unpublish, and ErrPointerNotSet for a version published
+// without its tag (pointers.go).
 var (
 	ErrExists = errors.New("hosted: already exists")
 	// ErrUndescribed is an upload over an object that does not match its
@@ -251,6 +255,11 @@ type Service struct {
 	// resyncing is held by the hosted resync that runs (resync.go): one at
 	// a time.
 	resyncing sync.Mutex
+
+	// latestOf are the formats' LatestOf (npm.go), registered as they are
+	// built, read by a delete under its package lock.
+	latestMu sync.RWMutex
+	latestOf map[string]LatestOf
 }
 
 // The results of kissmirror_hosted_uploads_total.
@@ -289,7 +298,7 @@ func New(d Deps) (*Service, error) {
 		d.Rights = r
 	}
 	s := &Service{d: d, log: d.Logger, now: d.Now, full: map[string]bool{}, targets: map[string]PointerTarget{},
-		cleaning: make(chan struct{}, 1), gens: newGenerations(d.Config)}
+		cleaning: make(chan struct{}, 1), gens: newGenerations(d.Config), latestOf: map[string]LatestOf{}}
 	s.targets[config.FormatNPM] = s.npmTarget
 	s.uploads = d.Metrics.Counter("kissmirror_hosted_uploads_total", "Uploads to hosted repos, by result.", "repo", "result")
 	s.retained = d.Metrics.Counter("kissmirror_retention_deleted_units_total",

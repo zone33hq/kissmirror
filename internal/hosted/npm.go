@@ -269,109 +269,36 @@ func (s *Service) npmTarget(ctx context.Context, repo *config.Repo, p index.Poin
 	return false, fmt.Errorf("hosted: %w", err)
 }
 
-// NPMVersionLess reports whether a precedes b in SemVer 2.0 precedence (Plan
-// R ruling R9): the release numerically, then a pre-release before its
-// release, pre-release identifiers numerically when both are numbers, a
-// number before a word, words in ASCII order, fewer identifiers first. Build
-// metadata is ignored. A version that is not SemVer precedes every one that
-// is, and two such compare as strings: a hosted npm repo stores canonical
-// versions only (ruling R3), so neither is ever latest.
-func NPMVersionLess(a, b string) bool {
-	va, oka := parseNPMVersion(a)
-	vb, okb := parseNPMVersion(b)
-	switch {
-	case !oka && !okb:
-		return a < b
-	case !oka || !okb:
-		return !oka
-	}
-	for i := range va.release {
-		if c := compareNumeric(va.release[i], vb.release[i]); c != 0 {
-			return c < 0
-		}
-	}
-	switch {
-	case len(va.pre) == 0 || len(vb.pre) == 0:
-		return len(va.pre) > 0 && len(vb.pre) == 0
-	}
-	for i := 0; i < len(va.pre) && i < len(vb.pre); i++ {
-		x, y := va.pre[i], vb.pre[i]
-		nx, ny := allDigits(x), allDigits(y)
-		switch {
-		case nx && ny:
-			if c := compareNumeric(x, y); c != 0 {
-				return c < 0
-			}
-		case nx != ny:
-			return nx
-		case x != y:
-			return x < y
-		}
-	}
-	return len(va.pre) < len(vb.pre)
+// npmSameVersion is npm's version identity (Plan R ruling R3): another key
+// of the package names the same version when the two keys are equal under
+// ASCII case folding (strings.ToLower), which, the package's prefix being
+// the same, is the versions being equal so: 1.0.0-RC.1 is 1.0.0-rc.1, whose
+// tarballs are one file on a case-insensitive filesystem. Publish asks it of
+// every other key of an npm package, rows and tombstones, under the lock.
+func npmSameVersion(key string) func(string) bool {
+	folded := strings.ToLower(key)
+	return func(other string) bool { return strings.ToLower(other) == folded }
 }
 
-// NPMPrerelease reports whether a SemVer version is a pre-release: latest
-// goes to a release first (Plan R ruling R9).
-func NPMPrerelease(v string) bool {
-	p, ok := parseNPMVersion(v)
-	return ok && len(p.pre) > 0
+// LatestOf picks, among the versions a package has left, the one npm's
+// latest moves to when the version it pointed to goes: "" for none (Plan R
+// ruling R9). The version order is the format's (SemVer 2.0, the highest
+// release before any pre-release), which the hosted package does not know:
+// the npm format registers its own with SetLatestOf when it is built.
+type LatestOf func(versions []string) string
+
+// SetLatestOf registers a format's LatestOf. A format with dist-tags and no
+// LatestOf cannot move latest: a delete of the version latest points to is
+// ErrInternal, and nothing is deleted.
+func (s *Service) SetLatestOf(format string, fn LatestOf) {
+	s.latestMu.Lock()
+	defer s.latestMu.Unlock()
+	s.latestOf[format] = fn
 }
 
-// npmVersion is a SemVer 2.0 version, split.
-type npmVersion struct {
-	release [3]string
-	pre     []string
-}
-
-// parseNPMVersion splits a SemVer 2.0 version: three numbers without
-// leading zeros, then an optional pre-release of dot-separated identifiers
-// of [0-9A-Za-z-] (a number without leading zeros), then optional build
-// metadata, which is dropped.
-func parseNPMVersion(v string) (npmVersion, bool) {
-	var p npmVersion
-	if i := strings.IndexByte(v, '+'); i >= 0 {
-		v = v[:i]
-	}
-	core, pre, hasPre := strings.Cut(v, "-")
-	nums := strings.Split(core, ".")
-	if len(nums) != 3 {
-		return p, false
-	}
-	for i, n := range nums {
-		if !allDigits(n) || len(n) > 1 && n[0] == '0' {
-			return p, false
-		}
-		p.release[i] = n
-	}
-	if hasPre {
-		for _, id := range strings.Split(pre, ".") {
-			if id == "" || strings.Trim(id, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-") != "" ||
-				allDigits(id) && len(id) > 1 && id[0] == '0' {
-				return p, false
-			}
-			p.pre = append(p.pre, id)
-		}
-	}
-	return p, true
-}
-
-func allDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if !isDigit(s[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-// compareNumeric compares two numbers without leading zeros, of any length.
-func compareNumeric(a, b string) int {
-	if len(a) != len(b) {
-		return len(a) - len(b)
-	}
-	return strings.Compare(a, b)
+// latestOfFormat is the LatestOf a format registered, nil for none.
+func (s *Service) latestOfFormat(format string) LatestOf {
+	s.latestMu.RLock()
+	defer s.latestMu.RUnlock()
+	return s.latestOf[format]
 }

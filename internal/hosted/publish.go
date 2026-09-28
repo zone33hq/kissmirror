@@ -73,6 +73,38 @@ type Upload struct {
 	// R9), the body's one tag, and latest too when the package has none.
 	// Each is audited tag.set, fail closed, before the commit.
 	Tags []string
+	// NeedsIndex says that the format's checks read the hosted rows or
+	// tombstones (Plan R, survey §1.7): the upload is refused before a
+	// byte is read while the index cannot answer (ErrIndexNotReady), as
+	// one with SameFile, or of a pypi repo, is.
+	NeedsIndex bool
+	// RefuseIdentical refuses the same bytes again under a stored key as
+	// existing, audited, where the public registry does (Plan R ruling R4:
+	// npm answers "cannot publish over" to a retry of the same version), in
+	// place of ErrIdentical. A restore of lost bytes is still one.
+	RefuseIdentical bool
+	// Resolve, when set, names the upload's key, package, name, version and
+	// tags from its staged body, for a format that knows them only once the
+	// whole body is read: an npm publish's version is in its JSON, which a
+	// client may send after the tarball's attachment (yarn does). Publish
+	// calls it once the body is staged and hashed, before the package lock,
+	// and every check that needs the key runs after it, under the lock, as
+	// for any other upload; Key and Package are the refusals' names until
+	// then, and may be empty. Its ErrBody is a body that failed (the rest
+	// of the document), counted failed and not audited; any other error
+	// refuses the upload, audited. Without it, Key and Package are known
+	// before a byte is read, as for raw and pypi.
+	Resolve func(staged Staged) (Resolved, error)
+}
+
+// Resolved is what a format's Resolve read from a staged upload (Plan R
+// lane B ruling 1): the Upload's Key and Package, which must agree
+// (PackageOf), and its Name, Version and Tags, each replacing the Upload's
+// when set.
+type Resolved struct {
+	Key, Package  string
+	Name, Version string
+	Tags          []string
 }
 
 // SameFileError is an upload refused because another key of its package
@@ -133,23 +165,33 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		return nil, err
 	}
 	repo := u.Repo.Name
-	id, err := hostedID(repo, u.Key)
-	if err != nil {
-		return nil, err
-	}
 	// The package lock's name is the key's package, which the record names
 	// and every later change of the key locks (Plan P carry-over b, Plan Q
 	// ruling Q3): an upload that names another would publish under a lock
 	// that a delete or a hold of the key never takes. That is the format's
 	// mistake, not the client's, and nothing is read.
-	if want := PackageOf(u.Repo, u.Key); u.Package != want {
+	packageMismatch := func() error {
+		want := PackageOf(u.Repo, u.Key)
+		if u.Package == want {
+			return nil
+		}
 		s.uploads.Inc(repo, resultFailed)
 		err := fmt.Errorf("%w: the upload of %s names the package %q, and its key's is %q", ErrInternal, u.Key, u.Package, want)
 		fd := map[string]any{"reason": "package mismatch", "error": err.Error()}
 		if aerr := s.d.Audit.Audit(context.WithoutCancel(ctx), u.Caller, audit.ActionPublish, repo, u.Key, audit.ResultFailed, fd); aerr != nil {
 			s.log.Warn("a publish with the wrong package could not be audited", "repo", repo, "key", u.Key, "err", aerr)
 		}
-		return nil, err
+		return err
+	}
+	var id store.ID
+	if u.Resolve == nil {
+		var err error
+		if id, err = hostedID(repo, u.Key); err != nil {
+			return nil, err
+		}
+		if err := packageMismatch(); err != nil {
+			return nil, err
+		}
 	}
 	limit := int64(u.Repo.MaxUpload)
 	if limit <= 0 {
@@ -179,22 +221,29 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	}
 	// The tags are checked before a byte is read (Plan R ruling R9): a
 	// format without tags takes none, and a name no pointer can carry is
-	// refused.
-	if len(u.Tags) > 0 && pointerKind(u.Repo.Format) == "" {
-		return refuse(resultRefused, "tags", fmt.Errorf("%w: tags for a %s repo, which has none", ErrInternal, u.Repo.Format), nil)
-	}
-	for _, name := range u.Tags {
-		if !validPointerName(name) {
-			return refuse(resultRefused, "invalid tag", fmt.Errorf("%w: the tag %.220q (1 to %d letters, digits and -_.!~*'())",
-				ErrInvalid, name, maxPointerName), nil)
+	// refused. Tags that Resolve names are checked once it has.
+	checkTags := func(detail map[string]any) (*store.Meta, error) {
+		if len(u.Tags) > 0 && pointerKind(u.Repo.Format) == "" {
+			return refuse(resultRefused, "tags", fmt.Errorf("%w: tags for a %s repo, which has none", ErrInternal, u.Repo.Format), detail)
 		}
+		for _, name := range u.Tags {
+			if !validPointerName(name) {
+				return refuse(resultRefused, "invalid tag", fmt.Errorf("%w: the tag %.220q (1 to %d letters, digits and -_.!~*'())",
+					ErrInvalid, name, maxPointerName), detail)
+			}
+		}
+		return nil, nil
+	}
+	if _, err := checkTags(nil); err != nil {
+		return nil, err
 	}
 
 	// An upload whose checks read the index (the same file, a release's
 	// yank and hold: Plan Q rulings Q28, Q31) is refused before a byte is
 	// read while the index cannot answer them (Plan Q final review M8),
 	// audited and counted as it is under the lock, where it is read again.
-	if (u.SameFile != nil || u.Repo.Format == config.FormatPyPI) && !s.IndexReady() {
+	// An npm upload's same-version check reads them too (Plan R ruling R3).
+	if (u.SameFile != nil || u.NeedsIndex || u.Repo.Format == config.FormatPyPI || u.Repo.Format == config.FormatNPM) && !s.IndexReady() {
 		return refuse(resultRefused, "index not ready", ErrIndexNotReady, nil)
 	}
 
@@ -234,6 +283,37 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 			store.Discard(tmp)
 		}
 	}()
+	if u.Resolve != nil {
+		// The key is the format's to name once the body is read (Plan R
+		// lane B ruling 1), before the lock, which is the key's package's.
+		r, err := u.Resolve(staged)
+		switch {
+		case errors.Is(err, ErrBody):
+			s.uploads.Inc(repo, resultFailed)
+			return nil, err
+		case err != nil:
+			return refuse(resultRefused, err.Error(), err, map[string]any{"sha256": staged.SHA256})
+		}
+		u.Key, u.Package = r.Key, r.Package
+		if r.Name != "" {
+			u.Name = r.Name
+		}
+		if r.Version != "" {
+			u.Version = r.Version
+		}
+		if len(r.Tags) > 0 {
+			u.Tags = r.Tags
+		}
+		if id, err = hostedID(repo, u.Key); err != nil {
+			return refuse(resultRefused, "invalid key", fmt.Errorf("%w: %w", ErrInvalid, err), map[string]any{"sha256": staged.SHA256})
+		}
+		if err := packageMismatch(); err != nil {
+			return nil, err
+		}
+		if _, err := checkTags(map[string]any{"sha256": staged.SHA256}); err != nil {
+			return nil, err
+		}
+	}
 
 	// Everything from the checks to the commit happens under the package
 	// lock, so that two uploads of one name never both pass (hosted spec
@@ -247,8 +327,12 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	// own tombstone and object: on a case-insensitive filesystem
 	// Foo-1.0.tar.gz is where foo-1.0.tar.gz is stored, or its tombstone,
 	// and is refused as the file it is, as on any other.
-	if u.SameFile != nil {
-		other, deleted, err := s.sameFile(ctx, u.Repo, u.Key, u.Package, u.SameFile)
+	same := u.SameFile
+	if same == nil && u.Repo.Format == config.FormatNPM {
+		same = npmSameVersion(u.Key)
+	}
+	if same != nil {
+		other, deleted, err := s.sameFile(ctx, u.Repo, u.Key, u.Package, same)
 		switch {
 		case errors.Is(err, ErrIndexNotReady):
 			return refuse(resultRefused, "index not ready", err, map[string]any{"sha256": staged.SHA256})
@@ -286,6 +370,12 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	switch {
 	case err == nil:
 		if existing.SHA256 == staged.SHA256 && existing.Size == staged.Size {
+			if u.RefuseIdentical {
+				// npm refuses a version published before, the same
+				// bytes too (Plan R ruling R4).
+				return refuse(resultRefused, "exists", fmt.Errorf("%w: %s", ErrExists, u.Key),
+					map[string]any{"sha256": staged.SHA256, "old_sha256": existing.SHA256})
+			}
 			// A retried job: the answer the public registries give, and
 			// nothing written or audited (hosted spec §8.1).
 			s.uploads.Inc(repo, resultIdentical)

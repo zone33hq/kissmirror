@@ -369,9 +369,10 @@ func (s *Service) publishTags(ctx context.Context, repo *config.Repo, pkg, versi
 // retagPlan is what a delete of the versions gone does to the pointers of
 // their package (Plan R ruling R9), read under the package's lock from the
 // index, which the caller checked is ready: every tag that points to a gone
-// version goes, except npm's latest, which moves to the highest version
-// that remains, a release before any pre-release, and goes only with the
-// last version.
+// version goes, except npm's latest, which moves to the version the
+// format's LatestOf picks among those that remain, and goes only with the
+// last version. A format that registered no LatestOf cannot move it:
+// ErrInternal, before anything is audited.
 func (s *Service) retagPlan(ctx context.Context, repo *config.Repo, kind, pkg string, gone map[string]bool) ([]tagChange, error) {
 	ps, err := s.d.Index.Pointers(repo.Name, kind, pkg)
 	if err != nil {
@@ -391,27 +392,31 @@ func (s *Service) retagPlan(ctx context.Context, repo *config.Repo, kind, pkg st
 	if latest == "" {
 		return out, nil
 	}
+	latestOf := s.latestOfFormat(repo.Format)
+	if latestOf == nil {
+		return nil, fmt.Errorf("%w: the %s format registered no LatestOf, and latest must move off %s", ErrInternal, repo.Format, latest)
+	}
 	prefix, _ := packagePrefix(repo, pkg)
-	next := ""
+	var left []string
+	seen := map[string]bool{}
 	err = eachPackageRow(ctx, s.d.Index, repo.Name, prefix, func(row index.Row) error {
-		if v := row.Version; v != "" && !gone[v] && (next == "" || higherLatest(v, next)) {
-			next = v
+		if v := row.Version; v != "" && !gone[v] && !seen[v] {
+			seen[v] = true
+			left = append(left, v)
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return append(out, tagChange{name: npmLatest, old: latest, new: next}), nil
-}
-
-// higherLatest reports whether v is a better latest than w (Plan R ruling
-// R9): a release before any pre-release, then the higher.
-func higherLatest(v, w string) bool {
-	if pv, pw := NPMPrerelease(v), NPMPrerelease(w); pv != pw {
-		return pw
+	next := ""
+	if len(left) > 0 {
+		next = latestOf(left)
+		if next != "" && !seen[next] {
+			return nil, fmt.Errorf("%w: the %s format's LatestOf picked %q, which the package does not have", ErrInternal, repo.Format, next)
+		}
 	}
-	return NPMVersionLess(w, v)
+	return append(out, tagChange{name: npmLatest, old: latest, new: next}), nil
 }
 
 // retagLocked moves the pointers of a package away from the versions a

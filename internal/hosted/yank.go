@@ -73,8 +73,13 @@ func (s *Service) SetState(ctx context.Context, c authz.Caller, repo *config.Rep
 		return err
 	}
 	own, setAction, clearAction, notSet := stateOf(repo.Format)
-	if own == "" || state != "" && state != own {
-		return fmt.Errorf("%w: %s is a %s repo, whose versions are not %s", ErrInvalid, repo.Name, repo.Format, orNone(state))
+	switch {
+	case state == store.StateYanked && own != state:
+		return fmt.Errorf("%w: only the versions of a pypi repo are yanked, and %s is a %s repo", ErrInvalid, repo.Name, repo.Format)
+	case state == store.StateDeprecated && own != state:
+		return fmt.Errorf("%w: only the versions of an npm repo are deprecated, and %s is a %s repo", ErrInvalid, repo.Name, repo.Format)
+	case own == "" || state != "" && state != own:
+		return fmt.Errorf("%w: only the versions of a pypi or an npm repo have a state, and %s is a %s repo", ErrInvalid, repo.Name, repo.Format)
 	}
 	action := setAction
 	if state == "" {
@@ -152,11 +157,4 @@ func stateOf(format string) (state, set, clear string, notSet error) {
 		return store.StateDeprecated, audit.ActionDeprecate, audit.ActionUndeprecate, ErrNotDeprecated
 	}
 	return "", "", "", nil
-}
-
-func orNone(state string) string {
-	if state == "" {
-		return "given a state"
-	}
-	return state
 }

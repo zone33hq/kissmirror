@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -262,10 +263,14 @@ func TestPointerChangesAreAuditedFailClosed(t *testing.T) {
 func TestPointerChangesTakeThePackageLock(t *testing.T) {
 	g := npmRig(t)
 	g.mustPublishNPM("@corp/lib", "1.0.0")
-	for name, op := range map[string]func() error{
-		"set":    func() error { return g.svc.SetPointer(ctx, ci, g.repo, "@corp/lib", "next", "1.0.0") },
-		"delete": func() error { return g.svc.DeletePointer(ctx, ci, g.repo, "@corp/lib", "next") },
+	for _, c := range []struct {
+		name string
+		op   func() error
+	}{
+		{"set", func() error { return g.svc.SetPointer(ctx, ci, g.repo, "@corp/lib", "next", "1.0.0") }},
+		{"delete", func() error { return g.svc.DeletePointer(ctx, ci, g.repo, "@corp/lib", "next") }},
 	} {
+		name, op := c.name, c.op
 		unlock := g.eng.PackageLock("tools", "@corp/lib")
 		done := make(chan error, 1)
 		go func() { done <- op() }()
@@ -395,6 +400,7 @@ func TestADeleteWhoseTagCannotBeAuditedChangesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	svc.SetLatestOf(config.FormatNPM, testLatestOf)
 	if _, err := svc.DeleteUnit(ctx, admin, g.repo, "demo@2.0.0"); !errors.Is(err, ErrUnaudited) {
 		t.Fatalf("delete unit: %v", err)
 	}
@@ -723,5 +729,88 @@ func TestNPMUnitOperations(t *testing.T) {
 	}
 	if err := g.svc.RemoveTombstone(ctx, admin, g.repo, "@corp/lib@2.0.0"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("no tombstone: %v", err)
+	}
+}
+
+// npm's pointer target (hosted spec §11): a dist-tag whose version is not a
+// live tarball naming it is dangling, which reconcile reports and
+// accept-missing removes under the package's lock; the versions stay.
+func TestDanglingDistTags(t *testing.T) {
+	g := npmRig(t)
+	g.mustPublishNPM("@corp/lib", "1.0.0")
+	g.mustPublishNPM("@corp/lib", "2.0.0", "next")
+	// What a crash between a delete's tags and its object, or a lost
+	// tarball, leaves: a tag on a version that is not there.
+	p := store.Pointer{Repo: "tools", Kind: store.RecordDistTags, Scope: "@corp/lib", Name: "old", Target: "0.9.0",
+		SetAt: g.clock.now(), SetBy: store.Publisher{Actor: "ci-bot"}}
+	doc, err := p.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.st.PutRecord(ctx, p.RecordKey(), doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.ix.PutPointer(index.PointerFromRecord(&p)); err != nil {
+		t.Fatal(err)
+	}
+	dangling, err := g.svc.DanglingPointers(ctx, g.repo)
+	if err != nil || len(dangling) != 1 || dangling[0].Name != "old" {
+		t.Fatalf("dangling %+v %v", dangling, err)
+	}
+	unlock := g.eng.PackageLock("tools", "@corp/lib")
+	done := make(chan error, 1)
+	go func() { _, err := g.svc.AcceptMissing(ctx, admin, g.repo); done <- err }()
+	if !blocked(done) {
+		unlock()
+		t.Fatal("accept-missing did not wait for the package lock")
+	}
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	wantTags(t, g.tags("@corp/lib"), map[string]string{"latest": "1.0.0", "next": "2.0.0"})
+	for _, v := range []string{"1.0.0", "2.0.0"} {
+		if _, ok := g.held(NPMKey("@corp/lib", v)); !ok {
+			t.Errorf("%s went", v)
+		}
+	}
+}
+
+// latest moves to the version the format's LatestOf picks (Plan R ruling
+// R9): the hosted package knows no version order. Without one, a delete of
+// latest's version is the format's mistake, refused before anything is
+// audited, and so is a pick of a version the package does not have; a
+// version latest is not on goes without one.
+func TestLatestMovesByTheFormatsOrder(t *testing.T) {
+	g := npmRig(t)
+	for _, v := range []string{"1.0.0", "1.1.0", "2.0.0"} {
+		g.mustPublishNPM("demo", v)
+	}
+	if err := g.svc.SetPointer(ctx, ci, g.repo, "demo", "latest", "2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	g.svc.SetLatestOf(config.FormatNPM, func(vs []string) string { asked = append([]string(nil), vs...); return "1.0.0" })
+	if _, err := g.svc.DeleteUnit(ctx, admin, g.repo, "demo@2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(asked)
+	if !reflect.DeepEqual(asked, []string{"1.0.0", "1.1.0"}) {
+		t.Errorf("LatestOf was asked %v", asked)
+	}
+	wantTags(t, g.tags("demo"), map[string]string{"latest": "1.0.0"})
+
+	g.svc.SetLatestOf(config.FormatNPM, func([]string) string { return "9.9.9" })
+	g.audit.reset()
+	if _, err := g.svc.DeleteUnit(ctx, admin, g.repo, "demo@1.0.0"); !errors.Is(err, ErrInternal) {
+		t.Fatalf("a pick the package does not have: %v", err)
+	}
+	g.svc.SetLatestOf(config.FormatNPM, nil)
+	wantErr(t, g.svc.Delete(ctx, admin, g.repo, NPMKey("demo", "1.0.0"), store.TombstoneDelete), ErrInternal)
+	if _, ok := g.held(NPMKey("demo", "1.0.0")); !ok || len(g.audit.recorded()) != 0 {
+		t.Fatalf("held %v, audit %+v", ok, g.audit.recorded())
+	}
+	if _, err := g.svc.DeleteUnit(ctx, admin, g.repo, "demo@1.1.0"); err != nil {
+		t.Fatalf("a version latest is not on: %v", err)
 	}
 }

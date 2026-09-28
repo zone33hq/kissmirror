@@ -12,10 +12,44 @@ import (
 	"github.com/jonhicks/kissmirror/internal/store"
 )
 
-// npmRig is the rig with its repo "tools" a hosted npm repo.
+// npmRig is the rig with its repo "tools" a hosted npm repo, its service
+// given testLatestOf as the npm format gives its own.
 func npmRig(t *testing.T, mods ...func(*config.Repo)) *rig {
 	t.Helper()
-	return newRig(t, append([]func(*config.Repo){func(r *config.Repo) { r.Format = config.FormatNPM }}, mods...)...)
+	g := newRig(t, append([]func(*config.Repo){func(r *config.Repo) { r.Format = config.FormatNPM }}, mods...)...)
+	g.svc.SetLatestOf(config.FormatNPM, testLatestOf)
+	return g
+}
+
+// testLatestOf stands for the npm format's LatestOf in these tests: the
+// highest release, else the highest pre-release, of versions of the shape
+// X.Y.Z or X.Y.Z-word.N.
+func testLatestOf(versions []string) string {
+	best := ""
+	for _, v := range versions {
+		if best == "" || testVersionLess(best, v) {
+			best = v
+		}
+	}
+	return best
+}
+
+func testVersionLess(a, b string) bool {
+	ca, pa, _ := strings.Cut(a, "-")
+	cb, pb, _ := strings.Cut(b, "-")
+	if (pa == "") != (pb == "") {
+		return pa != "" // a release is above every pre-release here
+	}
+	na, nb := strings.Split(ca, "."), strings.Split(cb, ".")
+	for i := range na {
+		if len(na[i]) != len(nb[i]) {
+			return len(na[i]) < len(nb[i])
+		}
+		if na[i] != nb[i] {
+			return na[i] < nb[i]
+		}
+	}
+	return pa < pb
 }
 
 // npmUpload is the upload of one version's tarball, as the npm format makes
@@ -130,31 +164,6 @@ func TestSplitNPMUnit(t *testing.T) {
 	}
 }
 
-// SemVer 2.0 precedence (Plan R ruling R9), the specification's own list,
-// then numbers of any length; a version that is not SemVer comes first.
-func TestNPMVersionLess(t *testing.T) {
-	order := []string{"01.0.0", "x.y", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2",
-		"1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.0.1", "1.10.0", "2.0.0", "10.0.0", "99999999999999999999.0.0"}
-	for i := range order {
-		for j := range order {
-			if got := NPMVersionLess(order[i], order[j]); got != (i < j) {
-				t.Errorf("%s < %s: %v", order[i], order[j], got)
-			}
-		}
-	}
-	if NPMVersionLess("1.0.0+a", "1.0.0+b") || NPMVersionLess("1.0.0+b", "1.0.0+a") {
-		t.Error("build metadata is not ignored")
-	}
-	if !NPMVersionLess("1.0.0-RC.1", "1.0.0-rc.1") {
-		t.Error("pre-release identifiers are compared in ASCII order")
-	}
-	for v, want := range map[string]bool{"1.0.0-rc.1": true, "1.0.0": false, "1.0.0+b": false, "x": false, "1.0.0-01": false} {
-		if NPMPrerelease(v) != want {
-			t.Errorf("prerelease %q: %v", v, !want)
-		}
-	}
-}
-
 // Rows of an npm package are its tarballs' rows, a scoped package's too,
 // and nothing of a package whose name only starts the same (Plan R ruling
 // R5).
@@ -185,9 +194,9 @@ func TestNPMRows(t *testing.T) {
 
 // A version equal to another of its package under ASCII case folding, live
 // or deleted, is refused as that version (Plan R ruling R3): the tarball
-// keys would be one file on a case-insensitive filesystem. The npm format
-// asks it with SameFile, which the hosted package asks of every other key
-// of the package, rows then tombstones.
+// keys would be one file on a case-insensitive filesystem. Publish asks it
+// of every npm upload, of every other key of the package, rows then
+// tombstones, under the package lock: the format passes nothing.
 func TestAVersionThatFoldsToAnotherIsRefused(t *testing.T) {
 	g := npmRig(t)
 	g.mustPublishNPM("demo", "1.0.0-rc.1")
@@ -195,12 +204,8 @@ func TestAVersionThatFoldsToAnotherIsRefused(t *testing.T) {
 	if err := g.svc.Delete(ctx, admin, g.repo, NPMKey("demo", "2.0.0-beta.1"), store.TombstoneDelete); err != nil {
 		t.Fatal(err)
 	}
-	folded := func(key string) func(string) bool {
-		return func(other string) bool { return strings.EqualFold(other, key) }
-	}
 	for version, deleted := range map[string]bool{"1.0.0-RC.1": false, "2.0.0-BETA.1": true} {
 		u := g.npmUpload("demo", version, "other bytes")
-		u.SameFile = folded(u.Key)
 		_, err := g.svc.Publish(ctx, u)
 		var sf *SameFileError
 		if !errors.As(err, &sf) || sf.Deleted != deleted {
@@ -212,10 +217,18 @@ func TestAVersionThatFoldsToAnotherIsRefused(t *testing.T) {
 			wantErr(t, err, ErrExists)
 		}
 	}
-	u := g.npmUpload("demo", "1.0.0-rc.2", "new")
-	u.SameFile = folded(u.Key)
-	if _, err := g.svc.Publish(ctx, u); err != nil {
+	if _, err := g.svc.Publish(ctx, g.npmUpload("demo", "1.0.0-rc.2", "new")); err != nil {
 		t.Fatal(err)
+	}
+	// The check reads the index, so an npm upload waits for it before its
+	// body.
+	if err := g.ix.MarkHostedStale(); err != nil {
+		t.Fatal(err)
+	}
+	u := g.npmUpload("demo", "3.0.0", "")
+	u.Body, u.Length = failingReader{t}, 10
+	if _, err := g.svc.Publish(ctx, u); !errors.Is(err, ErrIndexNotReady) {
+		t.Fatalf("stale: %v", err)
 	}
 }
 
@@ -330,4 +343,52 @@ func TestDeprecateWaitsForTheIndexAndTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantErr(t, g.svc.SetState(ctx, ci, g.repo, "demo@1.0.0", "", ""), ErrIndexNotReady)
+}
+
+// npm refuses a version published before, the same bytes too (Plan R
+// ruling R4): with RefuseIdentical a retry is refused as existing, audited
+// and counted, where it is otherwise ErrIdentical, unaudited.
+func TestRefuseIdentical(t *testing.T) {
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0")
+	g.audit.reset()
+	u := g.npmUpload("demo", "1.0.0", "tarball of demo@1.0.0")
+	u.RefuseIdentical = true
+	m, err := g.svc.Publish(ctx, u)
+	wantErr(t, err, ErrExists)
+	if m != nil || errors.Is(err, ErrIdentical) {
+		t.Fatalf("%+v %v", m, err)
+	}
+	calls := g.audit.recorded()
+	if len(calls) != 1 || calls[0].result != audit.ResultRefused || calls[0].detail["reason"] != "exists" {
+		t.Fatalf("audit %+v", calls)
+	}
+	if n := g.uploads(resultRefused); n != 1 {
+		t.Errorf("refused %d", n)
+	}
+	u = g.npmUpload("demo", "1.0.0", "tarball of demo@1.0.0")
+	if _, err := g.svc.Publish(ctx, u); !errors.Is(err, ErrIdentical) {
+		t.Fatalf("without it: %v", err)
+	}
+}
+
+// An upload whose format's checks read the index says so with NeedsIndex,
+// and is refused before its body while the index cannot answer (survey
+// §1.7), as one with SameFile is; an npm upload always is (its version's
+// identity reads the index, Plan R ruling R3).
+func TestNeedsIndex(t *testing.T) {
+	g := newRig(t)
+	if err := g.ix.MarkHostedStale(); err != nil {
+		t.Fatal(err)
+	}
+	u := g.upload("a.txt", "")
+	u.Body, u.Length, u.NeedsIndex = failingReader{t}, 100, true
+	_, err := g.svc.Publish(ctx, u)
+	wantErr(t, err, ErrIndexNotReady)
+	if calls := g.audit.recorded(); len(calls) != 1 || calls[0].detail["reason"] != "index not ready" {
+		t.Errorf("audit %+v", calls)
+	}
+	if _, err := g.svc.Publish(ctx, g.upload("a.txt", "a")); err != nil {
+		t.Fatalf("without it: %v", err)
+	}
 }

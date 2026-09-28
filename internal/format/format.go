@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/cache"
 	"github.com/jonhicks/kissmirror/internal/config"
@@ -57,10 +58,11 @@ type Hosted interface {
 	Delete(ctx context.Context, c authz.Caller, repo *config.Repo, key, reason string) error
 	Tombstoned(ctx context.Context, repo, key string) (bool, error)
 	List(repo, afterKey string, limit int) ([]index.Row, error)
-	// Rows are the index rows of one project's files, what a hosted pypi
-	// page is rendered from, and Generation the change counter of a
-	// project ("" for the repo's root listing) that such a page is cached
-	// under, read before the rows (Plan Q rulings Q12, Q20, Q21). Record is
+	// Rows are the index rows of one package's files, what a hosted pypi
+	// page or npm packument is rendered from, and Generation the change
+	// counter of a package ("" for the repo's root listing) that such a
+	// page is cached under, read before the rows (Plan Q rulings Q12, Q20,
+	// Q21, Plan R ruling R5). Record is
 	// the sidecar of one hosted file, for the one request that needs it (a
 	// wheel's core metadata, Q11).
 	Rows(ctx context.Context, repo, project string) ([]index.Row, error)
@@ -78,6 +80,29 @@ type Hosted interface {
 	// is stale after a failed write (Plan Q final review I2). A page or a
 	// listing cached from the index is not served otherwise: 503.
 	IndexReady() bool
+
+	// What hosted npm asks besides (Plan R). Pointers are a package's
+	// dist-tags from the index, read after the package's Generation as its
+	// Rows are; SetPointer and DeletePointer are `npm dist-tag add` and
+	// `rm`, under the package lock, audited tag.set and tag.delete, fail
+	// closed (ruling R9). SetState deprecates a version, or clears its
+	// deprecation with state "" (ruling R10); DeleteUnit unpublishes one
+	// version, <package>@<version>, and DeletePackage a whole package, each
+	// moving the package's dist-tags first (ruling R11). Allowed and
+	// RequireLevel check a level beyond the request's method's, npm's
+	// unpublish PUT needing delete (ruling R12). SetLatestOf registers the
+	// format's pick of latest among a package's versions, which the hosted
+	// package, knowing no version order, asks when latest's version goes
+	// (ruling R9).
+	Pointers(ctx context.Context, repo, pkg string) ([]index.Pointer, error)
+	SetPointer(ctx context.Context, c authz.Caller, repo *config.Repo, pkg, name, target string) error
+	DeletePointer(ctx context.Context, c authz.Caller, repo *config.Repo, pkg, name string) error
+	SetState(ctx context.Context, c authz.Caller, repo *config.Repo, unit, state, reason string) error
+	DeleteUnit(ctx context.Context, c authz.Caller, repo *config.Repo, unit string) (int, error)
+	DeletePackage(ctx context.Context, c authz.Caller, repo *config.Repo, pkg string) (int, error)
+	Allowed(c authz.Caller, repo string, lvl auth.Level) bool
+	RequireLevel(ctx context.Context, c authz.Caller, repo *config.Repo, lvl auth.Level, action, key string) error
+	SetLatestOf(format string, fn hosted.LatestOf)
 }
 
 // Format is one repository format.
