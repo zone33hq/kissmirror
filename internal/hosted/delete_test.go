@@ -2,6 +2,7 @@ package hosted
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -471,5 +472,60 @@ func TestDeleteUnit(t *testing.T) {
 	wantErr(t, err, ErrReadOnly)
 	if calls := frozen.audit.recorded(); len(calls) != 1 || calls[0].result != audit.ResultRefused || calls[0].detail["reason"] != "read_only" {
 		t.Fatalf("audit %+v", calls)
+	}
+}
+
+// A unit delete whose request is cancelled after its first file's record
+// still deletes and audits every file of the unit (Plan Q final review I1):
+// once every object is checked, the unit goes whole, as a yank or a hold
+// does, and is never left half deleted by a client that went away.
+func TestAUnitDeleteIsNotCutShortByACancelledRequest(t *testing.T) {
+	keys := []string{"files/demo/demo-1.0.tar.gz", "files/demo/demo-1.0-py3-none-any.whl", "files/demo/demo-1.0-py2-none-any.whl"}
+	for _, retention := range []bool{false, true} {
+		g := pypiRig(t)
+		g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+		g.mustPublishPyPI("demo", "demo-1.0-py3-none-any.whl", "1.0")
+		g.mustPublishPyPI("demo", "demo-1.0-py2-none-any.whl", "1.0")
+		g.audit.reset()
+		cctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		action := audit.ActionDelete
+		if retention {
+			action = audit.ActionRetentionDelete
+		}
+		g.audit.mu.Lock()
+		g.audit.honorCtx = true
+		g.audit.before = func(c auditCall) {
+			if c.action == action && c.result == audit.ResultOK {
+				cancel()
+			}
+		}
+		g.audit.mu.Unlock()
+		var n int
+		var err error
+		if retention {
+			src, serr := g.svc.source(g.repo)
+			if serr != nil {
+				t.Fatal(serr)
+			}
+			u, uerr := src.Unit(ctx, g.repo, "demo==1.0")
+			if uerr != nil {
+				t.Fatal(uerr)
+			}
+			n, err = g.svc.deleteUnit(cctx, system, g.repo, u)
+		} else {
+			n, err = g.svc.DeleteUnit(cctx, admin, g.repo, "demo==1.0")
+		}
+		if err != nil || n != len(keys) {
+			t.Fatalf("retention %v: deleted %d, %v; want %d", retention, n, err, len(keys))
+		}
+		for _, key := range keys {
+			if _, ok := g.held(key); ok {
+				t.Errorf("retention %v: %s is still there", retention, key)
+			}
+		}
+		if calls := g.audit.recorded(); len(calls) != len(keys) {
+			t.Errorf("retention %v: %d records, want one per file: %+v", retention, len(calls), calls)
+		}
 	}
 }

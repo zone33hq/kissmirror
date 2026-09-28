@@ -238,9 +238,14 @@ func (s *Service) DeleteUnit(ctx context.Context, c authz.Caller, repo *config.R
 			return 0, err
 		}
 	}
+	// Every object is checked: the unit goes whole even if the client goes
+	// away, as a yank or a hold does (Plan Q final review I1). A record
+	// written with a cancelled context would fail (audit.Log.Write answers
+	// ctx.Err() first) and leave the release half deleted.
+	cctx := context.WithoutCancel(ctx)
 	n := 0
 	for _, o := range lu.objects {
-		if err := s.deleteLocked(ctx, c, repo, o, audit.ActionDelete, store.TombstoneDelete); err != nil {
+		if err := s.deleteLocked(cctx, c, repo, o, audit.ActionDelete, store.TombstoneDelete); err != nil {
 			return n, err
 		}
 		n++

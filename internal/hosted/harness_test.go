@@ -33,20 +33,25 @@ type auditCall struct {
 
 // fakeAuditor records what it is asked to write. fail makes every write of
 // the given result fail; before runs first, so that a test can look at the
-// store at the moment the record is written.
+// store at the moment the record is written. honorCtx makes a write with a
+// context that is done fail with its error, as audit.Log.Write does.
 type fakeAuditor struct {
-	mu     sync.Mutex
-	calls  []auditCall
-	fail   map[string]bool
-	before func(auditCall)
+	mu       sync.Mutex
+	calls    []auditCall
+	fail     map[string]bool
+	before   func(auditCall)
+	honorCtx bool
 }
 
-func (a *fakeAuditor) Audit(_ context.Context, c authz.Caller, action, repo, key, result string, detail map[string]any) error {
+func (a *fakeAuditor) Audit(ctx context.Context, c authz.Caller, action, repo, key, result string, detail map[string]any) error {
 	call := auditCall{action: action, repo: repo, key: key, result: result,
 		actor: c.Principal.Name, token: c.Principal.TokenID, ip: c.IP, detail: detail}
 	a.mu.Lock()
-	before, fail := a.before, a.fail[result]
+	before, fail, honor := a.before, a.fail[result], a.honorCtx
 	a.mu.Unlock()
+	if honor && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if before != nil {
 		before(call)
 	}

@@ -553,9 +553,13 @@ func (s *Service) deleteUnit(ctx context.Context, c authz.Caller, repo *config.R
 			return 0, err
 		}
 	}
+	// Every object is checked: the unit goes whole, whatever happens to
+	// the pass's context in the meantime (Plan Q final review I1), as
+	// DeleteUnit's does.
+	cctx := context.WithoutCancel(ctx)
 	n := 0
 	for _, o := range lu.objects {
-		if err := s.deleteLocked(ctx, c, repo, o, audit.ActionRetentionDelete, store.TombstoneRetention); err != nil {
+		if err := s.deleteLocked(cctx, c, repo, o, audit.ActionRetentionDelete, store.TombstoneRetention); err != nil {
 			return n, err
 		}
 		n++
