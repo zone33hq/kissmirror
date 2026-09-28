@@ -32,7 +32,9 @@ A new set of parsers in `internal/format/pypi` reads client data with bounds: PE
 - **C** (the hosted pypi handler, with the store and index changes pages need) and **D** (the operations) came after them, in parallel.
 - **E** (the guides, the raw fix of ruling Q23, the e2e rows and the crash tests) came last.
 
-The lanes' findings added rulings Q17 to Q27. The whole draft was then reviewed by Opus, with probes of the handler and the parsers: one Critical, four Important and six Minor findings, all accepted (rulings Q28 to Q36). Fix wave 1 addressed them in fourteen commits, and an integration pass merged lane E onto it, made the release key read like a release (Q37) and ran the suites. A scoped re-review found six more (N1 to N6, rulings Q38 to Q43), which fix round 2 addressed. The final draft (`1728cba`) was verified task by task on a clean checkout of the base: each task's tests fail before its code and pass after, gofmt and every vet tag are clean at every step, every earlier task's packages are re-run, and the end state equals the draft byte for byte. Only then was the plan assembled: every code block is a tested file.
+The lanes' findings added rulings Q17 to Q27. The whole draft was then reviewed by Opus, with probes of the handler and the parsers: one Critical, four Important and six Minor findings, all accepted (rulings Q28 to Q36). Fix wave 1 addressed them in fourteen commits, and an integration pass merged lane E onto it, made the release key read like a release (Q37) and ran the suites. A scoped re-review found six more (N1 to N6, rulings Q38 to Q43), which fix round 2 addressed. The final draft (`1728cba`) was verified task by task on a clean checkout of the base: each task's tests fail before its code and pass after, gofmt and every vet tag are clean at every step, every earlier task's packages are re-run, and the end state equals the draft byte for byte. Only then was the plan assembled: every code block was a tested file.
+
+The plan was then executed, subagent-driven, on the branch `plan-q-hosted-pypi`. A Task 5 fix round, a Task 8 fix round and the final review's fix wave changed code there (How it was executed, at the end). The largest change replaced ruling Q41's instance-wide stale mark with a stale mark on the hosted part of the index and a hosted resync (final review I2). This document was then **re-assembled from the executed branch** (`38d9dec`, the draft `d5342ac` in the scratchpad) and verified again the same way, task by task on `0e39d01`. Every code block below is the merged code.
 
 ## Global Constraints
 
@@ -47,13 +49,14 @@ The lanes' findings added rulings Q17 to Q27. The whole draft was then reviewed 
   - `Requires-Python` is at most 256 bytes; a record's `summary` at most 1 KiB and its `format` at most 1 MiB, both measured as the sidecar holds them (Q19, Q20, Q27);
   - a page reads at most 10,000 files of a project, and a unit operation at most 10,000 files of a release (Q30).
 - **The package-lock invariant** (Plan P carry-over b, ruling Q3). The package lock's name is the record's `Package`, which is `hosted.PackageOf(repo, key)`: a PyPI file's package is its project. `Publish` refuses an upload whose package is not its key's (`hosted.ErrInternal`, audited failed); a delete, a hold or a yank re-reads the record after taking the lock and relocks once when the package moved (`ErrChanged` the second time). A unit of several keys is changed under its package lock taken **once**, every key looked at before the first change (Q4).
-- **Canonical identity** (Q28). A distribution file has an identity: the project's escaped, lower-cased name, the release key, and a wheel's build tag and lower-cased, sorted tag sets, or an sdist's kind. Under the package lock and before the key's own checks, an upload whose identity matches another stored or deleted file of the project is refused like that file. Legacy `.zip` sdists are refused (PEP 625). The check reads the index, so uploads answer 503 with `Retry-After` while it is built, and a hosted index write that fails marks the index not ready (Q41).
+- **Canonical identity** (Q28). A distribution file has an identity: the project's escaped, lower-cased name, the release key, and a wheel's build tag and lower-cased, sorted tag sets, or an sdist's kind. Under the package lock and before the key's own checks, an upload whose identity matches another stored or deleted file of the project is refused like that file. Legacy `.zip` sdists are refused (PEP 625). The check reads the index, so uploads answer 503 with `Retry-After` while it is built, or while its hosted part is stale.
+- **A failed hosted index write marks only the hosted part of the index stale** (final review I2, which replaces Q41's instance-wide mark). `Ready()` is untouched, so cleanup, the disk watch, search and the proxy pages keep working, and a full disk is still freed. While the mark stands, whatever reads hosted rows answers `ErrIndexNotReady`: the same-file check, inheritance, the pages and root listing, raw hosted listings, unit operations and retention. The mark is kept in the index's schema table, so a restart resyncs too. The rebuild worker's pass runs the hosted resync. It rewrites every hosted row from its sidecar under the object's lock, keeping last access and hits. It removes rows whose sidecar is gone and tombstone rows whose record is gone, and it re-puts the pointers. It clears the mark only when no hosted write failed while it ran.
 - **The release key** (Q29, Q37) is the canonical PEP 440 version with trailing `.0` release segments dropped down to two (`1`, `1.0` and `1.0.0` are `1.0`; `2.0.0rc1` is `2.0rc1`). A PyPI unit is a release, named `<project>==<release key>`; yank, hold, delete, retention's `match` and the identity use it, and a record keeps the version as uploaded. It is built in one place, `hosted.PyPIReleaseKey`.
 - Audit actions are spelt as hosted spec §7.3 (`audit.ActionPublish`, `ActionYank`, `ActionUnyank`, `ActionDelete`, …); target `repo:<repo>`, the key or the unit in the detail. No detail key is named `hash`: use `sha256`, `metadata_sha256`.
 - Comments say why, in full sentences, with spec references (`(hosted spec §8.2)`, `(Plan Q ruling Q28)`, `(Plan Q review C1)`), in English, with no em-dashes. Errors are prefixed with the package name (`hosted: …`, `pypi: …`); configuration errors name the key.
 - Shared files (the configuration's, `Makefile`, the e2e harness, `matrix.yaml`) only gain lines where at all possible, with additions to shared lists as separate appended lines, so that parallel plans rebase with one-line conflicts.
 - Commit after every task with the conventional-commit message given.
-- **Code blocks introduced by ``Create `path`:`` or ``Replace `path`:`` are complete files.** Write them exactly as given; a replaced file is overwritten whole. Files written more than once (an intermediate version, then the final one): `internal/hosted/publish_test.go` (Task 1 intermediate, Task 3 final); `internal/hosted/pypi_test.go` (Task 1 intermediate, Task 4 final); `internal/admin/hostedapi/hostedapi_test.go` (Task 1 intermediate, Task 8 final); `internal/hosted/hosted.go` (Tasks 1, 3 intermediate, Task 4 final); `internal/hosted/publish.go` (Tasks 1, 3 intermediate, Task 4 final); `internal/hosted/delete.go` (Tasks 1, 3 intermediate, Task 4 final); `internal/hosted/hold.go` (Task 1 intermediate, Task 3 final); `internal/hosted/pypi.go` (Tasks 1, 3 intermediate, Task 4 final); `internal/hosted/pages_test.go` (Task 3 intermediate, Task 4 final); `internal/hosted/pages.go` (Task 3 intermediate, Task 4 final); `Makefile` (Task 5 intermediate, Task 6 final). No file is deleted.
+- **Code blocks introduced by ``Create `path`:`` or ``Replace `path`:`` are complete files.** Write them exactly as given; a replaced file is overwritten whole. Files written more than once (an intermediate version, then the final one): `internal/hosted/publish_test.go` (Task 1 intermediate, Task 3 final); `internal/hosted/pypi_test.go` (Task 1 intermediate, Task 4 final); `internal/admin/hostedapi/hostedapi_test.go` (Task 1 intermediate, Task 8 final); `internal/hosted/hosted.go` (Tasks 1, 3 intermediate, Task 4 final); `internal/hosted/publish.go` (Tasks 1, 3 intermediate, Task 4 final); `internal/hosted/delete.go` (Tasks 1, 3 intermediate, Task 4 final); `internal/hosted/hold.go` (Tasks 1, 3 intermediate, Task 4 final); `internal/hosted/lock.go` (Task 1 intermediate, Task 4 final); `internal/hosted/pypi.go` (Tasks 1, 3 intermediate, Task 4 final); `internal/hosted/retention.go` (Task 1 intermediate, Task 4 final); `internal/hosted/pages_test.go` (Task 3 intermediate, Task 4 final); `internal/hosted/reconcile.go` (Task 3 intermediate, Task 4 final); `internal/hosted/pages.go` (Task 3 intermediate, Task 4 final); `internal/format/format.go` (Task 3 intermediate, Task 4 final); `Makefile` (Task 5 intermediate, Task 6 final). No file is deleted.
 
 ## Review Focus
 
@@ -70,24 +73,25 @@ These are the inputs a user will meet that are most likely to bite. Each is pinn
    - A wheel's central directory is bounded before it is parsed, and the zip reader never sees another directory than the one checked; its METADATA is bounded inflated (zip bombs), and at most four wheels are read at once.
    - A declared body past `max_upload` is refused before reading, a streamed one cut; a body that stalls or fails, during the file or after it, is 400 with `Connection: close` and commits nothing; a client that leaves is not a refusal.
 
-   Tests: Task 5 `TestReadUploadFormFieldBounds`, `TestReadUploadFormHeadBound`, `TestUploadFormTailBound`, `TestParseWheelMetadataZipBomb`, `TestParseWheelMetadataEntriesBound`, `TestParseWheelMetadataDirectoryBound`, `TestParseWheelMetadataCraftedDirectoryMemory`, `TestCheckDirectoryRefusals`, `TestCheckDirectoryZip64`, `TestWheelReadsAreBounded`, `TestNormalizeVersionBounds`, and the fuzz targets `FuzzUploadForm`, `FuzzDistFilename`, `FuzzPEP440`, `FuzzWheelMetadata`; Task 6 `TestHostedPyPITooLarge`, `TestHostedPyPILargestMetadata`, `TestHostedPyPIStalledBody`, `TestHostedPyPIBodyFailsAfterTheFile`, `TestHostedPyPIWheelUploadWaitsForARead`, `TestHostedPyPIMadeUpNamesAreBounded`, `FuzzHostedPyPIUpload`; Task 7 `TestHostedStalledUploadIs400`, `TestHostedFailedBodyOfAClientThatLeftIs499`; Task 10 `TestKillDuringAPyPIUploadCommitsNothing`.
+   Tests: Task 5 `TestParseMetadataFoldedValueBound`, `TestParseMetadataFoldedValueMemory`, `TestReadUploadFormFieldBounds`, `TestReadUploadFormHeadBound`, `TestUploadFormTailBound`, `TestParseWheelMetadataZipBomb`, `TestParseWheelMetadataEntriesBound`, `TestParseWheelMetadataDirectoryBound`, `TestParseWheelMetadataCraftedDirectoryMemory`, `TestCheckDirectoryRefusals`, `TestCheckDirectoryZip64`, `TestWheelReadsAreBounded`, `TestNormalizeVersionBounds`, and the fuzz targets `FuzzUploadForm`, `FuzzDistFilename`, `FuzzPEP440`, `FuzzWheelMetadata`; Task 4 `TestAnUploadThatNeedsTheIndexIsRefusedBeforeItsBody`; Task 6 `TestHostedPyPITooLarge`, `TestHostedPyPILargestMetadata`, `TestHostedPyPIStalledBody`, `TestHostedPyPIBodyFailsDuringTheFormHead`, `TestHostedPyPIBodyFailsAfterTheFile`, `TestHostedPyPIWheelUploadWaitsForARead`, `TestHostedPyPIMadeUpNamesAreBounded`, `FuzzHostedPyPIUpload`; Task 7 `TestHostedStalledUploadIs400`, `TestHostedFailedBodyOfAClientThatLeftIs499`; Task 10 `TestKillDuringAPyPIUploadCommitsNothing`.
 3. **A release of several files as one unit.**
-   - A yank, a hold, a delete and retention act on every file of the release, under its package lock taken once: a hold landing on one file keeps the whole release, and nothing is half deleted.
+   - A yank, a hold, a delete and retention act on every file of the release, under its package lock taken once: a hold landing on one file keeps the whole release, and nothing is half deleted, even when the client or the pass goes away once every file is checked.
    - A file uploaded into a yanked release is yanked with it, into a held release held with it.
    - A project of more than 10,000 files can still be yanked, held and retained release by release.
 
-   Tests: Task 1 `TestARetentionDeleteOfAUnitHoldsItsLockOnce`, `TestAUnitIsDeletedWholeOrNotAtAll`, `TestAUnitOfTwoPackagesIsRefused`, `TestAChangeRelocksWhenThePackageChangedWhileItWaited`, `TestYankAndUnyank`, `TestYankTakesThePackageLock`; Task 4 `TestPyPIReleaseKey`, `TestPyPIUnitsGroupEqualVersions`, `TestPublishIntoAReleaseInheritsItsYankAndHold`, `TestUnitOperationsOfAProjectPastTheBound`, `TestDeleteUnit`; Task 6 `TestHostedPyPIFileIntoAYankedRelease`; Task 8 `TestYankEndpoints`, `TestPyPIDeleteEndpoint`, `TestPyPICommandsAgainstARunningInstance`; Task 10 `hosted-pypi-release-ops`, `hosted-pypi-delete`, `TestAYankOutlivesAKill`.
+   Tests: Task 1 `TestARetentionDeleteOfAUnitHoldsItsLockOnce`, `TestAUnitIsDeletedWholeOrNotAtAll`, `TestAUnitOfTwoPackagesIsRefused`, `TestAChangeRelocksWhenThePackageChangedWhileItWaited`, `TestYankAndUnyank`, `TestYankTakesThePackageLock`; Task 4 `TestPyPIReleaseKey`, `TestPyPIUnitsGroupEqualVersions`, `TestPublishIntoAReleaseInheritsItsYankAndHold`, `TestUnitOperationsOfAProjectPastTheBound`, `TestDeleteUnit`, `TestAUnitDeleteIsNotCutShortByACancelledRequest`; Task 6 `TestHostedPyPIFileIntoAYankedRelease`; Task 8 `TestYankEndpoints`, `TestPyPIDeleteEndpoint`, `TestAPartialReleaseDeleteSaysWhatWent`, `TestPyPICommandsAgainstARunningInstance`; Task 10 `hosted-pypi-release-ops`, `hosted-pypi-delete`, `TestAYankOutlivesAKill`.
 4. **Installers reading pages that must never be stale.**
    - Every change of a project (publish, delete, yank, hold, retention, reconcile) and every index rebuild moves the page's generation, which keys the cache and the weak ETag; pages answer `Cache-Control: no-cache`.
    - Renders are single-flighted; a project past 10,000 files answers 500, cached per generation and logged once; a render that panics answers 500 to every waiter, never 404.
    - pip and uv skip a yanked release unless it is pinned with `==`, and read PEP 658 metadata from `.metadata`.
+   - A hosted index write that fails stops the pages and the hosted checks (503) until the hosted resync has rewritten the hosted rows from the store; proxy cleanup goes on meanwhile.
 
-   Tests: Task 2 `TestBuildsCountsFinishedRebuilds`, `TestRecordSummaryAndLargestFormat`; Task 3 `TestEveryChangeBumpsTheGeneration`, `TestGenerationsOfTwoServicesDiffer`, `TestRows`, `TestRecord`; Task 4 `TestARebuildMovesEveryGeneration`; Task 6 `TestHostedPyPIRoundTrip`, `TestHostedPyPIPageFollowsTheProject`, `TestHostedPyPIPageAfterARebuild`, `TestHostedPyPIPagePastTheBoundIsCached`, `TestHostedPyPIPageRendersOnce`; Task 10 the rows `hosted-pypi-twine` and `hosted-pypi-uv` (the yank between runs).
+   Tests: Task 2 `TestBuildsCountsFinishedRebuilds`, `TestRecordSummaryAndLargestFormat`; Task 3 `TestEveryChangeBumpsTheGeneration`, `TestGenerationsOfTwoServicesDiffer`, `TestRows`, `TestRecord`; Task 2 `TestMarkHostedStale`, `TestLateMarkHostedStale`, `TestWalkHosted`; Task 4 `TestARebuildMovesEveryGeneration`, `TestAFailedHostedIndexWriteMarksTheHostedIndexStale`, `TestReindexHosted`, `TestResyncRestoresTheHostedIndex`, `TestResyncAcrossAFailedWriteLeavesTheMark`, `TestHostedChecksWaitForTheResync`, `TestAFailedHostedWriteLeavesCleanupRunning`, `TestThePersistedHostedMarkIsResyncedAfterARestart`; Task 6 `TestHostedPyPIIndexWriteFailureFailsClosed`, `TestHostedPyPIRoundTrip`, `TestHostedPyPIPageFollowsTheProject`, `TestHostedPyPIPageAfterARebuild`, `TestHostedPyPIPagePastTheBoundIsCached`, `TestHostedPyPIPageRendersOnce`; Task 10 the rows `hosted-pypi-twine` and `hosted-pypi-uv` (the yank between runs).
 5. **Who may do what, and the audit of every refusal.**
    - An upload needs `write`, a file's `DELETE` needs `delete`, and yank, unyank and a release's delete are admin operations; a token scoped to another repo is refused.
    - A read_only repo answers 405 to a client and 409 to an admin's yank, each audited; every refusal of an admitted caller is audited, including a form refused before its file has a key.
 
-   Tests: Task 1 `TestYankIsAuditedFailClosedAndBounded`, `TestPublishRefusesAPackageThatIsNotTheKeys`; Task 3 `TestRefuseUpload`; Task 6 `TestHostedPyPIRefusalsAreAudited`, `TestHostedPyPIReadOnly`, `TestHostedPyPIDeleteAFile`; Task 8 `TestStatusOfTheYankRefusals`, `TestRetentionYankIsAdminOnly`; Task 10 the rows `hosted-pypi-refused`, `hosted-pypi-scoped`.
+   Tests: Task 1 `TestYankIsAuditedFailClosedAndBounded`, `TestPublishRefusesAPackageThatIsNotTheKeys`; Task 3 `TestRefuseUpload`; Task 6 `TestHostedPyPIRefusalsAreAudited`, `TestHostedPyPIReadOnly`, `TestHostedPyPIDeleteAFile`, `TestHostedPyPIPagesAreSandboxed`; Task 8 `TestStatusOfTheYankRefusals`, `TestRetentionYankIsAdminOnly`, `TestOpsNeedTheAdminRight`; Task 10 the rows `hosted-pypi-refused`, `hosted-pypi-scoped`.
 
 ---
 
@@ -108,14 +112,16 @@ internal/hosted/hosted.go                                (replaced) Task 1 (inte
 internal/hosted/publish.go                               (replaced) Task 1 (intermediate)
 internal/hosted/delete.go                                (replaced) Task 1 (intermediate)
 internal/hosted/hold.go                                  (replaced) Task 1 (intermediate)
-internal/hosted/lock.go                                  Task 1
+internal/hosted/lock.go                                  Task 1 (intermediate)
 internal/hosted/pypi.go                                  Task 1 (intermediate)
-internal/hosted/retention.go                             (replaced) Task 1
+internal/hosted/retention.go                             (replaced) Task 1 (intermediate)
 internal/hosted/yank.go                                  Task 1
 internal/store/hosted_test.go                            (replaced) Task 2
+internal/store/fs_walk_test.go                           (replaced) Task 2
 internal/index/hosted_test.go                            (replaced) Task 2
 internal/index/rebuild_test.go                           (replaced) Task 2
 internal/store/record.go                                 (replaced) Task 2
+internal/store/fs_walk.go                                (replaced) Task 2
 internal/index/index.go                                  (replaced) Task 2
 internal/index/objects.go                                (replaced) Task 2
 internal/index/rebuild.go                                (replaced) Task 2
@@ -126,21 +132,35 @@ internal/hosted/publish_test.go                          (replaced) Task 3
 internal/hosted/hosted.go                                (replaced) Task 3 (intermediate)
 internal/hosted/publish.go                               (replaced) Task 3 (intermediate)
 internal/hosted/delete.go                                (replaced) Task 3 (intermediate)
-internal/hosted/hold.go                                  (replaced) Task 3
-internal/hosted/reconcile.go                             (replaced) Task 3
+internal/hosted/hold.go                                  (replaced) Task 3 (intermediate)
+internal/hosted/reconcile.go                             (replaced) Task 3 (intermediate)
 internal/hosted/pages.go                                 Task 3 (intermediate)
 internal/hosted/pypi.go                                  (replaced) Task 3 (intermediate)
-internal/format/format.go                                (replaced) Task 3
+internal/format/format.go                                (replaced) Task 3 (intermediate)
+internal/hosted/harness_test.go                          (replaced) Task 4
 internal/hosted/pages_test.go                            (replaced) Task 4
 internal/hosted/pypi_test.go                             (replaced) Task 4
 internal/hosted/delete_test.go                           (replaced) Task 4
+internal/hosted/resync_test.go                           Task 4
 internal/cache/hosted_test.go                            (replaced) Task 4
+internal/workers/harness_test.go                         (replaced) Task 4
+internal/workers/resync_test.go                          Task 4
 internal/cache/hosted.go                                 (replaced) Task 4
 internal/hosted/hosted.go                                (replaced) Task 4
 internal/hosted/publish.go                               (replaced) Task 4
 internal/hosted/delete.go                                (replaced) Task 4
 internal/hosted/pages.go                                 (replaced) Task 4
 internal/hosted/pypi.go                                  (replaced) Task 4
+internal/hosted/lock.go                                  (replaced) Task 4
+internal/hosted/hold.go                                  (replaced) Task 4
+internal/hosted/reconcile.go                             (replaced) Task 4
+internal/hosted/retention.go                             (replaced) Task 4
+internal/hosted/resync.go                                Task 4
+internal/format/format.go                                (replaced) Task 4
+internal/workers/workers.go                              (replaced) Task 4
+internal/workers/rebuild.go                              (replaced) Task 4
+internal/workers/reconcile.go                            (replaced) Task 4
+internal/workers/retention.go                            (replaced) Task 4
 internal/format/pypi/pep440_test.go                      Task 5
 internal/format/pypi/filename_test.go                    Task 5
 internal/format/pypi/form_test.go                        Task 5
@@ -210,7 +230,7 @@ The configuration accepts a hosted pypi repo, and the hosted core of Plan P lear
 - **PyPI units** (Q5). A pypi unit is a version with all its files, named `<project>==<version>` (`PyPIUnit`), matched by the version and grouped by the project for `keep_last`. `pypiUnits` lists a repo's units, and `Unit` finds one. `Unit.State` is `yanked` when every file is.
 - **Yank and unyank** (Q13) are admin operations in this plan. `Yank` takes the unit's lock once, writes the `yank` record (fail closed), then sets every file's state to `yanked` with its reason (one printable line, at most 1,000 bytes, optional), time and author; `Unyank` clears them (`ErrNotYanked` when the unit is not yanked). A raw repo has nothing to yank (`ErrInvalid`), and a read_only repo refuses both, audited.
 
-`hosted.go`, `publish.go`, `delete.go`, `hold.go` and `pypi.go` are intermediate here, as are the test files `publish_test.go` and `pypi_test.go` and the admin API's test (its rig names the upload's package). Task 3 adds what pages are rendered from, and Task 4 the release key, the same file, inheritance and `DeleteUnit`.
+`hosted.go`, `publish.go`, `delete.go`, `hold.go`, `lock.go`, `pypi.go` and `retention.go` are intermediate here, as are the test files `publish_test.go` and `pypi_test.go` and the admin API's test (its rig names the upload's package). Task 3 adds what pages are rendered from, and Task 4 the release key, the same file, inheritance, `DeleteUnit` and the hosted resync (`lock.go` and `retention.go` then read `IndexReady`, and retention's unit delete goes whole once checked).
 
 **Files:**
 - Replace: `internal/config/hosted.go`
@@ -218,9 +238,9 @@ The configuration accepts a hosted pypi repo, and the hosted core of Plan P lear
 - Replace: `internal/hosted/publish.go` (intermediate version; Task 3 replaces it)
 - Replace: `internal/hosted/delete.go` (intermediate version; Task 3 replaces it)
 - Replace: `internal/hosted/hold.go` (intermediate version; Task 3 replaces it)
-- Create: `internal/hosted/lock.go`
+- Create: `internal/hosted/lock.go` (intermediate version; Task 4 replaces it)
 - Create: `internal/hosted/pypi.go` (intermediate version; Task 3 replaces it)
-- Replace: `internal/hosted/retention.go`
+- Replace: `internal/hosted/retention.go` (intermediate version; Task 4 replaces it)
 - Create: `internal/hosted/yank.go`
 - Test: `internal/config/hosted_test.go` (replace)
 - Test: `internal/hosted/publish_test.go` (replace) (intermediate version; Task 3 replaces it)
@@ -5790,21 +5810,25 @@ Pages are rendered from the index, never from sidecars (ruling Q20): a wheel's `
 - **The record** (package `store`) gains `Summary`, a JSON object of at most 1 KiB (`MaxRecordSummary`) of the fields a format's pages show. `MaxRecordFormat` rises to 1 MiB, so that a wheel whose `METADATA` embeds a long README fits (Q19). Both bounds are measured as the sidecar holds them, compacted and HTML-escaped (`overBound`): a document written at its bound is read back, and one that escaping would push past it is refused when written. That also fixes a latent Plan P bug, where re-escaping could make a record unreadable (Q27).
 - **The index** (objects version 4) gains the columns `state_reason` and `summary`, filled by `RowFromMeta` with the summary as the sidecar holds it, so that the row of a publish and the row of a rebuild are the same. The version bump drops and rebuilds the objects table, which resets the proxy cache's `last_access` and hits as Plan P's bump did (Q36).
 - **Rebuilds are counted** (Q35). `Index.Builds` (and `Late.Builds`) is the number of rebuilds that finished in the process. Task 4's generations add it, so that a page cached before a rebuild added rows is rendered again.
+- **The hosted part can be marked stale** (final review I2, which replaces Q41's `MarkStale` and `ErrStale`). `MarkHostedStale` sets an atomic flag and counts the mark under the completion mutex. The flag is kept as the schema row `hosted_stale` and read back at open. `Ready()` is not affected, and a rebuild neither needs the mark nor clears it, since a rebuild never deletes. `ClearHostedStale(marks)` clears the mark only when no mark came since `HostedStaleMarks()` was read, and persists the clear. A late open marks the hosted part stale, since hosted removals made while there was no index went nowhere. `Late` has the same four methods (a no-op without an index).
+- **The store walks the hosted part alone.** `(*FS).WalkHosted` walks only `meta/<repo>/_hosted/`, for Task 4's resync (`Walk` shares `walkMeta` with it).
 
 **Files:**
 - Replace: `internal/store/record.go`
+- Replace: `internal/store/fs_walk.go`
 - Replace: `internal/index/index.go`
 - Replace: `internal/index/objects.go`
 - Replace: `internal/index/rebuild.go`
 - Replace: `internal/index/late.go`
 - Replace: `internal/index/late_query.go`
 - Test: `internal/store/hosted_test.go` (replace)
+- Test: `internal/store/fs_walk_test.go` (replace)
 - Test: `internal/index/hosted_test.go` (replace)
 - Test: `internal/index/rebuild_test.go` (replace)
 
 **Interfaces:**
 - Consumes: Plan P's `store.Record`, `index.Row`, `RowFromMeta`, `Late`.
-- Produces: `store.Record.Summary json.RawMessage` (`json:"summary,omitempty"`); `store.MaxRecordFormat = 1 << 20`; `store.MaxRecordSummary = 1 << 10`; `index.Row.StateReason string`, `index.Row.Summary string`; `func (ix *Index) Builds() uint64`; `func (l *Late) Builds() uint64`; `objectsVersion = 4`.
+- Produces: `store.Record.Summary json.RawMessage` (`json:"summary,omitempty"`); `store.MaxRecordFormat = 1 << 20`; `store.MaxRecordSummary = 1 << 10`; `index.Row.StateReason string`, `index.Row.Summary string`; `func (ix *Index) Builds() uint64`; `func (l *Late) Builds() uint64`; `objectsVersion = 4`; `func (ix *Index) MarkHostedStale() error`, `HostedStale() bool`, `HostedStaleMarks() uint64`, `ClearHostedStale(marks uint64) (bool, error)`, the same four on `*Late`; `func (s *FS) WalkHosted(ctx context.Context, fn func(*Meta) error) error`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -6467,6 +6491,393 @@ func TestAnUnreadableSidecarIsNotAMissingOne(t *testing.T) {
 }
 ```
 
+Replace `internal/store/fs_walk_test.go`:
+
+```go
+package store
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+)
+
+func rawID(key string) ID { return ID{Repo: "tools", Upstream: "up", Key: key} }
+
+// must fails the test when a step of its setup fails.
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// age sets the modification time of a file two hours back, past OrphanGrace.
+func age(t *testing.T, path string) {
+	t.Helper()
+	old := time.Now().Add(-2 * time.Hour)
+	must(t, os.Chtimes(path, old, old))
+}
+
+func walkKeys(t *testing.T, s *FS) []string {
+	t.Helper()
+	var keys []string
+	err := s.Walk(ctx, func(m *Meta) error {
+		keys = append(keys, m.ID().String())
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func TestWalk(t *testing.T) {
+	s := newFS(t)
+	if keys := walkKeys(t, s); len(keys) != 0 {
+		t.Fatalf("empty store: %v", keys)
+	}
+	put(t, s, wheel, "abc")
+	put(t, s, rawID("a/b.tar.gz"), "abc")
+	put(t, s, rawID("gone"), "abc")
+	put(t, s, rawID("restamped"), "abc")
+	must(t, os.Remove(s.objectPath(rawID("gone"))))
+	old := time.Now().Add(-time.Hour)
+	must(t, os.Chtimes(s.objectPath(rawID("restamped")), old, old))
+	must(t, os.WriteFile(filepath.Join(s.Root(), "meta", "tools", "up", "junk.json"), []byte("{"), 0o644))
+	must(t, os.WriteFile(filepath.Join(s.Root(), "meta", "tools", "up", "README"), []byte("stray"), 0o644))
+
+	want := []string{wheel.String(), "tools/up/a/b.tar.gz"}
+	sort.Strings(want)
+	got := walkKeys(t, s)
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("walk: %v, want %v", got, want)
+	}
+}
+
+func TestWalkStops(t *testing.T) {
+	s := newFS(t)
+	put(t, s, rawID("a"), "abc")
+	put(t, s, rawID("b"), "abc")
+	stop := errors.New("stop")
+	if err := s.Walk(ctx, func(*Meta) error { return stop }); !errors.Is(err, stop) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func orphans(t *testing.T, s *FS, olderThan time.Duration) map[string]string {
+	t.Helper()
+	found := map[string]string{}
+	_, err := s.Orphans(ctx, olderThan, func(o Orphan) error {
+		rel, _ := filepath.Rel(s.Root(), o.Path)
+		found[filepath.ToSlash(rel)] = o.Reason
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func TestOrphans(t *testing.T) {
+	s := newFS(t)
+	put(t, s, rawID("healthy"), "abc")
+	put(t, s, rawID("no-object"), "abc")
+	put(t, s, rawID("no-sidecar"), "abc")
+	must(t, os.Remove(s.objectPath(rawID("no-object"))))
+	must(t, os.Remove(s.metaPath(rawID("no-sidecar"))))
+	must(t, os.WriteFile(filepath.Join(s.Root(), "meta", "tools", "up", "junk.json"), []byte("{"), 0o644))
+
+	// Everything is young: a commit may be in progress.
+	if found := orphans(t, s, OrphanGrace); len(found) != 0 {
+		t.Fatalf("young orphans must be left alone: %v", found)
+	}
+	want := map[string]string{
+		"meta/tools/up/no-object.json": ReasonNoObject,
+		"meta/tools/up/junk.json":      ReasonUnreadable,
+		"objects/tools/up/no-sidecar":  ReasonNoSidecar,
+	}
+	found := orphans(t, s, 0)
+	if len(found) != len(want) {
+		t.Fatalf("orphans: %v, want %v", found, want)
+	}
+	for path, reason := range want {
+		if found[path] != reason {
+			t.Errorf("%s: %q, want %q", path, found[path], reason)
+		}
+	}
+	for path := range found {
+		if err := s.RemoveOrphan(ctx, Orphan{Path: filepath.Join(s.Root(), filepath.FromSlash(path))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if found := orphans(t, s, 0); len(found) != 0 {
+		t.Fatalf("after removal: %v", found)
+	}
+	if _, err := s.Stat(ctx, rawID("healthy")); err != nil {
+		t.Errorf("the healthy object must survive: %v", err)
+	}
+}
+
+// TestOrphansLeaveAPairWhoseObjectLostItsStamp is the store half of the one
+// failure that could delete a whole cache: a data directory restored by a
+// backup tool that rounds modification times to the second. Both files are
+// there, the object simply no longer carries the sidecar's fetched_at. It is
+// not an orphan on either side — it is what `index restamp` repairs — and the
+// walk only counts it.
+func TestOrphansLeaveAPairWhoseObjectLostItsStamp(t *testing.T) {
+	s := newFS(t)
+	id := rawID("restored.tar.gz")
+	put(t, s, id, "abc")
+	object, sidecar := s.objectPath(id), s.metaPath(id)
+	// What tar's default format does: the nanoseconds go.
+	m, err := s.readMeta(id)
+	must(t, err)
+	rounded := m.FetchedAt.Truncate(time.Second)
+	if rounded.Equal(m.FetchedAt) {
+		rounded = rounded.Add(-time.Second)
+	}
+	must(t, os.Chtimes(object, rounded, rounded))
+	// Both files are two hours old, past the grace period.
+	age(t, object)
+	age(t, sidecar)
+	must(t, os.Chtimes(object, rounded, rounded))
+
+	if _, err := s.Stat(ctx, id); !errors.Is(err, ErrNotDescribed) {
+		t.Fatalf("Stat = %v, want ErrNotDescribed", err)
+	}
+	if !errors.Is(ErrNotDescribed, ErrNotFound) {
+		t.Fatal("ErrNotDescribed must still be a cache miss")
+	}
+	var reported []Orphan
+	notices, err := s.Orphans(ctx, 0, func(o Orphan) error {
+		reported = append(reported, o)
+		return nil
+	})
+	must(t, err)
+	if len(reported) != 0 {
+		t.Fatalf("a restamped pair was reported as garbage: %v", reported)
+	}
+	if notices.Undescribed != 1 {
+		t.Errorf("Undescribed = %d, want 1", notices.Undescribed)
+	}
+	for _, path := range []string{object, sidecar} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+	if keys := walkKeys(t, s); len(keys) != 0 {
+		t.Errorf("Walk must still skip the pair: %v", keys)
+	}
+}
+
+func TestRemoveOrphanStaysInside(t *testing.T) {
+	s := newFS(t)
+	outside := filepath.Join(t.TempDir(), "precious")
+	must(t, os.WriteFile(outside, []byte("x"), 0o644))
+	format := filepath.Join(s.Root(), "kissmirror.json")
+	put(t, s, rawID("dir/file"), "abc")
+	for _, path := range []string{
+		outside,
+		format,
+		filepath.Join(s.Root(), "objects", "..", "kissmirror.json"),
+		filepath.Join(s.Root(), "objects") + "/../kissmirror.json",
+		filepath.Join(s.Root(), "objects", "tools", "up", "dir"), // a directory
+	} {
+		if err := s.RemoveOrphan(ctx, Orphan{Path: path}); err == nil {
+			t.Errorf("RemoveOrphan(%q): want an error", path)
+		}
+	}
+	for _, path := range []string{outside, format} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("a file outside the trees was touched: %v", err)
+		}
+	}
+	if _, err := s.Stat(ctx, rawID("dir/file")); err != nil {
+		t.Errorf("dir/file must survive: %v", err)
+	}
+	if err := s.RemoveOrphan(ctx, Orphan{Path: filepath.Join(s.Root(), "objects", "gone")}); err != nil {
+		t.Errorf("a missing orphan is not an error: %v", err)
+	}
+}
+
+// TestRemoveOrphanRefusesAFileThatChanged is what protects a live object
+// from a list of orphans that is minutes old: reconcile paces itself, and a
+// commit can write a real sidecar at the path of one it reported.
+func TestRemoveOrphanRefusesAFileThatChanged(t *testing.T) {
+	s := newFS(t)
+	put(t, s, rawID("no-sidecar"), "abc")
+	must(t, os.Remove(s.metaPath(rawID("no-sidecar"))))
+
+	var reported Orphan
+	_, err := s.Orphans(ctx, 0, func(o Orphan) error {
+		reported = o
+		return nil
+	})
+	must(t, err)
+	if reported.ModTime.IsZero() {
+		t.Fatal("an orphan must carry the modification time it was reported with")
+	}
+	// The file is written again: it is a new file at an old path now.
+	later := reported.ModTime.Add(time.Second)
+	must(t, os.Chtimes(reported.Path, later, later))
+	if err := s.RemoveOrphan(ctx, reported); !errors.Is(err, ErrOrphanChanged) {
+		t.Fatalf("RemoveOrphan = %v, want ErrOrphanChanged", err)
+	}
+	if _, err := os.Stat(reported.Path); err != nil {
+		t.Fatalf("the file was removed anyway: %v", err)
+	}
+	reported.ModTime = later
+	if err := s.RemoveOrphan(ctx, reported); err != nil {
+		t.Fatalf("the same orphan, reported again: %v", err)
+	}
+}
+
+func TestDiskUsage(t *testing.T) {
+	s := newFS(t)
+	u, err := s.DiskUsage(ctx)
+	if err != nil || u.TotalBytes == 0 || u.FreeBytes > u.TotalBytes {
+		t.Fatalf("%+v, %v", u, err)
+	}
+	// A cache of many small files can run out of inodes while the bytes
+	// still look healthy. Some filesystems (btrfs) report no inode count at
+	// all, and report 0 for both.
+	if u.FreeInodes > u.TotalInodes {
+		t.Fatalf("inodes: %+v", u)
+	}
+}
+
+// A sidecar that cannot be examined is never an orphan: what Orphans
+// reports gets deleted.
+func TestOrphansNeverReportWhatTheyCannotExamine(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	s := newFS(t)
+	put(t, s, rawID("locked"), "abc")
+	sidecar := s.metaPath(rawID("locked"))
+	age(t, sidecar)
+	must(t, os.Chmod(sidecar, 0o000))
+	t.Cleanup(func() { os.Chmod(sidecar, 0o600) })
+
+	var reported []Orphan
+	_, err := s.Orphans(ctx, OrphanGrace, func(o Orphan) error {
+		reported = append(reported, o)
+		return nil
+	})
+	if len(reported) != 0 {
+		t.Fatalf("reported %v", reported)
+	}
+	if err == nil || !strings.Contains(err.Error(), "1 entries could not be examined") {
+		t.Fatalf("got %v, want an error that counts the entry", err)
+	}
+	if keys := walkKeys(t, s); len(keys) != 0 {
+		t.Errorf("Walk must skip what it cannot examine: %v", keys)
+	}
+}
+
+// A sidecar written by a later version of the format is not garbage.
+func TestNewerSidecarsAreLeftAlone(t *testing.T) {
+	s := newFS(t)
+	put(t, s, rawID("future"), "abc")
+	sidecar := s.metaPath(rawID("future"))
+	b, err := os.ReadFile(sidecar)
+	must(t, err)
+	newer := strings.Replace(string(b), `"v": 1`, `"v": 2`, 1)
+	if newer == string(b) {
+		t.Fatal("the sidecar does not hold \"v\": 1")
+	}
+	must(t, os.WriteFile(sidecar, []byte(newer), 0o600))
+	age(t, sidecar)
+	age(t, s.objectPath(rawID("future")))
+
+	if found := orphans(t, s, OrphanGrace); len(found) != 0 {
+		t.Fatalf("a newer sidecar or its object was reported: %v", found)
+	}
+	if keys := walkKeys(t, s); len(keys) != 0 {
+		t.Errorf("this version cannot describe it, so Walk skips it: %v", keys)
+	}
+	if _, err := s.Stat(ctx, rawID("future")); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Stat: %v, want ErrNotFound", err)
+	}
+}
+
+// An object whose kind a later version introduced is a normal object here:
+// it is walked, it opens, and reconcile must not report it as an orphan.
+func TestUnknownKindIsAFullObject(t *testing.T) {
+	s := newFS(t)
+	id := rawID("chart")
+	put(t, s, id, "abc")
+	sidecar := s.metaPath(id)
+	b, err := os.ReadFile(sidecar)
+	must(t, err)
+	unknown := strings.Replace(string(b), `"kind": "file"`, `"kind": "chart"`, 1)
+	if unknown == string(b) {
+		t.Fatal("the sidecar does not hold \"kind\": \"file\"")
+	}
+	must(t, os.WriteFile(sidecar, []byte(unknown), 0o600))
+
+	if found := orphans(t, s, 0); len(found) != 0 {
+		t.Fatalf("an unknown kind was reported as an orphan: %v", found)
+	}
+	if keys := walkKeys(t, s); len(keys) != 1 || keys[0] != id.String() {
+		t.Fatalf("Walk: %v", keys)
+	}
+	obj, m, err := s.Open(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer obj.Close()
+	if m.Kind != "chart" {
+		t.Errorf("kind: %q", m.Kind)
+	}
+}
+
+func TestWalkAndOrphansStopWhenCancelled(t *testing.T) {
+	s := newFS(t)
+	put(t, s, rawID("a"), "abc")
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := s.Walk(cancelled, func(*Meta) error { return nil }); !errors.Is(err, context.Canceled) {
+		t.Errorf("Walk: %v", err)
+	}
+	if _, err := s.Orphans(cancelled, 0, func(Orphan) error { return nil }); !errors.Is(err, context.Canceled) {
+		t.Errorf("Orphans: %v", err)
+	}
+}
+
+// WalkHosted is Walk over the hosted objects of every repo, and nothing
+// else (Plan Q final review I2): what the hosted resync reads.
+func TestWalkHosted(t *testing.T) {
+	s := newFS(t)
+	var none []string
+	if err := s.WalkHosted(ctx, func(m *Meta) error { none = append(none, m.ID().String()); return nil }); err != nil || len(none) != 0 {
+		t.Fatalf("empty store: %v, %v", none, err)
+	}
+	put(t, s, wheel, "abc")
+	put(t, s, rawID("a/b.tar.gz"), "abc")
+	putHosted(t, s, ID{Repo: "tools", Upstream: HostedUpstream, Key: "dir/f.txt"}, "x", sampleRecord())
+	putHosted(t, s, ID{Repo: "libs", Upstream: HostedUpstream, Key: "g.txt"}, "y", sampleRecord())
+	putHosted(t, s, ID{Repo: "tools", Upstream: HostedUpstream, Key: "lost"}, "z", sampleRecord())
+	must(t, os.Remove(s.objectPath(ID{Repo: "tools", Upstream: HostedUpstream, Key: "lost"})))
+	var got []string
+	if err := s.WalkHosted(ctx, func(m *Meta) error { got = append(got, m.ID().String()); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(got)
+	want := []string{"libs/_hosted/g.txt", "tools/_hosted/dir/f.txt"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("walk: %v, want %v", got, want)
+	}
+}
+```
+
 Replace `internal/index/hosted_test.go`:
 
 ```go
@@ -6978,7 +7389,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -7140,9 +7550,11 @@ func TestBuildsCountsFinishedRebuilds(t *testing.T) {
 	}
 }
 
-// A write that failed marks the index stale (Plan Q ruling Q41): not ready
-// at once and after a restart, until a rebuild restores it.
-func TestMarkStale(t *testing.T) {
+// A hosted write that failed marks the hosted part of the index stale (Plan
+// Q final review I2): at once and after a restart, and never the whole
+// index, which stays ready for cleanup, search and the proxy listings.
+// Only a resync that no mark ran across clears it, in the database too.
+func TestMarkHostedStale(t *testing.T) {
 	st := newStore(t)
 	path := filepath.Join(t.TempDir(), FileName)
 	ix, err := Open(path)
@@ -7153,57 +7565,61 @@ func TestMarkStale(t *testing.T) {
 	if _, err := ix.Rebuild(context.Background(), st, t0); err != nil || !ix.Ready() {
 		t.Fatalf("rebuild: %v, ready %v", err, ix.Ready())
 	}
-	if err := ix.MarkStale(); err != nil {
+	if ix.HostedStale() {
+		t.Fatal("a new index is hosted stale")
+	}
+	if err := ix.MarkHostedStale(); err != nil {
 		t.Fatal(err)
 	}
-	if ix.Ready() {
-		t.Fatal("ready after a failed write")
+	if !ix.HostedStale() || !ix.Ready() {
+		t.Fatalf("after a failed hosted write: hosted stale %v, ready %v; want true, true", ix.HostedStale(), ix.Ready())
 	}
 	ix.Close()
 	if ix, err = Open(path); err != nil {
 		t.Fatal(err)
 	}
-	if ix.Ready() {
-		t.Fatal("ready after a restart")
+	if !ix.HostedStale() || !ix.Ready() {
+		t.Fatalf("after a restart: hosted stale %v, ready %v; want true, true", ix.HostedStale(), ix.Ready())
 	}
-	if _, err := ix.Rebuild(context.Background(), st, t0); err != nil || !ix.Ready() {
-		t.Fatalf("rebuild: %v, ready %v", err, ix.Ready())
+	// A resync that a mark ran across does not clear it.
+	marks := ix.HostedStaleMarks()
+	if err := ix.MarkHostedStale(); err != nil {
+		t.Fatal(err)
 	}
-}
-
-// staleDuringWalk is a store whose walk sees a write fail on the way.
-type staleDuringWalk struct {
-	*store.FS
-	ix *Index
-}
-
-func (s staleDuringWalk) Walk(ctx context.Context, fn func(*store.Meta) error) error {
-	if err := s.ix.MarkStale(); err != nil {
-		return err
+	if cleared, err := ix.ClearHostedStale(marks); cleared || err != nil || !ix.HostedStale() {
+		t.Fatalf("a resync across a mark: cleared %v, %v, stale %v", cleared, err, ix.HostedStale())
 	}
-	return s.FS.Walk(ctx, fn)
-}
-
-// A rebuild that a failed write ran across leaves the index not ready: its
-// walk may have passed the object (Plan Q ruling Q41).
-func TestRebuildAcrossAFailedWriteIsNotReady(t *testing.T) {
-	st := newStore(t)
-	ix := newIndex(t)
-	_, err := ix.Rebuild(context.Background(), staleDuringWalk{FS: st, ix: ix}, t0)
-	if !errors.Is(err, ErrStale) || ix.Ready() {
-		t.Fatalf("got %v, ready %v; want ErrStale, not ready", err, ix.Ready())
+	marks = ix.HostedStaleMarks()
+	if cleared, err := ix.ClearHostedStale(marks); !cleared || err != nil || ix.HostedStale() {
+		t.Fatalf("a resync: cleared %v, %v, stale %v", cleared, err, ix.HostedStale())
 	}
-	if _, err := ix.Rebuild(context.Background(), st, t0); err != nil || !ix.Ready() {
-		t.Fatalf("the next rebuild: %v, ready %v", err, ix.Ready())
+	ix.Close()
+	if ix, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	if ix.HostedStale() {
+		t.Fatal("the clear was not recorded")
+	}
+	// A full rebuild neither needs nor clears the mark: it never deletes.
+	if err := ix.MarkHostedStale(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ix.Rebuild(context.Background(), st, t0); err != nil || !ix.HostedStale() {
+		t.Fatalf("rebuild: %v, hosted stale %v", err, ix.HostedStale())
 	}
 }
 
-// Late.MarkStale marks the index that is open; without one it does nothing.
-func TestLateMarkStale(t *testing.T) {
+// Late.MarkHostedStale marks the index that is open; without one it does
+// nothing. A late open marks it itself: the removals of hosted rows made
+// while there was no index went nowhere.
+func TestLateMarkHostedStale(t *testing.T) {
 	st := newStore(t)
 	l := NewLate(filepath.Join(t.TempDir(), FileName), st, nil, nil, nil, nil)
-	if err := l.MarkStale(); err != nil {
-		t.Fatal(err)
+	if err := l.MarkHostedStale(); err != nil || l.HostedStale() {
+		t.Fatalf("%v, stale %v", err, l.HostedStale())
+	}
+	if cleared, err := l.ClearHostedStale(l.HostedStaleMarks()); cleared || err != nil {
+		t.Fatalf("without an index: cleared %v, %v", cleared, err)
 	}
 	l.Start(context.Background())
 	defer l.Close()
@@ -7213,11 +7629,23 @@ func TestLateMarkStale(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if err := l.MarkStale(); err != nil || l.Ready() {
-		t.Fatalf("%v, ready %v", err, l.Ready())
+	if l.HostedStale() {
+		t.Fatal("an index opened at start is hosted stale")
 	}
-	if !l.Fill(context.Background()) || !l.Ready() {
-		t.Fatal("the fill did not restore it")
+	if err := l.MarkHostedStale(); err != nil || !l.HostedStale() || !l.Ready() {
+		t.Fatalf("%v, hosted stale %v, ready %v", err, l.HostedStale(), l.Ready())
+	}
+	if cleared, err := l.ClearHostedStale(l.HostedStaleMarks()); !cleared || err != nil || l.HostedStale() {
+		t.Fatalf("cleared %v, %v, stale %v", cleared, err, l.HostedStale())
+	}
+
+	late := NewLate(filepath.Join(t.TempDir(), FileName), st, nil, nil, nil, nil)
+	if err := late.open(true); err != nil {
+		t.Fatal(err)
+	}
+	defer late.Close()
+	if !late.HostedStale() {
+		t.Fatal("a late open is not hosted stale")
 	}
 }
 ```
@@ -7225,7 +7653,7 @@ func TestLateMarkStale(t *testing.T) {
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `go test -count=1 ./internal/store/ ./internal/index/ ./cmd/kissmirror/`
-Expected: `internal/store` fails to build (`r.Summary undefined (type *Record has no field or method Summary)`, `undefined: MaxRecordSummary`) and so does `internal/index` (`unknown field Summary in struct literal of type store.Record`, `got.StateReason undefined`, `ix.Builds undefined`). `cmd/kissmirror` passes.
+Expected: `internal/store` fails to build (`s.WalkHosted undefined (type *FS has no field or method WalkHosted)`, `r.Summary undefined (type *Record has no field or method Summary)`, `undefined: MaxRecordSummary`) and so does `internal/index` (`unknown field Summary in struct literal of type store.Record`, `got.StateReason undefined`, `ix.Builds undefined`). `cmd/kissmirror` passes.
 
 - [ ] **Step 3: Write the implementation**
 
@@ -7436,6 +7864,303 @@ func isJSONObject(b []byte) bool {
 }
 ```
 
+Replace `internal/store/fs_walk.go`:
+
+```go
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+var _ Store = (*FS)(nil)
+
+// sidecarAt examines the sidecar at path. Exactly one of four things comes
+// back: the sidecar of a healthy pair (m); a reason, when the file is
+// positively an orphan; nothing at all, when the entry must be left alone
+// (it vanished, or a newer version wrote it); or an error, when it could
+// not be examined. "I could not read this" never becomes a reason: what is
+// reported as an orphan gets deleted.
+//
+// ErrNotDescribed is the one error with a meaning of its own: the object is
+// there and does not carry the stamp. That is not an orphan — deleting the
+// pair is what would destroy a store restored by a backup tool that rounds
+// timestamps — so the caller counts it and leaves both files alone.
+func (s *FS) sidecarAt(path string) (m *Meta, reason string, err error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if absent(err) {
+			return nil, "", nil
+		}
+		return nil, "", err
+	}
+	m, err = DecodeMeta(b)
+	if err != nil {
+		if newerSidecar(b) {
+			return nil, "", nil
+		}
+		return nil, ReasonUnreadable, nil
+	}
+	if s.metaPath(m.ID()) != path {
+		return nil, ReasonUnreadable, nil
+	}
+	switch err := s.checkObject(m); {
+	case err == nil:
+		return m, "", nil
+	case errors.Is(err, ErrNotDescribed):
+		return nil, "", ErrNotDescribed
+	case errors.Is(err, ErrNotFound):
+		return nil, ReasonNoObject, nil
+	default:
+		return nil, "", err
+	}
+}
+
+// newerSidecar reports whether b is a sidecar written by a later version of
+// the format. Such a file is not garbage: this version leaves it alone.
+func newerSidecar(b []byte) bool {
+	var probe struct {
+		V int `json:"v"`
+	}
+	return json.Unmarshal(b, &probe) == nil && probe.V > MetaVersion
+}
+
+// Walk calls fn for every complete, described object. It is a best-effort
+// enumeration for the index: entries that vanish during the walk, and
+// entries that cannot be examined, are skipped. Orphans is where the latter
+// are reported.
+func (s *FS) Walk(ctx context.Context, fn func(*Meta) error) error {
+	return s.walkMeta(ctx, s.meta, fn)
+}
+
+// WalkHosted is Walk over the hosted repos' objects only, meta/<repo>/_hosted/
+// of every repo: what the hosted resync reads (Plan Q final review I2),
+// which has no use for the cache's objects.
+func (s *FS) WalkHosted(ctx context.Context, fn func(*Meta) error) error {
+	repos, err := os.ReadDir(s.meta)
+	if err != nil {
+		if absent(err) {
+			return nil
+		}
+		return fmt.Errorf("store: walk: %w", err)
+	}
+	for _, r := range repos {
+		if !r.IsDir() {
+			continue
+		}
+		if err := s.walkMeta(ctx, filepath.Join(s.meta, r.Name(), HostedUpstream), fn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// walkMeta is Walk under one directory of meta/.
+func (s *FS) walkMeta(ctx context.Context, root string, fn func(*Meta) error) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if absent(err) {
+				return nil
+			}
+			return fmt.Errorf("store: walk: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".json") {
+			return nil
+		}
+		if m, _, _ := s.sidecarAt(path); m != nil {
+			return fn(m)
+		}
+		return nil
+	})
+}
+
+// Orphans calls fn for every file of meta/ and objects/ that is positively
+// not part of a complete, described object and is older than olderThan.
+// Files that could not be examined are never reported; the walk goes on, and
+// Orphans returns an error that counts them once it is over.
+//
+// A pair whose object is there but does not carry the stamp is neither: it
+// is counted in the Notices and both files are left alone. A whole store in
+// that state is the one a backup restored, and `index restamp` repairs it —
+// removing it as "sidecars without objects" would be a data loss.
+//
+// The age is the file's modification time. For a sidecar that is when it
+// was written, so the grace period protects a commit in progress. For an
+// object it is the fetched_at stamp, which says nothing about when the file
+// arrived; that is sound here, because the sidecar is always written first:
+// an object without a sidecar is never a commit in progress.
+//
+// The blobs/ tree is walked after meta/ (OCI spec §6.4): a blob no sidecar
+// references is an orphan. A blob is the one file written before its sidecar,
+// so a young one can be a commit in progress and the grace period is what
+// protects it; a commit that has held its download for longer than that is
+// protected by RemoveOrphan, which counts the references again under the
+// digest's stripe. A reference whose blob is gone is reported from meta/ as
+// ReasonNoObject, like any sidecar without its object, before the blobs are
+// examined: a caller that removes what it is told, as reconcile does, clears
+// the references of a damaged blob and then the blob itself in one pass.
+func (s *FS) Orphans(ctx context.Context, olderThan time.Duration, fn func(Orphan) error) (Notices, error) {
+	cutoff := time.Now().Add(-olderThan)
+	var notices Notices
+	var unexamined int
+	var first error
+	visit := func(root string, check func(path string) (string, error)) error {
+		return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				if absent(err) {
+					return nil
+				}
+				return fmt.Errorf("store: orphans: %w", err)
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil || info.ModTime().After(cutoff) {
+				return nil
+			}
+			reason, err := check(path)
+			if err != nil {
+				if unexamined++; first == nil {
+					first = err
+				}
+				return nil
+			}
+			if reason != "" {
+				o := Orphan{Path: path, Reason: reason, ModTime: info.ModTime()}
+				o.ID, o.Hosted = hostedID(root, path, root == s.meta)
+				return fn(o)
+			}
+			return nil
+		})
+	}
+	if err := visit(s.meta, func(path string) (string, error) {
+		_, reason, err := s.sidecarAt(path)
+		if errors.Is(err, ErrNotDescribed) {
+			notices.Undescribed++
+			return "", nil
+		}
+		return reason, err
+	}); err != nil {
+		return notices, err
+	}
+	if err := visit(s.blobs, func(path string) (string, error) { return s.blobOrphan(ctx, path) }); err != nil {
+		return notices, err
+	}
+	if err := visit(s.objects, func(path string) (string, error) {
+		rel, err := filepath.Rel(s.objects, path)
+		if err != nil {
+			return "", err
+		}
+		parts := strings.SplitN(filepath.ToSlash(rel), "/", 3)
+		if len(parts) < 3 {
+			return ReasonNoSidecar, nil
+		}
+		id := ID{Repo: parts[0], Upstream: parts[1], Key: parts[2]}
+		// A sidecar that does not describe this object is reported from the
+		// meta tree; once it is gone, the object is reported here.
+		if _, err := os.Lstat(s.metaPath(id)); err != nil {
+			if absent(err) {
+				return ReasonNoSidecar, nil
+			}
+			return "", err
+		}
+		return "", nil
+	}); err != nil {
+		return notices, err
+	}
+	if unexamined > 0 {
+		return notices, fmt.Errorf("store: orphans: %d entries could not be examined and were left alone, the first: %w", unexamined, first)
+	}
+	return notices, nil
+}
+
+// hostedID reports whether path, inside the tree root, is in a repo's
+// _hosted slot, <root>/<repo>/_hosted/<key>, and returns the ID it names; a
+// sidecar's path ends in ".json", which is not part of the key. The blobs/
+// tree has no slot and is never hosted: a layer belongs to every reference.
+func hostedID(root, path string, sidecar bool) (ID, bool) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return ID{}, false
+	}
+	parts := strings.SplitN(filepath.ToSlash(rel), "/", 3)
+	if len(parts) != 3 || parts[1] != HostedUpstream {
+		return ID{}, false
+	}
+	key := parts[2]
+	if sidecar {
+		key = strings.TrimSuffix(key, ".json")
+	}
+	return ID{Repo: parts[0], Upstream: HostedUpstream, Key: key}, true
+}
+
+// RemoveOrphan removes a file that Orphans reported, and the directories
+// that became empty. It refuses any path outside objects/, meta/ and blobs/,
+// and anything that is not a file.
+//
+// records/ is outside too: Orphans never visits it, and a record is never
+// garbage (hosted spec §5.1).
+//
+// A file whose modification time is no longer the one Orphans reported is
+// refused with ErrOrphanChanged: it is a new file at an old path, which a
+// commit wrote while the caller was working through its list. An Orphan with
+// no ModTime — one the caller built itself rather than received — skips that
+// check, because there is nothing to compare against. A blob is also refused
+// when it has gained a reference since the report, which a commit in another
+// repo gives it without writing the blob again (removeOrphanBlob).
+func (s *FS) RemoveOrphan(ctx context.Context, o Orphan) error {
+	if filepath.Clean(o.Path) == o.Path {
+		switch {
+		case strings.HasPrefix(o.Path, s.blobs+string(filepath.Separator)):
+			return s.removeOrphanBlob(ctx, o)
+		case strings.HasPrefix(o.Path, s.objects+string(filepath.Separator)):
+			return s.removeFile(o, s.objects)
+		case strings.HasPrefix(o.Path, s.meta+string(filepath.Separator)):
+			return s.removeFile(o, s.meta)
+		}
+	}
+	return fmt.Errorf("store: remove orphan: %s is outside the store", o.Path)
+}
+
+// removeFile removes the file of an orphan inside root, unless it changed
+// since it was reported, and prunes the directories it leaves empty.
+func (s *FS) removeFile(o Orphan, root string) error {
+	fi, err := os.Lstat(o.Path)
+	if err != nil {
+		if absent(err) {
+			return nil
+		}
+		return fmt.Errorf("store: remove orphan: %w", err)
+	}
+	if fi.IsDir() {
+		return fmt.Errorf("store: remove orphan: %s is a directory", o.Path)
+	}
+	if !o.ModTime.IsZero() && !fi.ModTime().Equal(o.ModTime) {
+		return fmt.Errorf("%w: %s", ErrOrphanChanged, o.Path)
+	}
+	if err := os.Remove(o.Path); err != nil && !absent(err) {
+		return fmt.Errorf("store: remove orphan: %w", err)
+	}
+	s.prune(filepath.Dir(o.Path), root)
+	return nil
+}
+```
+
 Replace `internal/index/index.go`:
 
 ```go
@@ -7503,6 +8228,12 @@ const (
 	// rebuild could not write, its sidecar being gone already. The row goes
 	// with the index; a fresh index gets the time of its own first rebuild.
 	builtName = "built_at"
+	// hostedStaleName is the row of the schema table that says whether a
+	// write about a hosted object failed since the last hosted resync
+	// finished: 1 while it is owed, absent or 0 otherwise (Plan Q final
+	// review I2). It survives a restart, so that the resync the process
+	// owed is run by the next one.
+	hostedStaleName = "hosted_stale"
 	// walLimit caps the WAL file. SQLite never shrinks one without it, and
 	// a long cursor whose callback writes can grow it without end.
 	walLimit = 64 << 20
@@ -7594,13 +8325,16 @@ type Index struct {
 	ready    atomic.Bool
 	replaced error
 
-	// stale counts the writes the index was told failed (MarkStale), under
-	// completion, which also covers a rebuild's writing of its completion:
-	// a rebuild that ran across a failed write does not mark the index
-	// ready, since its walk may have passed the object before its sidecar
-	// was written (Plan Q ruling Q41).
-	completion sync.Mutex
-	stale      uint64
+	// hostedStale says that a write about a hosted object failed, so that
+	// the hosted part of the index no longer describes the store (Plan Q
+	// final review I2): the hosted checks refuse while it is set, and the
+	// hosted resync clears it. It is kept in the schema table too
+	// (hostedStaleName), so that a restart resyncs. hostedMarks counts the
+	// marks, under completion: a resync that a mark ran across does not
+	// clear the flag, since its walk may have passed the object.
+	completion  sync.Mutex
+	hostedMarks uint64
+	hostedStale atomic.Bool
 }
 
 func dsn(path string) string {
@@ -7719,8 +8453,12 @@ func (ix *Index) init() error {
 	if _, err := ensureTable(tx, "stats", statsVersion, createStats); err != nil {
 		return err
 	}
-	var complete int
+	var complete, hostedStale int
 	err = tx.QueryRow(`SELECT version FROM schema WHERE name = ?`, completeName).Scan(&complete)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	err = tx.QueryRow(`SELECT version FROM schema WHERE name = ?`, hostedStaleName).Scan(&hostedStale)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -7730,6 +8468,7 @@ func (ix *Index) init() error {
 	// The rows of an unfinished rebuild are kept: upserts are idempotent, so
 	// the next rebuild completes them. Only Ready is withheld.
 	ix.ready.Store(objectsKept && complete == 1)
+	ix.hostedStale.Store(hostedStale == 1)
 	return nil
 }
 
@@ -7774,31 +8513,72 @@ func (ix *Index) markIncomplete() error {
 	return nil
 }
 
-// ErrStale is a rebuild that a failed write ran across (MarkStale): it is
-// not complete, and the next one is (the rebuild worker's next pass).
-var ErrStale = errors.New("index: a write failed while the index was rebuilt")
-
-// MarkStale records that a write to the index failed, so that it no longer
-// describes the store (Plan Q ruling Q41): Ready is false at once, whatever
-// the database answers, and the objects table is marked incomplete in the
-// database too, so that a restart rebuilds it as well. The next rebuild
-// (Late.Fill, which the rebuild worker calls every minute) restores it; one
-// under way when the write failed does not. The error is the database's,
-// when it could not record the mark: Ready is false all the same until the
-// process stops.
+// MarkHostedStale records that a write to the index about a hosted object
+// failed (a row, a row's removal, a tombstone), so that the hosted part of
+// the index no longer describes the store (Plan Q final review I2, which
+// replaces ruling Q41's instance-wide mark). HostedStale is true at once,
+// whatever the database answers, and the mark is kept in the database too,
+// so that a restart resyncs as well. The hosted resync
+// (hosted.Service.Resync, which the rebuild worker runs every minute while
+// the mark stands) clears it; one under way when the write failed does
+// not. Ready is not affected: cleanup, the disk watch, search and the proxy
+// listings read the proxy rows, which the failed write did not touch.
 //
-// The hosted checks that read the index to refuse a publish (the identity
-// of a file, the state of its release, Plan Q rulings Q28, Q31) fail closed
-// on it: they wait for Ready.
-func (ix *Index) MarkStale() error {
+// The error is the database's, when it could not record the mark: the
+// mark holds in memory all the same, until a resync clears it or the
+// process stops, and a restart before the resync does not know it is owed.
+func (ix *Index) MarkHostedStale() error {
 	ix.completion.Lock()
 	defer ix.completion.Unlock()
-	ix.stale++
-	ix.ready.Store(false)
-	if err := setComplete(ix.w, 0); err != nil {
+	ix.hostedMarks++
+	ix.hostedStale.Store(true)
+	if err := setSchema(ix.w, hostedStaleName, 1); err != nil {
 		return fmt.Errorf("index: %w", err)
 	}
 	return nil
+}
+
+// HostedStale reports whether a hosted write failed since the last hosted
+// resync finished (MarkHostedStale): the checks that read the hosted rows
+// and tombstones to refuse a publish or to act on a unit wait for it to be
+// false (hosted spec §15, Plan Q final review I2).
+func (ix *Index) HostedStale() bool { return ix.hostedStale.Load() }
+
+// HostedStaleMarks is the number of MarkHostedStale calls so far, which a
+// hosted resync reads before it walks the store and hands back to
+// ClearHostedStale once it is done.
+func (ix *Index) HostedStaleMarks() uint64 {
+	ix.completion.Lock()
+	defer ix.completion.Unlock()
+	return ix.hostedMarks
+}
+
+// ClearHostedStale clears the hosted mark after a hosted resync that read
+// HostedStaleMarks as marks before its walk, and reports whether it did: a
+// mark made since (a write that failed while the resync ran, whose object
+// its walk may have passed) keeps it, for the next resync. The mark is
+// cleared in the database first; when that fails it stands in memory too,
+// and the error is returned.
+func (ix *Index) ClearHostedStale(marks uint64) (bool, error) {
+	ix.completion.Lock()
+	defer ix.completion.Unlock()
+	if ix.hostedMarks != marks {
+		return false, nil
+	}
+	if err := setSchema(ix.w, hostedStaleName, 0); err != nil {
+		return false, fmt.Errorf("index: %w", err)
+	}
+	ix.hostedStale.Store(false)
+	return true, nil
+}
+
+// setSchema writes one integer row of the schema table.
+func setSchema(e interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}, name string, version int64) error {
+	_, err := e.Exec(`INSERT INTO schema (name, version) VALUES (?, ?)
+		ON CONFLICT (name) DO UPDATE SET version = excluded.version`, name, version)
+	return err
 }
 
 // SetReconciledAt records when a reconcile pass finished.
@@ -8199,13 +8979,10 @@ func (ix *Index) Builds() uint64 { return builds.Load() }
 // before it went, and the row it then writes describes an object that is
 // gone. Such a ghost row lives until reconcile removes it (Plan D).
 //
-// A write that failed while it ran (MarkStale) makes it ErrStale, and the
-// index is left not ready: the walk may have passed that object before its
-// sidecar was written.
+// A hosted write that failed while it ran marks the hosted part stale
+// (MarkHostedStale), which the hosted resync, not this, clears: a rebuild
+// never deletes, and a failed write can leave a row to remove.
 func (ix *Index) Rebuild(ctx context.Context, st store.Store, now time.Time) (int, error) {
-	ix.completion.Lock()
-	stale := ix.stale
-	ix.completion.Unlock()
 	batch := make([]Row, 0, rebuildBatch)
 	n := 0
 	flush := func() error {
@@ -8241,11 +9018,6 @@ func (ix *Index) Rebuild(ctx context.Context, st store.Store, now time.Time) (in
 	// Completion is written only here, at the successful end, the build
 	// time first: a complete flag beside an older build time would let
 	// reconcile take an original for an unanswered upload.
-	ix.completion.Lock()
-	defer ix.completion.Unlock()
-	if ix.stale != stale {
-		return n, fmt.Errorf("index: rebuild: %w", ErrStale)
-	}
 	if err := setBuiltAt(ix.w, now); err != nil {
 		return n, fmt.Errorf("index: rebuild: %w", err)
 	}
@@ -8607,14 +9379,39 @@ func (l *Late) BuiltAt() (time.Time, error) {
 	return time.Time{}, nil
 }
 
-// MarkStale is Index.MarkStale of the index that is open (Plan Q ruling
-// Q41). Without one, there is nothing to mark: the writes go nowhere, and
-// the late open rebuilds (dirty).
-func (l *Late) MarkStale() error {
+// MarkHostedStale is Index.MarkHostedStale of the index that is open (Plan
+// Q final review I2). Without one, there is nothing to mark: the writes go
+// nowhere, and the late open marks the hosted part stale itself (open).
+func (l *Late) MarkHostedStale() error {
 	if ix := l.get(); ix != nil {
-		return ix.MarkStale()
+		return ix.MarkHostedStale()
 	}
 	return nil
+}
+
+// HostedStale is Index.HostedStale of the index that is open; false without
+// one, which is not Ready anyway.
+func (l *Late) HostedStale() bool {
+	ix := l.get()
+	return ix != nil && ix.HostedStale()
+}
+
+// HostedStaleMarks is Index.HostedStaleMarks of the index that is open, 0
+// without one.
+func (l *Late) HostedStaleMarks() uint64 {
+	if ix := l.get(); ix != nil {
+		return ix.HostedStaleMarks()
+	}
+	return 0
+}
+
+// ClearHostedStale is Index.ClearHostedStale of the index that is open.
+// Without one there is no mark to clear, and nothing was resynced.
+func (l *Late) ClearHostedStale(marks uint64) (bool, error) {
+	if ix := l.get(); ix != nil {
+		return ix.ClearHostedStale(marks)
+	}
+	return false, nil
 }
 
 func (l *Late) Ready() bool {
@@ -8677,6 +9474,14 @@ func (l *Late) open(late bool) error {
 		l.dirty = true
 	}
 	l.mu.Unlock()
+	if late {
+		// The removals of hosted rows and tombstones went nowhere too, and
+		// a rebuild never deletes: the hosted resync removes them (Plan Q
+		// final review I2).
+		if err := ix.MarkHostedStale(); err != nil {
+			l.log.Warn("the index could not record that its hosted part needs a resync; the resync runs in this process all the same", "err", err)
+		}
+	}
 	return nil
 }
 
@@ -8921,7 +9726,7 @@ Expected: `gofmt` prints nothing, `vet` is silent, PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add internal/index/hosted_test.go internal/index/index.go internal/index/late.go internal/index/late_query.go internal/index/objects.go internal/index/rebuild.go internal/index/rebuild_test.go internal/store/hosted_test.go internal/store/record.go
+git add internal/index/hosted_test.go internal/index/index.go internal/index/late.go internal/index/late_query.go internal/index/objects.go internal/index/rebuild.go internal/index/rebuild_test.go internal/store/fs_walk.go internal/store/fs_walk_test.go internal/store/hosted_test.go internal/store/record.go
 git commit -m "feat(store,index): a hosted record carries a summary of at most 1 KiB and a format document of up to 1 MiB, both measured as the sidecar holds them; hosted rows carry state_reason and summary (objects version 4); the index counts the rebuilds that finished"
 ```
 
@@ -8937,17 +9742,17 @@ What a hosted pypi page is rendered from (rulings Q8, Q12, Q20, Q21), on the ser
 - **`RefuseUpload`** audits and counts an upload refused before it had a key (a malformed form, a file name of no distribution), best effort, its client text clipped.
 - **`Derived.Summary`** carries the record's summary from a format's `Check`.
 
-`format.Hosted` gains `Rows`, `Record`, `Generation` and `RefuseUpload`. `hold.go` and `reconcile.go` become final here, with their bumps. `hosted.go`, `publish.go`, `delete.go`, `pages.go` and `pypi.go`, and the test file `pages_test.go`, are intermediate: Task 4 adds the release key, the same file, inheritance, `DeleteUnit` and the rebuilds in `Generation`.
+`format.Hosted` gains `Rows`, `Record`, `Generation` and `RefuseUpload`. `hold.go` and `reconcile.go` gain their bumps. `hosted.go`, `publish.go`, `delete.go`, `hold.go`, `reconcile.go`, `pages.go`, `pypi.go` and `format.go`, and the test file `pages_test.go`, are intermediate: Task 4 adds the release key, the same file, inheritance, `DeleteUnit`, the rebuilds in `Generation` and the hosted resync (with `format.Hosted`'s `IndexReady` and `FailedUpload`).
 
 **Files:**
 - Replace: `internal/hosted/hosted.go` (intermediate version; Task 4 replaces it)
 - Replace: `internal/hosted/publish.go` (intermediate version; Task 4 replaces it)
 - Replace: `internal/hosted/delete.go` (intermediate version; Task 4 replaces it)
-- Replace: `internal/hosted/hold.go`
-- Replace: `internal/hosted/reconcile.go`
+- Replace: `internal/hosted/hold.go` (intermediate version; Task 4 replaces it)
+- Replace: `internal/hosted/reconcile.go` (intermediate version; Task 4 replaces it)
 - Create: `internal/hosted/pages.go` (intermediate version; Task 4 replaces it)
 - Replace: `internal/hosted/pypi.go` (intermediate version; Task 4 replaces it)
-- Replace: `internal/format/format.go`
+- Replace: `internal/format/format.go` (intermediate version; Task 4 replaces it)
 - Test: `internal/hosted/pages_test.go` (intermediate version; Task 4 replaces it)
 - Test: `internal/hosted/publish_test.go` (replace)
 
@@ -12431,19 +13236,27 @@ git commit -m "feat(hosted,format): what a hosted pypi page is rendered from: Ro
 
 ---
 
-### Task 4: Hosted: the release, the same file, inheritance, DeleteUnit
+### Task 4: Hosted: the release, the same file, inheritance, DeleteUnit, the hosted resync
 
-Fix wave 1's changes to the hosted core (review C1, I1, I2, I4, M4; rulings Q28 to Q31, Q33, Q35, Q37), and fix round 2's (Q41).
+Fix wave 1's changes to the hosted core (review C1, I1, I2, I4, M4; rulings Q28 to Q31, Q33, Q35, Q37), fix round 2's, and the executed branch's final fix wave (final review I1, I2, M2, M3, M8).
 
 - **The release key** (Q29, Q37). `PyPIReleaseKey` is the canonical version with trailing `.0` release segments dropped down to two: `1`, `1.0` and `1.0.0` are `1.0`, `2.0.0rc1` is `2.0rc1`. `PyPIUnit` names a unit `<project>==<release key>`, so the files of versions PEP 440 calls equal are one release; a lookup, a hold or a yank by any spelling finds it, and the record keeps the version as uploaded.
 - **The same file under another name** (Q28). `Upload.SameFile` reports whether another key of the package names the same file. Under the package lock, before the key's own tombstone, object and check, `Publish` walks the package's rows and tombstones in the index and refuses a match as a `*SameFileError`: `ErrExists` for a stored file, `ErrTombstone` for a deleted one, audited ("same file", "same file deleted"). The index must be ready (`ErrIndexNotReady`, which the pypi handler answers 503).
 - **A release's yank and hold are inherited** (Q31). A file published into a release whose files are all yanked is yanked with the same reason, time and author; into a release any of whose files is held, it is held with the same hold. The publish record says `inherited_state` and `inherited_hold`.
 - **A unit reads no more than its release** (Q30). `pypiUnits.Unit` walks the project's rows a page at a time and keeps only the release's (at most 10,000, `ErrTooManyFiles` past it), so that retention, holds, yanks and deletes work in a project whose page cannot be rendered.
-- **`DeleteUnit`** (Q33) deletes a whole release under its package lock taken once: every object is looked at first, a hold on any or a tombstone that could not be written refuses the unit (audited), then each object gets its own `delete` record and tombstone. A read_only repo refuses, audited.
+- **`DeleteUnit`** (Q33) deletes a whole release under its package lock taken once: every object is looked at first, a hold on any or a tombstone that could not be written refuses the unit (audited), then each object gets its own `delete` record and tombstone. A read_only repo refuses, audited. Once every object is checked, the deletes and their records go on under `context.WithoutCancel`, in `DeleteUnit` and in retention's `deleteUnit`: a client or a pass that goes away never leaves a release half deleted (final review I1).
 - **Generations add the index's rebuilds** (Q35): `Index` gains `Builds`, and `Generation` adds it.
-- **A hosted index write that fails** (Q41) marks the index not ready, and is logged: the same-file check and inheritance read the index, so they never run on a stale one; the rebuild restores it.
+- **A hosted index write that fails marks the hosted part stale, and the hosted resync restores it** (final review I2, which replaces Q41's instance-wide mark: that mark stopped cleanup on the very full disk that made the write fail, and the rebuild that cleared it reset every row's last access and could not remove a row whose delete had failed).
+  - Every failed hosted index write goes through `Engine.HostedIndexFailed`, which calls `MarkHostedStale` and logs. That covers the commit's and a state change's upsert, `PutTombstone`, `DeleteTombstone` (a publish over a tombstone, `RemoveTombstone`) and the row removals of `DeleteHostedIfGone` and `DeleteHostedWithoutSidecar`, which now answer `true, nil` when only the row removal failed.
+  - `Service.IndexReady()` is `Ready() && !HostedStale()`. It gates what reads hosted rows: `List`, `Rows`, the same-file check, `releaseState`, the unit sources of yank, hold, release, `DeleteUnit` and retention's plan and run, and `AcceptMissing`.
+  - An upload whose checks read the index (a pypi upload, or one with `SameFile`) is refused before its body is read while the index is not ready, audited and counted as refused (final review M8). The check under the lock stays.
+  - `Engine.ReindexHosted` rewrites one hosted row under the object's lock. A described object's row is upserted with a zero last access, which the upsert's MAX turns into the stored one, and its hits are kept. A sidecar that is gone removes the row. An unreadable, lost or undescribed object keeps its row.
+  - `Service.Resync` (`resync.go`) is single-flight and runs only when the index is ready and the hosted part stale. It walks the hosted sidecars (`WalkHosted`) and reindexes each, then reindexes every hosted row of the configured hosted repos. It walks `records/`, re-putting or removing each tombstone under its key's package lock from the record read again under it, and re-puts each pointer. It then removes the tombstone rows and pointer rows whose record is gone. Each resync moves every page's generation. The mark is cleared only when every step worked and no mark came meanwhile.
+  - The workers: `RunRebuild`'s pass runs `Hosted.Resync` after `Fill` when the index is ready and the hosted part stale, so the first pass after a restart runs the resync the stopped process owed. `RunRetention` answers `ErrIndexNotReady` while the mark stands, and reconcile's judgement of a sidecar-less object without a row waits for the resync. Cleanup, the disk watch, search and the proxy pages are untouched.
+- **Other bytes over a held file** (final review M3): without overwrite, other bytes over a described object are refused as existing before its hold is read, so a pypi client meets PyPI's `400 File already exists`, not a 409 hold. Under overwrite the hold still refuses.
+- **`FailedUpload`** (final review M2) counts an upload whose body failed before it had a key as `failed`, unaudited, as `Publish` counts one whose body fails later.
 
-`hosted.go`, `publish.go`, `delete.go`, `pages.go` and `pypi.go` become final.
+`hosted.go`, `publish.go`, `delete.go`, `hold.go`, `lock.go`, `pages.go`, `pypi.go`, `reconcile.go`, `retention.go` and `format.go` become final, `resync.go` is new, and so are the workers' changes (`workers.go`, `rebuild.go`, `reconcile.go`, `retention.go`). The hosted and workers test harnesses gain a failing `Upsert` and a cancellation-honouring auditor.
 
 **Files:**
 - Replace: `internal/cache/hosted.go`
@@ -12452,16 +13265,345 @@ Fix wave 1's changes to the hosted core (review C1, I1, I2, I4, M4; rulings Q28 
 - Replace: `internal/hosted/delete.go`
 - Replace: `internal/hosted/pages.go`
 - Replace: `internal/hosted/pypi.go`
+- Replace: `internal/hosted/lock.go`
+- Replace: `internal/hosted/hold.go`
+- Replace: `internal/hosted/reconcile.go`
+- Replace: `internal/hosted/retention.go`
+- Create: `internal/hosted/resync.go`
+- Replace: `internal/format/format.go`
+- Replace: `internal/workers/workers.go`
+- Replace: `internal/workers/rebuild.go`
+- Replace: `internal/workers/reconcile.go`
+- Replace: `internal/workers/retention.go`
+- Test: `internal/hosted/harness_test.go` (replace)
 - Test: `internal/hosted/pages_test.go` (replace)
 - Test: `internal/hosted/pypi_test.go` (replace)
 - Test: `internal/hosted/delete_test.go` (replace)
+- Test: `internal/hosted/resync_test.go`
 - Test: `internal/cache/hosted_test.go` (replace)
+- Test: `internal/workers/harness_test.go` (replace)
+- Test: `internal/workers/resync_test.go`
 
 **Interfaces:**
-- Consumes: Task 3's pages and generations; Task 2's `Index.Builds`; `index.Tombstone`.
-- Produces (package `hosted`): `func PyPIReleaseKey(version string) string`; `PyPIUnit` over the release key; `Upload.SameFile func(key string) bool`; `type SameFileError struct { Key, Other string; Deleted bool }` with `Error() string` and `Unwrap() error` (`ErrExists` or `ErrTombstone`); `Index` gains `Tombstones(repo, afterKey string, limit int) ([]index.Tombstone, error)` and `Builds() uint64`; `func (s *Service) DeleteUnit(ctx context.Context, c authz.Caller, repo *config.Repo, unit string) (int, error)`; the audit detail keys `inherited_state` and `inherited_hold`.
+- Consumes: Task 3's pages and generations; Task 2's `Index.Builds`, `MarkHostedStale`, `HostedStale`, `HostedStaleMarks`, `ClearHostedStale`, `FS.WalkHosted`; `index.Tombstone`.
+- Produces (package `hosted`): `func PyPIReleaseKey(version string) string`; `PyPIUnit` over the release key; `Upload.SameFile func(key string) bool`; `type SameFileError struct { Key, Other string; Deleted bool }` with `Error() string` and `Unwrap() error` (`ErrExists` or `ErrTombstone`); `Index` gains `Tombstones(repo, afterKey string, limit int) ([]index.Tombstone, error)` and `Builds() uint64`; `func (s *Service) DeleteUnit(ctx context.Context, c authz.Caller, repo *config.Repo, unit string) (int, error)`; the audit detail keys `inherited_state` and `inherited_hold`; `Index` gains `HostedStale() bool`, `MarkHostedStale() error`, `HostedStaleMarks() uint64`, `ClearHostedStale(uint64) (bool, error)`, `Delete(repo, upstream, key string) error`, `PutPointer(index.Pointer) error`; `Store` gains `WalkHosted(ctx, fn func(*store.Meta) error) error`; `func (s *Service) IndexReady() bool`; `func (s *Service) Resync(ctx context.Context) (bool, error)`; `func (s *Service) FailedUpload(repo string)`.
+- Produces (package `cache`): `func (e *Engine) ReindexHosted(ctx context.Context, id store.ID) error`; `HostedIndexFailed` marks the hosted part stale.
+- Produces (package `format`): `Hosted` gains `IndexReady() bool` and `FailedUpload(repo string)`.
+- Produces (package `workers`): `Index` gains `HostedStale() bool`; `Hosted` gains `Resync(ctx context.Context) (bool, error)`.
 
 - [ ] **Step 1: Write the failing tests**
+
+Replace `internal/hosted/harness_test.go`:
+
+```go
+package hosted
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/cache"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+var ctx = context.Background()
+
+// auditCall is one record the fake auditor was asked to write.
+type auditCall struct {
+	action, repo, key, result string
+	actor, token, ip          string
+	detail                    map[string]any
+}
+
+// fakeAuditor records what it is asked to write. fail makes every write of
+// the given result fail; before runs first, so that a test can look at the
+// store at the moment the record is written. honorCtx makes a write with a
+// context that is done fail with its error, as audit.Log.Write does.
+type fakeAuditor struct {
+	mu       sync.Mutex
+	calls    []auditCall
+	fail     map[string]bool
+	before   func(auditCall)
+	honorCtx bool
+}
+
+func (a *fakeAuditor) Audit(ctx context.Context, c authz.Caller, action, repo, key, result string, detail map[string]any) error {
+	call := auditCall{action: action, repo: repo, key: key, result: result,
+		actor: c.Principal.Name, token: c.Principal.TokenID, ip: c.IP, detail: detail}
+	a.mu.Lock()
+	before, fail, honor := a.before, a.fail[result], a.honorCtx
+	a.mu.Unlock()
+	if honor && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if before != nil {
+		before(call)
+	}
+	if fail {
+		return authz.ErrAuditUnavailable
+	}
+	a.mu.Lock()
+	a.calls = append(a.calls, call)
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *fakeAuditor) failing(result string, on bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.fail == nil {
+		a.fail = map[string]bool{}
+	}
+	a.fail[result] = on
+}
+
+func (a *fakeAuditor) recorded() []auditCall {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]auditCall(nil), a.calls...)
+}
+
+// clock is a time source that tests move by hand.
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *clock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+// diskStore is the real store with a disk whose usage a test sets, and a
+// TempFile that can fail as a full disk does.
+type diskStore struct {
+	*store.FS
+	mu       sync.Mutex
+	usage    *store.Usage // nil: the real one
+	usageErr error
+	tempErr  error
+	reads    int
+	// putRecordErr makes every PutRecord fail, as a store that cannot
+	// write does.
+	putRecordErr error
+	// walkHook runs as a hosted walk starts: a test makes something happen
+	// while the resync walks the store.
+	walkHook func()
+}
+
+func (s *diskStore) WalkHosted(ctx context.Context, fn func(*store.Meta) error) error {
+	s.mu.Lock()
+	hook := s.walkHook
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return s.FS.WalkHosted(ctx, fn)
+}
+
+func (s *diskStore) PutRecord(ctx context.Context, key string, doc []byte) error {
+	s.mu.Lock()
+	err := s.putRecordErr
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.FS.PutRecord(ctx, key, doc)
+}
+
+func (s *diskStore) DiskUsage(ctx context.Context) (store.Usage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reads++
+	if s.usageErr != nil {
+		return store.Usage{}, s.usageErr
+	}
+	if s.usage != nil {
+		return *s.usage, nil
+	}
+	return s.FS.DiskUsage(ctx)
+}
+
+func (s *diskStore) TempFile() (*os.File, error) {
+	s.mu.Lock()
+	err := s.tempErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return s.FS.TempFile()
+}
+
+func (s *diskStore) setUsage(free, total uint64) {
+	s.mu.Lock()
+	s.usage = &store.Usage{FreeBytes: free, TotalBytes: total}
+	s.mu.Unlock()
+}
+
+// notReady is an index that is being built.
+type notReady struct{ *index.Index }
+
+func (notReady) Ready() bool { return false }
+
+// rig is the service over a real store, a real index and a real engine, a
+// hosted raw repo "tools", and a fake auditor.
+type rig struct {
+	t        *testing.T
+	svc      *Service
+	st       *diskStore
+	ix       *index.Index
+	eng      *cache.Engine
+	audit    *fakeAuditor
+	events   *metrics.Events
+	reg      *metrics.Registry
+	clock    *clock
+	repo     *config.Repo
+	cfg      *config.Config
+	cleanups int
+	cleanup  func() // what a cleanup pass does to the disk
+}
+
+func newRig(t *testing.T, mods ...func(*config.Repo)) *rig {
+	t.Helper()
+	dir := t.TempDir()
+	fs, err := store.OpenFS(dir, store.FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix, err := index.Open(filepath.Join(dir, index.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &rig{t: t, st: &diskStore{FS: fs}, ix: ix, audit: &fakeAuditor{}, events: metrics.NewEvents(),
+		reg: metrics.NewRegistry(), clock: &clock{t: time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)}}
+	g.st.setUsage(100<<30, 200<<30)
+	if _, err := ix.Rebuild(ctx, fs, g.clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	g.repo = &config.Repo{Name: "tools", Type: config.TypeHosted, Format: config.FormatRaw, MaxUpload: 1 << 20}
+	for _, m := range mods {
+		m(g.repo)
+	}
+	g.cfg = &config.Config{Repos: []*config.Repo{g.repo}}
+	g.cfg.Cleanup.MinFree = config.MinFree{Bytes: 1 << 20}
+	g.eng, err = cache.New(cache.Options{
+		Config: g.cfg, Store: g.st, Index: ix, Registry: g.reg, Tallies: metrics.NewTallies(), Events: g.events, Now: g.clock.now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.svc, err = New(Deps{
+		Config: g.cfg, Store: g.st, Index: ix, Engine: g.eng, Audit: g.audit, Events: g.events,
+		Metrics: g.reg, Now: g.clock.now,
+		Cleanup: func(context.Context) error {
+			g.cleanups++
+			if g.cleanup != nil {
+				g.cleanup()
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		g.eng.Close()
+		ix.Close()
+		fs.Close()
+	})
+	return g
+}
+
+var ci = authz.Caller{Principal: auth.Principal{Name: "ci-bot", Kind: auth.KindServiceAccount, TokenID: "tok123"}, Via: "http", IP: "10.0.0.7"}
+
+// upload is an Upload of body to key, its length announced.
+func (g *rig) upload(key, body string) Upload {
+	return Upload{Repo: g.repo, Key: key, Package: PackageOf(g.repo, key), Body: strings.NewReader(body), Length: int64(len(body)),
+		Caller: ci, Kind: store.KindRaw, ContentType: "text/plain", Overwrite: g.repo.Overwrite}
+}
+
+func (g *rig) publish(key, body string) (*store.Meta, error) {
+	g.t.Helper()
+	return g.svc.Publish(ctx, g.upload(key, body))
+}
+
+func (g *rig) mustPublish(key, body string) *store.Meta {
+	g.t.Helper()
+	m, err := g.publish(key, body)
+	if err != nil {
+		g.t.Fatalf("publish %s: %v", key, err)
+	}
+	return m
+}
+
+func (g *rig) id(key string) store.ID {
+	return store.ID{Repo: "tools", Upstream: store.HostedUpstream, Key: key}
+}
+
+// held returns the bytes stored under key, or false.
+func (g *rig) held(key string) (string, bool) {
+	g.t.Helper()
+	obj, _, err := g.st.Open(ctx, g.id(key))
+	if err != nil {
+		return "", false
+	}
+	defer obj.Close()
+	var b bytes.Buffer
+	if _, err := b.ReadFrom(obj); err != nil {
+		g.t.Fatal(err)
+	}
+	return b.String(), true
+}
+
+func (g *rig) tmpIsEmpty() bool {
+	left, _ := os.ReadDir(filepath.Join(g.st.Root(), "tmp"))
+	return len(left) == 0
+}
+
+// uploads is the value of kissmirror_hosted_uploads_total for a result.
+func (g *rig) uploads(result string) uint64 { return g.svc.uploads.Value("tools", result) }
+
+func sum(body string) string {
+	s := sha256.Sum256([]byte(body))
+	return hex.EncodeToString(s[:])
+}
+
+func wantErr(t *testing.T, err, want error) {
+	t.Helper()
+	if !errors.Is(err, want) {
+		t.Fatalf("error %v, want %v", err, want)
+	}
+}
+
+// failingReader fails every read: a body that must never be read.
+type failingReader struct{ t *testing.T }
+
+func (r failingReader) Read([]byte) (int, error) {
+	r.t.Error("the body was read")
+	return 0, errors.New("read")
+}
+```
 
 Replace `internal/hosted/pages_test.go`:
 
@@ -13200,6 +14342,33 @@ func TestPublishIntoAReleaseInheritsItsYankAndHold(t *testing.T) {
 		t.Fatalf("audit %+v", calls)
 	}
 }
+
+// Other bytes under the name of a held file, in a repo that does not allow
+// overwriting, are refused as existing, PyPI's "File already exists", not
+// as held (Plan Q final review M3): no upload could replace the file held
+// or not, and twine and uv recognise the first. Under overwrite, the hold
+// is what refuses.
+func TestOtherBytesOverAHeldFileAreRefusedAsExisting(t *testing.T) {
+	for _, overwrite := range []bool{false, true} {
+		g := pypiRig(t, func(r *config.Repo) { r.Overwrite = overwrite })
+		g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+		if err := g.svc.Hold(ctx, admin, g.repo, "demo==1.0", "legal"); err != nil {
+			t.Fatal(err)
+		}
+		g.audit.reset()
+		_, err := g.svc.Publish(ctx, g.pypiUpload("demo", "demo-1.0.tar.gz", "1.0", "other bytes"))
+		calls := g.audit.recorded()
+		if overwrite {
+			if !errors.Is(err, ErrHeld) || len(calls) != 1 || calls[0].detail["reason"] != "held" {
+				t.Errorf("overwrite: %v, audit %+v; want held", err, calls)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrExists) || errors.Is(err, ErrHeld) || len(calls) != 1 || calls[0].detail["reason"] != "exists" {
+			t.Errorf("no overwrite: %v, audit %+v; want exists", err, calls)
+		}
+	}
+}
 ```
 
 Replace `internal/hosted/delete_test.go`:
@@ -13209,6 +14378,7 @@ package hosted
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13678,6 +14848,307 @@ func TestDeleteUnit(t *testing.T) {
 	wantErr(t, err, ErrReadOnly)
 	if calls := frozen.audit.recorded(); len(calls) != 1 || calls[0].result != audit.ResultRefused || calls[0].detail["reason"] != "read_only" {
 		t.Fatalf("audit %+v", calls)
+	}
+}
+
+// A unit delete whose request is cancelled after its first file's record
+// still deletes and audits every file of the unit (Plan Q final review I1):
+// once every object is checked, the unit goes whole, as a yank or a hold
+// does, and is never left half deleted by a client that went away.
+func TestAUnitDeleteIsNotCutShortByACancelledRequest(t *testing.T) {
+	keys := []string{"files/demo/demo-1.0.tar.gz", "files/demo/demo-1.0-py3-none-any.whl", "files/demo/demo-1.0-py2-none-any.whl"}
+	for _, retention := range []bool{false, true} {
+		g := pypiRig(t)
+		g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+		g.mustPublishPyPI("demo", "demo-1.0-py3-none-any.whl", "1.0")
+		g.mustPublishPyPI("demo", "demo-1.0-py2-none-any.whl", "1.0")
+		g.audit.reset()
+		cctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		action := audit.ActionDelete
+		if retention {
+			action = audit.ActionRetentionDelete
+		}
+		g.audit.mu.Lock()
+		g.audit.honorCtx = true
+		g.audit.before = func(c auditCall) {
+			if c.action == action && c.result == audit.ResultOK {
+				cancel()
+			}
+		}
+		g.audit.mu.Unlock()
+		var n int
+		var err error
+		if retention {
+			src, serr := g.svc.source(g.repo)
+			if serr != nil {
+				t.Fatal(serr)
+			}
+			u, uerr := src.Unit(ctx, g.repo, "demo==1.0")
+			if uerr != nil {
+				t.Fatal(uerr)
+			}
+			n, err = g.svc.deleteUnit(cctx, system, g.repo, u)
+		} else {
+			n, err = g.svc.DeleteUnit(cctx, admin, g.repo, "demo==1.0")
+		}
+		if err != nil || n != len(keys) {
+			t.Fatalf("retention %v: deleted %d, %v; want %d", retention, n, err, len(keys))
+		}
+		for _, key := range keys {
+			if _, ok := g.held(key); ok {
+				t.Errorf("retention %v: %s is still there", retention, key)
+			}
+		}
+		if calls := g.audit.recorded(); len(calls) != len(keys) {
+			t.Errorf("retention %v: %d records, want one per file: %+v", retention, len(calls), calls)
+		}
+	}
+}
+```
+
+Create `internal/hosted/resync_test.go`:
+
+```go
+package hosted
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// The hosted resync restores the hosted rows and tombstones from the store
+// (Plan Q final review I2): a row whose write failed comes back, a ghost row
+// whose removal failed goes, a row keeps its last access and its hits, a
+// tombstone row comes back or goes as records/ says, and the mark is
+// cleared, in the database too.
+func TestResyncRestoresTheHostedIndex(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("a", "a")
+	g.mustPublish("b", "b")
+	g.mustPublish("ghost", "ghost")
+	g.mustPublish("gone", "gone")
+	if err := g.svc.Delete(ctx, ci, g.repo, "gone", store.TombstoneDelete); err != nil {
+		t.Fatal(err)
+	}
+	// What the failed writes left: a row that was never written, a row
+	// that was never removed, a tombstone row that was never written and
+	// one that was never removed.
+	if err := g.ix.Delete("tools", store.HostedUpstream, "a"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"objects/tools/_hosted/ghost", "meta/tools/_hosted/ghost.json"} {
+		if err := os.Remove(filepath.Join(g.st.Root(), filepath.FromSlash(p))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := g.ix.DeleteTombstone("tools", "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.ix.PutTombstone(index.Tombstone{Repo: "tools", Key: "free", DeletedAt: g.clock.now(), SHA256: sum("free"), Reason: store.TombstoneDelete}); err != nil {
+		t.Fatal(err)
+	}
+	used := g.clock.now().Add(time.Hour).Truncate(time.Second)
+	if err := g.ix.ApplyAccess([]index.Access{{Repo: "tools", Upstream: store.HostedUpstream, Key: "b", At: used, Hits: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.ix.MarkHostedStale(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.svc.List("tools", "", 0); !errors.Is(err, ErrIndexNotReady) {
+		t.Fatalf("a listing while stale: %v", err)
+	}
+	before := g.svc.Generation("tools", "")
+
+	if cleared, err := g.svc.Resync(ctx); !cleared || err != nil {
+		t.Fatalf("resync: cleared %v, %v", cleared, err)
+	}
+	if g.ix.HostedStale() {
+		t.Fatal("still stale after the resync")
+	}
+	rows, err := g.svc.List("tools", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, r := range rows {
+		keys = append(keys, r.Key)
+		if r.Key == "b" && (!r.LastAccess.Equal(used) || r.Hits != 2) {
+			t.Errorf("b: last access %v, hits %d; want %v, 2", r.LastAccess, r.Hits, used)
+		}
+		if r.Key == "a" && !r.LastAccess.IsZero() {
+			t.Errorf("a: last access %v; a restored row is never used, as a published one", r.LastAccess)
+		}
+	}
+	if len(keys) != 2 || keys[0] != "a" || keys[1] != "b" {
+		t.Errorf("rows %v; want [a b]", keys)
+	}
+	if _, ok, _ := g.ix.GetTombstone("tools", "gone"); !ok {
+		t.Error("the tombstone row of gone did not come back")
+	}
+	if _, ok, _ := g.ix.GetTombstone("tools", "free"); ok {
+		t.Error("the tombstone row of a key with no record is still there")
+	}
+	if g.svc.Generation("tools", "") == before {
+		t.Error("the pages' generation did not move")
+	}
+	// Not stale: nothing to do.
+	if cleared, err := g.svc.Resync(ctx); cleared || err != nil {
+		t.Errorf("a second resync: cleared %v, %v", cleared, err)
+	}
+}
+
+// A hosted write that fails while the resync walks the store leaves the
+// mark (Plan Q final review I2): the walk may have passed its object. The
+// next resync clears it.
+func TestResyncAcrossAFailedWriteLeavesTheMark(t *testing.T) {
+	g := newRig(t)
+	g.mustPublish("a", "a")
+	if err := g.ix.MarkHostedStale(); err != nil {
+		t.Fatal(err)
+	}
+	g.st.mu.Lock()
+	g.st.walkHook = func() {
+		if err := g.ix.MarkHostedStale(); err != nil {
+			t.Error(err)
+		}
+	}
+	g.st.mu.Unlock()
+	if cleared, err := g.svc.Resync(ctx); cleared || err != nil || !g.ix.HostedStale() {
+		t.Fatalf("a resync across a mark: cleared %v, %v, stale %v", cleared, err, g.ix.HostedStale())
+	}
+	g.st.mu.Lock()
+	g.st.walkHook = nil
+	g.st.mu.Unlock()
+	if cleared, err := g.svc.Resync(ctx); !cleared || err != nil || g.ix.HostedStale() {
+		t.Fatalf("the next resync: cleared %v, %v, stale %v", cleared, err, g.ix.HostedStale())
+	}
+}
+
+// While the hosted part of the index is stale, everything that reads the
+// hosted rows or tombstones to decide answers ErrIndexNotReady (Plan Q
+// final review I2): the same-file check and inheritance of a pypi upload,
+// the pages, the listings, the unit operations and retention. The index
+// stays ready for the rest.
+func TestHostedChecksWaitForTheResync(t *testing.T) {
+	g := pypiRig(t, func(r *config.Repo) { r.Retention = []config.RetentionRule{{KeepDays: 1}} })
+	g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+	if err := g.ix.MarkHostedStale(); err != nil {
+		t.Fatal(err)
+	}
+	if !g.ix.Ready() || g.svc.IndexReady() {
+		t.Fatalf("ready %v, hosted ready %v; want true, false", g.ix.Ready(), g.svc.IndexReady())
+	}
+	u := g.pypiUpload("demo", "demo-1.0.0-py3-none-any.whl", "1.0.0", "a wheel")
+	u.SameFile = func(string) bool { return false }
+	if _, err := g.svc.Publish(ctx, u); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("publish: %v", err)
+	}
+	if _, err := g.svc.Rows(ctx, "tools", "demo"); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("rows: %v", err)
+	}
+	if _, err := g.svc.List("tools", "", 0); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("list: %v", err)
+	}
+	if err := g.svc.Yank(ctx, admin, g.repo, "demo==1.0", "broken"); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("yank: %v", err)
+	}
+	if err := g.svc.Hold(ctx, admin, g.repo, "demo==1.0", "legal"); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("hold: %v", err)
+	}
+	if _, err := g.svc.DeleteUnit(ctx, admin, g.repo, "demo==1.0"); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("delete unit: %v", err)
+	}
+	if _, err := g.svc.Run(ctx, system, g.repo, true); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("retention: %v", err)
+	}
+	if _, ok := g.held("files/demo/demo-1.0.tar.gz"); !ok {
+		t.Error("the file went while the index was stale")
+	}
+}
+
+// tombstoneFailingIndex fails every removal of a tombstone row.
+type tombstoneFailingIndex struct{ *index.Index }
+
+func (tombstoneFailingIndex) DeleteTombstone(repo, key string) error {
+	return errors.New("index: disk I/O error")
+}
+
+// A tombstone row that could not be removed, by a publish over the
+// tombstone or by `tombstone rm`, marks the hosted part stale like every
+// other failed hosted write (Plan Q final review I2): the key is free, and
+// the row left behind would refuse it until the resync removes it.
+func TestAFailedTombstoneRemovalMarksTheHostedIndexStale(t *testing.T) {
+	for _, viaPublish := range []bool{true, false} {
+		g := newRig(t, func(r *config.Repo) { r.Overwrite = viaPublish })
+		g.mustPublish("a", "a")
+		if err := g.svc.Delete(ctx, ci, g.repo, "a", store.TombstoneDelete); err != nil {
+			t.Fatal(err)
+		}
+		svc, err := New(Deps{Config: g.cfg, Store: g.st, Index: tombstoneFailingIndex{g.ix}, Engine: g.eng, Audit: g.audit, Now: g.clock.now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if viaPublish {
+			_, err = svc.Publish(ctx, g.upload("a", "again"))
+		} else {
+			err = svc.RemoveTombstone(ctx, admin, g.repo, "a")
+		}
+		if err != nil {
+			t.Fatalf("via publish %v: %v", viaPublish, err)
+		}
+		if !g.ix.HostedStale() {
+			t.Errorf("via publish %v: not stale after a failed tombstone removal", viaPublish)
+		}
+		if cleared, err := g.svc.Resync(ctx); !cleared || err != nil {
+			t.Fatalf("resync: %v, %v", cleared, err)
+		}
+		if _, ok, _ := g.ix.GetTombstone("tools", "a"); ok {
+			t.Errorf("via publish %v: the resync left the tombstone row", viaPublish)
+		}
+	}
+}
+
+// An upload whose checks read the index is refused before its body is read
+// while the index cannot answer them (Plan Q final review M8): audited and
+// counted as refused, as it is under the lock, and not a byte staged.
+func TestAnUploadThatNeedsTheIndexIsRefusedBeforeItsBody(t *testing.T) {
+	for _, stale := range []bool{true, false} {
+		g := pypiRig(t)
+		ix := Index(g.ix)
+		if stale {
+			if err := g.ix.MarkHostedStale(); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			ix = notReady{g.ix}
+		}
+		svc, err := New(Deps{Config: g.cfg, Store: g.st, Index: ix, Engine: g.eng, Audit: g.audit, Now: g.clock.now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := g.pypiUpload("demo", "demo-1.0.tar.gz", "1.0", "")
+		u.Body, u.Length = failingReader{t}, 100
+		if _, err := svc.Publish(ctx, u); !errors.Is(err, ErrIndexNotReady) {
+			t.Fatalf("stale %v: %v", stale, err)
+		}
+		calls := g.audit.recorded()
+		if len(calls) != 1 || calls[0].result != "refused" || calls[0].detail["reason"] != "index not ready" {
+			t.Errorf("stale %v: audit %+v", stale, calls)
+		}
+		if n := svc.uploads.Value("tools", resultRefused); n != 1 {
+			t.Errorf("stale %v: counted %d refused", stale, n)
+		}
+		if !g.tmpIsEmpty() {
+			t.Errorf("stale %v: something was staged", stale)
+		}
 	}
 }
 ```
@@ -14191,7 +15662,8 @@ func TestRemoveHostedOrphanNeedsTheSidecarGoneAndTheSameFile(t *testing.T) {
 	}
 }
 
-// staleCountingIndex fails every write, and counts the times it is marked stale.
+// staleCountingIndex fails every write, and counts the times its hosted
+// part is marked stale.
 type staleCountingIndex struct {
 	*index.Index
 	stale int
@@ -14201,16 +15673,16 @@ func (x *staleCountingIndex) Upsert(index.Row) error { return errors.New("index:
 func (x *staleCountingIndex) Delete(repo, upstream, key string) error {
 	return errors.New("index: disk I/O error")
 }
-func (x *staleCountingIndex) MarkStale() error {
+func (x *staleCountingIndex) MarkHostedStale() error {
 	x.stale++
-	return x.Index.MarkStale()
+	return x.Index.MarkHostedStale()
 }
 
 // A hosted index write that fails leaves the operation done (the sidecar is
-// the truth) and marks the index stale, which the hosted checks that read
-// it wait for (Plan Q re-review N4, ruling Q41); a write that works marks
-// nothing.
-func TestAFailedHostedIndexWriteMarksTheIndexStale(t *testing.T) {
+// the truth) and marks the hosted part of the index stale, which the hosted
+// checks wait for, never the whole index, which cleanup and the proxy
+// listings read (Plan Q final review I2); a write that works marks nothing.
+func TestAFailedHostedIndexWriteMarksTheHostedIndexStale(t *testing.T) {
 	g := newRig(t)
 	if _, err := g.ix.Rebuild(ctx, g.st, g.clock.now()); err != nil {
 		t.Fatal(err)
@@ -14219,7 +15691,7 @@ func TestAFailedHostedIndexWriteMarksTheIndexStale(t *testing.T) {
 	if err := g.eng.CommitStaged(ctx, id, g.staged("first"), hostedMeta(g, "first")); err != nil {
 		t.Fatal(err)
 	}
-	if !g.ix.Ready() {
+	if g.ix.HostedStale() {
 		t.Fatal("a write that worked marked the index stale")
 	}
 	fi := &staleCountingIndex{Index: g.ix}
@@ -14227,8 +15699,8 @@ func TestAFailedHostedIndexWriteMarksTheIndexStale(t *testing.T) {
 	if err := g.eng.CommitStaged(ctx, id, g.staged("second"), hostedMeta(g, "second")); err != nil {
 		t.Fatal(err)
 	}
-	if fi.stale != 1 || g.ix.Ready() {
-		t.Fatalf("after a failed upsert: marked %d, ready %v", fi.stale, g.ix.Ready())
+	if fi.stale != 1 || !g.ix.HostedStale() || !g.ix.Ready() {
+		t.Fatalf("after a failed upsert: marked %d, hosted stale %v, ready %v", fi.stale, g.ix.HostedStale(), g.ix.Ready())
 	}
 	if err := g.eng.UpdateHosted(ctx, id, func(m *store.Meta) error { m.Record.State = store.StateYanked; return nil }); err != nil {
 		t.Fatal(err)
@@ -14245,12 +15717,765 @@ func TestAFailedHostedIndexWriteMarksTheIndexStale(t *testing.T) {
 		t.Errorf("the failed writes are not counted:\n%s", b.String())
 	}
 }
+
+// The row removals of DeleteHostedIfGone and DeleteHostedWithoutSidecar go
+// the way of every other hosted index write (Plan Q final review I2): the
+// removal stands, answered as done, and a row that could not be removed
+// marks the hosted part stale for the resync to remove.
+func TestAFailedRowRemovalOfALostObjectMarksTheHostedIndexStale(t *testing.T) {
+	g := newRig(t)
+	root := g.st.Root()
+	lost, bare := hostedID("dir/lost.txt"), hostedID("dir/bare.txt")
+	for _, id := range []store.ID{lost, bare} {
+		if err := g.eng.CommitStaged(ctx, id, g.staged(id.Key), hostedMeta(g, id.Key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(root, "objects", "tools", store.HostedUpstream, "dir", "lost.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "meta", "tools", store.HostedUpstream, "dir", "bare.txt.json")); err != nil {
+		t.Fatal(err)
+	}
+	fi := &staleCountingIndex{Index: g.ix}
+	g.eng.index = fi
+	if gone, err := g.eng.DeleteHostedIfGone(ctx, lost); !gone || err != nil {
+		t.Errorf("if gone: removed %v, %v", gone, err)
+	}
+	if gone, err := g.eng.DeleteHostedWithoutSidecar(ctx, bare); !gone || err != nil {
+		t.Errorf("without sidecar: removed %v, %v", gone, err)
+	}
+	if fi.stale != 2 || !g.ix.HostedStale() {
+		t.Errorf("marked %d times, hosted stale %v; want 2, true", fi.stale, g.ix.HostedStale())
+	}
+}
+
+// ReindexHosted writes a hosted row as the store has it, under the
+// object's lock (Plan Q final review I2): a missing row comes back, a ghost
+// row goes, a row keeps its last access, and the row of a lost object, or
+// of one whose sidecar cannot be read, stays for reconcile to judge.
+func TestReindexHosted(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	root := g.st.Root()
+	missing, ghost, used, lost, garbled := hostedID("dir/missing.txt"), hostedID("dir/ghost.txt"), hostedID("dir/used.txt"),
+		hostedID("dir/lost.txt"), hostedID("dir/garbled.txt")
+	for _, id := range []store.ID{missing, ghost, used, lost, garbled} {
+		if err := g.eng.CommitStaged(ctx, id, g.staged(id.Key), hostedMeta(g, id.Key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := g.ix.Delete(missing.Repo, missing.Upstream, missing.Key); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"objects/tools/_hosted/dir/ghost.txt", "meta/tools/_hosted/dir/ghost.txt.json", "objects/tools/_hosted/dir/lost.txt"} {
+		if err := os.Remove(filepath.Join(root, filepath.FromSlash(p))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "meta", "tools", store.HostedUpstream, "dir", "garbled.txt.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at := g.clock.now().Add(time.Hour).Truncate(time.Second)
+	if err := g.ix.ApplyAccess([]index.Access{{Repo: used.Repo, Upstream: used.Upstream, Key: used.Key, At: at, Hits: 3}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []store.ID{missing, ghost, used, lost, garbled} {
+		if err := g.eng.ReindexHosted(ctx, id); err != nil {
+			t.Fatalf("%s: %v", id.Key, err)
+		}
+	}
+	for id, want := range map[store.ID]bool{missing: true, ghost: false, used: true, lost: true, garbled: true} {
+		if _, ok, _ := g.ix.Get(id.Repo, id.Upstream, id.Key); ok != want {
+			t.Errorf("%s: row %v, want %v", id.Key, ok, want)
+		}
+	}
+	if row, _, _ := g.ix.Get(used.Repo, used.Upstream, used.Key); !row.LastAccess.Equal(at) || row.Hits != 3 {
+		t.Errorf("the used row: last access %v, hits %d; want %v, 3", row.LastAccess, row.Hits, at)
+	}
+	if err := g.eng.ReindexHosted(ctx, rawID("up", "a.txt")); !errors.Is(err, ErrNotHosted) {
+		t.Errorf("proxy ID: %v", err)
+	}
+}
+```
+
+Replace `internal/workers/harness_test.go`:
+
+```go
+package workers
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/cache"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+var ctx = context.Background()
+
+// base is where every test's clock starts. The hour is not a round one, so
+// that a test that crosses an hour boundary does so on purpose.
+var base = time.Date(2026, 9, 18, 11, 30, 0, 0, time.UTC)
+
+// testClock is the workers' clock under a test's hand: it never moves by
+// itself, and a tick happens only when the test says so.
+type testClock struct {
+	mu      sync.Mutex
+	now     time.Time
+	tickers []*testTicker
+	slept   time.Duration
+	sleeps  int
+}
+
+func newClock() *testClock { return &testClock{now: base} }
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *testClock) NewTicker(d time.Duration) Ticker {
+	t := &testTicker{c: make(chan time.Time, 1), every: d}
+	c.mu.Lock()
+	c.tickers = append(c.tickers, t)
+	c.mu.Unlock()
+	return t
+}
+
+// Sleep returns at once: a test must never wait for the pacing of a walk.
+func (c *testClock) Sleep(_ context.Context, d time.Duration) {
+	c.mu.Lock()
+	c.slept += d
+	c.sleeps++
+	c.mu.Unlock()
+}
+
+func (c *testClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+func (c *testClock) set(t time.Time) {
+	c.mu.Lock()
+	c.now = t
+	c.mu.Unlock()
+}
+
+// tickAll fires every ticker once. A ticker whose buffer is still full is
+// skipped, exactly as time.Ticker drops a tick nobody read.
+func (c *testClock) tickAll() {
+	c.mu.Lock()
+	tickers := append([]*testTicker(nil), c.tickers...)
+	now := c.now
+	c.mu.Unlock()
+	for _, t := range tickers {
+		if t.stopped.Load() {
+			continue
+		}
+		select {
+		case t.c <- now:
+		default:
+		}
+	}
+}
+
+func (c *testClock) pauses() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sleeps
+}
+
+type testTicker struct {
+	c       chan time.Time
+	every   time.Duration
+	stopped atomic.Bool
+}
+
+func (t *testTicker) C() <-chan time.Time { return t.c }
+func (t *testTicker) Stop()               { t.stopped.Store(true) }
+
+// testIndex is the real index with three hooks: a failure per call that a
+// test wants to see survived, and a Fill it can hold open.
+type testIndex struct {
+	*index.Index
+
+	mu           sync.Mutex
+	applyErr     error
+	upsertErr    error
+	addStatsErr  error
+	getErr       error
+	getErrKey    string
+	fills        int
+	fillBusy     bool
+	fillEntered  chan struct{}
+	fillRelease  chan struct{}
+	fillsAtOnce  atomic.Int32
+	fillsRunning atomic.Int32
+}
+
+func (t *testIndex) ApplyAccess(batch []index.Access) error {
+	t.mu.Lock()
+	err := t.applyErr
+	t.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return t.Index.ApplyAccess(batch)
+}
+
+// Upsert fails with upsertErr: a test sees a failed hosted write mark the
+// hosted part of the index stale, and nothing else.
+func (t *testIndex) Upsert(row index.Row) error {
+	t.mu.Lock()
+	err := t.upsertErr
+	t.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return t.Index.Upsert(row)
+}
+
+func (t *testIndex) setUpsertErr(err error) {
+	t.mu.Lock()
+	t.upsertErr = err
+	t.mu.Unlock()
+}
+
+// Get fails with getErr for getErrKey: a test sees reconcile survive an
+// index that cannot give one row.
+func (t *testIndex) Get(repo, upstream, key string) (index.Row, bool, error) {
+	t.mu.Lock()
+	var err error
+	if key == t.getErrKey {
+		err = t.getErr
+	}
+	t.mu.Unlock()
+	if err != nil {
+		return index.Row{}, false, err
+	}
+	return t.Index.Get(repo, upstream, key)
+}
+
+// setGetErr makes Get fail for key.
+func (t *testIndex) setGetErr(key string, err error) {
+	t.mu.Lock()
+	t.getErrKey, t.getErr = key, err
+	t.mu.Unlock()
+}
+
+func (t *testIndex) AddStats(hour int64, deltas map[string]index.Counters) error {
+	t.mu.Lock()
+	err := t.addStatsErr
+	t.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return t.Index.AddStats(hour, deltas)
+}
+
+// Fill stands in for index.Late.Fill: it records the rebuilds and, when a
+// test asked for it, holds one open. The single-flight guard is the real
+// Late's — the rebuild worker only reports what Fill said — so this one
+// answers whatever the test set, false standing for "another caller holds
+// the guard".
+func (t *testIndex) Fill(ctx context.Context) bool {
+	if n := t.fillsRunning.Add(1); n > t.fillsAtOnce.Load() {
+		t.fillsAtOnce.Store(n)
+	}
+	defer t.fillsRunning.Add(-1)
+	t.mu.Lock()
+	t.fills++
+	entered, release, ran := t.fillEntered, t.fillRelease, !t.fillBusy
+	t.mu.Unlock()
+	if entered != nil {
+		entered <- struct{}{}
+		<-release
+	}
+	return ran
+}
+
+// setFillBusy makes Fill answer "another caller holds the guard".
+func (t *testIndex) setFillBusy(busy bool) {
+	t.mu.Lock()
+	t.fillBusy = busy
+	t.mu.Unlock()
+}
+
+func (t *testIndex) fillCount() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.fills
+}
+
+// setFillHooks installs, or removes, the pair of channels that hold a Fill
+// open. It goes through the mutex Fill reads them under.
+func (t *testIndex) setFillHooks(entered, release chan struct{}) {
+	t.mu.Lock()
+	t.fillEntered, t.fillRelease = entered, release
+	t.mu.Unlock()
+}
+
+func (t *testIndex) setApplyErr(err error) {
+	t.mu.Lock()
+	t.applyErr = err
+	t.mu.Unlock()
+}
+
+func (t *testIndex) setAddStatsErr(err error) {
+	t.mu.Lock()
+	t.addStatsErr = err
+	t.mu.Unlock()
+}
+
+// testStore is the real store with an injectable DiskUsage, which is the
+// only way a test can put a filesystem under min_free.
+type testStore struct {
+	store.Store
+
+	mu    sync.Mutex
+	usage *store.Usage
+	// freeing says that deleting an object gives its bytes back to the
+	// reported free space, as a real filesystem does.
+	freeing bool
+	err     error
+}
+
+// HasObject and Sidecar are the real store's: reconcile and the engine look
+// at a hosted object's bytes and sidecar apart through them.
+func (s *testStore) HasObject(ctx context.Context, id store.ID) (bool, error) {
+	return s.Store.(*store.FS).HasObject(ctx, id)
+}
+
+func (s *testStore) Sidecar(ctx context.Context, id store.ID) (*store.Meta, error) {
+	return s.Store.(*store.FS).Sidecar(ctx, id)
+}
+
+func (s *testStore) DiskUsage(ctx context.Context) (store.Usage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return store.Usage{}, s.err
+	}
+	if s.usage == nil {
+		return s.Store.DiskUsage(ctx)
+	}
+	return *s.usage, nil
+}
+
+func (s *testStore) Delete(ctx context.Context, id store.ID) error {
+	var size int64
+	if m, err := s.Store.Stat(ctx, id); err == nil {
+		size = m.Size
+	}
+	if err := s.Store.Delete(ctx, id); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.freeing && s.usage != nil {
+		s.usage.FreeBytes += uint64(size)
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *testStore) setUsage(u store.Usage) {
+	s.mu.Lock()
+	s.usage = &u
+	s.mu.Unlock()
+}
+
+// testEngine is the real engine with a set of objects whose delete fails, so
+// that a test can see cleanup walk past one and keep going.
+type testEngine struct {
+	Engine
+	mu       sync.Mutex
+	unusable map[string]bool
+	deletes  int
+}
+
+func (e *testEngine) Delete(ctx context.Context, id store.ID) error {
+	e.mu.Lock()
+	e.deletes++
+	bad := e.unusable[id.String()]
+	e.mu.Unlock()
+	if bad {
+		return errors.New("test: this object cannot be deleted")
+	}
+	return e.Engine.Delete(ctx, id)
+}
+
+func (e *testEngine) refuse(ids ...store.ID) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.unusable == nil {
+		e.unusable = map[string]bool{}
+	}
+	for _, id := range ids {
+		e.unusable[id.String()] = true
+	}
+}
+
+// rig is a real store, a real index and a real engine in a temporary
+// directory, with the workers' clock in the test's hand.
+type rig struct {
+	t       *testing.T
+	dir     string
+	fs      *store.FS
+	st      *testStore
+	ix      *testIndex
+	eng     *testEngine
+	reg     *metrics.Registry
+	tallies *metrics.Tallies
+	events  *metrics.Events
+	clock   *testClock
+	cfg     *config.Config
+	deps    Deps
+	w       *Workers
+}
+
+// newRig builds everything but the workers: a test may change the
+// configuration or the dependencies before it calls start.
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	dir := t.TempDir()
+	fs, err := store.OpenFS(dir, store.FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { fs.Close() })
+	ixdb, err := index.Open(filepath.Join(dir, index.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ixdb.Close() })
+
+	g := &rig{
+		t: t, dir: dir, fs: fs,
+		st:      &testStore{Store: fs},
+		ix:      &testIndex{Index: ixdb},
+		reg:     metrics.NewRegistry(),
+		tallies: metrics.NewTallies(),
+		events:  metrics.NewEvents(),
+		clock:   newClock(),
+	}
+	g.cfg = &config.Config{
+		Data: dir,
+		Cleanup: config.Cleanup{
+			UnusedDays: 90,
+			MinFree:    config.MinFree{Percent: 5},
+			At:         config.ClockTime{Hour: 3},
+		},
+		Repos: []*config.Repo{{
+			Name: "tools", Format: config.FormatRaw, UnusedDays: 90,
+			Upstreams: []*config.Upstream{{
+				Name: "up", URL: "http://upstream.invalid/", TTL: config.TTL{D: time.Hour}, MaxDownloads: 4,
+			}},
+		}},
+	}
+	engine, err := cache.New(cache.Options{
+		Config: g.cfg, Store: g.st, Index: g.ix, Registry: g.reg,
+		Tallies: g.tallies, Events: g.events, Now: g.clock.Now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(engine.Close)
+	g.eng = &testEngine{Engine: engine}
+	g.deps = Deps{
+		Config: g.cfg, Store: g.st, Index: g.ix, Engine: g.eng,
+		Registry: g.reg, Tallies: g.tallies, Events: g.events, Clock: g.clock,
+	}
+	return g
+}
+
+// start builds the workers and waits for the passes that run before their
+// first tick, so that a test that sets a disk usage or reads a figure cannot
+// race them. Close runs before the index and the store close, because the
+// last flush writes to both.
+func (g *rig) start() *Workers {
+	g.t.Helper()
+	w, err := Start(ctx, g.deps)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	g.t.Cleanup(func() { w.Close() })
+	g.w = w
+	w.firstPasses.Wait()
+	return w
+}
+
+// put commits an object of the given size and returns its id. The content is
+// deterministic, so two objects of the same size differ only by their key.
+func (g *rig) put(repo, upstream, key string, size int) store.ID {
+	g.t.Helper()
+	id := store.ID{Repo: repo, Upstream: upstream, Key: key}
+	body := strings.Repeat(key+"-", size/(len(key)+1)+1)[:size]
+	tmp, err := g.fs.TempFile()
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	if _, err := tmp.WriteString(body); err != nil {
+		g.t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(body))
+	m := &store.Meta{
+		Kind: store.KindRaw, Name: "", URL: "https://upstream.invalid/" + key,
+		Size: int64(size), SHA256: hex.EncodeToString(sum[:]), ContentType: "application/octet-stream",
+		FetchedAt: g.clock.Now(), CheckedAt: g.clock.Now(),
+	}
+	if err := g.fs.Commit(ctx, id, tmp, m); err != nil {
+		g.t.Fatal(err)
+	}
+	return id
+}
+
+// index fills the index from the store and marks it ready, with every row
+// last read at the given time.
+func (g *rig) index(lastAccess time.Time) {
+	g.t.Helper()
+	if _, err := g.ix.Rebuild(ctx, g.fs, lastAccess); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// touch moves an object's last access forward, the way serving it does.
+func (g *rig) touch(id store.ID, at time.Time) {
+	g.t.Helper()
+	err := g.ix.Index.ApplyAccess([]index.Access{
+		{Repo: id.Repo, Upstream: id.Upstream, Key: id.Key, At: at, Hits: 1},
+	})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func (g *rig) has(id store.ID) bool {
+	_, err := g.fs.Stat(ctx, id)
+	return err == nil
+}
+
+func (g *rig) row(id store.ID) (index.Row, bool) {
+	g.t.Helper()
+	row, ok, err := g.ix.Index.Get(id.Repo, id.Upstream, id.Key)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return row, ok
+}
+
+func (g *rig) rows() int {
+	g.t.Helper()
+	all, err := g.ix.Page(index.Row{}, 0)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return len(all)
+}
+
+func (g *rig) totalSize() int64 {
+	g.t.Helper()
+	n, err := g.ix.TotalSize()
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return n
+}
+
+// metric returns the value of one series of the registry, by the line the
+// text format writes for it.
+func (g *rig) metric(line string) string {
+	g.t.Helper()
+	var b strings.Builder
+	if err := g.reg.WriteText(&b); err != nil {
+		g.t.Fatal(err)
+	}
+	for _, l := range strings.Split(b.String(), "\n") {
+		if name, value, ok := strings.Cut(l, " "); ok && name == line {
+			return value
+		}
+	}
+	return ""
+}
+
+func (g *rig) eventsAbout(text string) int {
+	n := 0
+	for _, e := range g.events.Recent() {
+		if strings.Contains(e.Message, text) {
+			n++
+		}
+	}
+	return n
+}
+
+// eventually waits for something another goroutine brings about. It is only
+// ever used for the ticker loops; every pass is called directly.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// fileCount counts the files under one tree of the data directory.
+func (g *rig) fileCount(tree string) int {
+	g.t.Helper()
+	n := 0
+	err := filepath.WalkDir(filepath.Join(g.dir, tree), func(_ string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			n++
+		}
+		return nil
+	})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return n
+}
+```
+
+Create `internal/workers/resync_test.go`:
+
+```go
+package workers
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/hosted"
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// A failed hosted index write stops the hosted checks, and nothing else
+// (Plan Q final review I2): the index stays ready, cleanup still evicts
+// proxy objects on a disk that may be full of the very writes that failed,
+// retention waits, and the rebuild worker's pass resyncs the hosted part,
+// which lets the checks through again.
+func TestAFailedHostedWriteLeavesCleanupRunning(t *testing.T) {
+	g := newHostedRig(t)
+	svc, _ := g.withHosted()
+	g.cfg.Cleanup.MaxSize = 500
+	g.cfg.Repos[0].UnusedDays = 0
+	var ids []store.ID
+	for _, key := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"} {
+		ids = append(ids, g.put("tools", "up", key+".txt", 100))
+	}
+	g.putHosted("releases", "app.tgz", 10)
+	g.index(base)
+	for i, id := range ids {
+		g.touch(id, base.Add(time.Duration(i)*time.Minute))
+	}
+	w := g.start()
+	releases := g.cfg.Repo("releases")
+	alice := authz.Caller{Principal: auth.Principal{Name: "alice", Kind: auth.KindUser}, Via: audit.ViaCLI}
+
+	g.ix.setUpsertErr(errors.New("index: disk I/O error"))
+	if err := svc.Hold(ctx, alice, releases, "app.tgz", "legal"); err != nil {
+		t.Fatal(err)
+	}
+	g.ix.setUpsertErr(nil)
+	if !g.ix.Ready() || !g.ix.HostedStale() {
+		t.Fatalf("after a failed hosted write: ready %v, hosted stale %v; want true, true", g.ix.Ready(), g.ix.HostedStale())
+	}
+	if _, err := svc.List("releases", "", 0); !errors.Is(err, hosted.ErrIndexNotReady) {
+		t.Errorf("a hosted listing: %v", err)
+	}
+	if _, err := w.RunRetention(ctx, alice, "releases", false); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("retention: %v", err)
+	}
+	rep, err := w.RunCleanup(ctx, ReasonSize)
+	if err != nil {
+		t.Fatalf("cleanup while the hosted part is stale: %v", err)
+	}
+	if rep.Deleted != 6 {
+		t.Errorf("cleanup evicted %d proxy objects; want 6", rep.Deleted)
+	}
+
+	w.RunRebuild(ctx)
+	if g.ix.HostedStale() {
+		t.Fatal("the rebuild worker's pass did not resync")
+	}
+	rows, err := svc.List("releases", "", 0)
+	if err != nil || len(rows) != 1 || rows[0].Hold != "legal" {
+		t.Fatalf("after the resync: %+v, %v", rows, err)
+	}
+}
+
+// The mark is kept in the database: a process stopped before its resync
+// leaves it to the next, whose first rebuild pass resyncs (Plan Q final
+// review I2), removing the ghost row of a delete whose row removal failed.
+func TestThePersistedHostedMarkIsResyncedAfterARestart(t *testing.T) {
+	g := newHostedRig(t)
+	ghost := g.putHosted("releases", "ghost.tgz", 10)
+	kept := g.putHosted("releases", "kept.tgz", 10)
+	g.index(base)
+	for _, p := range []string{"objects", "meta"} {
+		name := filepath.Join(g.dir, p, "releases", store.HostedUpstream, ghost.Key)
+		if p == "meta" {
+			name += ".json"
+		}
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := g.ix.MarkHostedStale(); err != nil {
+		t.Fatal(err)
+	}
+	// The restart: the index is opened again from its file.
+	g.ix.Index.Close()
+	again, err := index.Open(filepath.Join(g.dir, index.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { again.Close() })
+	g.ix.Index = again
+	if !again.HostedStale() {
+		t.Fatal("the mark did not survive the restart")
+	}
+	g.withHosted()
+	w := g.start()
+	w.RunRebuild(ctx)
+	if again.HostedStale() {
+		t.Fatal("the first rebuild pass after the restart did not resync")
+	}
+	if _, ok := g.row(ghost); ok {
+		t.Error("the ghost row is still there")
+	}
+	if _, ok := g.row(kept); !ok {
+		t.Error("the row of the object that is there went")
+	}
+}
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `go test -count=1 ./internal/hosted/ ./internal/cache/`
-Expected: `internal/hosted` fails to build: `g.svc.DeleteUnit undefined (type *Service has no field or method DeleteUnit, but does have method deleteUnit)`, `undefined: PyPIReleaseKey`, `u.SameFile undefined (type Upload has no field or method SameFile)`, `undefined: SameFileError`.
+Run: `go test -count=1 ./internal/hosted/ ./internal/cache/ ./internal/workers/`
+Expected: `internal/hosted` fails to build: `g.svc.DeleteUnit undefined (type *Service has no field or method DeleteUnit, but does have method deleteUnit)`, `undefined: PyPIReleaseKey`, `u.SameFile undefined (type Upload has no field or method SameFile)`, `undefined: SameFileError`, `g.svc.Resync undefined`; `internal/cache` fails to build (`g.eng.ReindexHosted undefined (type *Engine has no field or method ReindexHosted)`); `internal/workers`' `TestAFailedHostedWriteLeavesCleanupRunning` (`ready true, hosted stale false; want true, true`) and `TestThePersistedHostedMarkIsResyncedAfterARestart` fail.
 
 - [ ] **Step 3: Write the implementation**
 
@@ -14391,31 +16616,72 @@ func (e *Engine) UpdateHosted(ctx context.Context, id store.ID, edit func(m *sto
 	return nil
 }
 
-// staleMarker is an index that can be told that a write to it failed
-// (*index.Late, *index.Index).
-type staleMarker interface{ MarkStale() error }
+// hostedStaleMarker is an index that can be told that a write about a
+// hosted object failed (*index.Late, *index.Index).
+type hostedStaleMarker interface{ MarkHostedStale() error }
 
-var _ staleMarker = (*index.Late)(nil) // the index of a running server
+var _ hostedStaleMarker = (*index.Late)(nil) // the index of a running server
 
 // HostedIndexFailed handles the outcome of an index write about a hosted
-// object: a row, a row's removal, a tombstone. The write follows the
-// sidecar or the record, which is the truth, so the operation stands; but
-// the checks that refuse a publish from the index (the identity of a file,
-// the state of its release: Plan Q rulings Q28, Q31) would pass on what it
-// failed to say. So a failure is logged and counted, and the index marked
-// stale (Plan Q ruling Q41): not ready, which those checks wait for, until
-// the rebuild restores it. A nil err is nothing.
+// object: a row, a row's removal, a tombstone, a tombstone's removal. The
+// write follows the sidecar or the record, which is the truth, so the
+// operation stands; but the checks that refuse a publish from the index
+// (the identity of a file, the state of its release: Plan Q rulings Q28,
+// Q31) would pass on what it failed to say, and a unit operation would act
+// on a row that is not the store's. So a failure is logged and counted,
+// and the hosted part of the index marked stale (Plan Q final review I2):
+// the hosted checks refuse until the hosted resync restores it, while the
+// proxy side (cleanup, the disk watch, search, the proxy listings) goes on
+// as before. A nil err is nothing.
 func (e *Engine) HostedIndexFailed(op string, id store.ID, err error) {
 	if err == nil {
 		return
 	}
 	e.indexed(op, id, err)
-	if m, ok := e.index.(staleMarker); ok {
-		if merr := m.MarkStale(); merr != nil {
-			e.log.Error("the index could not be marked for a rebuild after a failed write; it is not ready until the process stops",
+	if m, ok := e.index.(hostedStaleMarker); ok {
+		if merr := m.MarkHostedStale(); merr != nil {
+			e.log.Error("the index could not record that its hosted part needs a resync; the hosted checks refuse until the resync runs in this process, and a restart before it would not know to run it",
 				"op", op, "id", id.String(), "err", merr)
 		}
 	}
+}
+
+// ReindexHosted writes the index row of one hosted object as the store
+// has it, under the object's lock, which every other write of the row
+// takes: what the hosted resync does for each object it finds and each
+// row it reads (Plan Q final review I2). A described object gets its row,
+// with its last access kept (the zero time written, the later of the two
+// kept, hosted spec §9.1); a key whose sidecar is gone loses its row, the
+// ghost of a delete whose row removal failed. A key whose sidecar stands
+// but whose object is lost, undescribed or unreadable keeps the row it
+// has: reconcile and accept-missing judge those (hosted spec §11). A
+// failed index write is returned, not marked: the resync that called it
+// does not clear the mark.
+func (e *Engine) ReindexHosted(ctx context.Context, id store.ID) error {
+	if !id.Hosted() {
+		return fmt.Errorf("%w: %s", ErrNotHosted, id)
+	}
+	r, ok := e.store.(sidecarReader)
+	if !ok {
+		return nil
+	}
+	defer e.keys.Lock(id)()
+	switch _, err := r.Sidecar(ctx, id); {
+	case errors.Is(err, store.ErrUnreadable):
+		return nil
+	case errors.Is(err, store.ErrNotFound):
+		return e.index.Delete(id.Repo, id.Upstream, id.Key)
+	case err != nil:
+		return err
+	}
+	m, err := e.store.Stat(ctx, id)
+	switch {
+	case err == nil:
+		return e.index.Upsert(index.RowFromMeta(m, time.Time{}))
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrNotDescribed):
+		return nil
+	}
+	return err
 }
 
 // DeleteHostedIfGone removes the sidecar and the index row of a hosted
@@ -14440,9 +16706,9 @@ func (e *Engine) DeleteHostedIfGone(ctx context.Context, id store.ID) (bool, err
 	if err := e.store.Delete(ctx, id); err != nil {
 		return false, err
 	}
-	if err := e.index.Delete(id.Repo, id.Upstream, id.Key); err != nil {
-		return false, err
-	}
+	// The object is gone whatever the index says: a row that could not be
+	// removed is the hosted resync's to remove (Plan Q final review I2).
+	e.HostedIndexFailed("delete", id, e.index.Delete(id.Repo, id.Upstream, id.Key))
 	return true, nil
 }
 
@@ -14475,9 +16741,9 @@ func (e *Engine) DeleteHostedWithoutSidecar(ctx context.Context, id store.ID) (b
 	if err := e.store.Delete(ctx, id); err != nil {
 		return false, err
 	}
-	if err := e.index.Delete(id.Repo, id.Upstream, id.Key); err != nil {
-		return false, err
-	}
+	// The object is gone whatever the index says: a row that could not be
+	// removed is the hosted resync's to remove (Plan Q final review I2).
+	e.HostedIndexFailed("delete", id, e.index.Delete(id.Repo, id.Upstream, id.Key))
 	return true, nil
 }
 
@@ -14602,8 +16868,10 @@ var (
 	ErrBody = errors.New("hosted: the upload body could not be read")
 	// ErrNotFound is a delete of a key that holds nothing.
 	ErrNotFound = errors.New("hosted: not found")
-	// ErrIndexNotReady is a listing asked for while the index is being
-	// built: a hosted listing is rendered from it (hosted spec §8.1).
+	// ErrIndexNotReady is a listing, a page, a check or a unit operation
+	// asked for while the index is being built, or while its hosted part is
+	// stale after a failed write (Plan Q final review I2): each reads the
+	// hosted rows or tombstones (hosted spec §8.1, §15).
 	ErrIndexNotReady = errors.New("hosted: the index is not ready")
 	// ErrUnreadable is a change of a hosted key whose sidecar is there but
 	// cannot be read, or names another object (Plan P re-review N1): what
@@ -14654,6 +16922,17 @@ const UploadIdle = 60 * time.Second
 // operation.
 type Index interface {
 	Ready() bool
+	// HostedStale says that a write about a hosted object failed since the
+	// last hosted resync (Plan Q final review I2): what reads the hosted
+	// rows waits for it to be false, as it waits for Ready. MarkHostedStale
+	// sets it, and Resync reads HostedStaleMarks before its walk and hands
+	// them to ClearHostedStale after.
+	HostedStale() bool
+	MarkHostedStale() error
+	HostedStaleMarks() uint64
+	ClearHostedStale(marks uint64) (bool, error)
+	// Delete removes a hosted row the resync found without its sidecar.
+	Delete(repo, upstream, key string) error
 	HostedRows(repo, afterKey string, limit int) ([]index.Row, error)
 	// Get is one row, for a unit source's lookup of one unit by its name.
 	Get(repo, upstream, key string) (index.Row, bool, error)
@@ -14670,6 +16949,8 @@ type Index interface {
 	// judges and accept-missing removes (hosted spec §11).
 	Pointers(repo, kind, scope string) ([]index.Pointer, error)
 	DeletePointer(repo, kind, scope, name string) error
+	// PutPointer writes a pointer the resync found in records/.
+	PutPointer(p index.Pointer) error
 }
 
 // Auditor writes one audit record of a hosted action (Plan P design §5.1):
@@ -14704,6 +16985,9 @@ type Store interface {
 	// of bytes that have neither sidecar nor row only when the tombstone
 	// names them (Plan P final review I1).
 	HashObject(ctx context.Context, id store.ID) (string, time.Time, error)
+	// WalkHosted is Walk over the hosted repos' objects only: what the
+	// hosted resync reads (Plan Q final review I2).
+	WalkHosted(ctx context.Context, fn func(*store.Meta) error) error
 }
 
 // Deps is what the service is built from. Events, Metrics, Logger, Now and
@@ -14753,6 +17037,10 @@ type Service struct {
 
 	// gens are the pages' change counters (pages.go, Plan Q ruling Q12).
 	gens *generations
+
+	// resyncing is held by the hosted resync that runs (resync.go): one at
+	// a time.
+	resyncing sync.Mutex
 }
 
 // The results of kissmirror_hosted_uploads_total.
@@ -14850,12 +17138,21 @@ func hostedID(repo, key string) (store.ID, error) {
 	return id, nil
 }
 
+// IndexReady reports whether the hosted rows and tombstones of the index
+// describe the store: the index is ready, and no hosted write failed since
+// the last hosted resync (Plan Q final review I2). Every check, listing,
+// page and unit operation that reads them answers ErrIndexNotReady
+// otherwise, and a format asks it before it serves a cached page.
+func (s *Service) IndexReady() bool {
+	return s.d.Index.Ready() && !s.d.Index.HostedStale()
+}
+
 // List returns up to limit objects of a hosted repo ordered by key, after
 // afterKey: what a hosted listing renders (hosted spec §8.1). It answers
-// ErrIndexNotReady while the index is being built, rather than a listing
-// that looks empty.
+// ErrIndexNotReady while the index is being built or its hosted part is
+// stale, rather than a listing that looks empty or wrong.
 func (s *Service) List(repo string, afterKey string, limit int) ([]index.Row, error) {
-	if !s.d.Index.Ready() {
+	if !s.IndexReady() {
 		return nil, ErrIndexNotReady
 	}
 	return s.d.Index.HostedRows(repo, afterKey, limit)
@@ -15070,6 +17367,14 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		return refuse(resultTooLarge, "too large", ErrTooLarge, map[string]any{"size": u.Length, "max_upload": limit})
 	}
 
+	// An upload whose checks read the index (the same file, a release's
+	// yank and hold: Plan Q rulings Q28, Q31) is refused before a byte is
+	// read while the index cannot answer them (Plan Q final review M8),
+	// audited and counted as it is under the lock, where it is read again.
+	if (u.SameFile != nil || u.Repo.Format == config.FormatPyPI) && !s.IndexReady() {
+		return refuse(resultRefused, "index not ready", ErrIndexNotReady, nil)
+	}
+
 	// The disk before the body: a client is told 507 before it sends a
 	// byte (ruling R22). A body of unknown length asks only for min_free:
 	// max_upload is a cut, not a size, and asking for it would refuse a
@@ -15204,6 +17509,14 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	// backup or the client's own copy, audited as a publish that says so,
 	// under the record that was there (who published it and when, a hold).
 	restore := lost && existing.SHA256 == staged.SHA256 && existing.Size == staged.Size
+	// Without overwrite, other bytes over a described object are refused as
+	// existing before its hold is read (Plan Q final review M3): nothing
+	// could replace it, held or not, and a pypi client recognises PyPI's
+	// "File already exists", not a hold.
+	if existing != nil && !restore && !lost && !undescribed && !u.Overwrite {
+		return refuse(resultRefused, "exists", fmt.Errorf("%w: %s", ErrExists, u.Key),
+			map[string]any{"sha256": staged.SHA256, "old_sha256": existing.SHA256})
+	}
 	// A hold stands against every change of what it holds, an overwrite as
 	// much as a delete (Plan P ruling R28, review C1): a legal hold that the
 	// write level could replace would not be one. It is read here, under the
@@ -15220,9 +17533,6 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	case restore:
 	case lost && !u.Overwrite:
 		return refuse(resultRefused, "lost", fmt.Errorf("%w: %s", ErrLost, u.Key),
-			map[string]any{"sha256": staged.SHA256, "old_sha256": existing.SHA256})
-	case existing != nil && !undescribed && !u.Overwrite:
-		return refuse(resultRefused, "exists", fmt.Errorf("%w: %s", ErrExists, u.Key),
 			map[string]any{"sha256": staged.SHA256, "old_sha256": existing.SHA256})
 	case undescribed && !u.Overwrite:
 		// Without overwrite, what is there is an original all the same, and
@@ -15376,8 +17686,10 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		// by a failure here blocks nothing under overwrite, so it is logged.
 		if err := s.d.Store.DeleteRecord(cctx, store.TombstoneKey(repo, u.Key)); err != nil {
 			s.log.Warn("tombstone not removed after a publish over it", "repo", repo, "key", u.Key, "err", err)
-		} else if err := s.d.Index.DeleteTombstone(repo, u.Key); err != nil {
-			s.log.Warn("index write failed", "op", "delete tombstone", "repo", repo, "key", u.Key, "err", err)
+		} else {
+			// A tombstone row left behind is stale: the resync removes it
+			// (Plan Q final review I2).
+			s.d.Engine.HostedIndexFailed("delete tombstone", id, s.d.Index.DeleteTombstone(repo, u.Key))
 		}
 	}
 	s.setFull(repo, false)
@@ -15629,8 +17941,8 @@ func (s *Service) deleteLocked(ctx context.Context, c authz.Caller, repo *config
 		return failed(fmt.Errorf("hosted: tombstone of %s: %w", id, err))
 	}
 	// A tombstone the index does not have lets a respelling of the file
-	// through: the index is then stale until it is rebuilt (Plan Q ruling
-	// Q41).
+	// through: the hosted part of the index is then stale until the hosted
+	// resync restores it (Plan Q final review I2).
 	s.d.Engine.HostedIndexFailed("put tombstone", id, s.d.Index.PutTombstone(index.TombstoneFromRecord(&t)))
 	if err := s.d.Engine.DeleteHosted(cctx, id); err != nil {
 		return failed(fmt.Errorf("hosted: delete %s: %w", id, err))
@@ -15727,9 +18039,14 @@ func (s *Service) DeleteUnit(ctx context.Context, c authz.Caller, repo *config.R
 			return 0, err
 		}
 	}
+	// Every object is checked: the unit goes whole even if the client goes
+	// away, as a yank or a hold does (Plan Q final review I1). A record
+	// written with a cancelled context would fail (audit.Log.Write answers
+	// ctx.Err() first) and leave the release half deleted.
+	cctx := context.WithoutCancel(ctx)
 	n := 0
 	for _, o := range lu.objects {
-		if err := s.deleteLocked(ctx, c, repo, o, audit.ActionDelete, store.TombstoneDelete); err != nil {
+		if err := s.deleteLocked(cctx, c, repo, o, audit.ActionDelete, store.TombstoneDelete); err != nil {
 			return n, err
 		}
 		n++
@@ -15785,6 +18102,10 @@ type generations struct {
 	// repos counts every change of a configured hosted repo, for its root
 	// listing; the map is built at New and only read after.
 	repos map[string]*atomic.Uint64
+	// resyncs counts the hosted resyncs that finished, which move every
+	// generation as a rebuild does: a resync can add or remove rows of any
+	// project (Plan Q final review I2).
+	resyncs atomic.Uint64
 }
 
 // lastEpoch is the latest epoch handed out in this process: each service's
@@ -15839,7 +18160,7 @@ func (g *generations) bump(repo, pkg string) {
 // current while the generation is the same. The values are opaque: equal
 // means unchanged. Each part only grows, so their sum never comes back.
 func (s *Service) Generation(repo, project string) uint64 {
-	g := s.gens.epoch + s.d.Index.Builds()
+	g := s.gens.epoch + s.d.Index.Builds() + s.gens.resyncs.Load()
 	if project == "" {
 		if c := s.gens.repos[repo]; c != nil {
 			return g + c.Load()
@@ -15878,7 +18199,7 @@ func (s *Service) Rows(ctx context.Context, repo, project string) ([]index.Row, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !s.d.Index.Ready() {
+	if !s.IndexReady() {
 		return nil, ErrIndexNotReady
 	}
 	return projectRows(s.d.Index, repo, project, maxProjectFiles)
@@ -15928,6 +18249,17 @@ func (s *Service) RefuseUpload(ctx context.Context, c authz.Caller, repo, name, 
 		s.uploads.Inc(repo, resultRefused)
 	}
 	s.auditRefused(ctx, c, audit.ActionPublish, repo, clip(name, maxRefusedName), map[string]any{"reason": clip(reason, maxRefusedReason)})
+}
+
+// FailedUpload counts an upload whose body could not be read before it had
+// a key, a form that failed in its head, as failed in
+// kissmirror_hosted_uploads_total (Plan Q final review M2): a body that
+// fails later is counted by Publish. It is not audited, as no body that
+// fails is: it is the client's connection, not a refusal.
+func (s *Service) FailedUpload(repo string) {
+	if r := s.d.Config.Repo(repo); r != nil && r.Hosted() {
+		s.uploads.Inc(repo, resultFailed)
+	}
 }
 
 // clip cuts s to at most n bytes of valid UTF-8, marking the cut.
@@ -16230,7 +18562,7 @@ func (s *Service) sameFile(ctx context.Context, repo *config.Repo, key, pkg stri
 	if repo.Format != config.FormatPyPI {
 		return "", false, fmt.Errorf("%w: the upload of %s asks for the same file among a %s repo's packages", ErrInternal, key, repo.Format)
 	}
-	if !s.d.Index.Ready() {
+	if !s.IndexReady() {
 		return "", false, ErrIndexNotReady
 	}
 	found := ""
@@ -16288,7 +18620,7 @@ type inheritance struct {
 // holds are written. A sidecar that cannot be read gives what its row says,
 // the reason, without who and when.
 func (s *Service) releaseState(ctx context.Context, repo *config.Repo, pkg, key, version string) (inheritance, error) {
-	if !s.d.Index.Ready() {
+	if !s.IndexReady() {
 		return inheritance{}, ErrIndexNotReady
 	}
 	release := PyPIReleaseKey(version)
@@ -16338,16 +18670,3145 @@ func (s *Service) releaseState(ctx context.Context, repo *config.Repo, pkg, key,
 }
 ```
 
+Replace `internal/hosted/lock.go`:
+
+```go
+package hosted
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// The package lock of what is already stored (Plan P carry-overs b and c,
+// Plan Q rulings Q3 and Q4). A change of a stored object holds the lock of
+// the package its record names: Publish wrote that name from the upload's,
+// which is PackageOf the key. The name is read before the lock is taken, to
+// know which lock to take, and again under it: a record rewritten in between
+// under another package's lock would otherwise be changed under the wrong
+// lock. The order is always the package lock, then the object's lock, which
+// the engine's primitives take inside: an upload holds its package lock
+// while it waits for the object's, so the reverse order would deadlock
+// against it.
+
+// lockRecord takes the package lock of one stored object. look reads its
+// sidecar; lockRecord calls it once to learn the package, then again under
+// that package's lock. When the package it reads there is another (the
+// record was rewritten meanwhile), the lock is released and the other one
+// taken, once; a package that changes again is ErrChanged. It returns the
+// sidecar read under the lock, and the function that releases the lock; on
+// an error no lock is held.
+func (s *Service) lockRecord(repo string, look func() (*store.Meta, error)) (func(), *store.Meta, error) {
+	m, err := look()
+	if err != nil {
+		return nil, nil, err
+	}
+	for try := 0; ; try++ {
+		pkg := packageOf(m)
+		unlock := s.d.Engine.PackageLock(repo, pkg)
+		if m, err = look(); err != nil {
+			unlock()
+			return nil, nil, err
+		}
+		if packageOf(m) == pkg {
+			return unlock, m, nil
+		}
+		unlock()
+		if try == 1 {
+			return nil, nil, fmt.Errorf("%w: %s: its package changed twice while its lock was taken", ErrChanged, m.Key)
+		}
+	}
+}
+
+// unitObject is one object of a unit as it is under the unit's lock.
+type unitObject struct {
+	ID          store.ID
+	Meta        *store.Meta
+	Undescribed bool
+}
+
+// lockedUnit is a unit read under its package lock: the unit as its source
+// lists it now, and its objects that are there (a file removed since the
+// listing is left out).
+type lockedUnit struct {
+	Unit
+	pkg     string
+	objects []unitObject
+}
+
+// lockUnit takes the package lock of a unit once, for every change of its
+// objects (Plan P carry-over c, Plan Q ruling Q4): a hold, a release, a yank
+// or a retention delete of a PyPI version changes every file of it under one
+// lock, so that no change of one file lands between the changes of two
+// others (a hold between two deletes left a version half deleted). The lock
+// is not reentrant: what runs under it calls the lock-held variants.
+//
+// The unit is looked up by name, then again under the lock, fresh from its
+// source, with its objects' sidecars: a file published into the unit since
+// the first look is part of it. The lock's name is the package its objects'
+// records name, which must be one; when it changed meanwhile, the lock is
+// taken again once, as for one object (lockRecord). A sidecar that cannot be
+// read is an *UnreadableError, a unit with no object left ErrNotFound. On an
+// error no lock is held.
+func (s *Service) lockUnit(ctx context.Context, repo *config.Repo, name string) (func(), lockedUnit, error) {
+	src, err := s.source(repo)
+	if err != nil {
+		return nil, lockedUnit{}, err
+	}
+	look := func() (lockedUnit, error) {
+		u, err := src.Unit(ctx, repo, name)
+		if err != nil {
+			return lockedUnit{}, err
+		}
+		return s.lookUnit(ctx, u)
+	}
+	lu, err := look()
+	if err != nil {
+		return nil, lockedUnit{}, err
+	}
+	for try := 0; ; try++ {
+		pkg := lu.pkg
+		unlock := s.d.Engine.PackageLock(repo.Name, pkg)
+		if lu, err = look(); err != nil {
+			unlock()
+			return nil, lockedUnit{}, err
+		}
+		if lu.pkg == pkg {
+			return unlock, lu, nil
+		}
+		unlock()
+		if try == 1 {
+			return nil, lockedUnit{}, fmt.Errorf("%w: %s: its package changed twice while its lock was taken", ErrChanged, name)
+		}
+	}
+}
+
+// lookUnit reads the sidecars of a unit's objects. The objects must name one
+// package; a unit whose records name two is not one this version wrote, and
+// nothing is changed in it.
+func (s *Service) lookUnit(ctx context.Context, u Unit) (lockedUnit, error) {
+	lu := lockedUnit{Unit: u}
+	for _, k := range u.Keys {
+		m, undescribed, err := s.statDescribed(ctx, k.ID)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			continue
+		case err != nil:
+			return lockedUnit{}, err
+		}
+		switch p := packageOf(m); {
+		case len(lu.objects) == 0:
+			lu.pkg = p
+		case p != lu.pkg:
+			return lockedUnit{}, fmt.Errorf("%w: the files of %s name two packages, %q and %q", ErrInternal, u.Name, lu.pkg, p)
+		}
+		lu.objects = append(lu.objects, unitObject{ID: k.ID, Meta: m, Undescribed: undescribed})
+	}
+	if len(lu.objects) == 0 {
+		return lockedUnit{}, fmt.Errorf("%w: %s", ErrNotFound, u.Name)
+	}
+	return lu, nil
+}
+
+// source is the unit source of a hosted repo's format.
+func (s *Service) source(repo *config.Repo) (UnitSource, error) {
+	if err := s.hostedRepo(repo); err != nil {
+		return nil, err
+	}
+	if !s.IndexReady() {
+		return nil, ErrIndexNotReady
+	}
+	src, ok := s.sources()[repo.Format]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrNoSource, repo.Format)
+	}
+	return src, nil
+}
+
+// updateRecordLocked changes the record of one hosted object, its package
+// lock held by the caller; UpdateHosted takes the object's lock inside.
+func (s *Service) updateRecordLocked(ctx context.Context, id store.ID, edit func(r *store.Record)) error {
+	err := s.d.Engine.UpdateHosted(ctx, id, func(m *store.Meta) error {
+		if m.Record == nil {
+			return fmt.Errorf("hosted: %s has no record", id)
+		}
+		edit(m.Record)
+		return nil
+	})
+	switch {
+	case errors.Is(err, store.ErrUnreadable):
+		return &UnreadableError{Key: id.Key}
+	case errors.Is(err, store.ErrNotFound):
+		return fmt.Errorf("%w: %s", ErrNotFound, id.Key)
+	}
+	return err
+}
+```
+
+Replace `internal/hosted/hold.go`:
+
+```go
+package hosted
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// Holds and tombstone removals (hosted spec §9.3, §9.5). Both are admin
+// operations (§7.1): the admin API and the admin UI check the right, and
+// this package audits them, fail closed, like every other change.
+
+// maxHoldReason bounds a hold's reason, which goes into every sidecar of the
+// unit, the index and the audit record.
+const maxHoldReason = 1000
+
+// Hold exempts a unit of a hosted repo from every retention rule (hosted spec
+// §9.5): its hold, who set it, when and why, is written into the record of
+// each of its objects, and the plan shows it. A unit already held gets the
+// new reason. Under the unit's package lock, taken once (Plan Q ruling Q4),
+// the hold record is audited first; when it cannot be written nothing is
+// held (ErrUnaudited).
+func (s *Service) Hold(ctx context.Context, c authz.Caller, repo *config.Repo, unit, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return fmt.Errorf("%w: a hold needs a reason", ErrInvalid)
+	}
+	if err := checkReason("a hold's reason", reason); err != nil {
+		return err
+	}
+	// A sidecar that cannot be read cannot carry a hold: lockUnit refuses
+	// the unit before the record (re-review N4).
+	unlock, lu, err := s.lockUnit(ctx, repo, unit)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	detail := map[string]any{"reason": reason, "objects": len(lu.objects)}
+	if err := s.d.Audit.Audit(ctx, c, audit.ActionHold, repo.Name, lu.Name, audit.ResultOK, detail); err != nil {
+		return fmt.Errorf("%w: %w", ErrUnaudited, err)
+	}
+	h := &store.Hold{By: c.Principal.Name, At: s.now().UTC(), Reason: reason}
+	return s.editUnitLocked(ctx, c, repo, lu, audit.ActionHold, func(r *store.Record) { r.Hold = h })
+}
+
+// checkReason checks the text of a hold's or a yank's reason (Plan P final
+// review F2, Plan Q ruling Q13): one line of at most maxHoldReason bytes of
+// UTF-8, with no control character.
+func checkReason(what, reason string) error {
+	if len(reason) > maxHoldReason || !utf8.ValidString(reason) || strings.IndexFunc(reason, unprintable) >= 0 {
+		return fmt.Errorf("%w: %s is one line of at most %d bytes, without control characters", ErrInvalid, what, maxHoldReason)
+	}
+	return nil
+}
+
+// unprintable reports the characters a hold's reason may not hold (Plan P
+// final review F2): every control character, as auth's text validation
+// refuses them (a tab, an escape sequence and a newline alike can forge or
+// garble a line of a text log or a terminal), and the Unicode line and
+// paragraph separators, which some readers break lines at.
+func unprintable(r rune) bool {
+	return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+}
+
+// Release lifts a unit's hold (hosted spec §9.5); a unit none of whose
+// objects is held is ErrNotHeld. Under the unit's package lock, the release
+// record is audited first, fail closed.
+func (s *Service) Release(ctx context.Context, c authz.Caller, repo *config.Repo, unit string) error {
+	unlock, lu, err := s.lockUnit(ctx, repo, unit)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	held := ""
+	for _, o := range lu.objects {
+		if r := o.Meta.Record; r != nil && r.Hold != nil {
+			held = r.Hold.Reason
+			break
+		}
+	}
+	if held == "" {
+		return fmt.Errorf("%w: %s", ErrNotHeld, lu.Name)
+	}
+	detail := map[string]any{"reason": held, "objects": len(lu.objects)}
+	if err := s.d.Audit.Audit(ctx, c, audit.ActionRelease, repo.Name, lu.Name, audit.ResultOK, detail); err != nil {
+		return fmt.Errorf("%w: %w", ErrUnaudited, err)
+	}
+	return s.editUnitLocked(ctx, c, repo, lu, audit.ActionRelease, func(r *store.Record) { r.Hold = nil })
+}
+
+// editUnitLocked changes the record of every object of a unit whose package
+// lock the caller holds, each under its object's lock (UpdateHosted takes
+// that one inside), after the caller wrote the change's audit record. An
+// object gone since the unit was read is passed over. A failure stops the
+// unit there: it is recorded, failed, best effort, and returned; what was
+// changed before it stays, and a retry of the operation finishes it.
+func (s *Service) editUnitLocked(ctx context.Context, c authz.Caller, repo *config.Repo, lu lockedUnit, action string, edit func(r *store.Record)) error {
+	cctx := context.WithoutCancel(ctx)
+	// The unit's pages are rendered again once its records changed (Plan Q
+	// ruling Q12), still under its lock.
+	defer s.gens.bump(repo.Name, lu.pkg)
+	for _, o := range lu.objects {
+		err := s.updateRecordLocked(cctx, o.ID, edit)
+		if err == nil || errors.Is(err, ErrNotFound) && len(lu.objects) > 1 {
+			continue
+		}
+		fd := map[string]any{"key": o.ID.Key, "error": err.Error()}
+		if aerr := s.d.Audit.Audit(cctx, c, action, repo.Name, lu.Name, audit.ResultFailed, fd); aerr != nil {
+			s.log.Warn("a failed change of a unit's records could not be audited", "repo", repo.Name, "unit", lu.Name, "action", action, "err", aerr)
+		}
+		return err
+	}
+	return nil
+}
+
+// RemoveTombstone frees a deleted key of a hosted repo for reuse (hosted spec
+// §9.3: `kissmirror tombstone rm`, the rare legitimate reuse): under the key's
+// package lock, the removal is audited first, fail closed, with what the
+// tombstone said, then its record and its index row go. A key with no
+// tombstone is ErrNotFound.
+func (s *Service) RemoveTombstone(ctx context.Context, c authz.Caller, repo *config.Repo, key string) error {
+	if err := s.hostedRepo(repo); err != nil {
+		return err
+	}
+	if _, err := hostedID(repo.Name, key); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	// Under the key's package lock, like every write of the key (review M1):
+	// a publish over the tombstone (overwrite: true) or a delete writing a
+	// new one never interleaves with the removal, and the audit record names
+	// the tombstone that is removed.
+	defer s.d.Engine.PackageLock(repo.Name, PackageOf(repo, key))()
+	rk := store.TombstoneKey(repo.Name, key)
+	doc, err := s.d.Store.GetRecord(ctx, rk)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return fmt.Errorf("%w: no tombstone for %s", ErrNotFound, key)
+	case err != nil:
+		return fmt.Errorf("hosted: tombstone of %s/%s: %w", repo.Name, key, err)
+	}
+	detail := map[string]any{}
+	if t, err := store.DecodeTombstone(doc); err == nil {
+		detail = map[string]any{"sha256": t.SHA256, "deleted_at": t.DeletedAt.UTC(), "deleted_by": t.DeletedBy.Actor, "reason": t.Reason}
+	}
+	if err := s.d.Audit.Audit(ctx, c, audit.ActionTombstoneRemove, repo.Name, key, audit.ResultOK, detail); err != nil {
+		return fmt.Errorf("%w: %w", ErrUnaudited, err)
+	}
+	cctx := context.WithoutCancel(ctx)
+	if err := s.d.Store.DeleteRecord(cctx, rk); err != nil {
+		fd := map[string]any{"error": err.Error()}
+		if aerr := s.d.Audit.Audit(cctx, c, audit.ActionTombstoneRemove, repo.Name, key, audit.ResultFailed, fd); aerr != nil {
+			s.log.Warn("a failed tombstone removal could not be audited", "repo", repo.Name, "key", key, "err", aerr)
+		}
+		return fmt.Errorf("hosted: tombstone of %s/%s: %w", repo.Name, key, err)
+	}
+	// A tombstone row left behind would refuse a publish of a free key: the
+	// hosted part is stale until the resync removes it (Plan Q final review
+	// I2).
+	s.d.Engine.HostedIndexFailed("delete tombstone", store.ID{Repo: repo.Name, Upstream: store.HostedUpstream, Key: key},
+		s.d.Index.DeleteTombstone(repo.Name, key))
+	return nil
+}
+```
+
+Replace `internal/hosted/reconcile.go`:
+
+```go
+package hosted
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// Reconcile's hosted rules (hosted spec §11). A hosted object is an
+// original: its sidecar without its bytes, or a tag or a dist-tag that
+// points to nothing, is data loss, which the weekly reconcile reports and
+// never removes. `kissmirror admin reconcile --accept-missing <repo>` is the
+// operator saying that the loss is known: AcceptMissing removes what is left
+// of it, audited.
+
+// PointerTarget reports whether the target of a pointer of a hosted repo
+// exists: an OCI tag's manifest, an npm dist-tag's version. Each format with
+// pointers has one; a format without, raw among them, has none, and its
+// pointers (it has none either) are never judged.
+type PointerTarget func(ctx context.Context, repo *config.Repo, p index.Pointer) (bool, error)
+
+// pointerKinds are the kinds of records/ that are pointers.
+var pointerKinds = []string{store.RecordTags, store.RecordDistTags}
+
+// maxListedKeys bounds the keys an accept-missing record and its report
+// name; the counts are always whole.
+const maxListedKeys = 100
+
+// DanglingPointers returns the pointers of a hosted repo whose target is
+// gone, for reconcile's report (hosted spec §11). A format with no
+// PointerTarget has none.
+func (s *Service) DanglingPointers(ctx context.Context, repo *config.Repo) ([]index.Pointer, error) {
+	if err := s.hostedRepo(repo); err != nil {
+		return nil, err
+	}
+	exists, ok := s.targets[repo.Format]
+	if !ok {
+		return nil, nil
+	}
+	var out []index.Pointer
+	for _, kind := range pointerKinds {
+		ps, err := s.d.Index.Pointers(repo.Name, kind, "")
+		if err != nil {
+			return nil, fmt.Errorf("hosted: %w", err)
+		}
+		for _, p := range ps {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			there, err := exists(ctx, repo, p)
+			if err != nil {
+				return nil, err
+			}
+			if !there {
+				out = append(out, p)
+			}
+		}
+	}
+	return out, nil
+}
+
+// FinishDeleted finishes a delete that stopped half way (review M2): a
+// hosted key whose bytes are gone, whose tombstone stands and names the same
+// sha256 as its sidecar (or, the sidecar gone too, as its index row: rowSHA
+// and rowPublishedAt, "" and zero when there is none), was deleted, audited,
+// and cut short by a crash inside the store's delete or a failed index
+// write. Reconcile calls it before it counts a loss: under the key's package
+// lock, then its object lock, what is left of it (the sidecar, the row) goes,
+// and it reports true. Anything else, no tombstone, another sha256, the
+// object back, a sidecar it cannot read, is left alone and reported false.
+//
+// Reconcile also calls it for a hosted object whose bytes are there and
+// whose sidecar is not, with a row (Plan P Task 9 review I1): a delete
+// removes the sidecar first, so a crash can leave the bytes and the row
+// behind the tombstone. With the tombstone naming the row's sha256, and no
+// older than its publish, the bytes and the row go too
+// (Engine.DeleteHostedWithoutSidecar); without, nothing goes, since present
+// bytes are never removed whatever their sidecar says (hosted spec §14).
+//
+// The tombstone must also be as late as the publish (Plan P re-review N3): in
+// a repo that allows overwriting, the same bytes published again after a
+// delete leave a stale tombstone behind when its removal fails, and the loss
+// of that later publish is data loss, not a delete to finish. The tombstone
+// is read under the package lock, which a publish over it and its removal
+// take too.
+func (s *Service) FinishDeleted(ctx context.Context, id store.ID, rowSHA string, rowPublishedAt time.Time) (done bool, err error) {
+	if !id.Hosted() {
+		return false, nil
+	}
+	pkg := s.packageOfKey(id)
+	defer s.d.Engine.PackageLock(id.Repo, pkg)()
+	defer s.bumpIf(&done, id.Repo, pkg)
+	doc, err := s.d.Store.GetRecord(ctx, store.TombstoneKey(id.Repo, id.Key))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("hosted: tombstone of %s: %w", id, err)
+	}
+	t, err := store.DecodeTombstone(doc)
+	if err != nil {
+		return false, nil // not a tombstone this version can vouch for
+	}
+	sha, published := rowSHA, rowPublishedAt
+	sidecarGone := false
+	switch m, err := s.d.Store.Sidecar(ctx, id); {
+	case err == nil:
+		sha, published = m.SHA256, publishedAt(m)
+	case errors.Is(err, store.ErrUnreadable):
+		return false, nil // a sidecar nobody can read vouches for nothing
+	case errors.Is(err, store.ErrNotFound):
+		sidecarGone = true
+	default:
+		return false, fmt.Errorf("hosted: %w", err)
+	}
+	if sha == "" || sha != t.SHA256 || t.DeletedAt.Before(published) {
+		return false, nil
+	}
+	if sidecarGone {
+		// The delete removed the sidecar and stopped before the bytes
+		// (Plan P Task 9 review I1): the row and the tombstone agree on
+		// what was deleted, so the bytes still there are its.
+		there, err := s.d.Store.HasObject(ctx, id)
+		if err != nil {
+			return false, fmt.Errorf("hosted: %w", err)
+		}
+		if there {
+			gone, err := s.d.Engine.DeleteHostedWithoutSidecar(ctx, id)
+			if err != nil || !gone {
+				return false, err
+			}
+			s.log.Info("reconcile finished a delete a crash cut short after the sidecar went: the tombstone names the row's bytes",
+				"repo", id.Repo, "key", id.Key, "sha256", sha)
+			return true, nil
+		}
+	}
+	gone, err := s.d.Engine.DeleteHostedIfGone(ctx, id)
+	if err != nil || !gone {
+		return false, err
+	}
+	s.log.Info("reconcile finished a delete a crash cut short: the tombstone names these bytes",
+		"repo", id.Repo, "key", id.Key, "sha256", sha)
+	return true, nil
+}
+
+// RemoveUnanswered removes a hosted object without a sidecar that reconcile
+// judged an upload never answered (hosted spec §11), and reports whether it
+// did. It takes the key's package lock, then, inside
+// Engine.RemoveHostedOrphan, the object's lock, the order of every write
+// (Plan P final review I2): a publish of the key holds the package lock
+// from its checks to its commit, so the bytes cannot be replaced and
+// described between the look and the removal. Under both locks the sidecar
+// must still be absent and the file's time still o's; a file written again
+// since is store.ErrOrphanChanged, and is left alone.
+func (s *Service) RemoveUnanswered(ctx context.Context, o store.Orphan) (done bool, err error) {
+	if !o.Hosted || !o.ID.Hosted() {
+		return false, nil
+	}
+	pkg := s.packageOfKey(o.ID)
+	defer s.d.Engine.PackageLock(o.ID.Repo, pkg)()
+	defer s.bumpIf(&done, o.ID.Repo, pkg)
+	return s.d.Engine.RemoveHostedOrphan(ctx, o)
+}
+
+// FinishDeletedWithoutRow finishes a delete a crash cut short after the
+// sidecar went, when the index has no row to say what the bytes were (Plan P
+// final review I1): an index rebuilt since writes no row for an object
+// without a sidecar. Under the key's package lock the tombstone is read,
+// the sidecar must still be absent, and the bytes are hashed: only when the
+// tombstone names that sha256, and is no older than the file's time (the
+// publish's stamp), do they go, under the object's lock
+// (Engine.RemoveHostedOrphan), and it reports true. Anything else keeps
+// them, since present bytes are never removed whatever their sidecar says
+// (hosted spec §14): no tombstone, another sha256, a tombstone older than
+// the bytes (the same bytes published again), or a file written again
+// since o was reported.
+func (s *Service) FinishDeletedWithoutRow(ctx context.Context, o store.Orphan) (done bool, err error) {
+	if !o.Hosted || !o.ID.Hosted() || o.Reason != store.ReasonNoSidecar {
+		return false, nil
+	}
+	id := o.ID
+	pkg := s.packageOfKey(id)
+	defer s.d.Engine.PackageLock(id.Repo, pkg)()
+	defer s.bumpIf(&done, id.Repo, pkg)
+	doc, err := s.d.Store.GetRecord(ctx, store.TombstoneKey(id.Repo, id.Key))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("hosted: tombstone of %s: %w", id, err)
+	}
+	t, err := store.DecodeTombstone(doc)
+	if err != nil {
+		return false, nil // not a tombstone this version can vouch for
+	}
+	switch _, err := s.d.Store.Sidecar(ctx, id); {
+	case errors.Is(err, store.ErrNotFound):
+	case err == nil, errors.Is(err, store.ErrUnreadable):
+		return false, nil // described again: no longer this pass's to judge
+	default:
+		return false, fmt.Errorf("hosted: %w", err)
+	}
+	sha, mod, err := s.d.Store.HashObject(ctx, id)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("hosted: %w", err)
+	}
+	if !mod.Equal(o.ModTime) || sha != t.SHA256 || t.DeletedAt.Before(mod) {
+		return false, nil
+	}
+	gone, err := s.d.Engine.RemoveHostedOrphan(ctx, o)
+	if errors.Is(err, store.ErrOrphanChanged) {
+		return false, nil
+	}
+	if err != nil || !gone {
+		return false, err
+	}
+	s.log.Info("reconcile finished a delete a crash cut short after the sidecar went: the tombstone names the bytes",
+		"repo", id.Repo, "key", id.Key, "sha256", sha)
+	return true, nil
+}
+
+// packageOfKey is the package lock's name of a hosted key: PackageOf for a
+// configured repo, the key itself for a repo that has left the
+// configuration, as for raw (FinishDeleted does the same).
+func (s *Service) packageOfKey(id store.ID) string {
+	if repo := s.d.Config.Repo(id.Repo); repo != nil {
+		return PackageOf(repo, id.Key)
+	}
+	return id.Key
+}
+
+// AcceptReport is what AcceptMissing removed.
+type AcceptReport struct {
+	Repo string `json:"repo"`
+	// Objects is the lost objects whose sidecar and row went; Pointers the
+	// tags and dist-tags that pointed to nothing. Keys names up to 100 of the
+	// objects; Truncated says there were more.
+	Objects   int      `json:"objects"`
+	Pointers  int      `json:"pointers"`
+	Keys      []string `json:"keys,omitempty"`
+	Truncated bool     `json:"truncated,omitempty"`
+}
+
+// AcceptMissing removes what reconcile reported as lost in a hosted repo
+// (hosted spec §11): the sidecars and rows of objects whose bytes are gone,
+// and the pointers whose target is gone. It finds them first, then writes
+// reconcile.accept_missing with the counts and the candidate keys, the held
+// ones named apart (stage "planned"), fail closed: when the record cannot be written nothing is
+// removed (ErrUnaudited). Each object is looked at again under its lock
+// before it goes (Engine.DeleteHostedIfGone), so that an object restored in
+// the meantime, or a commit in progress, stays. A second record then names
+// what was removed (stage "done", or failed with the error), since a
+// candidate restored in between is kept and the first record alone would
+// name it as accepted (review M8). No tombstone is written: the key was not
+// deleted by anybody.
+func (s *Service) AcceptMissing(ctx context.Context, c authz.Caller, repo *config.Repo) (AcceptReport, error) {
+	rep := AcceptReport{Repo: repo.Name}
+	if err := s.hostedRepo(repo); err != nil {
+		return rep, err
+	}
+	if !s.IndexReady() {
+		return rep, ErrIndexNotReady
+	}
+	lost, held, err := s.lostObjects(ctx, repo.Name)
+	if err != nil {
+		return rep, err
+	}
+	dangling, err := s.DanglingPointers(ctx, repo)
+	if err != nil {
+		return rep, err
+	}
+	listed := lost
+	if len(listed) > maxListedKeys {
+		listed, rep.Truncated = listed[:maxListedKeys], true
+	}
+	detail := map[string]any{"stage": "planned", "objects": len(lost), "pointers": len(dangling), "keys": listed}
+	if rep.Truncated {
+		detail["truncated"] = true
+	}
+	// A held object's loss is accepted like any other, and its hold goes
+	// with its sidecar: the record names those keys, so that clearing a
+	// hold is never silent (Plan P final review F5).
+	if len(held) > 0 {
+		if len(held) > maxListedKeys {
+			held, detail["held_truncated"] = held[:maxListedKeys], true
+		}
+		detail["held"] = held
+	}
+	rep.Truncated = false
+	if err := s.d.Audit.Audit(ctx, c, audit.ActionReconcileAcceptMissing, repo.Name, "", audit.ResultOK, detail); err != nil {
+		return rep, fmt.Errorf("%w: %w", ErrUnaudited, err)
+	}
+	cctx := context.WithoutCancel(ctx)
+	var failures []error
+	for _, key := range lost {
+		gone, err := s.d.Engine.DeleteHostedIfGone(cctx, store.ID{Repo: repo.Name, Upstream: store.HostedUpstream, Key: key})
+		switch {
+		case err != nil:
+			failures = append(failures, fmt.Errorf("%s: %w", key, err))
+		case gone:
+			s.gens.bump(repo.Name, PackageOf(repo, key))
+			rep.Objects++
+			if len(rep.Keys) < maxListedKeys {
+				rep.Keys = append(rep.Keys, key)
+			}
+		}
+	}
+	rep.Truncated = rep.Objects > len(rep.Keys)
+	exists := s.targets[repo.Format]
+	for _, p := range dangling {
+		switch removed, err := s.removeDangling(cctx, repo, p, exists); {
+		case err != nil:
+			failures = append(failures, fmt.Errorf("%s/%s/%s: %w", p.Kind, p.Scope, p.Name, err))
+		case removed:
+			rep.Pointers++
+		}
+	}
+	// Best effort: the removals are made, and the first record said that
+	// they would be.
+	done := map[string]any{"stage": "done", "objects": rep.Objects, "pointers": rep.Pointers, "keys": rep.Keys}
+	if rep.Truncated {
+		done["truncated"] = true
+	}
+	result := audit.ResultOK
+	err = errors.Join(failures...)
+	if err != nil {
+		result, done["error"] = audit.ResultFailed, err.Error()
+	}
+	if aerr := s.d.Audit.Audit(cctx, c, audit.ActionReconcileAcceptMissing, repo.Name, "", result, done); aerr != nil {
+		s.log.Warn("what accept-missing removed could not be audited", "repo", repo.Name, "err", aerr)
+	}
+	if err != nil {
+		return rep, fmt.Errorf("hosted: accept missing: %w", err)
+	}
+	return rep, nil
+}
+
+// lostObjects lists the keys of a hosted repo whose bytes are not there
+// (Store.HasObject, whatever the sidecar says): the rows the index has for
+// them, and the sidecars it has none for (a rebuild indexes complete objects
+// only). held is those of them under a hold, by their row or their
+// sidecar.
+func (s *Service) lostObjects(ctx context.Context, repo string) (out, held []string, err error) {
+	seen := map[string]bool{}
+	after := ""
+	for {
+		rows, err := s.d.Index.HostedRows(repo, after, unitPage)
+		if err != nil {
+			return nil, nil, fmt.Errorf("hosted: %w", err)
+		}
+		for _, row := range rows {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
+			// Only bytes that are not there are lost: an object whose
+			// sidecar cannot be read, or that does not carry its stamp, is
+			// there, and accepting its loss would destroy it (Plan P
+			// re-review N2).
+			there, err := s.d.Store.HasObject(ctx, store.ID{Repo: repo, Upstream: store.HostedUpstream, Key: row.Key})
+			if err != nil {
+				return nil, nil, fmt.Errorf("hosted: %w", err)
+			}
+			seen[row.Key] = true
+			if !there {
+				out = append(out, row.Key)
+				if row.Hold != "" {
+					held = append(held, row.Key)
+				}
+			}
+		}
+		if len(rows) < unitPage {
+			break
+		}
+		after = rows[len(rows)-1].Key
+	}
+	// The whole store is walked for the sidecars no row names: accepting a
+	// loss is rare, and the walk is what reconcile itself does.
+	_, err = s.d.Store.Orphans(ctx, 0, func(o store.Orphan) error {
+		if o.Hosted && o.Reason == store.ReasonNoObject && o.ID.Repo == repo && !seen[o.ID.Key] {
+			seen[o.ID.Key] = true
+			if there, err := s.d.Store.HasObject(ctx, o.ID); err != nil || there {
+				return err
+			}
+			out = append(out, o.ID.Key)
+			if m, err := s.d.Store.Sidecar(ctx, o.ID); err == nil && m.Record != nil && m.Record.Hold != nil {
+				held = append(held, o.ID.Key)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		s.log.Warn("accept missing could not examine part of the store", "repo", repo, "err", err)
+	}
+	return out, held, ctx.Err()
+}
+
+// removeDangling removes one pointer whose target is gone, under the package
+// lock of its scope, after looking at the target again: a publish can have
+// brought it back.
+func (s *Service) removeDangling(ctx context.Context, repo *config.Repo, p index.Pointer, exists PointerTarget) (bool, error) {
+	defer s.d.Engine.PackageLock(repo.Name, p.Scope)()
+	if exists != nil {
+		there, err := exists(ctx, repo, p)
+		if err != nil || there {
+			return false, err
+		}
+	}
+	if err := s.d.Store.DeleteRecord(ctx, store.PointerKey(repo.Name, p.Kind, p.Scope, p.Name)); err != nil {
+		return false, err
+	}
+	s.gens.bump(repo.Name, p.Scope)
+	if err := s.d.Index.DeletePointer(repo.Name, p.Kind, p.Scope, p.Name); err != nil {
+		s.log.Warn("index write failed", "op", "delete pointer", "repo", repo.Name, "err", err)
+	}
+	return true, nil
+}
+
+// bumpIf bumps a package's generation when a removal of reconcile's was made
+// (Plan Q ruling Q12): the repo's root listing reads the index rows it
+// removed. It runs deferred, under the package lock.
+func (s *Service) bumpIf(done *bool, repo, pkg string) {
+	if *done {
+		s.gens.bump(repo, pkg)
+	}
+}
+```
+
+Replace `internal/hosted/retention.go`:
+
+```go
+package hosted
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// Retention (hosted spec §9, Plan P rulings R16, R17). The planner knows the
+// rules and nothing of the formats: each format lists its repo's units, and
+// the plan decides, unit by unit, with the first rule that matches. Plan is
+// the dry run, and Run is the pass: it plans again and deletes what that
+// plan says, so that the dry run shows exactly what the pass that follows
+// deletes (hosted spec §12.2, criterion 5).
+
+// Unit is what one retention rule applies to (hosted spec §9.1): a raw file,
+// and in the later plans a PyPI or npm version, an OCI tag or an untagged
+// manifest.
+type Unit struct {
+	// Name is what the plan and the unit's page show, and what `kissmirror
+	// hold` names: "dir/f.txt", "1.2.0", "v1.2".
+	Name string `json:"name"`
+	// Match is what a rule's match is matched against: the path, the
+	// version or the tag.
+	Match string `json:"match"`
+	// Group is what keep_last counts per: the directory, the project, the
+	// package or the image.
+	Group string `json:"group"`
+	// Time is when the unit was published, or when its tag was set; LastUse
+	// the latest access stamp over its objects (hosted spec §9.1: "used").
+	Time    time.Time `json:"time"`
+	LastUse time.Time `json:"last_use"`
+	// Keys are what deleting the unit deletes, in the repo's _hosted slot,
+	// each as the source saw it.
+	Keys []UnitKey `json:"-"`
+	Size int64     `json:"size"`
+	// Protected says why no rule may delete the unit ("hold: <reason>", a
+	// dist-tag, a parent index): empty for none (hosted spec §9.2).
+	Protected string `json:"protected,omitempty"`
+	// Untagged is an OCI manifest with no tag, the one unit an untagged_days
+	// rule matches.
+	Untagged bool `json:"untagged,omitempty"`
+	// State is store.StateYanked when every file of a PyPI version is
+	// yanked (Plan Q ruling Q13), so that a page offers Yank or Unyank;
+	// empty otherwise.
+	State string `json:"state,omitempty"`
+}
+
+// UnitKey is one object of a unit as the plan saw it: retention deletes it
+// only if it is still that object, the same bytes published at the same
+// moment (review I2). A file published again since the plan, by an
+// overwrite or a delete and a new publish, is another object, and the pass
+// skips it.
+type UnitKey struct {
+	ID          store.ID
+	SHA256      string
+	PublishedAt time.Time
+}
+
+// UnitSource lists the units of a hosted repo of one format. Units reads the
+// index, so the caller checks that it is ready.
+type UnitSource interface {
+	Units(ctx context.Context, repo *config.Repo) ([]Unit, error)
+	// Unit finds one unit by its name (ErrNotFound when there is none),
+	// reading no more of the index than that unit's rows: an operation on
+	// a unit reads it again under its package lock, so that a file
+	// published into it since it was listed is not left out (Plan Q ruling
+	// Q4).
+	Unit(ctx context.Context, repo *config.Repo, name string) (Unit, error)
+}
+
+// Decision is what the plan says of one unit: deleted or kept, the rule that
+// decided (1 for the first, 0 when none matches) and why, in words.
+type Decision struct {
+	Unit
+	Delete bool   `json:"delete"`
+	Rule   int    `json:"rule,omitempty"`
+	Reason string `json:"reason"`
+}
+
+// RetentionPlan is the next pass of one repo (hosted spec §9.4): every unit
+// with its decision, ordered by name, the totals, and whether the safety
+// valve would stop the pass.
+type RetentionPlan struct {
+	Repo  string     `json:"repo"`
+	At    time.Time  `json:"at"`
+	Rules int        `json:"rules"`
+	Units []Decision `json:"units"`
+	// Total and Bytes are every unit of the repo; Deletes and DeleteBytes
+	// what the pass would delete.
+	Total       int   `json:"total"`
+	Bytes       int64 `json:"bytes"`
+	Deletes     int   `json:"deletes"`
+	DeleteBytes int64 `json:"delete_bytes"`
+	// MaxFraction is the repo's retention_max_fraction; Stopped says that
+	// the pass would delete more than that fraction of the units and more
+	// than valveMinimum of them, so that it deletes nothing until it is run
+	// with --confirm.
+	MaxFraction float64 `json:"max_fraction"`
+	Stopped     bool    `json:"stopped"`
+	// Frozen says that the repo is read_only: retention is frozen with the
+	// rest of its writes (review I6), every unit is kept, and no pass runs.
+	Frozen bool `json:"frozen,omitempty"`
+}
+
+// RetentionReport is what one pass over a repo did.
+type RetentionReport struct {
+	Repo string `json:"repo"`
+	// Units is the repo's units when the pass planned; Deleted the units it
+	// deleted, Keys their objects, Bytes their size.
+	Units   int   `json:"units"`
+	Deleted int   `json:"deleted"`
+	Keys    int   `json:"keys"`
+	Bytes   int64 `json:"bytes"`
+	// Skipped is the units the plan listed that the pass did not delete,
+	// and SkipReasons how many for each reason: held since the plan, gone,
+	// changed since the plan (published again), undescribed (an object
+	// that does not match its sidecar, which `kissmirror index restamp`
+	// repairs: retention never deletes bytes it cannot vouch for), or a
+	// tombstone that could not be written. Failed is the units whose delete
+	// failed; the next pass tries them again.
+	Skipped     int            `json:"skipped"`
+	SkipReasons map[string]int `json:"skip_reasons,omitempty"`
+	Failed      int            `json:"failed"`
+	// Stopped says that the safety valve stopped the pass, which deleted
+	// nothing; Would is what it would have deleted. Confirmed says that
+	// the pass ran past the valve because it was asked to.
+	Stopped   bool `json:"stopped"`
+	Would     int  `json:"would,omitempty"`
+	Confirmed bool `json:"confirmed,omitempty"`
+}
+
+// SkippedText is the skipped units in words: "0 skipped", or "3 skipped (2
+// changed since the plan; 1 held since the plan)", the reasons in order.
+func (r RetentionReport) SkippedText() string {
+	out := fmt.Sprintf("%d skipped", r.Skipped)
+	if len(r.SkipReasons) == 0 {
+		return out
+	}
+	reasons := make([]string, 0, len(r.SkipReasons))
+	for why := range r.SkipReasons {
+		reasons = append(reasons, why)
+	}
+	sort.Strings(reasons)
+	for i, why := range reasons {
+		reasons[i] = fmt.Sprintf("%d %s", r.SkipReasons[why], why)
+	}
+	return out + " (" + strings.Join(reasons, "; ") + ")"
+}
+
+// frozenError is the ErrFrozen of one repo, in the words the operator reads.
+type frozenError string
+
+func (e frozenError) Error() string {
+	return "hosted: repo " + string(e) + " is read-only: retention is frozen"
+}
+
+func (e frozenError) Is(target error) bool { return target == ErrFrozen || target == ErrInvalid }
+
+// HeldError is the ErrHeld of one key: the hold's reason is what the client
+// is told, so that it knows why and whom to ask.
+type HeldError struct {
+	Key, Reason string
+}
+
+func (e *HeldError) Error() string {
+	return fmt.Sprintf("%v: %s (%s)", ErrHeld, e.Key, e.Reason)
+}
+
+func (e *HeldError) Unwrap() error { return ErrHeld }
+
+// valveMinimum is the number of deletions under which the safety valve never
+// stops a pass: a small repo turning over is normal (hosted spec §9.4).
+const valveMinimum = 10
+
+// unitPage is how many index rows a source reads at a time.
+const unitPage = 500
+
+// Errors of the operations of this file and of holds.
+var (
+	// ErrInvalid is a request the operator must correct: a hold without a
+	// reason, a repo that is not hosted.
+	ErrInvalid = errors.New("hosted: invalid request")
+	// ErrHeld is a delete of a held object, by a client or by retention
+	// (hosted spec §9.5, Plan P ruling R28): it is kept. Delete returns it
+	// as a *HeldError, which names the hold's reason.
+	ErrHeld = errors.New("hosted: the unit is held")
+	// ErrNotHeld is a release of a unit that is not held.
+	ErrNotHeld = errors.New("hosted: the unit is not held")
+	// ErrNoSource is a retention plan of a format whose units no source
+	// lists yet.
+	ErrNoSource = errors.New("hosted: retention does not know this format's units")
+	// ErrFrozen is a retention pass asked of a read_only repo (review I6):
+	// read_only freezes the repo, and retention with it. Run returns it as a
+	// frozenError, which is ErrInvalid too: the operator removes read_only
+	// first.
+	ErrFrozen = errors.New("hosted: retention is frozen")
+	// ErrChanged is a retention delete of a key that is no longer what the
+	// plan saw (review I2): other bytes, or the same published again.
+	ErrChanged = errors.New("hosted: changed since the plan")
+)
+
+// The reasons of RetentionReport.SkipReasons.
+const (
+	SkipHeld        = "held since the plan"
+	SkipGone        = "gone"
+	SkipChanged     = "changed since the plan"
+	SkipUndescribed = "undescribed: run kissmirror index restamp"
+	SkipConflict    = "its tombstone would collide with another path's"
+	// SkipUnreadable is a unit with a sidecar that cannot be read, which no
+	// delete may take (Plan P final review M3); reconcile reports it.
+	SkipUnreadable = "unreadable sidecar: restore it from a backup"
+)
+
+// sources are the unit sources by format: raw's here, the later formats'
+// added by their plans, one line each.
+func (s *Service) sources() map[string]UnitSource {
+	return map[string]UnitSource{
+		config.FormatRaw:  rawUnits{s.d.Index},
+		config.FormatPyPI: pypiUnits{s.d.Index},
+	}
+}
+
+// Units lists a hosted repo's units, from the index (ErrIndexNotReady while
+// it is being built).
+func (s *Service) Units(ctx context.Context, repo *config.Repo) ([]Unit, error) {
+	src, err := s.source(repo)
+	if err != nil {
+		return nil, err
+	}
+	return src.Units(ctx, repo)
+}
+
+// Plan is the dry run of a repo's next retention pass (hosted spec §9.4): no
+// lock, no write. A repo without rules keeps every unit.
+func (s *Service) Plan(ctx context.Context, repo *config.Repo) (RetentionPlan, error) {
+	units, err := s.Units(ctx, repo)
+	if err != nil {
+		return RetentionPlan{}, err
+	}
+	return plan(repo, units, s.now()), nil
+}
+
+// plan decides every unit with the repo's rules at now. It is pure: the
+// planner's tests call it with units they build.
+func plan(repo *config.Repo, units []Unit, now time.Time) RetentionPlan {
+	p := RetentionPlan{Repo: repo.Name, At: now.UTC(), Rules: len(repo.Retention), MaxFraction: repo.RetentionMaxFraction,
+		Units: decide(repo.Retention, units, now), Total: len(units), Frozen: repo.ReadOnly}
+	for i := range p.Units {
+		d := &p.Units[i]
+		if p.Frozen && d.Delete {
+			// The dry run is the pass that follows, and a read-only
+			// repo's deletes nothing.
+			d.Delete, d.Reason = false, "kept: the repo is read-only, retention is frozen ("+d.Reason+")"
+		}
+		p.Bytes += d.Size
+		if d.Delete {
+			p.Deletes++
+			p.DeleteBytes += d.Size
+		}
+	}
+	p.Stopped = p.Deletes > valveMinimum && float64(p.Deletes) > p.MaxFraction*float64(p.Total)
+	return p
+}
+
+// matches reports whether rule applies to u (hosted spec §9.1): an
+// untagged_days rule matches only an untagged manifest; a rule with a match
+// only a unit with a name to match, whose name it matches; a rule with
+// neither every unit.
+func matches(rule config.RetentionRule, u Unit) bool {
+	switch {
+	case rule.UntaggedDays > 0:
+		return u.Untagged
+	case rule.Match != nil:
+		return !u.Untagged && rule.Match.MatchString(u.Match)
+	}
+	return true
+}
+
+// decide applies the first rule that matches each unit (hosted spec §9.1).
+// Within its rule, a unit is kept while it is younger than keep_days, while
+// it is among the keep_last most recent of its group under that rule, or
+// while it was used within keep_if_used_days; past all three it is deleted.
+// A protected unit is kept whatever its rule says, and does not take one of
+// the keep_last places: a hold never costs another unit its place.
+func decide(rules []config.RetentionRule, units []Unit, now time.Time) []Decision {
+	out := make([]Decision, len(units))
+	type slot struct {
+		rule  int
+		group string
+	}
+	ranked := map[slot][]int{}
+	for i, u := range units {
+		out[i] = Decision{Unit: u, Reason: "kept: no rule matches"}
+		for r, rule := range rules {
+			if matches(rule, u) {
+				out[i].Rule = r + 1
+				break
+			}
+		}
+		if out[i].Rule > 0 && u.Protected == "" {
+			k := slot{out[i].Rule, u.Group}
+			ranked[k] = append(ranked[k], i)
+		}
+	}
+	// The rank of each unit among those of its group its rule decides, the
+	// most recent first; a tie goes to the name, so that two plans agree.
+	rank := make([]int, len(units))
+	for _, idx := range ranked {
+		sort.Slice(idx, func(a, b int) bool {
+			ua, ub := units[idx[a]], units[idx[b]]
+			if !ua.Time.Equal(ub.Time) {
+				return ua.Time.After(ub.Time)
+			}
+			return ua.Name < ub.Name
+		})
+		for r, i := range idx {
+			rank[i] = r
+		}
+	}
+	for i := range out {
+		d := &out[i]
+		switch {
+		case d.Protected != "":
+			d.Reason = "kept: " + d.Protected
+		case d.Rule > 0:
+			d.Delete, d.Reason = judge(rules[d.Rule-1], d.Rule, d.Unit, rank[i], now)
+		}
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Name < out[b].Name })
+	return out
+}
+
+// judge applies one rule to a unit of that rank in its group.
+func judge(rule config.RetentionRule, n int, u Unit, rank int, now time.Time) (bool, string) {
+	age := daysSince(u.Time, now)
+	if rule.UntaggedDays > 0 {
+		if now.Sub(u.Time) < days(rule.UntaggedDays) {
+			return false, fmt.Sprintf("kept: untagged for %s, within untagged_days %d", plural(age, "day"), rule.UntaggedDays)
+		}
+		return true, fmt.Sprintf("delete: rule %d, untagged for %s", n, plural(age, "day"))
+	}
+	if rule.KeepDays > 0 && now.Sub(u.Time) < days(rule.KeepDays) {
+		return false, fmt.Sprintf("kept: %s old, within keep_days %d", plural(age, "day"), rule.KeepDays)
+	}
+	if rule.KeepLast > 0 && rank < rule.KeepLast {
+		return false, fmt.Sprintf("kept: among the last %d", rule.KeepLast)
+	}
+	if rule.KeepIfUsedDays > 0 && !u.LastUse.IsZero() && now.Sub(u.LastUse) < days(rule.KeepIfUsedDays) {
+		return false, fmt.Sprintf("kept: used %s ago, within keep_if_used_days %d", plural(daysSince(u.LastUse, now), "day"), rule.KeepIfUsedDays)
+	}
+	used := "never used"
+	if !u.LastUse.IsZero() {
+		used = "unused for " + plural(daysSince(u.LastUse, now), "day")
+	}
+	return true, fmt.Sprintf("delete: rule %d, %s old, %s", n, plural(age, "day"), used)
+}
+
+func days(n int) time.Duration { return time.Duration(n) * 24 * time.Hour }
+
+// daysSince is the whole days from t to now, never negative.
+func daysSince(t, now time.Time) int {
+	if d := now.Sub(t); d > 0 {
+		return int(d / (24 * time.Hour))
+	}
+	return 0
+}
+
+func plural(n int, unit string) string {
+	if n == 1 {
+		return "1 " + unit
+	}
+	return fmt.Sprintf("%d %ss", n, unit)
+}
+
+// Run is one retention pass over a repo (hosted spec §9.4, Plan P ruling
+// R17): it plans, and deletes what the plan says, unit by unit, each key
+// through Delete with the reason retention, which writes its
+// retention.delete record first and its tombstone before the object. A
+// record that cannot be written stops the pass there (ErrUnaudited). A unit
+// held since the plan was made is kept (ErrHeld), one already gone skipped.
+//
+// A read_only repo is frozen, retention included (review I6): ErrFrozen, no
+// record. The safety valve: a plan that would delete more than retention_max_fraction
+// of the repo's units, and more than ten of them, deletes nothing unless
+// confirm is set; retention.stopped is audited and an event raised. Every
+// pass that ran is recorded as retention.pass with its counts. A repo without
+// rules has nothing to run: no pass, no record.
+//
+// The caller holds the cleanup pass's lock (workers.RunRetention and the
+// nightly cleanup), so that two passes never delete from one repo at once.
+func (s *Service) Run(ctx context.Context, c authz.Caller, repo *config.Repo, confirm bool) (RetentionReport, error) {
+	rep := RetentionReport{Repo: repo.Name}
+	if err := s.hostedRepo(repo); err != nil {
+		return rep, err
+	}
+	if len(repo.Retention) == 0 {
+		return rep, nil
+	}
+	if repo.ReadOnly {
+		return rep, frozenError(repo.Name)
+	}
+	p, err := s.Plan(ctx, repo)
+	if err != nil {
+		return rep, err
+	}
+	rep.Units = p.Total
+	if p.Stopped && !confirm {
+		rep.Stopped, rep.Would = true, p.Deletes
+		detail := map[string]any{"units": p.Total, "would_delete": p.Deletes, "bytes": p.DeleteBytes, "max_fraction": p.MaxFraction}
+		if err := s.d.Audit.Audit(context.WithoutCancel(ctx), c, audit.ActionRetentionStopped, repo.Name, "", audit.ResultRefused, detail); err != nil {
+			s.log.Warn("retention.stopped could not be audited", "repo", repo.Name, "err", err)
+		}
+		s.log.Warn("retention stopped by the safety valve", "repo", repo.Name, "units", p.Total, "would_delete", p.Deletes)
+		s.d.Events.Add(metrics.Event{Time: s.now(), Level: "warn", Repo: repo.Name, Message: fmt.Sprintf(
+			"retention stopped: the pass would delete %d of %d units, over retention_max_fraction %g; nothing was deleted. "+
+				"Check the plan (kissmirror retention plan %s), then run kissmirror retention run %s --confirm",
+			p.Deletes, p.Total, p.MaxFraction, repo.Name, repo.Name)})
+		return rep, nil
+	}
+	rep.Confirmed = p.Stopped && confirm
+
+	var stop error
+	for _, d := range p.Units {
+		if !d.Delete {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			stop = err
+			break
+		}
+		keys, err := s.deleteUnit(ctx, c, repo, d.Unit)
+		rep.Keys += keys
+		skip := ""
+		switch {
+		case err == nil:
+			rep.Deleted++
+			rep.Bytes += d.Size
+			s.retained.Inc(repo.Name)
+		case errors.Is(err, ErrHeld):
+			skip = SkipHeld
+		case errors.Is(err, ErrNotFound):
+			skip = SkipGone
+		case errors.Is(err, ErrChanged):
+			skip = SkipChanged
+		case errors.Is(err, ErrUndescribed):
+			skip = SkipUndescribed
+		case errors.Is(err, ErrTombstoneConflict):
+			skip = SkipConflict
+		case errors.Is(err, ErrUnreadable):
+			skip = SkipUnreadable
+		case errors.Is(err, ErrUnaudited):
+			rep.Failed++
+			stop = err
+		default:
+			rep.Failed++
+			s.log.Warn("retention could not delete a unit", "repo", repo.Name, "unit", d.Name, "err", err)
+		}
+		if skip != "" {
+			rep.Skipped++
+			if rep.SkipReasons == nil {
+				rep.SkipReasons = map[string]int{}
+			}
+			rep.SkipReasons[skip]++
+		}
+		if stop != nil {
+			break
+		}
+	}
+	if n := rep.SkipReasons[SkipUndescribed]; n > 0 {
+		// Once per pass, not per unit: the operator's one command repairs
+		// them all.
+		s.log.Warn("retention skipped units whose object does not match its sidecar", "repo", repo.Name, "units", n)
+		s.d.Events.Add(metrics.Event{Time: s.now(), Level: "warn", Repo: repo.Name, Message: fmt.Sprintf(
+			"retention skipped %d units whose object does not match its sidecar: run kissmirror index restamp", n)})
+	}
+
+	detail := map[string]any{"units": rep.Units, "deleted": rep.Deleted, "keys": rep.Keys, "bytes": rep.Bytes,
+		"skipped": rep.Skipped, "failed": rep.Failed, "confirmed": rep.Confirmed}
+	if len(rep.SkipReasons) > 0 {
+		detail["skip_reasons"] = rep.SkipReasons
+	}
+	result := audit.ResultOK
+	if stop != nil {
+		result, detail["error"] = audit.ResultFailed, stop.Error()
+	}
+	if err := s.d.Audit.Audit(context.WithoutCancel(ctx), c, audit.ActionRetentionPass, repo.Name, "", result, detail); err != nil {
+		s.log.Warn("retention.pass could not be audited", "repo", repo.Name, "err", err)
+	}
+	if rep.Deleted > 0 || rep.Failed > 0 {
+		s.log.Info("retention pass", "repo", repo.Name, "deleted", rep.Deleted, "keys", rep.Keys, "bytes", rep.Bytes,
+			"skipped", rep.Skipped, "failed", rep.Failed)
+		level := "info"
+		if rep.Failed > 0 {
+			level = "warn"
+		}
+		s.d.Events.Add(metrics.Event{Time: s.now(), Level: level, Repo: repo.Name, Message: fmt.Sprintf(
+			"retention deleted %d units (%d bytes); %d failed", rep.Deleted, rep.Bytes, rep.Failed)})
+	}
+	return rep, stop
+}
+
+// deleteUnit deletes the objects of one unit, each only if it is still what
+// the plan saw (review I2), and returns how many went. The unit's package
+// lock is taken once for all of them (Plan P carry-over c, Plan Q ruling
+// Q4), and every object is looked at under it before the first goes: a hold
+// on any of them, one changed or published into the unit since the plan, an
+// undescribed object or a tombstone that could not be written skips the
+// whole unit, so that a version is never half deleted by a change of one of
+// its files. An object gone since the plan is passed over; a unit with none
+// left is ErrNotFound. Each object then gets its own retention.delete
+// record, written before it goes (fail closed per key); a failure stops the
+// unit there, and is returned with the count of what went.
+func (s *Service) deleteUnit(ctx context.Context, c authz.Caller, repo *config.Repo, u Unit) (int, error) {
+	if repo.ReadOnly {
+		return 0, ErrReadOnly
+	}
+	unlock, lu, err := s.lockUnit(ctx, repo, u.Name)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	planned := map[string]UnitKey{}
+	for _, k := range u.Keys {
+		planned[k.ID.Key] = k
+	}
+	for _, o := range lu.objects {
+		want, ok := planned[o.ID.Key]
+		switch {
+		case !ok:
+			// Published into the unit since the plan: the unit is not
+			// the one the plan decided.
+			return 0, fmt.Errorf("%w: %s", ErrChanged, o.ID.Key)
+		case o.Meta.SHA256 != want.SHA256 || !publishedAt(o.Meta).Equal(want.PublishedAt):
+			return 0, fmt.Errorf("%w: %s", ErrChanged, o.ID.Key)
+		case o.Undescribed:
+			return 0, fmt.Errorf("%w: %s", ErrUndescribed, o.ID.Key)
+		case o.Meta.Record != nil && o.Meta.Record.Hold != nil:
+			return 0, &HeldError{Key: o.ID.Key, Reason: o.Meta.Record.Hold.Reason}
+		}
+		if err := s.tombstoneRoom(ctx, repo.Name, o.ID.Key); err != nil {
+			return 0, err
+		}
+	}
+	// Every object is checked: the unit goes whole, whatever happens to
+	// the pass's context in the meantime (Plan Q final review I1), as
+	// DeleteUnit's does.
+	cctx := context.WithoutCancel(ctx)
+	n := 0
+	for _, o := range lu.objects {
+		if err := s.deleteLocked(cctx, c, repo, o, audit.ActionRetentionDelete, store.TombstoneRetention); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// rawUnits is raw's unit source (hosted spec §9.1): a unit is a file, matched
+// by its path, kept_last per directory.
+type rawUnits struct{ ix Index }
+
+// Unit is the file of that path.
+func (r rawUnits) Unit(ctx context.Context, repo *config.Repo, name string) (Unit, error) {
+	row, ok, err := r.ix.Get(repo.Name, store.HostedUpstream, name)
+	switch {
+	case err != nil:
+		return Unit{}, fmt.Errorf("hosted: %w", err)
+	case !ok:
+		return Unit{}, fmt.Errorf("%w: %s", ErrNotFound, name)
+	}
+	return rawUnit(repo.Name, row), nil
+}
+
+// rawUnit is the unit of one file.
+func rawUnit(repo string, row index.Row) Unit {
+	at := row.PublishedAt
+	if at.IsZero() {
+		at = row.FetchedAt
+	}
+	dir := path.Dir(row.Key)
+	if dir == "." {
+		dir = ""
+	}
+	u := Unit{Name: row.Key, Match: row.Key, Group: dir, Time: at, LastUse: row.LastAccess, Size: row.Size, State: row.State,
+		Keys: []UnitKey{{ID: store.ID{Repo: repo, Upstream: store.HostedUpstream, Key: row.Key},
+			SHA256: row.SHA256, PublishedAt: row.PublishedAt}}}
+	if row.Hold != "" {
+		u.Protected = "hold: " + row.Hold
+	}
+	return u
+}
+
+func (r rawUnits) Units(ctx context.Context, repo *config.Repo) ([]Unit, error) {
+	var out []Unit
+	after := ""
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		rows, err := r.ix.HostedRows(repo.Name, after, unitPage)
+		if err != nil {
+			return nil, fmt.Errorf("hosted: %w", err)
+		}
+		for _, row := range rows {
+			out = append(out, rawUnit(repo.Name, row))
+		}
+		if len(rows) < unitPage {
+			return out, nil
+		}
+		after = rows[len(rows)-1].Key
+	}
+}
+```
+
+Create `internal/hosted/resync.go`:
+
+```go
+package hosted
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// resyncPage is how many rows or tombstones the resync reads from the index
+// at a time.
+const resyncPage = 1000
+
+// Resync restores the hosted part of the index from the store after a
+// hosted index write failed (index.MarkHostedStale), and clears the mark
+// (hosted spec §15, Plan Q final review I2). The rebuild worker runs it
+// every minute while the mark stands, a mark kept in the database included,
+// so that a restart resyncs too. It reports whether it ran and cleared the
+// mark; it does nothing while the index is not ready (the rebuild comes
+// first) or not stale, or while another resync runs.
+//
+// It walks the hosted sidecars and writes the row of each object it finds,
+// then reads every hosted row of the configured hosted repos and removes
+// those whose sidecar is gone (cache.Engine.ReindexHosted, under the
+// object's lock, which every other write of the row takes); a row keeps
+// its last access and its hits, never reset to now as a rebuild does. It
+// then reads records/: each tombstone found is written to the index, each
+// tombstone row whose record is gone removed, under the key's package
+// lock, which every write of a tombstone takes; each pointer found is
+// written, and each pointer row whose record is gone removed. The rows of
+// lost objects stay, for reconcile to judge.
+//
+// The mark is cleared only when every step worked and no other hosted
+// write failed while it ran (ClearHostedStale): the walk may have passed
+// that object. The pages' generations move once it is done, since rows of
+// any project may have changed.
+func (s *Service) Resync(ctx context.Context) (bool, error) {
+	if !s.resyncing.TryLock() {
+		return false, nil
+	}
+	defer s.resyncing.Unlock()
+	if !s.d.Index.Ready() || !s.d.Index.HostedStale() {
+		return false, nil
+	}
+	marks := s.d.Index.HostedStaleMarks()
+	err := s.resync(ctx)
+	// Whatever it managed to change is rendered again.
+	s.gens.resyncs.Add(1)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("the hosted part of the index could not be resynced; its checks stay refused until it is", "err", err)
+		}
+		return false, fmt.Errorf("hosted: resync: %w", err)
+	}
+	cleared, err := s.d.Index.ClearHostedStale(marks)
+	if err != nil {
+		return false, fmt.Errorf("hosted: resync: %w", err)
+	}
+	if cleared {
+		s.log.Info("the hosted part of the index was resynced from the store")
+		s.d.Events.Add(metrics.Event{Level: "info", Message: "the hosted part of the index was resynced from the store"})
+	}
+	return cleared, nil
+}
+
+func (s *Service) resync(ctx context.Context) error {
+	err := s.d.Store.WalkHosted(ctx, func(m *store.Meta) error {
+		return s.d.Engine.ReindexHosted(ctx, m.ID())
+	})
+	if err != nil {
+		return err
+	}
+	var repos []*config.Repo
+	for _, r := range s.d.Config.Repos {
+		if r.Hosted() {
+			repos = append(repos, r)
+		}
+	}
+	for _, r := range repos {
+		for after := ""; ; {
+			rows, err := s.d.Index.HostedRows(r.Name, after, resyncPage)
+			if err != nil {
+				return err
+			}
+			for _, row := range rows {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if err := s.d.Engine.ReindexHosted(ctx, store.ID{Repo: row.Repo, Upstream: row.Upstream, Key: row.Key}); err != nil {
+					return err
+				}
+			}
+			if len(rows) < resyncPage {
+				break
+			}
+			after = rows[len(rows)-1].Key
+		}
+	}
+	err = s.d.Store.WalkRecords(ctx, func(key string, doc []byte) error {
+		repo, kind, _, err := store.ParseRecordKey(key)
+		if err != nil {
+			return nil
+		}
+		r := s.d.Config.Repo(repo)
+		if r == nil || !r.Hosted() {
+			return nil
+		}
+		if kind == store.RecordTombstones {
+			t, err := store.DecodeTombstone(doc)
+			if err != nil || t.RecordKey() != key {
+				return nil
+			}
+			return s.resyncTombstone(ctx, r, t.Key)
+		}
+		p, err := store.DecodePointer(doc)
+		if err != nil || p.RecordKey() != key {
+			return nil
+		}
+		return s.d.Index.PutPointer(index.PointerFromRecord(p))
+	})
+	if err != nil {
+		return err
+	}
+	for _, r := range repos {
+		for after := ""; ; {
+			ts, err := s.d.Index.Tombstones(r.Name, after, resyncPage)
+			if err != nil {
+				return err
+			}
+			for _, t := range ts {
+				if err := s.resyncTombstone(ctx, r, t.Key); err != nil {
+					return err
+				}
+			}
+			if len(ts) < resyncPage {
+				break
+			}
+			after = ts[len(ts)-1].Key
+		}
+		for _, kind := range pointerKinds {
+			ps, err := s.d.Index.Pointers(r.Name, kind, "")
+			if err != nil {
+				return err
+			}
+			for _, p := range ps {
+				switch _, err := s.d.Store.GetRecord(ctx, store.PointerKey(p.Repo, p.Kind, p.Scope, p.Name)); {
+				case errors.Is(err, store.ErrNotFound):
+					if err := s.d.Index.DeletePointer(p.Repo, p.Kind, p.Scope, p.Name); err != nil {
+						return err
+					}
+				case err != nil:
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// resyncTombstone writes the tombstone row of one key as records/ has it,
+// under the key's package lock, which every write of its tombstone holds:
+// the record's, or none when there is no record. A record that cannot be
+// decoded, or names another key, leaves the row as it is, as a rebuild
+// skips it.
+func (s *Service) resyncTombstone(ctx context.Context, repo *config.Repo, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	defer s.d.Engine.PackageLock(repo.Name, PackageOf(repo, key))()
+	doc, err := s.d.Store.GetRecord(ctx, store.TombstoneKey(repo.Name, key))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return s.d.Index.DeleteTombstone(repo.Name, key)
+	case err != nil:
+		return err
+	}
+	t, err := store.DecodeTombstone(doc)
+	if err != nil || t.Repo != repo.Name || t.Key != key {
+		return nil
+	}
+	return s.d.Index.PutTombstone(index.TombstoneFromRecord(t))
+}
+```
+
+Replace `internal/format/format.go`:
+
+```go
+// Package format is what a repository format looks like to the server: an
+// HTTP handler per repo, the package name of a key for the index, and the
+// integration guides of spec §11.7. Formats never see the filesystem
+// (spec §12): they talk to the cache engine only.
+package format
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/cache"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/jonhicks/kissmirror/internal/hosted"
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// Lister is what a format reads from the index: the listing of a repo, and
+// whether the index is there to be read. Serving a page or a file never uses
+// it (spec §2).
+type Lister interface {
+	Names(repo string) ([]string, error)
+	Ready() bool
+}
+
+// Deps is what every format is built with.
+type Deps struct {
+	Engine *cache.Engine
+	Index  Lister // may be nil while serve has no index
+	Logger *slog.Logger
+	Events *metrics.Events
+	Now    func() time.Time
+	// Trusted says whose X-Forwarded-Proto and X-Forwarded-Host are believed
+	// when a format writes an absolute URL for the client, as npm's tarball
+	// URLs are (npm spec §4.3): config.Config.TrustsProxy, the rule of the
+	// guides (spec §11.5). nil trusts nobody.
+	Trusted guides.Trusted
+	// Config is the resolved configuration, for the format-wide settings
+	// a format reads at start (apt.index_cache); nil in client-config.
+	Config *config.Config
+	// Hosted is the engine side of hosted repos (hosted spec §6, Plan P
+	// ruling R15): uploads, deletes, tombstones and listings. nil where
+	// nothing is served (client-config); a hosted repo then answers 503.
+	Hosted Hosted
+}
+
+// Hosted is what a format asks of the hosted package: *hosted.Service. The
+// format decides what a request means (a key, a package, its own checks in
+// Upload.Check); the hosted package stores, audits and deletes.
+type Hosted interface {
+	Publish(ctx context.Context, u hosted.Upload) (*store.Meta, error)
+	Delete(ctx context.Context, c authz.Caller, repo *config.Repo, key, reason string) error
+	Tombstoned(ctx context.Context, repo, key string) (bool, error)
+	List(repo, afterKey string, limit int) ([]index.Row, error)
+	// Rows are the index rows of one project's files, what a hosted pypi
+	// page is rendered from, and Generation the change counter of a
+	// project ("" for the repo's root listing) that such a page is cached
+	// under, read before the rows (Plan Q rulings Q12, Q20, Q21). Record is
+	// the sidecar of one hosted file, for the one request that needs it (a
+	// wheel's core metadata, Q11).
+	Rows(ctx context.Context, repo, project string) ([]index.Row, error)
+	Record(ctx context.Context, repo, key string) (*store.Meta, error)
+	Generation(repo, project string) uint64
+	// RefuseUpload audits and counts an upload refused before it had a key
+	// (Plan Q ruling Q8): a malformed form, a file name of no distribution.
+	RefuseUpload(ctx context.Context, c authz.Caller, repo, name, reason string)
+	// FailedUpload counts an upload whose body failed before it had a key
+	// (Plan Q final review M2), unaudited, as Publish counts one whose body
+	// failed after.
+	FailedUpload(repo string)
+	// IndexReady says whether the hosted rows and tombstones of the index
+	// describe the store: not while it is built, nor while its hosted part
+	// is stale after a failed write (Plan Q final review I2). A page or a
+	// listing cached from the index is not served otherwise: 503.
+	IndexReady() bool
+}
+
+// Format is one repository format.
+type Format interface {
+	// Name is the format's name in the configuration: "pypi", "raw".
+	Name() string
+	// Handler serves the repo under /<repo>/: the request's path has the
+	// repo prefix stripped (http.StripPrefix), so it starts with "/".
+	Handler(repo *config.Repo) http.Handler
+	// PackageName is the package a key belongs to, for the index; "" when
+	// the format has no notion of package (raw).
+	PackageName(key string) string
+	// Guides are the format's integration guides.
+	Guides() []guides.Template
+}
+
+// prefixKey carries the path prefix a router replaced before a format saw
+// the request.
+type prefixKey struct{}
+
+// WithPrefix returns r carrying prefix: what the client's path had where the
+// format's path now begins. The oci router sets "/v2/<repo>" for a request
+// that named its repo (OCI spec §4.1, rule 1), whose format sees "/v2"
+// there. A format that writes a URL for the client to follow, such as the
+// Link of a tags/list page, puts the prefix back, so that the client stays
+// on the route it chose.
+func WithPrefix(r *http.Request, prefix string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), prefixKey{}, prefix))
+}
+
+// Prefix returns what WithPrefix set, or def when nothing did.
+func Prefix(r *http.Request, def string) string {
+	if p, ok := r.Context().Value(prefixKey{}).(string); ok {
+		return p
+	}
+	return def
+}
+
+// The hosted service is what formats are given.
+var _ Hosted = (*hosted.Service)(nil)
+```
+
+Replace `internal/workers/workers.go`:
+
+```go
+// Package workers is the housekeeping of a running instance (spec §9.2,
+// §9.3, §10): the access stamps and the request counters into the index, the
+// figures the dashboard reads, the disk watch, cleanup, reconcile and the
+// index rebuild; and, since the auth step, the tokens' last uses, their
+// expiry and the pruning of the audit log (auth.go).
+//
+// Every worker is a function that runs one pass — FlushStamps, RunCleanup,
+// RunReconcile and the rest — plus a ticker loop that calls it. The passes
+// are what the admin API and the tests call, so that nothing has to wait for
+// a schedule to see what a worker does, and so that a test never sleeps: the
+// clock is injected.
+//
+// The store is the truth and the index is disposable, so a pass that needs
+// the index to describe the whole store asks Ready first and does nothing
+// while a rebuild is under way (cleanup, the store figures). Nothing a
+// worker starts outlives Close.
+package workers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/cache"
+	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/hosted"
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// The schedules of spec §10. The last three are how often a worker asks
+// whether its turn has come, not how often it runs: cleanup runs nightly at
+// cleanup.at, reconcile weekly, and the rebuild only when the index does not
+// describe the store. They are variables so that a test can shorten them;
+// nothing else writes them.
+var (
+	stampsEvery     = 10 * time.Second
+	statsEvery      = time.Minute
+	aggregatesEvery = 30 * time.Second
+	diskEvery       = time.Minute
+	cleanupEvery    = time.Minute
+	reconcileEvery  = time.Hour
+	rebuildEvery    = time.Minute
+)
+
+const (
+	// reconcilePeriod is how long passes between two reconcile passes.
+	reconcilePeriod = 7 * 24 * time.Hour
+	// firstReconcileDelay is when the first pass runs on a data directory
+	// that has never recorded one.
+	firstReconcileDelay = time.Hour
+	// statsRetention is how long the hourly rows are kept (spec §9.2).
+	statsRetention = 90 * 24 * time.Hour
+)
+
+// Index is the index as the workers use it. It is an interface because the
+// index of a running instance may be absent at start and arrive later
+// (index.Late, which satisfies this), and because a test needs one call of
+// it to fail.
+//
+// Its queries answer empty rather than failing while there is no index; the
+// callers that must not act on an empty answer ask Ready first.
+type Index interface {
+	// Ready reports whether the index describes the whole store.
+	Ready() bool
+	// HostedStale reports whether a hosted index write failed since the
+	// last hosted resync (Plan Q final review I2): the rebuild worker then
+	// runs the resync, and what judges hosted objects by their rows waits.
+	// Ready is not affected, and neither is anything proxy.
+	HostedStale() bool
+	// Fill rebuilds the index when it does not describe the store, one
+	// rebuild at a time, and reports whether this call was the one that ran.
+	// The guard is the index holder's, because it starts a rebuild of its
+	// own before the workers exist (index.Late.Start).
+	Fill(ctx context.Context) bool
+	// ReconciledAt and SetReconciledAt persist the weekly reconcile's
+	// schedule, so that an instance restarted every week still reconciles.
+	ReconciledAt() (time.Time, error)
+	SetReconciledAt(at time.Time) error
+	// BuiltAt is when the last finished rebuild started, zero when unknown:
+	// reconcile removes a hosted object without a sidecar and without a row
+	// only when it is newer than that (Plan P final review I1).
+	BuiltAt() (time.Time, error)
+
+	ApplyAccess(batch []index.Access) error
+	AddStats(hour int64, deltas map[string]index.Counters) error
+	PruneStats(beforeHour int64) error
+	Aggregates() ([]index.Aggregate, error)
+	BlobFigures() (index.BlobFigures, error)
+	Platforms(repo string) (map[string]int64, error)
+	TopPackages(repo string, n int) ([]index.NameHits, error)
+	HourlyStats(repo string, fromHour, toHour int64) (map[int64]index.Counters, error)
+	Totals(repo string) (index.Counters, error)
+	Unused(repo string, before time.Time, limit int) ([]index.Row, error)
+	// ProxyLRU and ProxyTotalSize are what cleanup rules 2 and 3 evict by
+	// and measure: proxy objects only, never a hosted one (hosted spec
+	// §6.2, Plan P ruling R4). HostedTotals is the hosted bytes by repo.
+	ProxyLRU(limit int) ([]index.Row, error)
+	ProxyTotalSize() (int64, error)
+	HostedTotals() (map[string]int64, error)
+	TotalSize() (int64, error)
+	Upsert(row index.Row) error
+	Delete(repo, upstream, key string) error
+	Get(repo, upstream, key string) (index.Row, bool, error)
+	Page(after index.Row, limit int) ([]index.Row, error)
+}
+
+// What a running instance passes, checked here so that a change to either
+// side is a compile error and not a surprise in serve.
+var (
+	_ Index  = (*index.Late)(nil)
+	_ Engine = (*cache.Engine)(nil)
+	_ Hosted = (*hosted.Service)(nil)
+)
+
+// Hosted is the hosted service as the workers use it: the retention pass the
+// nightly cleanup runs over every hosted repo with rules (hosted spec §9.4),
+// and the pointers reconcile reports when their target is gone (§11).
+type Hosted interface {
+	Run(ctx context.Context, c authz.Caller, repo *config.Repo, confirm bool) (hosted.RetentionReport, error)
+	DanglingPointers(ctx context.Context, repo *config.Repo) ([]index.Pointer, error)
+	// FinishDeleted finishes a delete a crash cut short: bytes gone, the
+	// tombstone naming the same sha256 (review M2) and no older than the
+	// publish (re-review N3). It reports whether it did, which is then no
+	// data loss.
+	FinishDeleted(ctx context.Context, id store.ID, rowSHA string, rowPublishedAt time.Time) (bool, error)
+	// RemoveUnanswered removes a hosted object without a sidecar judged an
+	// upload never answered, under its package lock, then its object's
+	// (Plan P final review I2): a publish of the key never lands between
+	// the look and the removal.
+	RemoveUnanswered(ctx context.Context, o store.Orphan) (bool, error)
+	// FinishDeletedWithoutRow finishes the delete of a hosted object that
+	// has neither sidecar nor row when its tombstone names its bytes'
+	// sha256 (Plan P final review I1), and reports whether it did.
+	FinishDeletedWithoutRow(ctx context.Context, o store.Orphan) (bool, error)
+	// Resync restores the hosted part of the index after a failed hosted
+	// write, and reports whether it cleared the mark (Plan Q final review
+	// I2): the rebuild worker runs it while HostedStale says so.
+	Resync(ctx context.Context) (bool, error)
+}
+
+// Engine is what the workers need of the cache engine: the batch of access
+// stamps, the delete that takes the object's lock so that cleanup never
+// races a commit, and the low-disk switch that only the disk watch clears.
+type Engine interface {
+	Stamps() *cache.Stamps
+	Delete(ctx context.Context, id store.ID) error
+	// DeleteRowIfGone removes the row of an object that is really gone, under
+	// the same lock, and reports whether it did. Reconcile deletes rows with
+	// it rather than through the index: a commit that lands between the look
+	// and the delete would otherwise cost a live object its row for a week.
+	DeleteRowIfGone(ctx context.Context, id store.ID) (bool, error)
+	SetLowDisk(low bool)
+}
+
+// Deps are what the workers run on. Everything but Logger, Clock and the
+// three of the auth step is required; Clock defaults to the system clock.
+type Deps struct {
+	Config   *config.Config
+	Store    store.Store
+	Index    Index
+	Engine   Engine
+	Registry *metrics.Registry
+	Tallies  *metrics.Tallies
+	Events   *metrics.Events
+	Logger   *slog.Logger
+	Clock    Clock
+
+	// TokenUses, Tokens and Audit are the auth step's (auth.go): the auth
+	// store, authz and the audit log. Each one missing turns its worker off.
+	TokenUses TokenUses
+	Tokens    TokenExpiry
+	Audit     AuditLog
+
+	// Hosted is the hosted service: nil turns retention and reconcile's
+	// pointer phase off, which an instance with no hosted repo never misses.
+	Hosted Hosted
+}
+
+// Clock is the workers' one source of time: every schedule, every pause and
+// every timestamp goes through it, so that a test drives the loops instead
+// of waiting for them.
+type Clock interface {
+	Now() time.Time
+	// NewTicker returns a ticker that fires every d until it is stopped.
+	NewTicker(d time.Duration) Ticker
+	// Sleep pauses for d, or until the context ends. It is what paces the
+	// long walks of reconcile.
+	Sleep(ctx context.Context, d time.Duration)
+}
+
+// Ticker is one running ticker: time.Ticker behind an interface.
+type Ticker interface {
+	C() <-chan time.Time
+	Stop()
+}
+
+// SystemClock is the real time source, which Start uses when Deps names none.
+type SystemClock struct{}
+
+func (SystemClock) Now() time.Time { return time.Now() }
+
+func (SystemClock) NewTicker(d time.Duration) Ticker { return &systemTicker{time.NewTicker(d)} }
+
+func (SystemClock) Sleep(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
+
+type systemTicker struct{ t *time.Ticker }
+
+func (s *systemTicker) C() <-chan time.Time { return s.t.C }
+func (s *systemTicker) Stop()               { s.t.Stop() }
+
+// Workers is the set of running loops. It is also the Snapshotter the
+// dashboard reads.
+type Workers struct {
+	deps  Deps
+	log   *slog.Logger
+	clock Clock
+	m     workerMetrics
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	// live counts the loops that are running. Close returns with it at zero,
+	// which is the promise that nothing a worker started outlives it.
+	live atomic.Int64
+	// firstPasses is the passes that run before their first tick and have not
+	// finished. It is what "the figures are in" means, and the only way to
+	// wait for a goroutine Start deliberately does not block on.
+	firstPasses sync.WaitGroup
+
+	// snap is the figures the dashboard reads, replaced whole by the
+	// aggregates pass. It is never nil.
+	snap atomic.Pointer[Snapshot]
+
+	// stats holds the tallies as the last flush saw them, so that a flush
+	// writes the difference and not the total.
+	stats struct {
+		mu   sync.Mutex
+		last map[string]metrics.Counts
+	}
+
+	// cleanupSem is a mutex one can wait on with a context: cleanup runs
+	// nightly, on a disk-watch trigger and on demand, and two passes at once
+	// would fight over the same least recently used rows.
+	cleanupSem chan struct{}
+	// reconcileSem is held by the reconcile pass that runs: the weekly one
+	// or one an admin asked for, never both (review M5).
+	reconcileSem chan struct{}
+
+	// started is when Start ran. It is the fallback schedule of the first
+	// reconcile, for a data directory that has never recorded one.
+	started time.Time
+	// topAt is when the aggregates pass last queried the ten most downloaded
+	// packages, as Unix nanoseconds. That query is a GROUP BY over a repo's
+	// whole table and the pass runs every thirty seconds; the list changes by
+	// the hour, so it is refreshed every few minutes and carried over in
+	// between.
+	topAt atomic.Int64
+
+	// announced is the unconfigured repos the aggregates pass has already put
+	// in the event ring, so that each one is announced once and not every
+	// thirty seconds for the life of the process.
+	announced struct {
+		mu    sync.Mutex
+		repos map[string]bool
+	}
+
+	// due holds the last run of the two calendar workers. reconcile is read
+	// from the index at the first look — it outlives the process — and held
+	// here after that; a zero value means "not known yet".
+	due struct {
+		mu        sync.Mutex
+		cleanup   time.Time
+		reconcile time.Time
+		prune     time.Time
+	}
+
+	// hostedWarned says that the disk watch has raised the early warning of
+	// a disk filling with hosted objects, and not yet its end (diskwatch.go).
+	hostedWarned atomic.Bool
+
+	// expiry is the day each expiring token last raised its event, so that
+	// the hourly pass raises one a day (auth.go).
+	expiry struct {
+		mu     sync.Mutex
+		raised map[string]string
+	}
+}
+
+type workerMetrics struct {
+	storeBytes, storeObjects, storePackages *metrics.Gauge
+	// hostedBytes is what each hosted repo holds (Plan P ruling R4):
+	// originals, counted apart from the cache that max_size bounds.
+	hostedBytes *metrics.Gauge
+	// hostedMissing is the hosted objects the last reconcile found without
+	// their bytes (hosted spec §11, Plan P ruling R10).
+	hostedMissing                *metrics.Gauge
+	storeMax, diskFree           *metrics.Gauge
+	dedupSaved                   *metrics.Gauge
+	deletedObjects, deletedBytes *metrics.Counter
+}
+
+// Start registers the store and housekeeping metrics and starts one loop per
+// worker of spec §10. The context is the life of the workers; so is Close,
+// which must run before the index and the store are closed, because the last
+// flush of the stamps and the counters writes to both.
+func Start(ctx context.Context, d Deps) (*Workers, error) {
+	if d.Config == nil || d.Store == nil || d.Index == nil || d.Engine == nil ||
+		d.Registry == nil || d.Tallies == nil || d.Events == nil {
+		return nil, errors.New("workers: Config, Store, Index, Engine, Registry, Tallies and Events are required")
+	}
+	if d.Logger == nil {
+		d.Logger = slog.New(slog.DiscardHandler)
+	}
+	if d.Clock == nil {
+		d.Clock = SystemClock{}
+	}
+	w := &Workers{deps: d, log: d.Logger, clock: d.Clock, cleanupSem: make(chan struct{}, 1),
+		reconcileSem: make(chan struct{}, 1)}
+	w.registerMetrics()
+	w.registerAuthMetrics()
+	now := w.clock.Now()
+	w.snap.Store(&Snapshot{At: now})
+	w.started, w.due.cleanup, w.due.prune = now, now, now
+	w.ctx, w.cancel = context.WithCancel(ctx)
+
+	// The two passes that publish figures run once before their first tick:
+	// until they have, /_status says nothing is in the store and the free-disk
+	// gauge is zero, which is a cliff at the start of every graph and a
+	// dashboard that is wrong for the first minute of every instance's life.
+	// They run in their own goroutine, so Start still never blocks on a scan.
+	w.every(stampsEvery, false, func(context.Context) { w.report("stamps", w.FlushStamps()) })
+	w.every(statsEvery, false, func(context.Context) { w.report("stats", w.FlushStats()) })
+	w.every(aggregatesEvery, true, func(ctx context.Context) { w.report("aggregates", w.RefreshAggregates(ctx)) })
+	// The first look at the disk sets the gauge and the low-disk flag, and
+	// nothing else: a cleanup that deleted objects a second after the port
+	// bound would surprise an operator who has just started the process, and
+	// the schedule is a minute away. firstLook is read and written by this
+	// one goroutine.
+	firstLook := true
+	w.every(diskEvery, true, func(ctx context.Context) {
+		if firstLook {
+			firstLook = false
+			_, err := w.CheckDisk(ctx)
+			w.report("disk", err)
+			return
+		}
+		w.diskPass(ctx)
+	})
+	w.every(cleanupEvery, false, w.cleanupPass)
+	w.every(reconcileEvery, false, w.reconcilePass)
+	w.every(rebuildEvery, false, func(ctx context.Context) { w.RunRebuild(ctx) })
+	w.startAuth()
+	return w, nil
+}
+
+// every runs pass on a ticker until the context ends, and once before the
+// first tick when atStart. It is the only place a worker gets a goroutine, so
+// that Close can wait for all of them. The ticker is created before the
+// goroutine: a test that drives the clock can fire it as soon as Start
+// returns.
+func (w *Workers) every(d time.Duration, atStart bool, pass func(ctx context.Context)) {
+	t := w.clock.NewTicker(d)
+	w.wg.Add(1)
+	w.live.Add(1)
+	if atStart {
+		w.firstPasses.Add(1)
+	}
+	go func() {
+		defer w.wg.Done()
+		defer w.live.Add(-1)
+		defer t.Stop()
+		if atStart {
+			if w.ctx.Err() == nil {
+				pass(w.ctx)
+			}
+			w.firstPasses.Done()
+		}
+		for {
+			select {
+			case <-w.ctx.Done():
+				return
+			case <-t.C():
+				pass(w.ctx)
+			}
+		}
+	}()
+}
+
+// report logs what a pass could not do. A worker never stops because one
+// pass failed: the next tick tries again.
+//
+// "There is no index yet" is logged at debug: it is already an error line and
+// an event of its own where it happened, the flush that met it kept what it
+// could not write, and a warning every ten seconds until the index opens
+// would bury everything else.
+func (w *Workers) report(worker string, err error) {
+	if err == nil || w.ctx.Err() != nil {
+		return
+	}
+	if errors.Is(err, index.ErrNoIndex) {
+		w.log.Debug("a housekeeping pass waited for the index", "worker", worker, "err", err)
+		return
+	}
+	w.log.Warn("a housekeeping pass failed", "worker", worker, "err", err)
+}
+
+// Close stops every loop, waits for them, and flushes the access stamps, the
+// request counters and the tokens' last uses one last time (spec §9.2, auth
+// spec §4.3). The flushes happen after the loops have stopped, so that
+// nothing is counted twice.
+func (w *Workers) Close() error {
+	w.cancel()
+	w.wg.Wait()
+	var uses error
+	if w.deps.TokenUses != nil {
+		uses = w.deps.TokenUses.FlushTokenUses(context.Background())
+	}
+	return errors.Join(w.FlushStamps(), w.FlushStats(), uses)
+}
+
+// registerMetrics registers the store and housekeeping families of spec
+// §11.4. Every configured repo has its series from the start, so that a
+// dashboard draws a line before the first pass; the figures stay at zero
+// while the index is rebuilding, and are never zeroed afterwards.
+func (w *Workers) registerMetrics() {
+	r := w.deps.Registry
+	w.m = workerMetrics{
+		storeBytes:    r.Gauge("kissmirror_store_bytes", "Bytes held in the store, by repo.", "repo"),
+		storeObjects:  r.Gauge("kissmirror_store_objects", "Objects held in the store, by repo.", "repo"),
+		storePackages: r.Gauge("kissmirror_store_packages", "Distinct package names held, by repo.", "repo"),
+		hostedBytes: r.Gauge("kissmirror_hosted_bytes",
+			"Bytes published to a hosted repo and held in the store, by repo: originals, which no cleanup rule evicts.", "repo"),
+		hostedMissing: r.Gauge("kissmirror_hosted_missing_objects",
+			"Objects of a hosted repo whose bytes the last reconcile found gone, by repo: data loss, until kissmirror admin reconcile --accept-missing.", "repo"),
+		storeMax: r.Gauge("kissmirror_store_max_bytes", "The configured size limit of the store; zero when there is none."),
+		diskFree: r.Gauge("kissmirror_disk_free_bytes", "Free bytes on the filesystem that holds the data directory."),
+		// OCI spec §9: what the blobs/ tree saves, store-wide. It has no
+		// label, because a blob belongs to no single repo.
+		dedupSaved: r.Gauge("kissmirror_blob_dedup_saved_bytes",
+			"Bytes the shared blob tree saves: the sum over blobs of (references - 1) * size."),
+		deletedObjects: r.Counter("kissmirror_cleanup_deleted_objects_total",
+			"Objects deleted by cleanup, by the rule that deleted them.", "repo", "reason"),
+		deletedBytes: r.Counter("kissmirror_cleanup_deleted_bytes_total",
+			"Bytes deleted by cleanup, by the rule that deleted them.", "repo", "reason"),
+	}
+	for _, repo := range w.deps.Config.Repos {
+		w.m.storeBytes.Set(0, repo.Name)
+		w.m.storeObjects.Set(0, repo.Name)
+		w.m.storePackages.Set(0, repo.Name)
+		if repo.Hosted() {
+			w.m.hostedBytes.Set(0, repo.Name)
+			w.m.hostedMissing.Set(0, repo.Name)
+		}
+	}
+	w.m.storeMax.Set(float64(w.deps.Config.Cleanup.MaxSize))
+}
+
+// event adds one line to the ring the dashboard shows.
+func (w *Workers) event(level, format string, args ...any) {
+	w.deps.Events.Add(metrics.Event{Level: level, Message: fmt.Sprintf(format, args...)})
+}
+
+// diskPass is the disk watch of spec §10: it looks, and runs cleanup when
+// the store is over its limit or the disk is low. The cleanup runs in this
+// loop's own goroutine, so that Close waits for it like everything else.
+func (w *Workers) diskPass(ctx context.Context) {
+	d, err := w.CheckDisk(ctx)
+	if err != nil {
+		w.report("disk", err)
+		return
+	}
+	if d.CleanupReason == "" {
+		return
+	}
+	if _, err := w.RunCleanup(ctx, d.CleanupReason); err != nil && !errors.Is(err, ErrIndexNotReady) {
+		w.report("cleanup", err)
+	}
+}
+
+// cleanupPass runs the nightly cleanup of spec §10 and the pruning of the
+// hourly statistics that goes with it. An index that is still rebuilding does
+// not lose the night: the run is not marked done, so the next tick tries
+// again until the index describes the store.
+func (w *Workers) cleanupPass(ctx context.Context) {
+	now := w.clock.Now()
+	w.due.mu.Lock()
+	last := w.due.cleanup
+	w.due.mu.Unlock()
+	if !due(now, last, w.deps.Config.Cleanup.At) {
+		return
+	}
+	_, err := w.RunCleanup(ctx, ReasonNightly)
+	if errors.Is(err, ErrIndexNotReady) || ctx.Err() != nil {
+		return
+	}
+	w.report("cleanup", err)
+	w.due.mu.Lock()
+	w.due.cleanup = now
+	w.due.mu.Unlock()
+	w.report("stats", w.PruneStats())
+}
+
+// due reports whether the daily time at has come round since last. It
+// compares against the most recent occurrence rather than counting hours, so
+// that a clock that jumps — a suspended machine, a change of summer time —
+// still runs the job once a day and not twice.
+func due(now, last time.Time, at config.ClockTime) bool {
+	occurrence := time.Date(now.Year(), now.Month(), now.Day(), at.Hour, at.Minute, 0, 0, now.Location())
+	if occurrence.After(now) {
+		occurrence = occurrence.AddDate(0, 0, -1)
+	}
+	return last.Before(occurrence)
+}
+
+// reconcilePass runs the weekly reconcile of spec §9.3.
+//
+// The schedule is the index's, not the process's: an instance restarted every
+// week for updates would otherwise never reach the seventh day. A data
+// directory that has never recorded a pass — a new one, or one whose index
+// was replaced — gets its first an hour after this start, late enough that it
+// does not compete with the rebuild.
+func (w *Workers) reconcilePass(ctx context.Context) {
+	now := w.clock.Now()
+	last, known := w.lastReconcile()
+	switch {
+	case known && now.Sub(last) < reconcilePeriod:
+		return
+	case !known && now.Sub(w.started) < firstReconcileDelay:
+		return
+	}
+	_, err := w.RunReconcile(ctx)
+	if errors.Is(err, ErrIndexNotReady) || errors.Is(err, ErrReconcileRunning) || ctx.Err() != nil {
+		return
+	}
+	// Only a pass that finished marks the week done, and RunReconcile is what
+	// records it. A pass that failed half way — a store that went unreadable,
+	// a SQLite hiccup — is retried at the next tick instead of leaving the
+	// store unreconciled for another seven days.
+	w.report("reconcile", err)
+}
+
+// lastReconcile is when a reconcile pass last finished on this data
+// directory, and whether that is known at all. The index is asked once; after
+// that this process's own answer is the newer one.
+func (w *Workers) lastReconcile() (time.Time, bool) {
+	w.due.mu.Lock()
+	defer w.due.mu.Unlock()
+	if !w.due.reconcile.IsZero() {
+		return w.due.reconcile, true
+	}
+	at, err := w.deps.Index.ReconciledAt()
+	if err != nil {
+		w.report("reconcile", err)
+		return time.Time{}, false
+	}
+	if at.IsZero() {
+		return time.Time{}, false
+	}
+	w.due.reconcile = at
+	return at, true
+}
+```
+
+Replace `internal/workers/rebuild.go`:
+
+```go
+package workers
+
+import "context"
+
+// RunRebuild fills the index from the store when it does not describe it
+// (spec §9.3), one rebuild at a time. It reports whether this call was the
+// one that ran; a call made while a rebuild is under way returns false at
+// once rather than queueing a second walk of the store.
+//
+// The guard is the index holder's and not this worker's, which is the whole
+// point: `serve` starts without the index when it cannot be opened, retries
+// and fills it as soon as it opens (spec §11.1), all before the first tick
+// here. A guard that only knew about this worker's own re-entry would let
+// that background fill and this pass walk meta/ at the same time — on exactly
+// the stores whose rebuild takes longer than a minute.
+//
+// A rebuild that failed leaves the index not ready and raises its own event
+// there; nothing more is said here, because the loop calls again a minute
+// later and an event a minute would empty the ring of everything else.
+//
+// Once the index is ready, the same pass runs the hosted resync when a
+// hosted write failed since the last one (Plan Q final review I2): the
+// mark is in the database, so the first pass after a restart runs the
+// resync the stopped process owed. A resync that failed is reported, and
+// the next pass tries again.
+func (w *Workers) RunRebuild(ctx context.Context) bool {
+	ran := w.deps.Index.Fill(ctx)
+	if w.deps.Hosted != nil && w.deps.Index.Ready() && w.deps.Index.HostedStale() {
+		if _, err := w.deps.Hosted.Resync(ctx); err != nil && ctx.Err() == nil {
+			w.report("hosted resync", err)
+		}
+	}
+	return ran
+}
+```
+
+Replace `internal/workers/reconcile.go`:
+
+```go
+package workers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/store"
+)
+
+// The pacing of the walks (spec §9.3). Reconcile runs once a week on a
+// machine that is serving: it must cost nothing anybody notices, so it
+// pauses for a moment every hundred entries. Both are variables so that a
+// test can make a pass finish at once.
+var (
+	pacePause = time.Millisecond
+	paceEvery = 100
+	// reconcileBatch is the page of index rows read at a time. Pages, not a
+	// cursor: Each holds a read transaction open for its whole life, and the
+	// deletes made under one would sit in the WAL until it closed.
+	reconcileBatch = 500
+)
+
+// ErrReconcileRunning is RunReconcile's answer while a pass runs.
+var ErrReconcileRunning = errors.New("workers: a reconcile pass is running")
+
+// ReconcileReport is what one reconcile pass did. The admin API marshals it
+// as it stands (`kissmirror admin reconcile`).
+type ReconcileReport struct {
+	// Walked is the sidecars read, Added the rows written for objects the
+	// index did not know.
+	Walked int `json:"walked"`
+	Added  int `json:"added"`
+	// Scanned is the index rows examined, Removed the ones whose object is
+	// gone.
+	Scanned int `json:"scanned"`
+	Removed int `json:"removed"`
+	// Orphans is the files removed, Skipped the ones left alone because they
+	// had changed since they were reported, Unreadable the sidecars that
+	// could not be parsed and were removed with the rest.
+	Orphans    int `json:"orphans"`
+	Skipped    int `json:"skipped"`
+	Unreadable int `json:"unreadable"`
+	// Undescribed is the pairs whose object is on disk but does not carry the
+	// sidecar's stamp. Nothing is done about them here — `index restamp` is
+	// what repairs them — but the operator hears about them once per pass.
+	Undescribed int `json:"undescribed"`
+	// Errors counts the failures the pass walked past.
+	Errors int `json:"errors"`
+
+	// The data loss of hosted repos (hosted spec §11), reported and never
+	// removed: Missing is the hosted objects whose sidecar is there and whose
+	// bytes are not, each counted once whether its row, its sidecar or both
+	// said so; HostedUnreadable the hosted sidecars that cannot be parsed;
+	// Dangling the tags and dist-tags that point to nothing. MissingByRepo
+	// breaks Missing down; `kissmirror admin reconcile --accept-missing
+	// <repo>` removes what is left of them.
+	Missing          int            `json:"missing"`
+	HostedUnreadable int            `json:"hosted_unreadable"`
+	Dangling         int            `json:"dangling"`
+	MissingByRepo    map[string]int `json:"missing_by_repo,omitempty"`
+	// FinishedDeletes is the hosted keys whose bytes were gone because a
+	// delete had removed them, its tombstone naming the same sha256, and a
+	// crash had cut it short: what was left of them went, and none is a
+	// loss (review M2).
+	FinishedDeletes int `json:"finished_deletes,omitempty"`
+	// HostedNoSidecar is the hosted objects whose bytes are there and whose
+	// sidecar is not, older than the grace period, with no tombstone that
+	// names their bytes, and either an index row, which proves the upload
+	// was answered (Plan P Task 9 review I1), or bytes older than the
+	// index's build, which may be an original a rebuild could not index
+	// (final review I1): kept and not served until the sidecar is restored
+	// from a backup.
+	HostedNoSidecar int `json:"hosted_no_sidecar"`
+
+	// loss is the counts per repo the events are raised from.
+	loss map[string]*repoLoss
+}
+
+// repoLoss is what one pass found lost in one hosted repo.
+type repoLoss struct {
+	missing, unreadable, dangling, noSidecar int
+}
+
+// lost returns the loss of a repo, creating it.
+func (r *ReconcileReport) lost(repo string) *repoLoss {
+	if r.loss == nil {
+		r.loss = map[string]*repoLoss{}
+	}
+	l := r.loss[repo]
+	if l == nil {
+		l = &repoLoss{}
+		r.loss[repo] = l
+	}
+	return l
+}
+
+// noteMissing counts one hosted object whose bytes are gone.
+func (r *ReconcileReport) noteMissing(repo string) {
+	r.Missing++
+	r.lost(repo).missing++
+	if r.MissingByRepo == nil {
+		r.MissingByRepo = map[string]int{}
+	}
+	r.MissingByRepo[repo]++
+}
+
+// RunReconcile walks the store and the index against each other (spec §9.3):
+// it adds a row for every complete object the index does not know, deletes
+// every row whose object is gone, and removes the orphan files older than
+// store.OrphanGrace. Younger orphans are left alone — they can be a commit
+// in progress, here or, on a shared store, on another node.
+//
+// The two rules OCI spec §6.4 adds are the store's orphans like any other,
+// so this pass needs nothing of its own for them: a blob that no sidecar
+// references is reported once it is older than the grace period and removed
+// only if nothing referenced it in between (store.FS.RemoveOrphan), and a
+// reference whose blob is gone loses its row in phase 2, because the store
+// answers "not cached" for it, and its sidecar in phase 3.
+//
+// A hosted repo's objects are originals (hosted spec §11): a row or a
+// sidecar whose bytes are gone is data loss, counted, logged per key and
+// raised as one event per repo per pass with the gauge
+// kissmirror_hosted_missing_objects (Plan P ruling R10), and neither is
+// removed. An unreadable hosted sidecar is reported and kept too. Only a
+// hosted object without a sidecar, older than the grace period, without an
+// index row, and newer than the index's build is removed: an upload that
+// never committed (Plan P ruling R24 writes the row after the sidecar,
+// final review I1). Otherwise its bytes may be an original: they go only
+// as the end of a delete a crash cut short, its tombstone naming their
+// sha256, and are otherwise kept and reported (Plan P Task 9 review I1). A
+// fourth phase reports the tags and dist-tags whose target is gone.
+//
+// It runs weekly and paces itself, so it is not a rebuild: a rebuild is what
+// fills an index that describes nothing, and this pass refuses to run before
+// one has finished, because every row it would then find missing is a row
+// the rebuild is about to write.
+//
+// A pass that finishes records the date, here rather than in the loop, so
+// that a pass an operator triggered also defers the weekly one: the schedule
+// belongs to the data directory, and the work is the same work. A pass that
+// failed records nothing — the next tick tries again.
+func (w *Workers) RunReconcile(ctx context.Context) (ReconcileReport, error) {
+	var rep ReconcileReport
+	// One pass at a time (review M5): two would walk the same store, count
+	// the same losses twice and race each other's removals. A second one
+	// is refused at once rather than queued: its report would be the
+	// first's.
+	select {
+	case w.reconcileSem <- struct{}{}:
+		defer func() { <-w.reconcileSem }()
+	default:
+		return rep, ErrReconcileRunning
+	}
+	if !w.deps.Index.Ready() {
+		return rep, ErrIndexNotReady
+	}
+	if err := w.reconcileStore(ctx, &rep); err != nil {
+		return rep, err
+	}
+	if err := w.reconcileIndex(ctx, &rep); err != nil {
+		return rep, err
+	}
+	if err := w.removeOrphans(ctx, &rep); err != nil {
+		return rep, err
+	}
+	if err := w.reconcilePointers(ctx, &rep); err != nil {
+		return rep, err
+	}
+	w.reportReconcile(rep)
+	w.reportLoss(rep)
+	w.markReconciled(w.clock.Now())
+	return rep, nil
+}
+
+// markReconciled records when a pass finished, in this process and in the
+// index, which is what carries the schedule across restarts.
+func (w *Workers) markReconciled(at time.Time) {
+	w.due.mu.Lock()
+	w.due.reconcile = at
+	w.due.mu.Unlock()
+	w.report("reconcile", w.deps.Index.SetReconciledAt(at))
+}
+
+// reconcileStore walks meta/ and adds a row for every object the index does
+// not hold. The access time of a new row is now, like a rebuild's, so that
+// an object the index had forgotten is not evicted the same night.
+//
+// The upsert runs outside the object's key lock, so a cleanup or a purge that
+// deletes the object between the sidecar read and the write leaves a row for
+// an object that is gone. It lives for one pass: phase 2 of this same pass
+// looks the object up again under the lock and removes the row.
+func (w *Workers) reconcileStore(ctx context.Context, rep *ReconcileReport) error {
+	now := w.clock.Now()
+	err := w.deps.Store.Walk(ctx, func(m *store.Meta) error {
+		rep.Walked++
+		w.pace(ctx, rep.Walked)
+		if _, ok, err := w.deps.Index.Get(m.Repo, m.Upstream, m.Key); err != nil {
+			return err
+		} else if ok {
+			return nil
+		}
+		if err := w.deps.Index.Upsert(index.RowFromMeta(m, now)); err != nil {
+			return err
+		}
+		rep.Added++
+		return nil
+	})
+	if err != nil && ctx.Err() == nil {
+		return fmt.Errorf("workers: reconcile: %w", err)
+	}
+	return ctx.Err()
+}
+
+// reconcileIndex pages through the rows and deletes the ones whose object is
+// no longer in the store. It deletes through the engine, which looks again
+// under the object's lock: a replace in progress can commit between a look
+// here and a delete here, and the row of a live object would be lost until
+// next week.
+//
+// An object that is there but does not carry its sidecar's stamp keeps its
+// row: the engine answers "not gone" for it, so a whole store restored by a
+// backup tool that rounds timestamps keeps its index while `index restamp`
+// is run.
+func (w *Workers) reconcileIndex(ctx context.Context, rep *ReconcileReport) error {
+	var after index.Row
+	for {
+		rows, err := w.deps.Index.Page(after, reconcileBatch)
+		if err != nil {
+			return fmt.Errorf("workers: reconcile: %w", err)
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		for _, row := range rows {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			rep.Scanned++
+			w.pace(ctx, rep.Scanned)
+			id := store.ID{Repo: row.Repo, Upstream: row.Upstream, Key: row.Key}
+			if id.Hosted() {
+				w.checkHostedRow(ctx, id, row, rep)
+				continue
+			}
+			switch removed, err := w.deps.Engine.DeleteRowIfGone(ctx, id); {
+			case err != nil:
+				rep.Errors++
+				w.log.Warn("reconcile could not remove the row of a missing object", "id", id.String(), "err", err)
+			case removed:
+				rep.Removed++
+			}
+		}
+		after = rows[len(rows)-1]
+	}
+}
+
+// checkHostedRow is phase 2 for a hosted row: a row whose object is gone
+// is data loss, which is counted and logged, and the row stays, so that the
+// listing and the operator still see what was published (hosted spec §11).
+// An object that is there but does not carry its sidecar's stamp is not
+// lost: `index restamp` repairs it. Nor is one whose bytes are there and
+// whose sidecar is not (Stat answers "not found" for it): the bytes are
+// judged at their path, and phase 3 judges the object, which it walks as
+// an object without a sidecar (Plan P Task 9 review I1).
+func (w *Workers) checkHostedRow(ctx context.Context, id store.ID, row index.Row, rep *ReconcileReport) {
+	_, err := w.deps.Store.Stat(ctx, id)
+	switch {
+	case err == nil, errors.Is(err, store.ErrNotDescribed):
+	case errors.Is(err, store.ErrUnreadable):
+		// The bytes may well be there: phase 3 reports the sidecar as
+		// unreadable, and counting it missing here too would count it twice.
+	case errors.Is(err, store.ErrNotFound):
+		switch there, err := w.hasObject(ctx, id); {
+		case err != nil:
+			rep.Errors++
+			w.log.Warn("reconcile could not look at the bytes of a hosted object", "id", id.String(), "err", err)
+			return
+		case there:
+			return
+		}
+		if w.finishedDelete(ctx, id, row.SHA256, row.PublishedAt, rep) {
+			return
+		}
+		rep.noteMissing(id.Repo)
+		w.log.Error("a hosted object is missing from the store: its bytes are gone, and only a backup has them",
+			"repo", id.Repo, "key", id.Key)
+	default:
+		rep.Errors++
+		w.log.Warn("reconcile could not look at a hosted object", "id", id.String(), "err", err)
+	}
+}
+
+// removeOrphans removes the files that belong to no complete, described
+// object and are older than the grace period. A file that was written again
+// since it was reported is left alone: between the report and here a commit
+// can have put a live object at that path.
+//
+// A hosted repo's sidecar without its bytes, or one that cannot be read, is
+// reported and kept (hosted spec §11): the first is counted as missing
+// unless phase 2 already counted it by its row. A hosted object without a
+// sidecar is judged by hostedWithoutSidecar.
+func (w *Workers) removeOrphans(ctx context.Context, rep *ReconcileReport) error {
+	notices, err := w.deps.Store.Orphans(ctx, store.OrphanGrace, func(o store.Orphan) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rep.Scanned++
+		w.pace(ctx, rep.Scanned)
+		switch {
+		case o.Hosted && o.Reason == store.ReasonNoSidecar:
+			w.hostedWithoutSidecar(ctx, o, rep)
+		case o.Hosted:
+			w.keepHostedOrphan(ctx, o, rep)
+		default:
+			w.removeOrphan(ctx, o, rep)
+		}
+		return nil
+	})
+	rep.Undescribed = notices.Undescribed
+	if err == nil || ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// Orphans returns this after the walk, counting the entries it could not
+	// examine: they were left alone, which is the safe half of the failure,
+	// but an operator must hear about a store it cannot read.
+	rep.Errors++
+	w.log.Warn("reconcile could not examine part of the store", "err", err)
+	w.event("warn", "reconcile could not examine part of the store")
+	return nil
+}
+
+// removeOrphan removes one orphan file, unless it changed since it was
+// reported.
+func (w *Workers) removeOrphan(ctx context.Context, o store.Orphan, rep *ReconcileReport) {
+	switch err := w.deps.Store.RemoveOrphan(ctx, o); {
+	case errors.Is(err, store.ErrOrphanChanged):
+		rep.Skipped++
+		return
+	case err != nil:
+		rep.Errors++
+		w.log.Warn("reconcile could not remove an orphan", "reason", o.Reason, "err", err)
+		return
+	}
+	rep.Orphans++
+	if o.Reason == store.ReasonUnreadable {
+		rep.Unreadable++
+	}
+}
+
+// hostedWithoutSidecar judges a hosted object whose bytes are there and
+// whose sidecar is not, older than the grace period (Plan P Task 9 review
+// I1). With an index row it was published: a delete that removed the
+// sidecar and stopped there is finished when its tombstone names the row's
+// sha256 and is no older than the publish; anything else keeps the bytes
+// and the row, reported, since present bytes are never removed whatever
+// their sidecar says (hosted spec §14). Without a row, hostedWithoutRow
+// judges it.
+func (w *Workers) hostedWithoutSidecar(ctx context.Context, o store.Orphan, rep *ReconcileReport) {
+	row, ok, err := w.deps.Index.Get(o.ID.Repo, o.ID.Upstream, o.ID.Key)
+	switch {
+	case err != nil:
+		rep.Errors++
+		w.log.Warn("reconcile could not look up the row of a hosted object without a sidecar; it is kept",
+			"repo", o.ID.Repo, "key", o.ID.Key, "err", err)
+		return
+	case !ok:
+		w.hostedWithoutRow(ctx, o, rep)
+		return
+	}
+	if w.finishedDelete(ctx, o.ID, row.SHA256, row.PublishedAt, rep) {
+		return
+	}
+	w.keepWithoutSidecar(o, row.SHA256, rep)
+}
+
+// hostedWithoutRow judges a hosted object that has neither sidecar nor index
+// row (Plan P final review I1). A row is written after the sidecar (Plan P
+// ruling R24), so bytes that arrived after the index was built, newer than
+// Index.BuiltAt, are an upload that was never answered, and they go. Older
+// bytes may be a published original whose sidecar was lost before a
+// rebuild, which could then write no row for it: they go only as the end
+// of a delete a crash cut short, its tombstone naming their sha256, and are
+// otherwise kept and reported. A build time the index cannot give, or does
+// not have, keeps them too.
+func (w *Workers) hostedWithoutRow(ctx context.Context, o store.Orphan, rep *ReconcileReport) {
+	// A row missing because its write failed is no evidence: nothing is
+	// judged by it until the hosted resync has run (Plan Q final review
+	// I2), and the next pass looks again.
+	if w.deps.Index.HostedStale() {
+		rep.Skipped++
+		return
+	}
+	built, err := w.deps.Index.BuiltAt()
+	if err != nil {
+		rep.Errors++
+		w.log.Warn("reconcile could not read when the index was built; a hosted object without a sidecar is kept",
+			"repo", o.ID.Repo, "key", o.ID.Key, "err", err)
+		return
+	}
+	if !built.IsZero() && o.ModTime.After(built) {
+		w.removeUnanswered(ctx, o, rep)
+		return
+	}
+	if w.deps.Hosted != nil {
+		done, err := w.deps.Hosted.FinishDeletedWithoutRow(ctx, o)
+		switch {
+		case err != nil:
+			rep.Errors++
+			w.log.Warn("reconcile could not look at the tombstone of a hosted object without a sidecar; it is kept",
+				"repo", o.ID.Repo, "key", o.ID.Key, "err", err)
+			return
+		case done:
+			rep.FinishedDeletes++
+			return
+		}
+	}
+	w.keepWithoutSidecar(o, "", rep)
+}
+
+// keepWithoutSidecar counts and logs a hosted object whose sidecar is gone
+// and whose bytes are kept (Plan P Task 9 review I1, final review I1): sha
+// is its row's, "" when it has none.
+func (w *Workers) keepWithoutSidecar(o store.Orphan, sha string, rep *ReconcileReport) {
+	rep.HostedNoSidecar++
+	rep.lost(o.ID.Repo).noSidecar++
+	w.log.Error("a published hosted object has lost its sidecar: its bytes are kept, and it is not served; "+
+		"restore its sidecar from a backup, then run kissmirror index restamp if the copy lost its times",
+		"repo", o.ID.Repo, "key", o.ID.Key, "sha256", sha, "path", o.Path)
+}
+
+// removeUnanswered removes a hosted object without a sidecar and without a
+// row, an upload that was never answered, through the hosted service, which
+// takes the key's package lock and then its object's lock (Plan P final
+// review I2): the store's own removal checks the file's time, but a publish
+// of the key could otherwise land between that check and the removal.
+// Without the hosted service nothing is removed: the file is counted as
+// skipped, and the next pass looks again.
+func (w *Workers) removeUnanswered(ctx context.Context, o store.Orphan, rep *ReconcileReport) {
+	if w.deps.Hosted == nil {
+		rep.Skipped++
+		return
+	}
+	switch gone, err := w.deps.Hosted.RemoveUnanswered(ctx, o); {
+	case errors.Is(err, store.ErrOrphanChanged):
+		rep.Skipped++
+	case err != nil:
+		rep.Errors++
+		w.log.Warn("reconcile could not remove an unanswered hosted upload", "repo", o.ID.Repo, "key", o.ID.Key, "err", err)
+	case gone:
+		rep.Orphans++
+	default:
+		rep.Skipped++
+	}
+}
+
+// hasObject reports whether the bytes of a hosted object are at their path,
+// whatever its sidecar says. A store that cannot look answers false, as
+// Stat's "not found" did.
+func (w *Workers) hasObject(ctx context.Context, id store.ID) (bool, error) {
+	l, ok := w.deps.Store.(interface {
+		HasObject(ctx context.Context, id store.ID) (bool, error)
+	})
+	if !ok {
+		return false, nil
+	}
+	return l.HasObject(ctx, id)
+}
+
+// finishedDelete asks the hosted service whether a hosted key whose bytes
+// are gone was deleted, its tombstone naming the same sha256, and has it
+// finish that delete (review M2): true means it did, and there is no loss.
+func (w *Workers) finishedDelete(ctx context.Context, id store.ID, sha string, published time.Time, rep *ReconcileReport) bool {
+	if w.deps.Hosted == nil {
+		return false
+	}
+	done, err := w.deps.Hosted.FinishDeleted(ctx, id, sha, published)
+	if err != nil {
+		rep.Errors++
+		w.log.Warn("reconcile could not look at the tombstone of a hosted object", "id", id.String(), "err", err)
+		return false
+	}
+	if done {
+		rep.FinishedDeletes++
+	}
+	return done
+}
+
+// keepHostedOrphan counts a hosted sidecar that phase 3 must not remove.
+// A failure to read the index is counted and the walk goes on (Plan P Task
+// 9 review Minor 1): one row the index cannot give must not leave the rest
+// of the store unexamined.
+func (w *Workers) keepHostedOrphan(ctx context.Context, o store.Orphan, rep *ReconcileReport) {
+	if o.Reason == store.ReasonUnreadable {
+		rep.HostedUnreadable++
+		rep.lost(o.ID.Repo).unreadable++
+		w.log.Error("a hosted sidecar cannot be read; it is kept, and its object is not served",
+			"repo", o.ID.Repo, "key", o.ID.Key, "path", o.Path)
+		return
+	}
+	// The row of a lost object was counted in phase 2; a sidecar the index
+	// has no row for (a rebuild indexes complete objects only) is counted
+	// here.
+	if _, ok, err := w.deps.Index.Get(o.ID.Repo, o.ID.Upstream, o.ID.Key); err != nil {
+		rep.Errors++
+		w.log.Warn("reconcile could not look up the row of a hosted sidecar without its object; it is kept",
+			"repo", o.ID.Repo, "key", o.ID.Key, "err", err)
+		return
+	} else if ok {
+		return
+	}
+	if w.finishedDelete(ctx, o.ID, "", time.Time{}, rep) {
+		return
+	}
+	rep.noteMissing(o.ID.Repo)
+	w.log.Error("a hosted object is missing from the store: its bytes are gone, and only a backup has them",
+		"repo", o.ID.Repo, "key", o.ID.Key)
+}
+
+// reconcilePointers is phase 4: the tags and dist-tags of hosted repos whose
+// target is gone, reported per pointer in the log and counted (hosted spec
+// §11). The hosted service judges them, by format.
+func (w *Workers) reconcilePointers(ctx context.Context, rep *ReconcileReport) error {
+	if w.deps.Hosted == nil {
+		return nil
+	}
+	for _, repo := range w.deps.Config.Repos {
+		if !repo.Hosted() {
+			continue
+		}
+		ps, err := w.deps.Hosted.DanglingPointers(ctx, repo)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			rep.Errors++
+			w.log.Warn("reconcile could not judge the pointers of a hosted repo", "repo", repo.Name, "err", err)
+			continue
+		}
+		for _, p := range ps {
+			rep.Dangling++
+			rep.lost(repo.Name).dangling++
+			w.log.Error("a tag or dist-tag of a hosted repo points to nothing", "repo", repo.Name,
+				"kind", p.Kind, "scope", p.Scope, "name", p.Name, "target", p.Target)
+		}
+	}
+	return nil
+}
+
+// reportLoss sets kissmirror_hosted_missing_objects for every hosted repo,
+// and raises one event per repo that lost something (Plan P ruling R10):
+// never one per key, which would push everything else out of the ring of
+// fifty.
+func (w *Workers) reportLoss(rep ReconcileReport) {
+	for _, repo := range w.deps.Config.Repos {
+		if repo.Hosted() {
+			w.m.hostedMissing.Set(float64(rep.MissingByRepo[repo.Name]), repo.Name)
+		}
+	}
+	repos := make([]string, 0, len(rep.loss))
+	for repo := range rep.loss {
+		repos = append(repos, repo)
+	}
+	sort.Strings(repos)
+	for _, repo := range repos {
+		l := rep.loss[repo]
+		// A hosted repo that has left the configuration still holds
+		// originals: its figure is set too.
+		w.m.hostedMissing.Set(float64(l.missing), repo)
+		var parts []string
+		if l.missing > 0 {
+			parts = append(parts, fmt.Sprintf("%s missing from the store", count(l.missing, "hosted object is", "hosted objects are")))
+		}
+		if l.unreadable > 0 {
+			parts = append(parts, count(l.unreadable, "hosted sidecar cannot be read", "hosted sidecars cannot be read"))
+		}
+		if l.dangling > 0 {
+			parts = append(parts, fmt.Sprintf("%s to nothing", count(l.dangling, "tag or dist-tag points", "tags or dist-tags point")))
+		}
+		if l.noSidecar > 0 {
+			parts = append(parts, fmt.Sprintf("%s, kept and not served", count(l.noSidecar, "published hosted object has lost its sidecar", "published hosted objects have lost their sidecar")))
+		}
+		// accept-missing removes what is gone; a sidecar-less original is
+		// not gone, and only a restore of its sidecar brings it back. The
+		// gauge counts the missing objects only, so it is not named for the
+		// sidecar-less ones, which the log names (Plan P final review F3).
+		see := "see the log and kissmirror_hosted_missing_objects"
+		advice := fmt.Sprintf("restore from a backup, or accept the loss with kissmirror admin reconcile --accept-missing %s", repo)
+		if l.missing+l.unreadable+l.dangling == 0 {
+			see = "the log names their keys"
+			advice = "restore their sidecars from a backup, then run kissmirror index restamp if the copy lost its times"
+		} else if l.noSidecar > 0 {
+			advice = fmt.Sprintf("restore from a backup (a lost sidecar too, then kissmirror index restamp if the copy lost its times), "+
+				"or accept the loss of what is missing with kissmirror admin reconcile --accept-missing %s", repo)
+		}
+		w.deps.Events.Add(metrics.Event{Time: w.clock.Now(), Level: "warn", Repo: repo, Message: fmt.Sprintf(
+			"%s: %s; %s, %s", repo, strings.Join(parts, "; "), see, advice)})
+	}
+}
+
+// count is "1 thing is" or "3 things are".
+func count(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+// pace pauses for a moment every paceEvery entries, so that a weekly walk of
+// a store with millions of files does not compete with what the machine is
+// really for.
+func (w *Workers) pace(ctx context.Context, n int) {
+	if n%paceEvery == 0 {
+		w.clock.Sleep(ctx, pacePause)
+	}
+}
+
+// reportReconcile logs and announces what the pass changed. It is one event
+// per pass, not one per file: the ring holds fifty, and a store that comes
+// back from a bad backup would otherwise push everything else out of it.
+func (w *Workers) reportReconcile(rep ReconcileReport) {
+	// One line and one event, whatever the pass found: a store whose stamps
+	// are all wrong is the case an operator must not miss, and it changes
+	// nothing, so it would otherwise be silent.
+	if rep.Undescribed > 0 {
+		w.log.Warn("objects do not carry their sidecar's stamp and are neither served nor removed",
+			"objects", rep.Undescribed)
+		w.event("warn", "%d objects do not carry their sidecar's stamp: run kissmirror index restamp", rep.Undescribed)
+	}
+	if rep.Added+rep.Removed+rep.Orphans+rep.Errors == 0 {
+		return
+	}
+	w.log.Info("reconcile finished", "walked", rep.Walked, "added", rep.Added, "scanned", rep.Scanned,
+		"removed", rep.Removed, "orphans", rep.Orphans, "skipped", rep.Skipped,
+		"unreadable", rep.Unreadable, "undescribed", rep.Undescribed, "errors", rep.Errors)
+	level := "info"
+	if rep.Unreadable > 0 || rep.Errors > 0 {
+		level = "warn"
+	}
+	w.event(level, "reconcile added %d rows, removed %d rows and %d orphan files (%d unreadable sidecars)",
+		rep.Added, rep.Removed, rep.Orphans, rep.Unreadable)
+}
+```
+
+Replace `internal/workers/retention.go`:
+
+```go
+package workers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/hosted"
+)
+
+// Retention in the cleanup pass (hosted spec §9.4, Plan P ruling R17 as
+// amended by review M4): the nightly pass applies the retention rules of
+// every hosted repo after the three cleanup rules, under the same one-pass
+// lock. No other pass does: one for a full disk or for max_size, since
+// retention frees no room on purpose and must not run every minute the disk
+// is low, and not `kissmirror admin cleanup` either, which is cleanup only.
+// Retention by hand is RunRetention, the pass of one repo that `kissmirror
+// retention run` asks for: after its plan, past the safety valve only when
+// confirmed, audited as the admin who asked.
+
+// RetentionSummary is what retention did to one repo within a cleanup pass.
+// Error is the error that stopped it, if any; the other repos still ran.
+type RetentionSummary struct {
+	hosted.RetentionReport
+	Error string `json:"error,omitempty"`
+	// Note says why a repo with rules had no pass: "skipped: read_only",
+	// a repo that read_only freezes (review I6), which is not audited.
+	Note string `json:"note,omitempty"`
+}
+
+// NoteReadOnly is the Note of a read-only repo's summary.
+const NoteReadOnly = "skipped: read_only"
+
+// ErrNotHosted is a retention run asked for a repo that is not a configured
+// hosted repo.
+var ErrNotHosted = errors.New("workers: not a hosted repo")
+
+// ErrNoHosted is a retention run on workers built without the hosted
+// service.
+var ErrNoHosted = errors.New("workers: retention needs the hosted service")
+
+// systemCaller is who retention deletes as when nobody asked: the system,
+// via system, like the cleanup record (auth spec §8.2).
+var systemCaller = authz.Caller{Principal: auth.System, Via: audit.ViaSystem}
+
+// retains reports whether a cleanup pass of that reason runs retention: the
+// nightly one only (review M4).
+func retains(reason string) bool { return reason == ReasonNightly }
+
+// runRetention applies retention to every hosted repo with rules, as the
+// system, and adds what it did to the report. It runs under cleanupSem, with
+// the stamps just flushed, so that keep_if_used_days sees the last reads.
+// A repo whose pass fails is logged and the next one runs; a context that
+// ends stops them all.
+func (w *Workers) runRetention(ctx context.Context, p *pass) error {
+	if w.deps.Hosted == nil {
+		return nil
+	}
+	for _, repo := range w.deps.Config.Repos {
+		if !repo.Hosted() || len(repo.Retention) == 0 {
+			continue
+		}
+		if repo.ReadOnly {
+			// Frozen with the rest of the repo's writes (review I6).
+			p.rep.Retention = append(p.rep.Retention, RetentionSummary{
+				RetentionReport: hosted.RetentionReport{Repo: repo.Name}, Note: NoteReadOnly})
+			continue
+		}
+		rep, err := w.deps.Hosted.Run(ctx, systemCaller, repo, false)
+		s := RetentionSummary{RetentionReport: rep}
+		if err != nil {
+			if ctx.Err() != nil {
+				p.rep.Retention = append(p.rep.Retention, s)
+				return ctx.Err()
+			}
+			s.Error = err.Error()
+			w.log.Warn("a retention pass failed", "repo", repo.Name, "err", err)
+		}
+		p.rep.Retention = append(p.rep.Retention, s)
+	}
+	return nil
+}
+
+// RunRetention runs one retention pass over a hosted repo now (`kissmirror
+// retention run`), as c, under the cleanup pass's lock so that it never
+// races the nightly one. confirm runs a pass the safety valve would stop.
+// The index must describe the store (ErrIndexNotReady): a plan made from a
+// partial index keeps what it does not see, but a pass is refused anyway,
+// like cleanup.
+func (w *Workers) RunRetention(ctx context.Context, c authz.Caller, repoName string, confirm bool) (hosted.RetentionReport, error) {
+	repo := w.deps.Config.Repo(repoName)
+	if repo == nil || !repo.Hosted() {
+		return hosted.RetentionReport{Repo: repoName}, fmt.Errorf("%w: %s", ErrNotHosted, repoName)
+	}
+	if w.deps.Hosted == nil {
+		return hosted.RetentionReport{Repo: repoName}, ErrNoHosted
+	}
+	select {
+	case w.cleanupSem <- struct{}{}:
+		defer func() { <-w.cleanupSem }()
+	case <-ctx.Done():
+		return hosted.RetentionReport{Repo: repoName}, ctx.Err()
+	}
+	// The hosted rows must describe the store too: a pass refuses while a
+	// failed hosted write waits for its resync (Plan Q final review I2).
+	if !w.deps.Index.Ready() || w.deps.Index.HostedStale() {
+		return hosted.RetentionReport{Repo: repoName}, ErrIndexNotReady
+	}
+	w.report("stamps", w.FlushStamps())
+	return w.deps.Hosted.Run(ctx, c, repo, confirm)
+}
+```
+
 - [ ] **Step 4: Run the tests**
 
-Run: `gofmt -l . ; go vet ./... && go vet -tags e2e,live,crash,bench ./... && CGO_ENABLED=1 go test -race -count=1 ./internal/hosted/ ./internal/cache/`
+Run: `gofmt -l . ; go vet ./... && go vet -tags e2e,live,crash,bench ./... && CGO_ENABLED=1 go test -race -count=1 ./internal/hosted/ ./internal/cache/ ./internal/workers/`
 Expected: `gofmt` prints nothing, `vet` is silent, PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add internal/cache/hosted.go internal/cache/hosted_test.go internal/hosted/delete.go internal/hosted/delete_test.go internal/hosted/hosted.go internal/hosted/pages.go internal/hosted/pages_test.go internal/hosted/publish.go internal/hosted/pypi.go internal/hosted/pypi_test.go
-git commit -m "feat(hosted): a pypi unit is a release named by its release key; the same file under another name is refused like the file it is, stored or deleted; a file published into a yanked or held release inherits its yank or hold; a unit reads no more than its release; DeleteUnit deletes a release under one lock; generations add the index rebuilds, and a failed hosted index write marks the index not ready"
+git add internal/cache/hosted.go internal/cache/hosted_test.go internal/format/format.go internal/hosted/delete.go internal/hosted/delete_test.go internal/hosted/harness_test.go internal/hosted/hold.go internal/hosted/hosted.go internal/hosted/lock.go internal/hosted/pages.go internal/hosted/pages_test.go internal/hosted/publish.go internal/hosted/pypi.go internal/hosted/pypi_test.go internal/hosted/reconcile.go internal/hosted/resync.go internal/hosted/resync_test.go internal/hosted/retention.go internal/workers/harness_test.go internal/workers/rebuild.go internal/workers/reconcile.go internal/workers/resync_test.go internal/workers/retention.go internal/workers/workers.go
+git commit -m "feat(hosted): a pypi unit is a release named by its release key; the same file under another name is refused like the file it is, stored or deleted; a file published into a yanked or held release inherits its yank or hold; a unit reads no more than its release; DeleteUnit deletes a release under one lock, whole once checked; generations add the index rebuilds; a failed hosted index write marks the hosted part of the index stale until the hosted resync, and the checks that read it wait"
 ```
 
 ---
@@ -16359,7 +21820,7 @@ The parsers of client data, pure functions with bounds (hosted spec §8.2; rulin
 - **`NormalizeVersion`** validates a version under PEP 440 and returns its canonical form, ASCII only, numbers kept as strings. A version or a canonical form longer than 128 bytes is refused (`1r` is `1.post0`: FuzzPEP440 found a version that grew past the bound).
 - **`ParseDistFilename`** reads a wheel (PEP 427, with its build tag and tag sets) or an sdist (`.tar.gz`) file name as pip's `packaging` does, returns the normalised project and the canonical version, and refuses anything else past 240 bytes. A legacy `.zip` sdist is refused, "sdists are .tar.gz (PEP 625)". **`Dist.Identity`** is what pip and uv take the file for however it is spelt: the project escaped and lower-cased, the release key, and a wheel's build tag and lower-cased, sorted tag sets, or an sdist's kind (Q28).
 - **`ReadUploadForm`** streams the legacy form: fields held within their bounds (64 KiB, 1 MiB for `description` and `license`, 256 fields, 2 MiB of values, 3 MiB of head), the `content` part handed over unread, and `Finish` refusing a part after it and a tail past 64 KiB. Typed refusals (`ErrBadForm`) are told from the body's own errors.
-- **`ReadWheelMetadata`** reads a wheel's one top-level `.dist-info/METADATA` and checks its `Name` and `Version` against the file name. Before `archive/zip` parses anything, `checkDirectory` reads the end record (and the zip64 locator and record) and refuses a declared count past 100,000 entries or a directory past 32 MiB, and counts the headers as they stream (Q32). The zip reader then sees only what was checked (Q38): a positional reader allows the tail, the zip64 locator and record, and the checked directory with 64 KiB of slack; a directory that does not end where the end record starts (prepended data or a gap), a 32-bit size or count at its all-ones marker without a consistent zip64 record, and a zip64 locator whose disk fields are not 0 and 1 are refused. `METADATA` is read inflated within about 760 KiB (zip bombs) and 10,000 header lines, and at most four wheels are read at once (`acquireWheelRead`, the fifth waiting as long as its client does).
+- **`ReadWheelMetadata`** reads a wheel's one top-level `.dist-info/METADATA` and checks its `Name` and `Version` against the file name. Before `archive/zip` parses anything, `checkDirectory` reads the end record (and the zip64 locator and record) and refuses a declared count past 100,000 entries or a directory past 32 MiB, and counts the headers as they stream (Q32). The zip reader then sees only what was checked (Q38): a positional reader allows the tail, the zip64 locator and record, and the checked directory with 64 KiB of slack; a directory that does not end where the end record starts (prepended data or a gap), a 32-bit size or count at its all-ones marker without a consistent zip64 record, and a zip64 locator whose disk fields are not 0 and 1 are refused. `METADATA` is read inflated within about 760 KiB (zip bombs) and 10,000 header lines, and at most four wheels are read at once (`acquireWheelRead`, the fifth waiting as long as its client does). A kept header (`Name`, `Version`, `Requires-Python`) is refused as soon as it passes its own bound (`MaxFilename`, `MaxVersion`, `MaxRequiresPython`), before a folded line is appended to it. Without that bound, a `Name` folded over 9,990 lines, in a wheel of 4 KB, allocated 3.6 GiB; now it takes a few kilobytes (Task 5 review I1). `FuzzPEP440` asserts that the canonical form stays within `MaxVersion`.
 
 The `Makefile` gains the four fuzz targets as separate lines; it is intermediate, and Task 6 adds `FuzzHostedPyPIUpload`. The two corpus files are inputs the fuzzers found.
 
@@ -16766,7 +22227,7 @@ func buildForm(t testing.TB, parts ...formField) (string, []byte) {
 	return w.FormDataContentType(), buf.Bytes()
 }
 
-// twineFields are the fields twine 6 sends for a wheel, before the file.
+// twineFields are the fields twine 7 (the version tested) sends for a wheel, before the file.
 func twineFields() []formField {
 	return []formField{
 		{name: ":action", value: "file_upload"},
@@ -17287,10 +22748,11 @@ func TestParseWheelMetadataSizeBound(t *testing.T) {
 	}
 }
 
-// TestMaxMetadataFitsTheRecord proves why MaxMetadata is not the 256 KiB of
-// store.MaxRecordFormat: the record's format document of Plan Q ruling Q11,
-// with the largest METADATA and the worst Requires-Python (every byte one
-// that JSON escapes to six), still fits the record.
+// TestMaxMetadataFitsTheRecord proves why MaxMetadata is not the 1 MiB of
+// store.MaxRecordFormat but some three quarters of it, less 8 KiB: the
+// record's format document of Plan Q ruling Q11, with the largest METADATA
+// base64-encoded and the worst Requires-Python (every byte one that JSON
+// escapes to six), still fits the record.
 func TestMaxMetadataFitsTheRecord(t *testing.T) {
 	doc, err := json.Marshal(map[string]string{
 		"requires_python": strings.Repeat("<", MaxRequiresPython),
@@ -17419,6 +22881,64 @@ func TestParseMetadataHeaderLinesBound(t *testing.T) {
 		if n > maxMetadataHeaderLines && !errors.Is(err, ErrBadWheel) {
 			t.Errorf("%d lines: %v; want ErrBadWheel", n, err)
 		}
+	}
+}
+
+// TestParseMetadataFoldedValueBound proves each kept header's own bound
+// holds across folded lines: a folded Requires-Python of exactly
+// MaxRequiresPython bytes is kept, one byte more is refused, and so are a
+// folded Name past MaxFilename and a folded Version past MaxVersion.
+func TestParseMetadataFoldedValueBound(t *testing.T) {
+	const meta = "Name: foo\nVersion: 1.0\n"
+	// "x", 126 folds of "x", then one of last: 1 + 2*126 + 1 + len(last).
+	folded := "Requires-Python: x\n" + strings.Repeat(" x\n", 126)
+	m, err := parseMetadataHeaders([]byte(meta + folded + " xx\n"))
+	if err != nil || len(m.RequiresPython) != MaxRequiresPython {
+		t.Errorf("a folded Requires-Python of %d bytes: %+v, %v", MaxRequiresPython, m, err)
+	}
+	for _, tc := range []struct {
+		name, doc string
+		bound     int
+	}{
+		{"Requires-Python", meta + folded + " xxx\n", MaxRequiresPython},
+		{"Name", "Name: foo\n" + strings.Repeat("\tbar\n", MaxFilename/4) + "Version: 1.0\n", MaxFilename},
+		{"Version", "Name: foo\nVersion: 1.0\n" + strings.Repeat(" 0\n", MaxVersion/2), MaxVersion},
+	} {
+		_, err := parseMetadataHeaders([]byte(tc.doc))
+		want := fmt.Sprintf("%s header is longer than %d bytes", tc.name, tc.bound)
+		if !errors.Is(err, ErrBadWheel) || !strings.Contains(err.Error(), want) {
+			t.Errorf("a folded %s past its bound: %v; want ErrBadWheel saying %q", tc.name, err, want)
+		}
+	}
+}
+
+// A kept header folded over thousands of lines (some 760 KiB of METADATA,
+// deflating to about a kilobyte in a wheel) was appended to line by line:
+// 3.6 GiB allocated before the Name was refused. It is refused once the
+// value passes its bound, having allocated little (Plan Q Task 5 review I1).
+func TestParseMetadataFoldedValueMemory(t *testing.T) {
+	fold := " " + strings.Repeat("a", 75) + "\n"
+	for _, head := range []string{"Name: foo\n", "Version: 1.0\n", "Requires-Python: >=3\n"} {
+		doc := []byte(head + strings.Repeat(fold, maxMetadataHeaderLines-10) + "\n")
+		var err error
+		alloc := allocated(func() { _, err = parseMetadataHeaders(doc) })
+		if !errors.Is(err, ErrBadWheel) {
+			t.Errorf("%q folded: %v; want ErrBadWheel", head, err)
+		}
+		if alloc > 1<<20 {
+			t.Errorf("%q folded: %d KiB allocated reading the headers", head, alloc>>10)
+		}
+	}
+	// The same through a wheel, where the METADATA deflates to little.
+	d, _ := ParseDistFilename("foo-1.0-py3-none-any.whl")
+	wheel := buildZip(t, zipEntry{"foo-1.0.dist-info/METADATA", "Name: foo\n" + strings.Repeat(fold, maxMetadataHeaderLines-10) + "Version: 1.0\n\n"})
+	var err error
+	alloc := allocated(func() { _, err = ParseWheelMetadata(bytes.NewReader(wheel), int64(len(wheel)), d) })
+	if !errors.Is(err, ErrBadWheel) {
+		t.Errorf("a wheel of %d bytes with a folded Name: %v; want ErrBadWheel", len(wheel), err)
+	}
+	if alloc > 16<<20 {
+		t.Errorf("a wheel of %d bytes with a folded Name: %d MiB allocated", len(wheel), alloc>>20)
 	}
 }
 
@@ -17861,7 +23381,7 @@ func FuzzPEP440(f *testing.F) {
 		if got == "" || got != strings.ToLower(got) || strings.ContainsAny(got, " \t\n\r\f\v-_") {
 			t.Fatalf("NormalizeVersion(%q) = %q, which is not canonical", v, got)
 		}
-		if len(got) > 2*MaxVersion {
+		if len(got) > MaxVersion {
 			t.Fatalf("NormalizeVersion(%q) = %q grew past its bound", v, got)
 		}
 	})
@@ -18848,7 +24368,8 @@ func ReadWheelMetadata(path string, d Dist) (*WheelMetadata, error) {
 //     zip bomb, or an entry that declares less than it inflates to, is cut
 //     at the bound and refused);
 //   - its headers (RFC 822, folded lines unfolded, at most 10,000 lines)
-//     give one Name and one Version, which match d's project and version,
+//     give one Name (at most MaxFilename bytes) and one Version (at most
+//     MaxVersion bytes), which match d's project and version,
 //     and at most one Requires-Python, of printable ASCII within
 //     MaxRequiresPython bytes.
 //
@@ -19116,11 +24637,21 @@ func findMetadata(files []*zip.File) (dir string, meta *zip.File, err error) {
 // metadata specification: RFC 822 headers, then a blank line and the
 // description as its body): Name, Version and Requires-Python. The body is
 // not read. A folded line (one starting with a space or a tab) continues the
-// header above it, and is unfolded with a single space.
+// header above it, and is unfolded with a single space. A kept value is
+// refused as soon as it passes its own bound (Name: MaxFilename, Version:
+// MaxVersion, Requires-Python: MaxRequiresPython), before a folded line is
+// appended to it: appended line by line, a header folded over the 10,000
+// lines would reallocate its value on each, gigabytes for a METADATA of
+// under a megabyte (Plan Q Task 5 review I1).
 func parseMetadataHeaders(b []byte) (*WheelMetadata, error) {
 	var name, version, requires *string
-	var cur *string // the value a folded line continues; nil for a header not kept
+	var cur *string   // the value a folded line continues; nil for a header not kept
+	var curKey string // the name of cur's header
+	var curBound int  // the longest value cur's header may keep, in bytes
 	var m WheelMetadata
+	tooLong := func() error {
+		return fmt.Errorf("%w: its METADATA's %s header is longer than %d bytes", ErrBadWheel, curKey, curBound)
+	}
 	for n := 0; len(b) > 0; n++ {
 		var line []byte
 		line, b, _ = bytes.Cut(b, []byte("\n"))
@@ -19136,7 +24667,11 @@ func parseMetadataHeaders(b []byte) (*WheelMetadata, error) {
 				return nil, fmt.Errorf("%w: its METADATA starts with a folded line", ErrBadWheel)
 			}
 			if cur != nil {
-				*cur += " " + strings.TrimSpace(string(line))
+				more := bytes.TrimSpace(line)
+				if len(*cur)+1+len(more) > curBound {
+					return nil, tooLong()
+				}
+				*cur += " " + string(more)
 			}
 			continue
 		}
@@ -19147,11 +24682,11 @@ func parseMetadataHeaders(b []byte) (*WheelMetadata, error) {
 		var slot **string
 		switch k := string(key); {
 		case strings.EqualFold(k, "Name"):
-			slot, cur = &name, &m.Name
+			slot, cur, curKey, curBound = &name, &m.Name, "Name", MaxFilename
 		case strings.EqualFold(k, "Version"):
-			slot, cur = &version, &m.Version
+			slot, cur, curKey, curBound = &version, &m.Version, "Version", MaxVersion
 		case strings.EqualFold(k, "Requires-Python"):
-			slot, cur = &requires, &m.RequiresPython
+			slot, cur, curKey, curBound = &requires, &m.RequiresPython, "Requires-Python", MaxRequiresPython
 		default:
 			cur = nil
 			continue
@@ -19159,7 +24694,10 @@ func parseMetadataHeaders(b []byte) (*WheelMetadata, error) {
 		if *slot != nil {
 			return nil, fmt.Errorf("%w: its METADATA has two %s headers", ErrBadWheel, key)
 		}
-		*slot, *cur = cur, strings.TrimSpace(string(value))
+		if value = bytes.TrimSpace(value); len(value) > curBound {
+			return nil, tooLong()
+		}
+		*slot, *cur = cur, string(value)
 	}
 	if name == nil || version == nil {
 		return nil, fmt.Errorf("%w: its METADATA has no Name or no Version", ErrBadWheel)
@@ -19405,14 +24943,14 @@ git commit -m "feat(pypi): the parsers of hosted uploads, bounded: PEP 440 versi
 
 ### Task 6: PyPI: the hosted repo, served
 
-The hosted pypi handler (hosted spec §8.2; rulings Q7 to Q12, Q20, Q21, Q28, Q33 to Q35, Q39, Q40, Q43). `pypi.New` returns it for a hosted repo.
+The hosted pypi handler (hosted spec §8.2; rulings Q7 to Q12, Q20, Q21, Q28, Q33 to Q35, Q39, Q40, Q43; final review I2, M2 to M4). `pypi.New` returns it for a hosted repo.
 
 - **Upload**: `POST /<repo>/`, `/<repo>/legacy` or `/<repo>/legacy/`, the legacy form with `:action=file_upload`, at the `write` level.
   - A declared body past `max_upload` plus the form's overhead is refused before reading (413, audited, by `Publish`); a form refused before its file has a key goes through `RefuseUpload`.
   - The file is staged by `hosted.Publish`. Under the package lock, `SameFile` compares `Dist.Identity` with the project's other files, then `Check` compares the file name with the form (name, version, `filetype`, `sha256_digest` when sent), reads a wheel's `METADATA` (its `Name` and `Version` must agree after canonicalisation) or bounds an sdist's `requires_python`, and derives the record's format document (the `METADATA` bytes) and summary (`requires_python`, `metadata_sha256`, `metadata_size`).
-  - The answers are PyPI.org's: 200 `OK` for a publish and for an identical retry (answered before the form's own checks, Q36); 400 `File already exists: …` for other bytes or the same file under another name ("which is stored" only when its bytes are there, Q43); 400 `This filename has already been used …` for a deleted name; 409 for a held file (Plan P's text), an undescribed, unreadable or lost object, or a tombstone conflict; 405 on a read_only repo (audited); 413 (streamed or declared); 507 when the disk is full; 503 while the audit log is down, and 503 with `Retry-After: 30` while the index is built; 400 with the reason for a refused form or check; 500 for `ErrInternal`.
-  - A body that fails or stalls, during the file or after it, answers 400 with `Connection: close` and commits nothing, recorded 499 when the client is gone; it is `hosted.ErrBody`, counted failed, not audited (Q34). A client that leaves while waiting for a wheel-read slot is the same (Q40), and the slot is always released.
-- **Pages**: `/simple/` lists the repo's projects, cached by the repo's generation; `/simple/<project>/` redirects to the normalised name, then renders PEP 503 HTML or PEP 691 JSON (API 1.1 with PEP 700's versions, sizes and upload times) from `Rows`, with hashes, `requires-python`, `yanked` with its reason and, for wheels, `data-core-metadata` (PEP 714). A page is cached by `(repo, project, json, generation)`, answers `Cache-Control: no-cache` with the weak ETag `W/"g<generation>-<html|json>"` (304 on a match), and carries the sandbox CSP. Renders are single-flighted; a project past 10,000 files answers 500, cached per generation and logged once (Q35); a render that panics answers 500 to every waiter, never 404 (Q39).
+  - The answers are PyPI.org's: 200 `OK` for a publish and for an identical retry (answered before the form's own checks, Q36); 400 `File already exists: …` for other bytes or the same file under another name ("which is stored" only when its bytes are there, Q43); 400 `This filename has already been used …` for a deleted name; 400 `File already exists` for other bytes over a held file too (final review M3); 409 for an undescribed, unreadable or lost object, or a tombstone conflict; 405 on a read_only repo (audited); 413 (streamed or declared); 507 when the disk is full; 503 while the audit log is down, and 503 with `Retry-After: 30` while the index is built or its hosted part is stale; 400 with the reason for a refused form or check; 500 for `ErrInternal`.
+  - A body that fails or stalls, during the file or after it, answers 400 with `Connection: close` and commits nothing, recorded 499 when the client is gone; it is `hosted.ErrBody`, counted failed, not audited (Q34). A body that fails while the head of the form is read is counted failed too, through `FailedUpload` (final review M2). A client that leaves while waiting for a wheel-read slot is the same (Q40), and the slot is always released.
+- **Pages**: `/simple/` lists the repo's projects, cached by the repo's generation; `/simple/<project>/` redirects to the normalised name, then renders PEP 503 HTML or PEP 691 JSON (API 1.1 with PEP 700's versions, sizes and upload times) from `Rows`, with hashes, `requires-python`, `yanked` with its reason and, for wheels, `data-core-metadata` (PEP 714). A page is cached by `(repo, project, json, generation)`, answers `Cache-Control: no-cache` with the weak ETag `W/"g<generation>-<html|json>"` (304 on a match), and carries the hosted files' CSP, `default-src 'none'; sandbox`, as the root listing does (final review M4). While the hosted part of the index is stale, the pages and the root listing answer 503 with `Retry-After: 30`, even for a page already cached (final review I2). Renders are single-flighted; a project past 10,000 files answers 500, cached per generation and logged once (Q35); a render that panics answers 500 to every waiter, never 404 (Q39).
 - **Files**: `/files/_hosted/<project>/<file>` is served through `Engine.ServeStored` with `Content-Security-Policy: default-src 'none'; sandbox` and `nosniff`; `<file>.metadata` answers the stored `METADATA` from the record with its sha256 as ETag.
 - **Delete** (Q33): `DELETE /<repo>/files/_hosted/<project>/<file>` at the `delete` level through `hosted.Delete`: 204, 404, 405 on a read_only repo (audited), 409 for a held file, an unreadable sidecar or a tombstone conflict, 503 while the audit log is down. A file's other methods answer `Allow: GET, HEAD, DELETE`.
 
@@ -19431,7 +24969,7 @@ The hosted pypi handler (hosted spec §8.2; rulings Q7 to Q12, Q20, Q21, Q28, Q3
 - Test: `internal/format/pypi/hosted_fuzz_test.go`
 
 **Interfaces:**
-- Consumes: Tasks 3 and 4's `format.Hosted` (`Publish`, `Delete`, `Rows`, `Record`, `Generation`, `RefuseUpload`), `hosted.Upload.SameFile`, `Check`, `Derived`, `SameFileError`, `ErrIndexNotReady`, `ErrBody`, `ErrInternal`; Task 5's parsers.
+- Consumes: Tasks 3 and 4's `format.Hosted` (`Publish`, `Delete`, `Rows`, `Record`, `Generation`, `RefuseUpload`, `FailedUpload`, `IndexReady`), `hosted.Upload.SameFile`, `Check`, `Derived`, `SameFileError`, `ErrIndexNotReady`, `ErrBody`, `ErrInternal`; Task 5's parsers.
 - Produces (package `pypi`): `pypi.New` serves a hosted repo through the unexported `hostedHandler`; `Format.renders` (the single flight); `pageKey.gen`; `Page.Versions []string` and `File.Size *int64`, `File.UploadTime string` in the JSON page; the root cache's `getGen`; `FuzzHostedPyPIUpload`; `FUZZ_TARGETS += ./internal/format/pypi:FuzzHostedPyPIUpload`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -19928,6 +25466,25 @@ func TestHostedPyPIRoundTrip(t *testing.T) {
 	}
 }
 
+// A hosted page and the root listing show what writers uploaded: they run
+// nothing, and a browser that opens them treats them as sandboxed, as it
+// does a hosted file (Plan Q final review M4).
+func TestHostedPyPIPagesAreSandboxed(t *testing.T) {
+	g := newHostedPyPI(t)
+	src := sdist(t, "demo-1.0", "Name: demo\n")
+	resp, body := g.upload("demo-1.0.tar.gz", src, uploadFields("demo", "1.0", "sdist", src)...)
+	g.want(resp, body, http.StatusOK)
+	for _, path := range []string{"/libs/simple/demo/", "/libs/simple/"} {
+		for _, accept := range []string{"", mediaJSON} {
+			resp, body := g.get(path, "Accept", accept)
+			g.want(resp, body, http.StatusOK)
+			if csp := resp.Header.Get("Content-Security-Policy"); csp != "default-src 'none'; sandbox" || resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+				t.Errorf("%s (%q): CSP %q", path, accept, csp)
+			}
+		}
+	}
+}
+
 // The page is rendered from the index, never from the sidecars (Plan Q
 // ruling Q20): a sidecar that cannot be read does not stop the page. A
 // change of the project renders it again, with a new ETag (Plan Q ruling
@@ -20007,13 +25564,15 @@ func TestHostedPyPIUploadAnswers(t *testing.T) {
 	if !strings.HasPrefix(body, "File already exists") {
 		t.Errorf("exists: %q", body)
 	}
-	// Held: 409, before the file's existence.
+	// Held: still PyPI's "File already exists", which twine recognises, not
+	// the hold, which the upload could never have passed anyway (Plan Q
+	// final review M3).
 	if err := g.svc.Hold(context.Background(), admin, g.repo, "demo==1.0", "legal"); err != nil {
 		t.Fatal(err)
 	}
 	resp, body = g.upload("demo-1.0.tar.gz", other, uploadFields("demo", "1.0", "sdist", other)...)
-	g.want(resp, body, http.StatusConflict)
-	if !strings.Contains(body, "held (legal)") {
+	g.want(resp, body, http.StatusBadRequest)
+	if !strings.HasPrefix(body, "File already exists") {
 		t.Errorf("held: %q", body)
 	}
 	if err := g.svc.Release(context.Background(), admin, g.repo, "demo==1.0"); err != nil {
@@ -20031,12 +25590,14 @@ func TestHostedPyPIUploadAnswers(t *testing.T) {
 	got := g.audit.take()
 	for _, want := range []string{
 		"publish refused files/demo/demo-1.0.tar.gz: exists",
-		"publish refused files/demo/demo-1.0.tar.gz: held",
 		"publish refused files/demo/demo-1.0.tar.gz: tombstone",
 	} {
 		if !slices.Contains(got, want) {
 			t.Errorf("audit %q, want %q", got, want)
 		}
+	}
+	if slices.Contains(got, "publish refused files/demo/demo-1.0.tar.gz: held") {
+		t.Errorf("audit %q: other bytes over a held file are refused as existing", got)
 	}
 	// No credentials: 401, which the auth audit records, not this one.
 	src2 := sdist(t, "demo-2.0", "Name: demo\n")
@@ -20534,6 +26095,31 @@ func TestHostedPyPIBodyFailsAfterTheFile(t *testing.T) {
 	}
 }
 
+// A body that fails while the head of the form is read, before the file's
+// part, is a body that could not be read too: 400 with Connection: close,
+// nothing audited, and counted as failed, as one that fails during or after
+// the file is (Plan Q final review M2).
+func TestHostedPyPIBodyFailsDuringTheFormHead(t *testing.T) {
+	g := newHostedPyPI(t)
+	src := sdist(t, "demo-1.0", "Name: demo\n")
+	ct, form := buildForm(t, append(uploadFields("demo", "1.0", "sdist", src), formField{name: "content", value: string(src), file: "demo-1.0.tar.gz"})...)
+	cut := io.MultiReader(bytes.NewReader(form[:40]), errReader{io.ErrUnexpectedEOF})
+	req := httptest.NewRequest(http.MethodPost, "/", cut)
+	req.Header.Set("Content-Type", ct)
+	req = req.WithContext(authz.WithCaller(req.Context(), authz.Caller{Principal: auth.Principal{Name: "ci-bot", Kind: auth.KindServiceAccount}}))
+	rec := httptest.NewRecorder()
+	g.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || rec.Header().Get("Connection") != "close" || !strings.Contains(rec.Body.String(), "could not be read whole") {
+		t.Fatalf("%d %v %q", rec.Code, rec.Header(), rec.Body.String())
+	}
+	if got := g.audit.take(); len(got) != 0 {
+		t.Errorf("audit %q", got)
+	}
+	if g.uploads("failed") != 1 || g.uploads("refused") != 0 {
+		t.Errorf("counted failed %d, refused %d; want 1, 0", g.uploads("failed"), g.uploads("refused"))
+	}
+}
+
 // DELETE of a hosted file deletes it through the hosted service (Plan Q
 // ruling Q33): 204, audited, tombstoned, so that its name, and every name
 // of the same file, is refused after; 404 for nothing there, 409 for a held
@@ -20736,16 +26322,25 @@ func TestHostedPyPIPageRenderPanicIs500(t *testing.T) {
 }
 
 // The identity rule and yank inheritance read the index (Plan Q rulings
-// Q28, Q31): a hosted index write that fails marks it not ready, so that a
-// respelling of a file whose row was not written, or of one whose
-// tombstone was not, is not published meanwhile; uploads answer 503 until
-// the rebuild restores the index (Plan Q re-review N4, ruling Q41).
+// Q28, Q31): a hosted index write that fails marks its hosted part stale,
+// so that a respelling of a file whose row was not written, or of one whose
+// tombstone was not, is not published meanwhile; uploads and pages answer
+// 503 until the hosted resync restores it, and the index stays ready for
+// everything else (Plan Q final review I2, which replaces ruling Q41's
+// instance-wide mark).
 func TestHostedPyPIIndexWriteFailureFailsClosed(t *testing.T) {
 	g := newHostedPyPI(t)
 	rebuild := func() {
 		t.Helper()
-		if _, err := g.ix.Rebuild(context.Background(), g.st, time.Now()); err != nil {
-			t.Fatal(err)
+		if !g.ix.Ready() || !g.ix.HostedStale() {
+			t.Fatalf("before the resync: ready %v, hosted stale %v; want true, true", g.ix.Ready(), g.ix.HostedStale())
+		}
+		resp, body := g.get("/libs/simple/demo/")
+		g.want(resp, body, http.StatusServiceUnavailable)
+		resp, body = g.get("/libs/simple/")
+		g.want(resp, body, http.StatusServiceUnavailable)
+		if cleared, err := g.svc.Resync(context.Background()); !cleared || err != nil {
+			t.Fatalf("resync: cleared %v, %v", cleared, err)
 		}
 	}
 	src := sdist(t, "demo-1.0", "Name: demo\n")
@@ -21543,6 +27138,7 @@ func (h *hostedHandler) upload(w http.ResponseWriter, r *http.Request) cache.Out
 	if err != nil {
 		early()
 		if !errors.Is(err, ErrBadForm) {
+			h.f.deps.Hosted.FailedUpload(h.repo.Name)
 			return h.bodyFailed(w, r)
 		}
 		h.f.deps.Hosted.RefuseUpload(ctx, c, h.repo.Name, "", clientText(err))
@@ -21872,6 +27468,13 @@ func (h *hostedHandler) page(w http.ResponseWriter, r *http.Request, project str
 		http.Error(w, "no acceptable representation: ask for HTML or PEP 691 JSON", http.StatusNotAcceptable)
 		return cache.Outcome{Status: http.StatusNotAcceptable}
 	}
+	// A page cached from rows that a failed write has since made wrong is
+	// not served, like one that would be rendered from them (Plan Q final
+	// review I2).
+	if !h.f.deps.Hosted.IndexReady() {
+		w.Header().Set("Retry-After", "30")
+		return cache.Fail(w, http.StatusServiceUnavailable, cache.Failed, "", "the index is being built: pages are back in a moment")
+	}
 	gen := h.f.deps.Hosted.Generation(h.repo.Name, project)
 	k := pageKey{repo: h.repo.Name, upstream: store.HostedUpstream, project: project, json: out.IsJSON(), gen: gen}
 	doc, ok := h.f.pages.Get(k)
@@ -21950,9 +27553,10 @@ func (h *hostedHandler) render(ctx context.Context, k pageKey) (*rendered, error
 
 // pageSecurity are the headers of a hosted page or listing: it shows what
 // writers uploaded (file names, a Requires-Python), escaped, and runs
-// nothing.
+// nothing; a browser that opens it sandboxes it, as it does a hosted file
+// (Plan Q final review M4).
 func pageSecurity(h http.Header) {
-	h.Set("Content-Security-Policy", "default-src 'none'")
+	h.Set("Content-Security-Policy", hostedFileCSP)
 	h.Set("X-Content-Type-Options", "nosniff")
 }
 
@@ -22019,9 +27623,11 @@ func (h *hostedHandler) root(w http.ResponseWriter, r *http.Request) cache.Outco
 		return cache.Outcome{Status: http.StatusNotAcceptable}
 	}
 	ix := h.f.deps.Index
-	if ix == nil || !ix.Ready() {
+	if ix == nil || !h.f.deps.Hosted.IndexReady() {
 		// A hosted repo's listing is its content, not a cache's: an empty
-		// one would say that nothing was ever published.
+		// one would say that nothing was ever published, and one read while
+		// the hosted part of the index is stale may be wrong (Plan Q final
+		// review I2).
 		w.Header().Set("Retry-After", "30")
 		return cache.Fail(w, http.StatusServiceUnavailable, cache.Failed, "", "the index is being built: the listing is back in a moment")
 	}
@@ -24642,7 +30248,8 @@ What an operator does with a hosted pypi repo (rulings Q13, Q26, Q30, Q33, Q43).
 
 - **The admin API** (`internal/admin/hostedapi`) serves `POST /hosted/pypi/yank`, `/hosted/pypi/unyank` and `/hosted/pypi/delete` on the admin socket, admin only through the repo check. The project and the version are normalised to the release key (`pypiUnit`): a bad project or version is 400. `hold` and `release` of a pypi repo take the same spelling.
   - `Status` maps `ErrNotYanked`, `ErrReadOnly` (a yank of a read_only repo is a conflict with the repo's state, not a wrong method), `ErrChanged`, `ErrHeld` and `ErrTombstoneConflict` to 409, `ErrTooManyFiles` to 507, and keeps `ErrInternal` at 500.
-  - A release's delete answers the unit and the number of files it deleted.
+  - A release's delete answers the unit and the number of files it deleted. When it fails after some of its files went, its error says how many went and that running it again finishes it, which `kissmirror pypi delete` prints as it is; the error keeps its kind and status (final review M7).
+  - `TestOpsNeedTheAdminRight` covers the release delete of a non-admin too: refused, audited `delete refused`, and the release's file still in the store (Task 8 review I1, final review M6).
 - **The CLI**: `kissmirror pypi yank <repo> <project> <version> [--reason …]`, `pypi unyank` and `pypi delete`, through the admin socket, each naming the normalised unit it changed. `hold` and `release` explain both kinds of unit. The usage goldens pin the words.
 - **The admin UI**: a pypi repo's retention page has a yank column, Yank with an optional reason or Unyank for a yanked release, with the session's form token and a notice after it; a read_only repo's shows the state without forms, and a 507 is headed "Too many files".
 - **`serve`** hands a test the hosted service (`serveHooks.hosted`), so that the commands' test can publish once the instance's index is ready.
@@ -24684,6 +30291,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24946,6 +30554,7 @@ func TestOpsNeedTheAdminRight(t *testing.T) {
 	g.publishPyPI("demo", "demo-1.0.tar.gz", "1.0")
 	_, checks["yank"] = g.ops.Yank(ctx, alice, "libs", "demo", "1.0", "x")
 	_, checks["unyank"] = g.ops.Unyank(ctx, alice, "libs", "demo", "1.0")
+	_, checks["delete"] = g.ops.DeleteRelease(ctx, alice, "libs", "demo", "1.0")
 	_, checks["reconcile"] = g.ops.Reconcile(ctx, alice)
 	_, checks["accept"] = g.ops.AcceptMissing(ctx, alice, "files")
 	for op, err := range checks {
@@ -24958,6 +30567,10 @@ func TestOpsNeedTheAdminRight(t *testing.T) {
 	}
 	if _, err := g.st.Stat(ctx, store.ID{Repo: "files", Upstream: store.HostedUpstream, Key: "ci/a"}); err != nil {
 		t.Errorf("a refused run deleted: %v", err)
+	}
+	// A refused release delete leaves the release (Plan Q final review M6).
+	if _, err := g.st.Stat(ctx, store.ID{Repo: "libs", Upstream: store.HostedUpstream, Key: "files/demo/demo-1.0.tar.gz"}); err != nil {
+		t.Errorf("a refused release delete deleted: %v", err)
 	}
 	var refused []string
 	records, _, err := audit.ReadDir(ctx, filepath.Join(g.data, "audit"), audit.Query{})
@@ -24973,7 +30586,7 @@ func TestOpsNeedTheAdminRight(t *testing.T) {
 	if st, _ := g.state("files/demo/demo-1.0.tar.gz"); st != "" {
 		t.Errorf("a refused yank yanked: %q", st)
 	}
-	want := "retention.pass refused|hold refused|release refused|tombstone.remove refused|yank refused|unyank refused|reconcile.accept_missing refused"
+	want := "retention.pass refused|hold refused|release refused|tombstone.remove refused|yank refused|unyank refused|delete refused|reconcile.accept_missing refused"
 	if strings.Join(refused, "|") != want {
 		t.Errorf("audit %q, want %q", strings.Join(refused, "|"), want)
 	}
@@ -25171,6 +30784,65 @@ func TestPyPIDeleteEndpoint(t *testing.T) {
 	want := "repo:libs ok|repo:libs ok|repo:libs refused|repo:frozen refused"
 	if strings.Join(got, "|") != want {
 		t.Errorf("audit %q, want %q", strings.Join(got, "|"), want)
+	}
+}
+
+// recordFailingStore fails the PutRecord calls after the first ok ones.
+type recordFailingStore struct {
+	*store.FS
+	mu sync.Mutex
+	ok int
+}
+
+func (s *recordFailingStore) PutRecord(ctx context.Context, key string, doc []byte) error {
+	s.mu.Lock()
+	if s.ok == 0 {
+		s.mu.Unlock()
+		return errors.New("store: disk I/O error")
+	}
+	s.ok--
+	s.mu.Unlock()
+	return s.FS.PutRecord(ctx, key, doc)
+}
+
+// A release delete that fails after some of its files went says how many
+// went, in the answer's error, which `kissmirror pypi delete` prints as it
+// is (Plan Q final review M7): the operator knows the release is partly
+// deleted, and that running the delete again finishes it.
+func TestAPartialReleaseDeleteSaysWhatWent(t *testing.T) {
+	g := newRig(t)
+	g.publishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+	g.publishPyPI("demo", "demo-1.0-py3-none-any.whl", "1.0")
+	eng, err := cache.New(cache.Options{Config: g.ops.Config, Store: g.st, Index: g.ix, Registry: metrics.NewRegistry(),
+		Tallies: metrics.NewTallies(), Events: metrics.NewEvents()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng.Close)
+	fs := &recordFailingStore{FS: g.st, ok: 1}
+	svc, err := hosted.New(hosted.Deps{Config: g.ops.Config, Store: fs, Index: g.ix, Engine: eng, Audit: g.az})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := &Ops{Authz: g.az, Hosted: svc, Workers: g.w, Config: g.ops.Config}
+	root := authz.Caller{Principal: auth.Root, Via: audit.ViaCLI, IP: "127.0.0.1"}
+	h := Handler(ops, g.ops.Config)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(authz.WithCaller(r.Context(), root)))
+	}))
+	t.Cleanup(srv.Close)
+	client := &admin.Client{Base: srv.URL}
+	var res DeleteResult
+	err = client.Do(ctx, http.MethodPost, PathPyPIDelete, nil, DeleteRequest{Repo: "libs", Project: "demo", Version: "1.0"}, &res)
+	if err == nil || !strings.Contains(err.Error(), "1 of the release's files was deleted before it stopped") {
+		t.Fatalf("a partial delete: %v", err)
+	}
+	// Run again, it finishes.
+	fs.mu.Lock()
+	fs.ok = 10
+	fs.mu.Unlock()
+	if err := client.Do(ctx, http.MethodPost, PathPyPIDelete, nil, DeleteRequest{Repo: "libs", Project: "demo", Version: "1.0"}, &res); err != nil || res.Files != 1 {
+		t.Fatalf("the second run: %+v, %v", res, err)
 	}
 }
 ```
@@ -26147,6 +31819,16 @@ func (o *Ops) DeleteRelease(ctx context.Context, c authz.Caller, repo, project, 
 		return res, err
 	}
 	res.Files, err = o.Hosted.DeleteUnit(ctx, c, r, res.Unit)
+	if err != nil && res.Files > 0 {
+		// The answer of a failure carries only its error, which is all
+		// `kissmirror pypi delete` prints: it says what went (Plan Q final
+		// review M7). The error's kind, and so its status, is kept.
+		files := fmt.Sprintf("%d of the release's files were", res.Files)
+		if res.Files == 1 {
+			files = "1 of the release's files was"
+		}
+		err = fmt.Errorf("%w (%s deleted before it stopped: run the delete again to finish it)", err, files)
+	}
 	return res, err
 }
 
@@ -28476,7 +34158,7 @@ The guides of hosted spec §10 for PyPI (rulings Q14, Q24, Q28, Q31, Q33, Q37).
   - **twine**: `~/.pypirc` with `__token__` and the token, the CI variables, `pip install` from the repo alone, and a file's `DELETE` with a delete-level token.
   - **uv publish**: an explicit index with its publish URL, its credentials by name, `uv publish --index`, and `uv add --index` pinning a package in `[tool.uv.sources]`.
   - **Poetry**: a repository, `http-basic`, `publish --build`, and an explicit source with `poetry add --source`.
-- **Pitfalls**: pip's `--extra-index-url` dependency confusion; yanks (skipped unless pinned with `==`); re-uploads (twine 7 refuses `--skip-existing` for any repository but PyPI's, so re-running `twine upload` for the same files succeeds as identical; `uv publish --index` and `poetry publish --skip-existing` skip what exists); a respelled file and a `.zip` sdist refused; a file uploaded into a yanked or held release yanked or held with it; the 503 with `Retry-After` while the index is built; deletes (`DELETE` at the delete level, `kissmirror pypi delete` for admins).
+- **Pitfalls**: pip's `--extra-index-url` dependency confusion; yanks (skipped unless pinned with `==`); re-uploads (twine 7, the version tested, refuses `--skip-existing` for any repository but PyPI's (final review M1), so re-running `twine upload` for the same files succeeds as identical; `uv publish --index` and `poetry publish --skip-existing` skip what exists); a respelled file and a `.zip` sdist refused; a file uploaded into a yanked or held release yanked or held with it; the 503 with `Retry-After` while the index is built; deletes (`DELETE` at the delete level, `kissmirror pypi delete` for admins).
 - **The Hosted guide** (`/_guides/hosted`) gains a pypi repo in its layout, whose development releases retention keeps five of per project, says that `match` runs against the release key, and shows a yank, a hold and a delete of a release (`hosted.pypi`).
 
 **Files:**
@@ -29057,7 +34739,7 @@ func TestHostedGuidesPublishAndPin(t *testing.T) {
 			t.Errorf("%s/%s lacks %q:\n%s", c.env, c.id, c.want, body)
 		}
 	}
-	// twine 6 and later refuse --skip-existing for any repository but
+	// twine 7 (the version tested) refuses --skip-existing for any repository but
 	// PyPI's (Plan Q ruling Q24): no snippet may run it.
 	for _, env := range hostedEnvs {
 		for id, body := range all[env] {
@@ -29083,7 +34765,7 @@ func TestHostedGuidePitfalls(t *testing.T) {
 			"a file uploaded into a yanked release is yanked with it", "held with it",
 			"`curl -X DELETE -u \"__token__:$KISSMIRROR_TOKEN\" http://mirror.example:8080/libs/files/_hosted/<project>/<file>`",
 			"`kissmirror pypi delete libs <project> <version>`",
-			"uploads and pages answer 503 with `Retry-After`",
+			"uploads and pages answer 503 with `Retry-After`", "twine 7 (the version tested) refuses it",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s: the pitfalls do not say %q", env, want)
@@ -29591,7 +35273,7 @@ A file is published once. The same bytes again answer 200 and change nothing, so
 A file is what pip and uv take it for, whatever the spelling of its name: the project in another case or with `_` or `.` for `-`, the version with zeros PEP 440 ignores (`01.0`, or `1.0.0` for `1.0`, one release), a wheel's tags in another case. Such a respelling is the same file, and is refused as it: `400 File already exists` names the file it is, and a respelling of a deleted file answers `400 This filename has already been used`. An sdist is a `.tar.gz` (PEP 625): a legacy `.zip` sdist is refused with 400.
 Yanks and holds belong to the release, every file of the version: a file uploaded into a yanked release is yanked with it, with the same reason, and one uploaded into a held release is held with it.
 `curl -X DELETE -u "__token__:$KISSMIRROR_TOKEN" {{.Upload}}files/_hosted/<project>/<file>` deletes one file (a token with delete on {{.Repo}}; `<project>` as the page links it), and `kissmirror pypi delete {{.Repo}} <project> <version>` a whole release (an admin). Every deleted file leaves a tombstone: its name, and every spelling of it, is never published again. A yank is usually what you want, since a lock file that names the version keeps working.
-Do not use `twine upload --skip-existing`: twine 6 and later refuse it for every repository but PyPI's, and it is not needed, since the same files again answer 200. `uv publish --check-url` (implied by `--index`) skips a file stored with the same bytes and fails on other bytes; `poetry publish --skip-existing` skips a file stored with any bytes, which hides a rebuild that changed them.
+Do not use `twine upload --skip-existing`: twine 7 (the version tested) refuses it for every repository but PyPI's, and it is not needed, since the same files again answer 200. `uv publish --check-url` (implied by `--index`) skips a file stored with the same bytes and fails on other bytes; `poetry publish --skip-existing` skips a file stored with any bytes, which hides a rebuild that changed them.
 A release is yanked by an admin (`kissmirror pypi yank {{.Repo}} <project> <version> --reason "..."`, or the admin UI), not by the client: the PyPI clients have no yank command. pip and uv then skip it unless it is pinned with `==`, so that a lock file keeps working, and they print the reason; its files stay downloadable. `kissmirror pypi unyank` takes it back.
 The user name is `__token__`, as on PyPI; the password is a KissMirror token. Give each pipeline a token that reaches this repo only (`kissmirror token create <account> --repos {{.Repo}}`): a 403 names the repos a token reaches, or the level that is missing.
 {{if .ReadOnly}}This repo is read-only: uploads answer 405 until an operator removes read_only from its configuration.{{end}}
@@ -38712,13 +44394,14 @@ git commit -m "test(e2e,crash): hosted pypi rows with twine, uv and poetry: publ
 
 - **Base `0e39d01`.** The blocks are verified on main `0e39d01` (Plan P merged). If main moves before execution, rebase the draft (`kq` in the scratchpad) onto it, keeping both sides of every conflict in shared files (the `Makefile`'s `FUZZ_TARGETS`, the e2e instance configuration, `repoFor`, the row normaliser), then re-run `planq_verify.py` and `planq_assemble.py`.
 - **The order is not free.**
-  - The hosted package is written three times: Task 1 gives `hosted.go`, `publish.go`, `delete.go` and `pypi.go` without pages or the fix wave, Task 3 adds what pages need, and Task 4 gives their final version (the release key, the same file, inheritance, `DeleteUnit`, the rebuilds in `Generation`). `hold.go` is Task 1's, then final in Task 3.
+  - The hosted package is written three times: Task 1 gives `hosted.go`, `publish.go`, `delete.go` and `pypi.go` without pages or the fix wave, Task 3 adds what pages need, and Task 4 gives their final version (the release key, the same file, inheritance, `DeleteUnit`, the rebuilds in `Generation`, the hosted resync). `hold.go` is written in Tasks 1, 3 and 4; `lock.go` and `retention.go` in Tasks 1 and 4; `reconcile.go` and `format.go` in Tasks 3 and 4.
+  - Task 2's index and store give the hosted mark and `WalkHosted` that Task 4's resync uses; the workers change in Task 4 with it.
   - Task 2 must come before Task 3: `Rows` reads the rows' `summary` and `state_reason`.
   - Task 5's parsers come before Task 6's handler, and Task 6 needs Tasks 3 and 4 (`Rows`, `SameFile`). The `Makefile` is written twice (Tasks 5 and 6).
   - Task 8 imports the parsers (`NormalizeVersion`) and `DeleteUnit`; the admin API's test is written twice (Tasks 1 and 8).
   - Task 10 needs everything, through the binary.
   - The index's objects version moves to 4 in Task 2: the first start after it rebuilds the index, as Plan P's bump did.
-- **The stages** are whole files from the draft's history, at a commit where the file was what the task needs and the files around it were what the earlier tasks give (`planq_stages.py`): stage 1 from lane A's yank commit (`eb3055f`), stage 3 from lane C's `Rows` commit (`2bb34f6`), stage 5 (the `Makefile`) from lane B's fuzz commit (`26bd084`). A fix round's change to a staged file lands with the task that gives the file its final version, unless an earlier task needs it; then it is cut into the stage (`cut()` in `planq_stages.py`).
+- **The stages** are whole files from the draft's history, at a commit where the file was what the task needs and the files around it were what the earlier tasks give (`planq_stages.py`): stage 1 from lane A's yank commit (`eb3055f`), stage 3 from lane C's `Rows` commit (`2bb34f6`), stage 5 (the `Makefile`) from lane B's fuzz commit (`26bd084`). The re-sync from the executed branch added five more, from the draft before it (`1728cba`, as verified there): `lock.go` and `retention.go` at stage 1, `hold.go`, `reconcile.go` and `format.go` at stage 3, since their final versions read the hosted mark that Task 4 brings. A fix round's change to a staged file lands with the task that gives the file its final version, unless an earlier task needs it; then it is cut into the stage (`cut()` in `planq_stages.py`).
 - **Each task's gate**, as the verifier ran it:
   - its tests alone must fail, or for Task 10 the tagged vet;
   - with its code, `gofmt` is clean and `go vet` is silent on `./...` and with `-tags e2e,live,crash,bench`;
@@ -38733,6 +44416,80 @@ git commit -m "test(e2e,crash): hosted pypi rows with twine, uv and poetry: publ
   - each gives its `Check` a `Derived` (name, version, format document, the summary its pages render from the index) and renders pages from `Rows` under `Generation`;
   - where a file can be spelt two ways, each follows the identity pattern: an identity function of the file (`Dist.Identity`) and `Upload.SameFile`, checked under the package lock against rows and tombstones;
   - refusals before a key exists go through `RefuseUpload`.
+
+## How it was executed
+
+- **Subagent-driven**, in the worktree `.claude/worktrees/plan-q-hosted-pypi` on the branch `plan-q-hosted-pypi`, from `32bf223` (main `0e39d01` with this plan's first document and the spec's §15). The ledger is `.superpowers/sdd/2026-09-28-kissmirror-q-hosted-pypi/progress.md`.
+- **Transcription.** Each task was transcribed from this plan by Haiku with a file-writing helper. The controller then ran a fidelity check (`fidelity.sh`: every file of the task equal to its block) and re-ran the gates. A preflight scan of the shared files and interfaces across tasks found them consistent.
+- **Reviews.** Every task was reviewed: by Opus for Tasks 1, 4, 5 and 6, and by Sonnet for the others. Tasks 1, 2, 4, 6, 7, 9 and 10 were clean. Task 3's raised one Important issue that the plan mandated, ruled below. Tasks 5 and 8 each led to a fix round. The reviews' minors were recorded and deferred.
+- **The Task 5 fix round** (`b326566`, Opus) answered review I1. Folded `METADATA` header lines were appended quadratically: a wheel of about 1 KB could make the reader allocate 3.6 GiB. A kept header is now refused once it passes its own bound, before a folded line is appended (`TestParseMetadataFoldedValueBound`, `TestParseMetadataFoldedValueMemory`). The same round fixed the stale `MaxRecordFormat` comment and made `FuzzPEP440` assert the canonical form's bound.
+- **The Task 8 fix round** (`b9f118c`, Sonnet) answered review I1, a test gap the plan left: `TestOpsNeedTheAdminRight` gained the release delete of a non-admin (403, audited `delete refused`).
+- **The final review** (Opus, `32bf223..5d188bc`) answered "Ready with fixes":
+  - **I1**: a cancelled request could half delete a release, since each file's audit record is written with the caller's context, which fails once it is cancelled (`DeleteUnit`, retention's `deleteUnit`).
+  - **I2**: ruling Q41's stale mark was instance-wide. A failed hosted write paused proxy cleanup, the disk watch, admin search, raw listings and the proxy `/simple/`. On a full disk, where writes keep failing, cleanup, which frees space, never ran. The rebuild that cleared the mark reset every row's last access and could not remove a row whose delete had failed.
+  - Minors fixed in the wave:
+    - M1: the guide said twine 6, where twine 7 was tested.
+    - M2: a body failing in the form's head was not counted.
+    - M3: a held file with other bytes answered 409, where a pypi client expects `400 File already exists`.
+    - M4: the pages' CSP lacked `sandbox`.
+    - M6: `TestOpsNeedTheAdminRight` would have passed a wrongful delete.
+    - M7: a partial release delete said nothing of what went.
+    - M8: an upload was refused for a not-ready index only after its body was staged.
+- **The final fix wave** (`5d188bc..38d9dec`, ten commits, Opus) fixed I1, I2, M1 to M4 and M6 to M8, with the spec edits S1 to S4 (`38d9dec`). Each new test was run red against the code before its fix, except M6, which is a test-only strengthening checked by mutation. A scoped re-review (Opus) found all 15 items addressed (I1, I2, M1 to M4, M6 to M8, S1 to S4), and nothing new of Critical or Important weight.
+- **This document** was then re-assembled from the branch. The scratchpad draft `kq` gained the commit "executed branch 38d9dec" (`d5342ac`), which holds the branch's code. Three changes were needed besides the code:
+  - The manifest gained `internal/store/fs_walk.go` and its test (Task 2), and `internal/hosted/resync.go`, the hosted and workers resync tests, both test harnesses and the four workers files (Task 4).
+  - `lock.go` and `retention.go` became intermediate in Task 1, and `hold.go`, `reconcile.go` and `format.go` in Task 3. Task 4 gives the final versions of all five.
+  - Task 4's packages gained `./internal/workers/`.
+
+  Then `planq_verify.py` passed every task, RED then GREEN, on a clean checkout of `0e39d01` (`planq/verify-3.log` in the scratchpad). The end state equals the branch, and `go test ./...` passes.
+
+**The execution rulings** (the ledger's, each with its cost if wrong):
+- (Task 3) Review Important (`Record`'s error switch duplicates `stat()`, as the plan mandates) is kept as transcribed and handed to the final review's triage. The two differ on `ErrNotDescribed`, and folding them is a refactor outside the verified plan. Cost if wrong: a small duplicated switch to maintain.
+- The implementers' commits carry "Co-Authored-By: Claude Haiku 4.5", the model that made them, instead of the instructed line. This is accepted as accurate attribution, with no history rewrite. Cost if wrong: a trailer to amend before merge if uniform trailers are wanted.
+- (Task 5) Review I1, which the plan mandated, is accepted: folded `METADATA` header lines were appended quadratically. The fix refuses a kept header once it passes its own bound, and it went to a fresh Opus implementer, because a transcriber cannot design a fix. The plan is re-synced from the branch before merge. Cost if wrong: a `METADATA` with a legitimately folded header longer than those bounds is refused, and none of the three fields is ever that long.
+- (Task 8) Review I1, a test gap the plan left, is accepted: `DeleteRelease`'s admin-only check gets a non-admin case in `TestOpsNeedTheAdminRight`, like its siblings. Cost if wrong: none (test only).
+- Q41's mechanism is replaced by a hosted-scoped staleness with a hosted resync. `Ready()` is untouched, and the hosted checks answer 503 while the mark stands. The resync upserts the rows it finds, keeping last access, removes ghost rows and tombstone rows, and clears the mark only if no new one came. Every failed hosted index write is routed to it. The reason: the instance-wide mark could stop cleanup on the very full disk that caused the failed write. Cost if wrong: a resync walk of the hosted part of the store after each failed write, which is rare.
+- The final fix wave's scope is I1, I2, M1, M2, M3, M4, M6, M7, M8 and S1 to S4 (`final-fix-items.md`). The final triage deferred M5 and the listed task minors. Cost if wrong: cosmetic.
+- Parked, re-review minor R1: one unreadable hosted sidecar or meta directory aborts every resync, so the hosted part stays 503 until it is fixed. It fails closed and logs every minute; skipping and counting would need its own judgement of which rows stay unjudged. Cost if wrong: a hosted repo refuses uploads and pages until an operator fixes permissions. Carried to Plan R.
+- Parked, re-review minor R2: a failing resync is logged twice per pass (Error and Warn). Cost: duplicate log lines.
+
+**The whole-branch suites.**
+- At `5d188bc`, after the tasks:
+  - vet and `go test ./...`: ok;
+  - `make crash`: all pass, the upgrades from formats 2 and 3 included;
+  - `make e2e`: ok (445 s);
+  - `make e2e-upgrade` with the format-2 binary: ok, no FAIL;
+  - the Linux race run (`golang:1.26` in Docker): clean as root and as uid 1000.
+- The final fix wave's gates at `38d9dec`:
+  - `gofmt -l .` is empty, and `go vet ./...` and `go vet -tags e2e,live,crash,bench ./...` are silent;
+  - `go test -count=1 ./...`: 34 packages ok, none failing;
+  - `CGO_ENABLED=1 go test -race -count=3` on index, hosted, cache, workers, format/pypi, format/raw and admin: ok;
+  - the nine pypi fuzz targets, 20 s each: ok;
+  - `make crash`: 19 pass, none skipped;
+  - `make e2e`: 182 pass, 0 fail, 7 skipped (the usual unstable-distro and bun/sbt rows), 418 s.
+- The re-sync's verification of `d5342ac` on `0e39d01` (`planq/verify-3.log`):
+  - every task RED then GREEN;
+  - Task 10's crash run (10 passed) and its e2e hosted rows (20 passed);
+  - the end state equals the branch;
+  - `go test -count=1 ./...` passes.
+
+**Minors carried to Plan R** (the ledger's):
+- The resync's pointer step takes no package lock, because no hosted format writes pointers yet. The format that adds them (npm's dist-tags) must take its package lock around those writes, or the resync's pointer step must.
+- The pypi guide's 503 sentence names only an index being built, not the hosted resync.
+- R1 above: an unreadable hosted sidecar keeps every resync failing.
+- The resync runs from the rebuild loop's first tick, a minute after start, not at once; the persisted mark makes that tick run it.
+- Rebuild still sets hosted rows' last access to now (§14 notes it). With Q41 gone, a failed hosted write no longer triggers a rebuild.
+
+**Deferred minors** (the final triage; none loses data):
+- M5: a release's versions list shows both `1.0` and `1.0.0` when both spellings were uploaded.
+- Task 1: the two `ErrInternal` cases are counted in different buckets (failed and refused), as the plan says; `TestAChangeFailsWhenThePackageChangesTwice` has a 100 ms timing window; a refused hold writes no audit record; `lookUnit` skips a lost object whose sidecar stands, so a unit hold misses it.
+- Task 2: `overBound` reports malformed JSON as "larger than"; compaction and escaping are duplicated in `record.go` and `index/objects.go`.
+- Task 3: the generation bumps of `RemoveUnanswered`, `FinishDeletedWithoutRow` and `removeDangling` are untested.
+- Task 4: every unit operation and upload walks the whole project's rows (an upload twice: the same-file check and the release's state); the duplicated `demo==1.0` test case meant `demo==1`; no pypi restore test with `SameFile`; `DeleteUnit` audits only `ErrUnreadable` among `lockUnit`'s refusals.
+- Task 5: the `LimitReader` cap is never the bound that trips; `pep440`'s trim differs from `packaging` for `\x1c` to `\x1f` (refused, safe); `cr.outside` is only unit-tested.
+- Task 6: "stored and is lost" is also said for an undescribed file or one deleted between the check and the message; "which is recorded" is untested; the `.metadata` hash-mismatch 500 and the DELETE 409s are untested; `serveFile` and `deleteFile` duplicate their path parsing; PEP 700 versions are sorted as strings.
+- Task 7: `bodyFailed` is duplicated between the raw and pypi handlers.
+- Task 9: the uv-publish and poetry-publish purpose sentences nearly repeat each other.
 
 ## How to run the full checks
 
@@ -38754,6 +44511,7 @@ docker run --rm -v "$PWD":/src:ro golang:1.26 sh -c '
 ## Results on the draft
 
 <!-- RESULTS: filled from the latest runs; the controller edits this block (planq_prose.py, RESULTS) -->
+The results on the draft before execution (`1728cba`); the executed branch's are under How it was executed:
 - **The per-task verification** of `1728cba` (after fix round 2) on a clean checkout of the base: every task RED then GREEN; Task 10's crash run (10 passed) and its e2e hosted rows (20 passed); the end state equals the draft byte for byte; `go test -count=1 ./...` passes. The same verification of `329db69` (before fix round 2) was green too.
 - **Before fix round 2**, on `329db69` (the integration pass): gofmt and both vets clean; `CGO_ENABLED=1 go test -race -count=3` on pypi, hosted, raw, index and `cmd/kissmirror`: green; the nine pypi fuzz targets 20 s each; `make crash`: 17 pass; `make e2e`: 182 pass, 0 fail, 7 skipped (603 s). The Linux race run (`golang:1.26` in Docker) was green as root (`-count=3`, every package) and as uid 1000 (`-count=2` on cache, hosted, store, raw, pypi, index, config and `cmd/kissmirror`).
 - **After fix round 2**, on `1728cba`: gofmt and both vets clean; `go test -count=1 ./...` passes; `CGO_ENABLED=1 go test -race -count=3` on pypi, hosted, cache and index: green; the nine pypi fuzz targets 20 s each (FuzzWheelMetadata 60 s); `make crash`: 17 pass; the nine hosted pypi e2e rows pass with the new zip checks on client-built wheels; 66 real wheels from PyPI parse; the re-reviewer's zip probes allocate 0 MiB. Fix round 2 did not re-run the full matrix or the Linux race; its changes stay inside the wheel reader, the page flights, the wheel-read slot and the index's stale mark.
@@ -38790,13 +44548,13 @@ The whole draft was reviewed by Opus with probes of the handler and the parsers 
 - **N1** (Important): `archive/zip` could read another central directory than the one checked (prepended data, the `0xffff` size quirk, the zip64 locator's disk fields): a 64 MiB wheel made it build 655,872 entries. Fix: a positional reader that allows only the checked regions, and the refusals of Q38 (Task 5).
 - **N2**: a render that panicked answered 404 to every waiter. Fix: 500 to each, logged once (Task 6; Q39).
 - **N3**: a client that left while waiting for a wheel-read slot was audited as a refused publish, and the slot's release was not deferred. Fix: `hosted.ErrBody`, counted failed, and a deferred release (Task 6; Q40).
-- **N4**: the same-file check and inheritance relied on index writes that were best effort. Fix: a failed hosted index write marks the index not ready (Task 4; Q41).
+- **N4**: the same-file check and inheritance relied on index writes that were best effort. Fix: a failed hosted index write marks the index not ready (Task 4; Q41). The final review on the executed branch (I2) replaced that instance-wide mark with the hosted part's mark and the hosted resync (Tasks 2 and 4; How it was executed).
 - **N5**: every upload walks its project's rows and tombstones under the package lock (about 60 to 80 ms with 9,000 rows and 50,000 tombstones). Recorded in the spec; an identity column is a later optimisation (Q42).
 - **N6**: two stale texts, the `pypiUnit` doc comment and "which is stored" for a lost file. Fix: both (Tasks 6, 8; Q43).
 
 ## Rulings that amend the spec
 
-These rulings of the drafting brief, the lanes, the review and the two fix rounds depart from, or add to, the spec's earlier sections. They are written into the hosted spec's amendment sections (§14 (Plan P's amendments) and §15 (Plan Q's)):
+These rulings of the drafting brief, the lanes, the review, the two fix rounds and the executed branch's final review depart from, or add to, the spec's earlier sections. They are written into the hosted spec's amendment sections (§14 (Plan P's amendments) and §15 (Plan Q's)):
 - **Q13**: yank and unyank are admin operations in this plan (the CLI through the admin socket, the admin UI, the admin API); a write-level yank over HTTP is later (spec §7.1 said write).
 - **Q17**: form fields of at most 64 KiB, 1 MiB for `description` and `license`; 2 MiB of field values, a 3 MiB head.
 - **Q18**: a wheel of at most 100,000 entries in a central directory of at most 32 MiB.
@@ -38818,7 +44576,8 @@ These rulings of the drafting brief, the lanes, the review and the two fix round
 - **Q38**: the zip reader sees only the checked regions; prepended data, a gap, an all-ones 32-bit size or count without a consistent zip64 record, and a zip64 locator whose disk fields are not 0 and 1 are refused.
 - **Q39**: a render that panics answers 500 to every waiter, logged once, never 404.
 - **Q40**: a client that leaves while waiting for a wheel-read slot is a body failure (unaudited, counted failed, 499); the slot's release is deferred.
-- **Q41**: a hosted index write that fails marks the index not ready (uploads answer 503 until the rebuild), and is logged.
+- **Q41**, as the final review replaced it (I2, S1): a hosted index write that fails marks only the hosted part of the index stale, and is logged. What reads hosted rows (uploads with their same-file and inheritance checks, pages, hosted listings, unit operations, retention) answers 503 or `ErrIndexNotReady` until the hosted resync, while cleanup, the disk watch, search and the proxy pages go on. The resync keeps last access and hits, removes ghost rows and tombstone rows, keeps a lost file's row, and clears the mark only when no new one came; a restart resyncs.
+- **Final review S3 and S4**: client and release deletes audit their refusals (read_only, held, unreadable, tombstone conflict), while `ErrChanged`, `ErrTooManyFiles` and `ErrNotFound` of an admin unit operation answer without a record. A lost file of a deleted release gets no tombstone and is not reached by a release yank or hold made while it is lost; a restore brings it back with its own record, and accept-missing is the path for lost files. A release delete goes whole, and a partial one says what went; held files answer `File already exists`; the pages carry the sandbox CSP.
 - **Q42**: the identity check walks the project's rows and tombstones under the package lock; an identity column in the index is a later optimisation.
 - **Q43**: a same-file refusal says "which is stored" only of a file whose bytes are there, "which was stored and is lost" otherwise.
 
@@ -38835,3 +44594,4 @@ These rulings of the drafting brief, the lanes, the review and the two fix round
 - **A write-level yank over HTTP**: yank and unyank are admin operations in this plan (Q13); a client API at the write level (as npm's deprecate will be) is later.
 - **Hold usage wording**: `kissmirror hold` echoes the unit as typed, not normalised, and its usage says `<project>==<version>` where the unit is named by its release key; say `<release key>` and answer the normalised name as yank does.
 - Retention still plans a repo in memory (Plan P's follow-up), and the admin UI caps its tables at 500 rows.
+- **The hosted resync** (Plan R): the pointer step's package lock, an unreadable sidecar that keeps every resync failing (R1), the doubled log line (R2), and the guide's 503 sentence (How it was executed).
