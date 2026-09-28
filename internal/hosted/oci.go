@@ -1122,8 +1122,13 @@ type ociGraph struct {
 
 // ociGraphs reads the manifests and tags of one image of a hosted oci repo
 // ("" for every image) from the index, which the caller checked is ready.
-// A row whose summary cannot be read is a manifest that references nothing
-// known: it keeps its tags and is kept by nothing.
+// A row whose summary cannot be read fails it closed, the error naming its
+// key (Plan S final review T6-graphs): read as a manifest that references
+// nothing, it would leave its children without their parent and its
+// referrers without their subject, which retention, a client's delete by
+// digest and deleteOCIUnit would then remove from a kept index. The
+// caller refuses, or its pass stops, until the row is written again from
+// its sidecar (an index rebuild, or the hosted resync).
 func ociGraphs(ctx context.Context, ix Index, repo, image string) (map[string]*ociGraph, error) {
 	prefix := ociManifests
 	if image != "" {
@@ -1140,7 +1145,10 @@ func ociGraphs(ctx context.Context, ix Index, repo, image string) (map[string]*o
 			g = &ociGraph{image: img, nodes: map[string]*ociNode{}}
 			graphs[img] = g
 		}
-		sum, _ := parseOCISummary(row.Summary)
+		sum, err := parseOCISummary(row.Summary)
+		if err != nil {
+			return fmt.Errorf("%w (the index row of %s)", err, row.Key)
+		}
 		// What a graph never reads is dropped as each row is read (Plan S
 		// ruling S85): its layers, its annotations and the summary itself,
 		// so that a graph holds digests, times and flags, a few hundred

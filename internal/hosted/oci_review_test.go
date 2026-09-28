@@ -972,3 +972,37 @@ func TestAManifestWithoutItsSidecarStopsTheCollection(t *testing.T) {
 		t.Fatalf("records %+v", calls)
 	}
 }
+
+// An index row whose summary cannot be parsed fails the graph closed, the
+// error naming its key (Plan S final review T6-graphs): read as a manifest
+// that references nothing, it would leave its children without their
+// parent, and retention's untagged_days or a client's delete by digest
+// would remove a platform manifest of a kept, immutably tagged, index.
+func TestAnIndexRowWhoseSummaryCannotBeReadFailsTheGraphClosed(t *testing.T) {
+	g := ociRig(t, func(r *config.Repo) {
+		r.RetentionMaxFraction = 1
+		r.Retention = []config.RetentionRule{{UntaggedDays: 1}}
+		r.ImmutableTags = &config.Pattern{Source: `v.*`, RE: regexp.MustCompile(`^(?:v.*)$`)}
+	})
+	child := g.simpleImage("app", "", "c")
+	idx := g.mustPush("app", "v1", imageIndexOf(child))
+	key := OCIManifestKey("app", hexOf(idx))
+	row, ok, err := g.ix.Get("tools", store.HostedUpstream, key)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	row.Summary = "{not json"
+	if err := g.ix.Upsert(row); err != nil {
+		t.Fatal(err)
+	}
+	g.clock.advance(5 * 24 * time.Hour)
+	if err := g.svc.DeleteManifest(ctx, ci, g.repo, "app", child); err == nil || !strings.Contains(err.Error(), key) {
+		t.Fatalf("a client delete of the child: %v", err)
+	}
+	if _, err := g.svc.Run(ctx, admin, g.repo, false); err == nil || !strings.Contains(err.Error(), key) {
+		t.Fatalf("retention: %v", err)
+	}
+	if !g.manifestThere("app", child) || !g.manifestThere("app", idx) {
+		t.Fatal("the child or its index went")
+	}
+}
