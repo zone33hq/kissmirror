@@ -109,8 +109,24 @@ func (ix *Index) DeletePointer(repo, kind, scope, name string) error {
 // Pointers returns the pointers of one kind in a repo, ordered by scope and
 // name. An empty scope means every scope: every tag of every image.
 func (ix *Index) Pointers(repo, kind, scope string) ([]Pointer, error) {
+	return ix.pointers(repo, kind, scope, -1)
+}
+
+// PackagePointers returns at most limit pointers of one kind of one scope
+// (a package, an image) in a repo, ordered by name: the bounded read of a
+// package's dist-tags that a page, a _rev, a tag change and retention make
+// (Plan R final review I1). A limit of zero or less reads none.
+func (ix *Index) PackagePointers(repo, kind, scope string, limit int) ([]Pointer, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	return ix.pointers(repo, kind, scope, limit)
+}
+
+// pointers is Pointers with at most limit rows, -1 for all of them.
+func (ix *Index) pointers(repo, kind, scope string, limit int) ([]Pointer, error) {
 	rows, err := ix.r.Query(`SELECT `+pointerColumns+` FROM pointers
-		WHERE repo = ? AND kind = ? AND (? = '' OR scope = ?) ORDER BY scope, name`, repo, kind, scope, scope)
+		WHERE repo = ? AND kind = ? AND (? = '' OR scope = ?) ORDER BY scope, name LIMIT ?`, repo, kind, scope, scope, limit)
 	if err != nil {
 		return nil, fmt.Errorf("index: %w", err)
 	}

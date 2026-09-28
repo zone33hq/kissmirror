@@ -399,7 +399,10 @@ func (s *Service) DeletePackage(ctx context.Context, c authz.Caller, repo *confi
 		return 0, fmt.Errorf("%w: %s", ErrNotFound, pkg)
 	}
 	// Every object is checked: the package goes whole (Plan Q final review
-	// I1), its tags first, every one of them, whatever it points to.
+	// I1), its tags first, every one of them, whatever it points to. This
+	// read alone is not bounded by maxPackageTags (Plan R final review I1):
+	// a whole-package delete is the remedy for a package over the bound,
+	// which only records written before it can make, and removes them all.
 	cctx := context.WithoutCancel(ctx)
 	ps, err := s.d.Index.Pointers(repo.Name, kind, pkg)
 	if err != nil {

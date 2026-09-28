@@ -3,6 +3,7 @@ package hosted
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1210,4 +1211,144 @@ func TestALatestOfThatPicksNothingIsInternal(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantTags(t, g.tags("demo"), map[string]string{})
+}
+
+// A package holds at most maxPackageTags dist-tags (Plan R final review
+// I1): a new tag past it is refused, audited "too many tags", by a dist-tag
+// add and by a publish, whose tag and automatic latest count; a tag that is
+// there already still moves, and a publish that moves one goes through.
+func TestAPackageHoldsAtMostItsTags(t *testing.T) {
+	defer func(n int) { maxPackageTags = n }(maxPackageTags)
+	maxPackageTags = 3
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0")
+	g.mustPublishNPM("demo", "2.0.0", "a")
+	if err := g.svc.SetPointer(ctx, ci, g.repo, "demo", "b", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	err := g.svc.SetPointer(ctx, ci, g.repo, "demo", "c", "1.0.0")
+	wantErr(t, err, ErrTooManyTags)
+	wantErr(t, err, ErrInvalid)
+	var many *TooManyTagsError
+	if !errors.As(err, &many) || many.Package != "demo" || many.Limit != 3 ||
+		err.Error() != "hosted: demo has 3 dist-tags, the most a hosted npm package holds: remove one first" {
+		t.Fatalf("error %v", err)
+	}
+	// A tag there already moves, latest too.
+	if err := g.svc.SetPointer(ctx, ci, g.repo, "demo", "b", "2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.svc.SetPointer(ctx, ci, g.repo, "demo", "latest", "2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	// A publish that would add a tag is refused before its commit; one that
+	// moves a tag there already is published.
+	u := g.npmUpload("demo", "3.0.0", "t")
+	u.Tags = []string{"d"}
+	_, err = g.svc.Publish(ctx, u)
+	wantErr(t, err, ErrTooManyTags)
+	if _, ok := g.held(u.Key); ok {
+		t.Fatal("the version was published")
+	}
+	g.mustPublishNPM("demo", "3.0.0", "a")
+	wantTags(t, g.tags("demo"), map[string]string{"latest": "2.0.0", "a": "3.0.0", "b": "2.0.0"})
+	var refusals []string
+	for _, c := range g.audit.recorded() {
+		if c.result == audit.ResultRefused {
+			refusals = append(refusals, c.action+" "+c.key+" "+c.detail["reason"].(string))
+		}
+	}
+	if want := []string{"tag.set demo too many tags", "publish demo/-/demo-3.0.0.tgz too many tags"}; !reflect.DeepEqual(refusals, want) {
+		t.Fatalf("refusals %q, want %q", refusals, want)
+	}
+	// A first publish counts the latest it is given: beta and latest are
+	// two new tags past a cap of one.
+	maxPackageTags = 1
+	u = g.npmUpload("fresh", "1.0.0", "t")
+	u.Tags = []string{"beta"}
+	_, err = g.svc.Publish(ctx, u)
+	wantErr(t, err, ErrTooManyTags)
+	if _, err := g.svc.Publish(ctx, g.npmUpload("fresh", "1.0.0", "t")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pointerReads records how a package's pointers are read.
+type pointerReads struct {
+	Index
+	limits   *[]int
+	unbounds *[]string
+}
+
+func (p pointerReads) Pointers(repo, kind, scope string) ([]index.Pointer, error) {
+	*p.unbounds = append(*p.unbounds, scope)
+	return p.Index.Pointers(repo, kind, scope)
+}
+
+func (p pointerReads) PackagePointers(repo, kind, scope string, limit int) ([]index.Pointer, error) {
+	*p.limits = append(*p.limits, limit)
+	return p.Index.PackagePointers(repo, kind, scope, limit)
+}
+
+// The reads of one package's dist-tags that a page, a _rev, a tag change,
+// a retag and retention make are bounded, maxPackageTags+1 rows (Plan R
+// final review I1); a package over the bound, possible only from records
+// written before it, is given its first maxPackageTags by name, and is
+// logged once.
+func TestAPackagesTagsAreReadBounded(t *testing.T) {
+	defer func(n int) { maxPackageTags = n }(maxPackageTags)
+	maxPackageTags = 5
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0")
+	g.mustPublishNPM("demo", "2.0.0")
+	for _, name := range []string{"a", "b", "c", "d"} {
+		if err := g.svc.SetPointer(ctx, ci, g.repo, "demo", name, "2.0.0"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	maxPackageTags = 3
+	var limits []int
+	var unbounds []string
+	g.svc.d.Index = pointerReads{Index: g.ix, limits: &limits, unbounds: &unbounds}
+	var logged strings.Builder
+	g.svc.log = slog.New(slog.NewTextHandler(&logged, nil))
+	for range 2 {
+		ps, err := g.svc.Pointers(ctx, "tools", "demo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, p := range ps {
+			names = append(names, p.Name)
+		}
+		if want := []string{"a", "b", "c"}; !reflect.DeepEqual(names, want) {
+			t.Fatalf("pointers %v, want %v", names, want)
+		}
+	}
+	if n := strings.Count(logged.String(), "more dist-tags than a package holds"); n != 1 {
+		t.Errorf("logged %d times:\n%s", n, logged.String())
+	}
+	// A tag there already moves; the retention's check and a delete's
+	// retag read bounded as well.
+	if err := g.svc.SetPointer(ctx, ci, g.repo, "demo", "a", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.svc.taggedLocked(g.repo, "demo", map[string]bool{"1.0.0": true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.svc.retagPlan(ctx, g.repo, store.RecordDistTags, "demo", map[string]bool{"1.0.0": true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(unbounds) != 0 {
+		t.Errorf("unbounded reads of %q", unbounds)
+	}
+	if len(limits) < 5 {
+		t.Errorf("bounded reads %v", limits)
+	}
+	for _, l := range limits {
+		if l != 4 {
+			t.Errorf("a read of %d rows, want 4", l)
+		}
+	}
 }

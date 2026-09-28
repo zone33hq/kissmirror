@@ -16,6 +16,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/hosted"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
@@ -503,4 +504,29 @@ func TestHostedWriteRefusalsAreAudited(t *testing.T) {
 	g.want(resp, text, http.StatusBadRequest, "")
 	g.wantAudit("delete refused demo/-/.tgz: invalid file")
 
+}
+
+// A package that holds the most dist-tags a hosted npm package may refuses
+// a new one, 400 with what to do, from a dist-tag add and from a publish
+// (Plan R final review I1).
+func TestHostedTooManyDistTags(t *testing.T) {
+	g := newHostedNPM(t)
+	full := &hosted.TooManyTagsError{Package: "demo", Limit: 1000}
+	const want = "demo has 1000 dist-tags, the most a hosted npm package holds: remove one first"
+	g.hook.setPointer = func(context.Context, authz.Caller, *config.Repo, string, string, string) error { return full }
+	resp, text := g.put("/npm-local/-/package/demo/dist-tags/next", `"1.0.0"`)
+	g.want(resp, text, http.StatusBadRequest, "")
+	if text != `{"error":"`+want+`"}` {
+		t.Errorf("dist-tag add: %s", text)
+	}
+	g.hook.publish = func(_ context.Context, u hosted.Upload) (*store.Meta, error) {
+		io.Copy(io.Discard, u.Body)
+		return nil, full
+	}
+	body, _ := publishBody(t, "demo", "1.0.0", "next")
+	resp, text = g.put("/npm-local/demo", body)
+	g.want(resp, text, http.StatusBadRequest, "")
+	if text != `{"error":"`+want+`"}` {
+		t.Errorf("publish: %s", text)
+	}
 }

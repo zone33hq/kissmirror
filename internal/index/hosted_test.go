@@ -194,6 +194,14 @@ func TestPointersAndTombstones(t *testing.T) {
 	if len(web) != 2 || web[0].SetBy != "bob" || !web[0].SetAt.Equal(at.Add(time.Hour+7)) {
 		t.Fatalf("web: %+v", web)
 	}
+	// A package's pointers are read bounded (Plan R final review I1): the
+	// first limit by name.
+	if one, err := ix.PackagePointers("apps", store.RecordTags, "web", 1); err != nil || !reflect.DeepEqual(names(one), []string{"web:latest=sha256:cc"}) {
+		t.Fatalf("PackagePointers 1: %v, %v", names(one), err)
+	}
+	if many, err := ix.PackagePointers("apps", store.RecordTags, "web", 10); err != nil || !reflect.DeepEqual(names(many), []string{"web:latest=sha256:cc", "web:v1=sha256:aa"}) {
+		t.Fatalf("PackagePointers 10: %v, %v", names(many), err)
+	}
 	to, err := ix.PointersTo("apps", store.RecordTags, "sha256:aa")
 	if err != nil || !reflect.DeepEqual(names(to), []string{"web:v1=sha256:aa"}) {
 		t.Fatalf("PointersTo: %v, %v", names(to), err)
@@ -435,6 +443,9 @@ func TestLateHostedQueriesWithoutAnIndex(t *testing.T) {
 	if ps, err := l.PointersTo("a", "tags", "x"); err != nil || len(ps) != 0 {
 		t.Errorf("PointersTo: %v, %v", ps, err)
 	}
+	if ps, err := l.PackagePointers("a", "tags", "s", 10); err != nil || len(ps) != 0 {
+		t.Errorf("PackagePointers: %v, %v", ps, err)
+	}
 	if err := l.PutTombstone(Tombstone{Repo: "a"}); err != nil {
 		t.Errorf("PutTombstone: %v", err)
 	}
@@ -484,6 +495,9 @@ func TestLateHostedQueriesWithAnIndex(t *testing.T) {
 	}
 	if ps, _ := l.Pointers("a", store.RecordTags, "s"); len(ps) != 1 {
 		t.Errorf("Pointers: %v", ps)
+	}
+	if ps, _ := l.PackagePointers("a", store.RecordTags, "s", 1); len(ps) != 1 {
+		t.Errorf("PackagePointers: %v", ps)
 	}
 	if err := l.DeletePointer("a", store.RecordTags, "s", "n"); err != nil {
 		t.Fatal(err)

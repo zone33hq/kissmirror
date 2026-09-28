@@ -153,6 +153,10 @@ type Index interface {
 	// Pointers and DeletePointer are the tags and dist-tags reconcile
 	// judges and accept-missing removes (hosted spec §11).
 	Pointers(repo, kind, scope string) ([]index.Pointer, error)
+	// PackagePointers are at most limit pointers of one package, by name:
+	// what a page, a _rev, a tag change and retention read, bounded (Plan
+	// R final review I1).
+	PackagePointers(repo, kind, scope string, limit int) ([]index.Pointer, error)
 	DeletePointer(repo, kind, scope, name string) error
 	// PutPointer writes a pointer the resync found in records/, or that
 	// SetPointer set.
@@ -270,6 +274,11 @@ type Service struct {
 	// built, read by a delete under its package lock.
 	latestMu sync.RWMutex
 	latestOf map[string]LatestOf
+
+	// overTags are the packages, "<repo>\x00<package>", found holding more
+	// than maxPackageTags dist-tags, each logged once (Plan R final review
+	// I1).
+	overTags sync.Map
 }
 
 // The results of kissmirror_hosted_uploads_total.

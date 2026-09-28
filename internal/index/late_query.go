@@ -87,6 +87,15 @@ func (l *Late) Pointers(repo, kind, scope string) ([]Pointer, error) {
 	return nil, nil
 }
 
+// PackagePointers is Index.PackagePointers of the index that is open, or
+// nothing.
+func (l *Late) PackagePointers(repo, kind, scope string, limit int) ([]Pointer, error) {
+	if ix := l.get(); ix != nil {
+		return ix.PackagePointers(repo, kind, scope, limit)
+	}
+	return nil, nil
+}
+
 // PointersTo is Index.PointersTo of the index that is open, or nothing.
 func (l *Late) PointersTo(repo, kind, target string) ([]Pointer, error) {
 	if ix := l.get(); ix != nil {

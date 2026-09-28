@@ -37,7 +37,33 @@ var (
 	// to (hosted spec §9.2): a tag moved onto it since the plan protects
 	// it, as a hold does.
 	ErrTagged = errors.New("hosted: a dist-tag points to the version")
+	// ErrTooManyTags is a new tag of a package that holds maxPackageTags
+	// already (Plan R final review I1). It is ErrInvalid: 400.
+	ErrTooManyTags = fmt.Errorf("%w: too many tags", ErrInvalid)
 )
+
+// maxPackageTags is the most dist-tags a package holds (Plan R final review
+// I1): a new one past it is refused, and the reads of one package's tags,
+// which every packument, _rev and delete of the package make, are bounded
+// by it. npm documents no bound; real packages have a handful, and without
+// one a write token could grow a package's packument past what a page
+// renders, which retention cannot help. A variable, so that tests can lower
+// it.
+var maxPackageTags = 1000
+
+// TooManyTagsError is a new tag refused because its package holds
+// maxPackageTags (Plan R final review I1): its message is what npm prints.
+// It is ErrTooManyTags, which is ErrInvalid.
+type TooManyTagsError struct {
+	Package string
+	Limit   int
+}
+
+func (e *TooManyTagsError) Error() string {
+	return fmt.Sprintf("hosted: %s has %d dist-tags, the most a hosted npm package holds: remove one first", e.Package, e.Limit)
+}
+
+func (e *TooManyTagsError) Unwrap() error { return ErrTooManyTags }
 
 // pointerKind is the kind of the pointers of a format: npm's dist-tags, ""
 // for a format without any. OCI's tags are added by its plan.
@@ -100,7 +126,10 @@ type tagChange struct {
 // ruling R9). It reads the index, so it answers ErrIndexNotReady while the
 // index is being built or its hosted part is stale; read the package's
 // Generation first, as for Rows. A format without pointers, or a name that
-// is no package of its format, is ErrInvalid.
+// is no package of its format, is ErrInvalid. It reads at most
+// maxPackageTags of them (Plan R final review I1): a package over the
+// bound, which only records written before it can make, is given its first
+// maxPackageTags by name, and logged once.
 func (s *Service) Pointers(ctx context.Context, repo, pkg string) ([]index.Pointer, error) {
 	r := s.d.Config.Repo(repo)
 	if err := s.hostedRepo(r); err != nil {
@@ -123,11 +152,51 @@ func (s *Service) Pointers(ctx context.Context, repo, pkg string) ([]index.Point
 	if !s.IndexReady() {
 		return nil, ErrIndexNotReady
 	}
-	ps, err := s.d.Index.Pointers(repo, kind, pkg)
+	ps, err := s.packagePointers(repo, kind, pkg)
+	if err != nil {
+		return nil, err
+	}
+	if len(ps) > maxPackageTags {
+		if _, logged := s.overTags.LoadOrStore(repo+"\x00"+pkg, true); !logged {
+			s.log.Warn("a hosted package has more dist-tags than a package holds: its first ones by name are served",
+				"repo", repo, "package", pkg, "served", maxPackageTags)
+		}
+		ps = ps[:maxPackageTags]
+	}
+	return ps, nil
+}
+
+// packagePointers reads the pointers of one package from the index, ordered
+// by name, at most maxPackageTags+1 of them (Plan R final review I1): one
+// more than a package holds, so that a caller can tell a package over the
+// bound. The caller checked the index is ready.
+func (s *Service) packagePointers(repo, kind, pkg string) ([]index.Pointer, error) {
+	ps, err := s.d.Index.PackagePointers(repo, kind, pkg, maxPackageTags+1)
 	if err != nil {
 		return nil, fmt.Errorf("hosted: %w", err)
 	}
 	return ps, nil
+}
+
+// tagRoom refuses adding new tags to a package that would then hold more
+// than maxPackageTags (Plan R final review I1): a *TooManyTagsError. It
+// reads the index, under the package's lock: ErrIndexNotReady while the
+// index cannot answer. A tag moved, which is there already, adds nothing.
+func (s *Service) tagRoom(repo, kind, pkg string, adding int) error {
+	if adding == 0 {
+		return nil
+	}
+	if !s.IndexReady() {
+		return ErrIndexNotReady
+	}
+	ps, err := s.packagePointers(repo, kind, pkg)
+	if err != nil {
+		return err
+	}
+	if len(ps)+adding > maxPackageTags {
+		return &TooManyTagsError{Package: pkg, Limit: maxPackageTags}
+	}
+	return nil
 }
 
 // SetPointer points a tag of a package of a hosted repo at a version (Plan R
@@ -192,6 +261,16 @@ func (s *Service) SetPointer(ctx context.Context, c authz.Caller, repo *config.R
 	}
 	if old == target {
 		return nil
+	}
+	// A new tag takes room, which a package has maxPackageTags of; a tag
+	// moved takes none (Plan R final review I1).
+	if old == "" {
+		switch err := s.tagRoom(repo.Name, kind, pkg, 1); {
+		case errors.Is(err, ErrTooManyTags), errors.Is(err, ErrIndexNotReady):
+			return refuse(refusalOf(err), err)
+		case err != nil:
+			return err
+		}
 	}
 	changes := []tagChange{{name: name, old: old, new: target}}
 	if _, err := s.auditTags(ctx, c, repo.Name, pkg, changes); err != nil {
@@ -298,9 +377,9 @@ func (s *Service) tagCaseClash(repo, kind, pkg, name string) error {
 	if !s.IndexReady() {
 		return ErrIndexNotReady
 	}
-	ps, err := s.d.Index.Pointers(repo, kind, pkg)
+	ps, err := s.packagePointers(repo, kind, pkg)
 	if err != nil {
-		return fmt.Errorf("hosted: %w", err)
+		return err
 	}
 	for _, p := range ps {
 		if p.Name != name && strings.EqualFold(p.Name, name) {
@@ -348,10 +427,13 @@ func changeSetCase(kind, pkg string, names []string) error {
 	return nil
 }
 
-// refusalOf is the audit reason of a refusal by tagCaseClash.
+// refusalOf is the audit reason of a refusal by tagCaseClash or tagRoom.
 func refusalOf(err error) string {
-	if errors.Is(err, ErrIndexNotReady) {
+	switch {
+	case errors.Is(err, ErrIndexNotReady):
 		return "index not ready"
+	case errors.Is(err, ErrTooManyTags):
+		return "too many tags"
 	}
 	return "tag case"
 }
@@ -434,7 +516,9 @@ func (s *Service) applyTagsLocked(ctx context.Context, c authz.Caller, repo *con
 // when the package has none and it was not asked for. A format without
 // pointers takes no tags (ErrInternal: the format's mistake); a tag that
 // differs from another only by case, one the index holds or one of the
-// change set, latest included, is ErrInvalid (Plan R rulings R37, R43).
+// change set, latest included, is ErrInvalid (Plan R rulings R37, R43), and
+// so are new tags past maxPackageTags, a *TooManyTagsError (Plan R final
+// review I1).
 func (s *Service) publishTags(ctx context.Context, repo *config.Repo, pkg, version string, tags []string) ([]tagChange, error) {
 	kind := pointerKind(repo.Format)
 	if kind == "" {
@@ -478,6 +562,15 @@ func (s *Service) publishTags(ctx context.Context, repo *config.Repo, pkg, versi
 			out = append(out, tagChange{name: npmLatest, new: version})
 		}
 	}
+	adding := 0
+	for _, ch := range out {
+		if ch.old == "" {
+			adding++
+		}
+	}
+	if err := s.tagRoom(repo.Name, kind, pkg, adding); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -500,9 +593,11 @@ func (s *Service) retagPlan(ctx context.Context, repo *config.Repo, kind, pkg st
 	if !s.IndexReady() {
 		return nil, ErrIndexNotReady
 	}
-	ps, err := s.d.Index.Pointers(repo.Name, kind, pkg)
+	// Bounded (Plan R final review I1): a package holds at most
+	// maxPackageTags.
+	ps, err := s.packagePointers(repo.Name, kind, pkg)
 	if err != nil {
-		return nil, fmt.Errorf("hosted: %w", err)
+		return nil, err
 	}
 	var out []tagChange
 	latest := ""
@@ -591,9 +686,9 @@ func (s *Service) taggedLocked(repo *config.Repo, pkg string, versions map[strin
 	if !s.IndexReady() {
 		return "", ErrIndexNotReady
 	}
-	ps, err := s.d.Index.Pointers(repo.Name, kind, pkg)
+	ps, err := s.packagePointers(repo.Name, kind, pkg)
 	if err != nil {
-		return "", fmt.Errorf("hosted: %w", err)
+		return "", err
 	}
 	var tags []string
 	for _, p := range ps {

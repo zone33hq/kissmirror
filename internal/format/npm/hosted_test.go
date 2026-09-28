@@ -105,6 +105,15 @@ type hooked struct {
 	setState func(ctx context.Context, c authz.Caller, repo *config.Repo, unit, state, reason string) error
 	// deleteUnit, when set, answers DeleteUnit calls.
 	deleteUnit func(ctx context.Context, c authz.Caller, repo *config.Repo, unit string) (int, error)
+	// setPointer, when set, answers SetPointer calls.
+	setPointer func(ctx context.Context, c authz.Caller, repo *config.Repo, pkg, name, target string) error
+}
+
+func (h *hooked) SetPointer(ctx context.Context, c authz.Caller, repo *config.Repo, pkg, name, target string) error {
+	if h.setPointer != nil {
+		return h.setPointer(ctx, c, repo, pkg, name, target)
+	}
+	return h.Hosted.SetPointer(ctx, c, repo, pkg, name, target)
 }
 
 func (h *hooked) Publish(ctx context.Context, u hosted.Upload) (*store.Meta, error) {
