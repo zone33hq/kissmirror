@@ -1,0 +1,72 @@
+{{define "purpose"}}
+Publish your scope's packages to {{.Repo}} with npm, and install them from it. {{template "hosted-purpose" .}}
+{{end}}
+
+{{define "snippet:npmrc.scope"}}{{template "scope-npmrc" .}}{{end}}
+
+{{define "snippet:npm.token"}}{{template "token-npmrc" .}}{{end}}
+
+{{define "snippet:npm.publish-config"}}
+# In the package's directory: npm publish and npm unpublish go to
+# {{.Repo}}, and npm unpublish finds there the tarball it removes.
+npm pkg set publishConfig.registry={{.Registry}}
+{{end}}
+
+{{define "snippet:npm.publish"}}
+# Publish the package of this directory under the dist-tag latest. A
+# prerelease (2.0.0-rc.1) needs a tag of its own: npm publish --tag next.
+npm publish
+{{end}}
+
+{{define "snippet:npm.install"}}
+PACKAGE="${PACKAGE:-@corp/your-package}"
+npm install "$PACKAGE"
+{{end}}
+
+{{define "snippet:npm.dist-tag"}}
+# Point the tag stable at a version, list the tags, and remove stable.
+# latest is moved like this, never removed.
+PACKAGE="${PACKAGE:-@corp/your-package}"
+VERSION="${VERSION:-1.0.0}"
+npm dist-tag add "$PACKAGE@$VERSION" stable
+npm dist-tag ls "$PACKAGE"
+npm dist-tag rm "$PACKAGE" stable
+{{end}}
+
+{{define "snippet:npm.deprecate"}}
+# npm and pnpm install the version with a warning that carries the
+# message. A range ("$PACKAGE@<1.2.0") deprecates every version in it.
+PACKAGE="${PACKAGE:-@corp/your-package}"
+VERSION="${VERSION:-1.0.0}"
+npm deprecate "$PACKAGE@$VERSION" "${MESSAGE:-use 1.2.0 or later}"
+{{end}}
+
+{{define "snippet:npm.undeprecate"}}
+PACKAGE="${PACKAGE:-@corp/your-package}"
+VERSION="${VERSION:-1.0.0}"
+npm undeprecate "$PACKAGE@$VERSION"
+{{end}}
+
+{{define "snippet:npm.unpublish"}}
+# With a token that has delete on {{.Repo}}: installs no longer find the
+# version, a dist-tag on it moves or goes, and it is never published
+# again. npm refuses to remove the last version of a package this way.
+PACKAGE="${PACKAGE:-@corp/your-package}"
+VERSION="${VERSION:-1.0.0}"
+npm unpublish "$PACKAGE@$VERSION"
+{{end}}
+
+{{define "snippet:npm.unpublish-package"}}
+# Every version of the package, with a token that has delete on
+# {{.Repo}}: none of them is ever published again.
+PACKAGE="${PACKAGE:-@corp/your-package}"
+npm unpublish "$PACKAGE" --force
+{{end}}
+
+{{define "check"}}
+`npm whoami --registry {{.Registry}}` prints the account of the token. `npm view <package>` lists the versions and dist-tags {{.Repo}} holds, and who published the latest.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "hosted-pitfalls" .}}
+{{end}}

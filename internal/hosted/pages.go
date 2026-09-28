@@ -110,39 +110,81 @@ func (s *Service) Generation(repo, project string) uint64 {
 	return g + s.gens.buckets[genBucket(repo, project)].Load()
 }
 
-// Rows returns the index rows of the files of one project of a hosted pypi
-// repo, ordered by key: what the project's page is rendered from (hosted
-// spec §8.2, Plan Q rulings Q12, Q20). A page is rendered from the index,
-// never from the sidecars, whose format documents can be a megabyte each:
-// the row carries the record's version, state and its reason, and summary.
-// project is the key's segment, normalised by the format. A project of more
-// than 10,000 files is ErrTooManyFiles; ErrIndexNotReady while the index is
-// being built. Read the project's Generation first, and cache what is
-// rendered under it.
+// Rows returns the index rows of the files of one package of a hosted pypi
+// or npm repo, ordered by key: what the package's page is rendered from
+// (hosted spec §8.2, §8.3, Plan Q rulings Q12, Q20, Plan R ruling R5). A page
+// is rendered from the index, never from the sidecars, whose format
+// documents can be a megabyte each: the row carries the record's version,
+// state and its reason, and summary. project is the key's package segment,
+// normalised by the format: a PyPI project, or an npm name, a scope kept
+// (@corp/lib). A package of more than 10,000 files is ErrTooManyFiles;
+// ErrIndexNotReady while the index is being built or its hosted part is
+// stale. Read the package's Generation first, and cache what is rendered
+// under it.
 //
 // A row whose object was lost stays until reconcile reports it: its link
 // then answers 404, as a proxy page's link to a file its upstream lost.
 func (s *Service) Rows(ctx context.Context, repo, project string) ([]index.Row, error) {
+	r, prefix, what, err := s.packageOfRows(ctx, repo, project)
+	if err != nil {
+		return nil, err
+	}
+	return packageRows(s.d.Index, r.Name, prefix, what, maxProjectFiles)
+}
+
+// packageOfRows checks a request for a package's rows: the repo, a hosted
+// pypi or npm one, the package, and the index, which must be ready. It
+// returns the repo, the package's key prefix and how an error names it.
+func (s *Service) packageOfRows(ctx context.Context, repo, project string) (*config.Repo, string, string, error) {
 	r := s.d.Config.Repo(repo)
 	if err := s.hostedRepo(r); err != nil {
-		return nil, err
+		return nil, "", "", err
 	}
-	if r.Format != config.FormatPyPI {
-		return nil, fmt.Errorf("%w: %s is a %s repo, not a pypi one", ErrInvalid, repo, r.Format)
+	if r.Format != config.FormatPyPI && r.Format != config.FormatNPM {
+		return nil, "", "", fmt.Errorf("%w: %s is a %s repo, which has no packages", ErrInvalid, repo, r.Format)
 	}
-	if project == "" || strings.Contains(project, "/") {
-		return nil, fmt.Errorf("%w: project %q", ErrInvalid, project)
+	prefix, ok := packagePrefix(r, project)
+	if !ok {
+		return nil, "", "", fmt.Errorf("%w: package %q", ErrInvalid, project)
 	}
-	if _, err := hostedID(repo, pypiFiles+project+"/x"); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+	if _, err := hostedID(repo, prefix+"x"); err != nil {
+		return nil, "", "", fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, "", "", err
 	}
 	if !s.IndexReady() {
-		return nil, ErrIndexNotReady
+		return nil, "", "", ErrIndexNotReady
 	}
-	return projectRows(s.d.Index, repo, project, maxProjectFiles)
+	what := "the package " + project
+	if r.Format == config.FormatPyPI {
+		what = "the project " + project
+	}
+	return r, prefix, what, nil
+}
+
+// BareRows is Rows without the summaries (Plan R ruling R34): each row's
+// Summary is "{}" when it is a JSON object and "" otherwise. What compares a
+// package's versions, sha256s and states with a client's (npm's _rev, its
+// deprecations) reads it, so that a package's summaries, which may be 64 KiB
+// each for npm, are never all held for it.
+func (s *Service) BareRows(ctx context.Context, repo, project string) ([]index.Row, error) {
+	r, prefix, what, err := s.packageOfRows(ctx, repo, project)
+	if err != nil {
+		return nil, err
+	}
+	var out []index.Row
+	err = eachPackageRowBare(ctx, s.d.Index, r.Name, prefix, func(row index.Row) error {
+		if len(out) == maxProjectFiles {
+			return fmt.Errorf("%w: %s", ErrTooManyFiles, what)
+		}
+		out = append(out, row)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // Record returns the sidecar of one hosted object, with its record: what a
@@ -189,6 +231,17 @@ func (s *Service) RefuseUpload(ctx context.Context, c authz.Caller, repo, name, 
 		s.uploads.Inc(repo, resultRefused)
 	}
 	s.auditRefused(ctx, c, audit.ActionPublish, repo, clip(name, maxRefusedName), map[string]any{"reason": clip(reason, maxRefusedReason)})
+}
+
+// RefuseRequest records a request of a hosted repo that a format refused
+// for what the client sent before it asked this package for the change
+// (Plan R, hosted spec §14: every refusal of an admitted caller is audited):
+// npm's dist-tag name that is a semver range, a metadata PUT that does not
+// parse, a _rev that is not the package's. It is audited as a refused
+// action on key, best effort, with key and reason cut to bounded lengths as
+// RefuseUpload's; an upload's refusal is RefuseUpload, which counts it too.
+func (s *Service) RefuseRequest(ctx context.Context, c authz.Caller, repo, action, key, reason string) {
+	s.auditRefused(ctx, c, action, repo, clip(key, maxRefusedName), map[string]any{"reason": clip(reason, maxRefusedReason)})
 }
 
 // FailedUpload counts an upload whose body could not be read before it had

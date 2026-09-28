@@ -15,7 +15,7 @@ A release is yanked by an admin (`kissmirror pypi yank {{.Repo}} <project> <vers
 The user name is `__token__`, as on PyPI; the password is a KissMirror token. Give each pipeline a token that reaches this repo only (`kissmirror token create <account> --repos {{.Repo}}`): a 403 names the repos a token reaches, or the level that is missing.
 {{if .ReadOnly}}This repo is read-only: uploads answer 405 until an operator removes read_only from its configuration.{{end}}
 {{if .MaxUpload}}A file larger than {{.MaxUpload}} (max_upload) is refused with 413.{{end}}
-A disk without room answers 507, and nothing is stored: the job can publish again later. While the instance builds its index, for a moment after a start that rebuilds it, uploads and pages answer 503 with `Retry-After`: retry.
+A disk without room answers 507, and nothing is stored: the job can publish again later. While the instance builds its index, for a moment after a start that rebuilds it, uploads and pages answer 503 with `Retry-After`: retry. They do too after a write of the index failed (a full disk, say), until the resync that runs about every minute repairs it; downloads of the files go on meanwhile. If the log says the resync cannot read a file, naming it, uploads, pages, yanks and deletes keep answering 503 until an admin makes that file readable (its owner or permissions) or restores it from a backup.
 {{if .Insecure}}This instance is served over plain HTTP: every upload sends its token in clear to {{.HostPort}}. Put the instance behind TLS before it carries anything that matters.{{end}}
 What is published here is an original: no upstream holds another copy. Back up the data directory as /_guides/hosted says.
 {{end}}

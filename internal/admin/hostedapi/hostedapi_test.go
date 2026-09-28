@@ -86,6 +86,7 @@ func newRig(t *testing.T) *rig {
 			{Name: "pypi", Format: config.FormatPyPI},
 			{Name: "libs", Type: config.TypeHosted, Format: config.FormatPyPI, MaxUpload: 1 << 20, RetentionMaxFraction: 0.5},
 			{Name: "frozen", Type: config.TypeHosted, Format: config.FormatPyPI, MaxUpload: 1 << 20, RetentionMaxFraction: 0.5, ReadOnly: true},
+			{Name: "js", Type: config.TypeHosted, Format: config.FormatNPM, MaxUpload: 1 << 20, RetentionMaxFraction: 0.5},
 		},
 	}
 	authStore, err := auth.OpenFileStore(filepath.Join(data, "auth"), time.Now)

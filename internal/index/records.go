@@ -109,8 +109,24 @@ func (ix *Index) DeletePointer(repo, kind, scope, name string) error {
 // Pointers returns the pointers of one kind in a repo, ordered by scope and
 // name. An empty scope means every scope: every tag of every image.
 func (ix *Index) Pointers(repo, kind, scope string) ([]Pointer, error) {
+	return ix.pointers(repo, kind, scope, -1)
+}
+
+// PackagePointers returns at most limit pointers of one kind of one scope
+// (a package, an image) in a repo, ordered by name: the bounded read of a
+// package's dist-tags that a page, a _rev, a tag change and retention make
+// (Plan R final review I1). A limit of zero or less reads none.
+func (ix *Index) PackagePointers(repo, kind, scope string, limit int) ([]Pointer, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	return ix.pointers(repo, kind, scope, limit)
+}
+
+// pointers is Pointers with at most limit rows, -1 for all of them.
+func (ix *Index) pointers(repo, kind, scope string, limit int) ([]Pointer, error) {
 	rows, err := ix.r.Query(`SELECT `+pointerColumns+` FROM pointers
-		WHERE repo = ? AND kind = ? AND (? = '' OR scope = ?) ORDER BY scope, name`, repo, kind, scope, scope)
+		WHERE repo = ? AND kind = ? AND (? = '' OR scope = ?) ORDER BY scope, name LIMIT ?`, repo, kind, scope, scope, limit)
 	if err != nil {
 		return nil, fmt.Errorf("index: %w", err)
 	}
@@ -199,4 +215,41 @@ func (ix *Index) Tombstones(repo, afterKey string, limit int) ([]Tombstone, erro
 func (ix *Index) HostedRows(repo, afterKey string, limit int) ([]Row, error) {
 	return ix.queryRows(`SELECT `+rowColumns+` FROM objects
 		WHERE repo = ? AND upstream = `+hostedUpstream+` AND key > ? ORDER BY key LIMIT ?`, repo, afterKey, sqlLimit(limit))
+}
+
+// bareRowColumns are rowColumns with the summary read as "{}" when it is a
+// JSON object and "" otherwise, never whole.
+const bareRowColumns = "repo, upstream, key, kind, name, size, sha256, fetched_at, last_access, hits, platform, " +
+	"version, published_at, state, hold, state_reason, " +
+	"CASE WHEN json_valid(summary) THEN CASE WHEN json_type(summary) = 'object' THEN '{}' ELSE '' END ELSE '' END"
+
+// HostedRowsBare is HostedRows without the summaries (Plan R ruling R34):
+// each row's Summary is "{}" when the summary it has is a JSON object, and
+// "" otherwise, which is all that a caller that does not render a page
+// needs to know of it. An npm package's summaries may be 64 KiB each, and a
+// check that reads a package's keys, versions and states would otherwise
+// hold them all.
+func (ix *Index) HostedRowsBare(repo, afterKey string, limit int) ([]Row, error) {
+	return ix.queryRows(`SELECT `+bareRowColumns+` FROM objects
+		WHERE repo = ? AND upstream = `+hostedUpstream+` AND key > ? ORDER BY key LIMIT ?`, repo, afterKey, sqlLimit(limit))
+}
+
+// HostedPackageSize counts the hosted rows of a repo whose keys start with
+// prefix, one package's, and the bytes of their summaries: what a publish
+// into the package is held to (Plan R ruling R34). The prefix must not be
+// empty.
+func (ix *Index) HostedPackageSize(repo, prefix string) (rows int, summaryBytes int64, err error) {
+	if prefix == "" || prefix[len(prefix)-1] == 0xff {
+		return 0, 0, fmt.Errorf("index: package prefix %q", prefix)
+	}
+	// The keys that start with prefix are those from prefix up to, not
+	// including, prefix with its last byte one higher (keys compare as
+	// bytes).
+	end := prefix[:len(prefix)-1] + string([]byte{prefix[len(prefix)-1] + 1})
+	err = ix.r.QueryRow(`SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(summary AS BLOB))), 0) FROM objects
+		WHERE repo = ? AND upstream = `+hostedUpstream+` AND key >= ? AND key < ?`, repo, prefix, end).Scan(&rows, &summaryBytes)
+	if err != nil {
+		return 0, 0, fmt.Errorf("index: %w", err)
+	}
+	return rows, summaryBytes, nil
 }

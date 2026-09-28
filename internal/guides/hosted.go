@@ -22,6 +22,7 @@ var hostedSnippets = []pageSnippet{
 	{"hosted.layout", "One repo per lifecycle", "yaml"},
 	{"hosted.retention", "Retention: the dry run, then a pass", "bash"},
 	{"hosted.pypi", "A pypi repo: yank a version, hold one", "bash"},
+	{"hosted.npm", "An npm repo: hold a version, lift a tombstone", "bash"},
 	{"hosted.backup", "Back up the data directory", "bash"},
 	{"hosted.restore", "Restore it", "bash"},
 }

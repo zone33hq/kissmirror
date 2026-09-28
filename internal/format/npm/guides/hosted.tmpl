@@ -1,0 +1,45 @@
+{{/* What the three guides of a hosted npm repo share (hosted spec §8.3,
+§10; Plan R rulings R17, R33): the scope that reaches the repo, the token
+in the home's .npmrc, and the pitfalls of publishing. @corp stands for
+your scope everywhere. */}}
+
+{{define "hosted-purpose"}}{{.Repo}} is a hosted repo: what you publish is kept on this instance and served to everyone who may read the repo, and every publish, dist-tag, deprecation and unpublish is in the audit log with the token that made it. @corp stands for your scope: publish under it, and point it alone at {{.Repo}}.{{end}}
+
+{{define "scope-npmrc"}}
+# .npmrc next to package.json, committed with the project. @corp is the
+# scope your packages are published under: npm and pnpm ask {{.Repo}} for
+# every @corp package, and every other package where registry= says (the
+# proxy repo's guide). The file holds no token.
+@corp:registry={{.Registry}}
+{{end}}
+
+{{define "token-npmrc"}}
+# The token goes in ~/.npmrc, your home's, never in the project's: pnpm
+# ignores a token that a project's .npmrc takes from a variable. npm config
+# set creates ~/.npmrc readable by you alone; a file that was there keeps its
+# mode, which chmod 600 fixes. A token with write on {{.Repo}} publishes,
+# deprecates and moves dist-tags, one with delete also unpublishes, and
+# read installs.
+KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Token}}}"
+npm config set --location=user "{{.AuthKey}}:_authToken" "$KISSMIRROR_TOKEN"
+chmod 600 ~/.npmrc
+{{end}}
+
+{{define "hosted-pitfalls"}}
+Publish under a scope and point that scope alone at {{.Repo}} (`@corp:registry=`, or Yarn's `npmScopes`): {{.Repo}} holds only what is published to it, so every other package keeps coming from your registry setting, the proxy repo. It is the one scope line to add; the proxy repo's guide says why no other is needed.
+Register the scope on npmjs.com as an organisation, even an empty one: a machine whose configuration lacks the scope line asks the public registry for `@corp/…` through the proxy repo, and whoever owns the scope there would be installed in place of yours. That is dependency confusion. An unscoped name published here is worse off: it is reached only by making {{.Repo}} the registry, which then serves nothing else, and any machine without that setting takes the public package of the same name.
+A version is published once. Publishing it again, with the same bytes or others, answers `403 You cannot publish over the previously published versions`, and a version that was unpublished answers the same with `(it was deleted; npm versions are never reused)`: publish a new version. A CI job that runs again must accept that 403, or ask first with `npm view <package>@<version> version`.
+A version is a canonical SemVer version: build metadata (`1.0.0+build.5`) is refused with 400, since npm drops it, and a version that differs from one already here or deleted only by the case of its prerelease (`1.0.0-RC.1` and `1.0.0-rc.1`) is refused as that version. A new package's name follows npm's rules: lower case, no spaces nor `~'!()*`, at most 214 characters, or 400.
+A prerelease (`2.0.0-rc.1`) needs a dist-tag of its own: `npm publish --tag next` (`pnpm publish --tag next`, `yarn npm publish --tag next`). npm refuses to publish one without; pnpm and Yarn publish it under `latest`, which every install without a version then takes.
+The first version of a package gets `latest`. `latest` is moved (`npm dist-tag add <package>@<version> latest`), never removed (400); unpublishing the version it points at moves it to the highest version left, a release before a prerelease. A version a dist-tag points at is kept by retention. A dist-tag that differs from another of the package only by case (`Next` beside `next`, or `LATEST`, since every package has `latest`) is refused with 400: a case-insensitive filesystem would keep the two as one. Use lower-case tags.
+Publishing, dist-tags and deprecations need write on {{.Repo}}; unpublishing needs delete. A 403 says which level is missing, or which repos the token reaches: give each pipeline a token that reaches this repo only (`kissmirror token create <account> --repos {{.Repo}}`).
+A deprecation belongs to one version: npm and pnpm install it with a warning that carries the message, and a version published later is not deprecated. `npm undeprecate` takes it back.
+`npm unpublish <package>@<version>` removes one version; the last version of a package, or a whole package, needs `--force` (npm refuses otherwise, before it asks), and leaves nothing of the package. Every version unpublished leaves a tombstone: kissmirror tombstone rm (an admin) lifts it for the rare legitimate reuse. A version an admin holds (kissmirror hold) answers 409 with the hold's reason. After the version is removed, npm deletes its tarball at a path of the registry setting: without `publishConfig.registry` it misses {{.Repo}} and ignores the 404 it meets (pnpm always does), which changes nothing, since the version is already gone.
+Yarn has no deprecate nor unpublish command: run npm's, with the scope line of the npm guide in the project's .npmrc and the token in ~/.npmrc.
+`npm login` answers 501: put a KissMirror token in ~/.npmrc instead. `npm publish --provenance` is refused with 400: provenance is not supported. `npm audit` of a project installing from {{.Repo}} alone answers 404 there, which `npm install` takes quietly.
+{{if .ReadOnly}}This repo is read-only: publishes, dist-tags, deprecations and unpublishes answer 405 until an operator removes read_only from its configuration.{{end}}
+{{if .MaxUpload}}A package whose tarball is larger than {{.MaxUpload}} (max_upload) is refused with 413.{{end}}
+A disk without room answers 507, and nothing is stored: the job can publish again later. While the instance builds its index, for a moment after a start that rebuilds it, and after a write of the index failed (a full disk, say) until the resync that runs about every minute repairs it, publishes and package documents answer 503 with `Retry-After`: retry. If the log says the resync cannot read a file, naming it, publishes, package documents, dist-tag adds, deprecations and unpublishes keep answering 503 until an admin makes that file readable (its owner or permissions) or restores it from a backup; installs of the tarballs go on meanwhile.
+{{if .Insecure}}This instance is served over plain HTTP: every publish sends its token in clear to {{.HostPort}}. Put the instance behind TLS before it carries anything that matters.{{end}}
+What is published here is an original: no upstream holds another copy. Back up the data directory as /_guides/hosted says.
+{{end}}

@@ -55,8 +55,14 @@ func (s *Service) Hold(ctx context.Context, c authz.Caller, repo *config.Repo, u
 // review F2, Plan Q ruling Q13): one line of at most maxHoldReason bytes of
 // UTF-8, with no control character.
 func checkReason(what, reason string) error {
-	if len(reason) > maxHoldReason || !utf8.ValidString(reason) || strings.IndexFunc(reason, unprintable) >= 0 {
-		return fmt.Errorf("%w: %s is one line of at most %d bytes, without control characters", ErrInvalid, what, maxHoldReason)
+	return checkReasonMax(what, reason, maxHoldReason)
+}
+
+// checkReasonMax is checkReason with its own bound: an npm deprecation's
+// message is at most 1 KiB (Plan R ruling R10).
+func checkReasonMax(what, reason string, max int) error {
+	if len(reason) > max || !utf8.ValidString(reason) || strings.IndexFunc(reason, unprintable) >= 0 {
+		return fmt.Errorf("%w: %s is one line of at most %d bytes, without control characters", ErrInvalid, what, max)
 	}
 	return nil
 }
@@ -125,10 +131,17 @@ func (s *Service) editUnitLocked(ctx context.Context, c authz.Caller, repo *conf
 // §9.3: `kissmirror tombstone rm`, the rare legitimate reuse): under the key's
 // package lock, the removal is audited first, fail closed, with what the
 // tombstone said, then its record and its index row go. A key with no
-// tombstone is ErrNotFound.
+// tombstone is ErrNotFound. An npm version's tombstone is named by its key
+// or by its unit, <package>@<version> (Plan R ruling R13), which no key of
+// a tarball is: a key has "/-/".
 func (s *Service) RemoveTombstone(ctx context.Context, c authz.Caller, repo *config.Repo, key string) error {
 	if err := s.hostedRepo(repo); err != nil {
 		return err
+	}
+	if repo.Format == config.FormatNPM && !strings.Contains(key, npmSep) {
+		if pkg, version, ok := SplitNPMUnit(key); ok {
+			key = NPMKey(pkg, version)
+		}
 	}
 	if _, err := hostedID(repo.Name, key); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)

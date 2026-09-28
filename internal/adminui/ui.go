@@ -592,8 +592,8 @@ var funcs = template.FuncMap{
 	// action their hold, release, yank and unyank forms post to, and whether
 	// the repo's units are PyPI versions, which have a yank column, and its
 	// writes frozen, which leaves that column without forms.
-	"unitTable": func(rows []unitRow, csrf, action string, pypi, frozen bool) unitTable {
-		return unitTable{Rows: rows, CSRF: csrf, Action: action, PyPI: pypi, Frozen: frozen}
+	"unitTable": func(rows []unitRow, csrf, action string, pypi, npm, frozen bool) unitTable {
+		return unitTable{Rows: rows, CSRF: csrf, Action: action, PyPI: pypi, NPM: npm, Frozen: frozen}
 	},
 	// objects says "1 object" and "3 objects". Counts on these pages are
 	// plain integers: "5000 or more" must read as the bound it is.

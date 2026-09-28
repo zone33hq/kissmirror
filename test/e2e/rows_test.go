@@ -104,6 +104,10 @@ func (in *instance) varsFor(r *Row) vars {
 		Work:  workDir,
 		Token: in.secretFor(r),
 	}
+	if r.hostedNPM() {
+		v.hostedNPMVars(r, host)
+		return v
+	}
 	if r.Format == "npm" {
 		reg, n := in.npmFor(r), npmNames(r)
 		v.Registry = host + "/npm/"
@@ -217,6 +221,10 @@ func (in *instance) repoFor(t *testing.T, r *Row, snippet string) *config.Repo {
 		if r.hostedPyPI() {
 			repo = in.byName[r.Repo]
 		}
+	case "npm":
+		if r.hostedNPM() {
+			repo = in.byName[r.Repo]
+		}
 	}
 	if repo == nil {
 		t.Fatalf("row %s: no repo for snippet %q in the configuration", r.ID, snippet)
@@ -258,7 +266,7 @@ func (in *instance) prelude(t *testing.T, r *Row, v vars, snips map[string]guide
 		heredoc(&b, workDir+"/requirements.txt", v.App+"\n")
 		heredoc(&b, workDir+"/requirements-hashes.txt", in.hashedRequirements(t, r, v))
 	}
-	if r.Format == "npm" {
+	if r.Format == "npm" && !r.hostedNPM() {
 		heredoc(&b, workDir+"/package.json", v.PackageJSON)
 		if r.Lockfile {
 			heredoc(&b, workDir+"/package-lock.json", v.Lockfile)

@@ -15,10 +15,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/cache"
 	"github.com/jonhicks/kissmirror/internal/config"
@@ -30,7 +32,11 @@ import (
 // Errors of the hosted operations. The formats map them to statuses: 409 for
 // ErrExists, ErrTombstone, ErrTombstoneConflict and ErrUnreadable, 200 for ErrIdentical, 405 for ErrReadOnly, 413
 // for ErrTooLarge, 507 for ErrNoSpace, 503 for ErrUnaudited, 400 for ErrBody,
-// 404 for ErrNotFound.
+// 404 for ErrNotFound. Plan R adds 403 for ErrForbidden, 400 for ErrLatest
+// (an ErrInvalid) and ErrNotDeprecated, and npm's own texts: 403 for a
+// version published before (ErrExists, ErrTombstone, a *SameFileError),
+// never 404 in an unpublish, and ErrPointerNotSet for a version published
+// without its tag (pointers.go).
 var (
 	ErrExists = errors.New("hosted: already exists")
 	// ErrUndescribed is an upload over an object that does not match its
@@ -47,6 +53,9 @@ var (
 	// be written (hosted spec §6.1 step 5). It wraps the Auditor's error as
 	// well, authz.ErrAuditUnavailable for the real one.
 	ErrUnaudited = errors.New("hosted: the audit record could not be written, so nothing was changed")
+	// ErrPackageFull is a publish refused because its package holds the most
+	// a package of its format may (Plan R ruling R34): a *PackageFullError.
+	ErrPackageFull = errors.New("hosted: the package is full")
 	// ErrBody is an upload whose body could not be read whole: the client
 	// went away, stalled past UploadIdle, or sent fewer bytes than its
 	// Content-Length.
@@ -76,6 +85,10 @@ var (
 	// "a.json/b" (review I3): the delete could never leave its tombstone,
 	// so neither happens. It wraps store.ErrConflict: 409.
 	ErrTombstoneConflict = fmt.Errorf("%w: its tombstone would collide with the tombstone of another path", store.ErrConflict)
+	// ErrForbidden is a request whose caller lacks the level it needs, which
+	// a format checks with RequireLevel when the request needs more than its
+	// method did at the front door (Plan R ruling R12): 403.
+	ErrForbidden = errors.New("hosted: the caller lacks the right this needs")
 	// ErrInternal is a format's mistake, never the client's: an upload
 	// whose package is not its key's (Plan Q ruling Q3), a Check that calls
 	// an upload identical when nothing described is stored (Plan P
@@ -119,6 +132,13 @@ type Index interface {
 	// Delete removes a hosted row the resync found without its sidecar.
 	Delete(repo, upstream, key string) error
 	HostedRows(repo, afterKey string, limit int) ([]index.Row, error)
+	// HostedRowsBare is HostedRows without the summaries (a Summary is "{}"
+	// for a JSON object, "" otherwise), and HostedPackageSize counts one
+	// package's rows and their summaries' bytes: what the checks that read
+	// only keys, versions and states read, and what a publish is held to
+	// (Plan R ruling R34).
+	HostedRowsBare(repo, afterKey string, limit int) ([]index.Row, error)
+	HostedPackageSize(repo, prefix string) (rows int, summaryBytes int64, err error)
 	// Get is one row, for a unit source's lookup of one unit by its name.
 	Get(repo, upstream, key string) (index.Row, bool, error)
 	PutTombstone(t index.Tombstone) error
@@ -133,9 +153,18 @@ type Index interface {
 	// Pointers and DeletePointer are the tags and dist-tags reconcile
 	// judges and accept-missing removes (hosted spec §11).
 	Pointers(repo, kind, scope string) ([]index.Pointer, error)
+	// PackagePointers are at most limit pointers of one package, by name:
+	// what a page, a _rev, a tag change and retention read, bounded (Plan
+	// R final review I1).
+	PackagePointers(repo, kind, scope string, limit int) ([]index.Pointer, error)
 	DeletePointer(repo, kind, scope, name string) error
-	// PutPointer writes a pointer the resync found in records/.
+	// PutPointer writes a pointer the resync found in records/, or that
+	// SetPointer set.
 	PutPointer(p index.Pointer) error
+	// PointersTo are the pointers of one kind whose target is a version or
+	// a digest, any scope's: the dist-tags that protect a version from
+	// retention (hosted spec §9.2, Plan R ruling R13).
+	PointersTo(repo, kind, target string) ([]index.Pointer, error)
 }
 
 // Auditor writes one audit record of a hosted action (Plan P design §5.1):
@@ -144,6 +173,16 @@ type Index interface {
 type Auditor interface {
 	Audit(ctx context.Context, c authz.Caller, action, repo, key, result string, detail map[string]any) error
 }
+
+// Rights says what a principal may do on a repo: *authz.Service implements
+// it. A format asks it, through Service.Allowed and RequireLevel, for a
+// request that needs more than its method did at the front door (Plan R
+// ruling R12): npm's unpublish is a PUT that removes a version.
+type Rights interface {
+	Allowed(p auth.Principal, repo string, lvl auth.Level) bool
+}
+
+var _ Rights = (*authz.Service)(nil)
 
 // Store is the store with its records/ tree (hosted spec §5.1).
 type Store interface {
@@ -175,8 +214,8 @@ type Store interface {
 	WalkHosted(ctx context.Context, fn func(*store.Meta) error) error
 }
 
-// Deps is what the service is built from. Events, Metrics, Logger, Now and
-// Cleanup can be nil.
+// Deps is what the service is built from. Events, Metrics, Logger, Now,
+// Cleanup and Rights can be nil.
 type Deps struct {
 	Config  *config.Config
 	Store   Store
@@ -192,6 +231,10 @@ type Deps struct {
 	// it refuses an upload (Plan P ruling R22). It must not wait for a pass
 	// already running (review I5): it fails at once instead.
 	Cleanup func(ctx context.Context) error
+	// Rights is who may do what; nil takes Audit when it answers it too, as
+	// *authz.Service does, and else allows nothing more than the front
+	// door did (Service.Allowed is false).
+	Rights Rights
 }
 
 // Service is the hosted repositories' engine side.
@@ -226,6 +269,16 @@ type Service struct {
 	// resyncing is held by the hosted resync that runs (resync.go): one at
 	// a time.
 	resyncing sync.Mutex
+
+	// latestOf are the formats' LatestOf (npm.go), registered as they are
+	// built, read by a delete under its package lock.
+	latestMu sync.RWMutex
+	latestOf map[string]LatestOf
+
+	// overTags are the packages, "<repo>\x00<package>", found holding more
+	// than maxPackageTags dist-tags, each logged once (Plan R final review
+	// I1).
+	overTags sync.Map
 }
 
 // The results of kissmirror_hosted_uploads_total.
@@ -260,8 +313,12 @@ func New(d Deps) (*Service, error) {
 	if d.Metrics == nil {
 		d.Metrics = metrics.NewRegistry()
 	}
+	if r, ok := d.Audit.(Rights); ok && d.Rights == nil {
+		d.Rights = r
+	}
 	s := &Service{d: d, log: d.Logger, now: d.Now, full: map[string]bool{}, targets: map[string]PointerTarget{},
-		cleaning: make(chan struct{}, 1), gens: newGenerations(d.Config)}
+		cleaning: make(chan struct{}, 1), gens: newGenerations(d.Config), latestOf: map[string]LatestOf{}}
+	s.targets[config.FormatNPM] = s.npmTarget
 	s.uploads = d.Metrics.Counter("kissmirror_hosted_uploads_total", "Uploads to hosted repos, by result.", "repo", "result")
 	s.retained = d.Metrics.Counter("kissmirror_retention_deleted_units_total",
 		"Units of hosted repos deleted by retention, by repo.", "repo")
@@ -299,9 +356,11 @@ func publisher(c authz.Caller) store.Publisher {
 // raw is still the directory (rawUnits). A PyPI file's package is its
 // project, the segment of files/<project>/<file> as the key writes it (Plan
 // Q ruling Q3): the pypi format normalises the project before it writes the
-// key, and this reads it back unchanged. A key of no project is its own
-// package. The later formats add their case, one line each (an npm
-// tarball's package).
+// key, and this reads it back unchanged. An npm tarball's package is its
+// name, the part of <name>/-/<file> before "/-/", a scope kept (@corp/lib,
+// Plan R ruling R1): the scope of its dist-tags, whose lock reconcile takes
+// too. A key of no project or package is its own package. The later formats
+// add their case, one line each.
 func PackageOf(repo *config.Repo, key string) string {
 	switch repo.Format {
 	case config.FormatPyPI:
@@ -309,9 +368,33 @@ func PackageOf(repo *config.Repo, key string) string {
 			return project
 		}
 		return key
+	case config.FormatNPM:
+		if pkg, ok := npmPackage(key); ok {
+			return pkg
+		}
+		return key
 	default: // raw
 		return key
 	}
+}
+
+// packagePrefix is the prefix every key of one package of a hosted repo
+// starts with, and false for a format of no packages (raw) or a name that is
+// no package of its format: files/<project>/ for pypi, <name>/-/ for npm.
+func packagePrefix(repo *config.Repo, pkg string) (string, bool) {
+	switch repo.Format {
+	case config.FormatPyPI:
+		if pkg == "" || strings.Contains(pkg, "/") {
+			return "", false
+		}
+		return pypiFiles + pkg + "/", true
+	case config.FormatNPM:
+		if !npmPackageName(pkg) {
+			return "", false
+		}
+		return pkg + npmSep, true
+	}
+	return "", false
 }
 
 // hostedID is the store ID of a key of a hosted repo, validated.
@@ -341,6 +424,29 @@ func (s *Service) List(repo string, afterKey string, limit int) ([]index.Row, er
 		return nil, ErrIndexNotReady
 	}
 	return s.d.Index.HostedRows(repo, afterKey, limit)
+}
+
+// Allowed reports whether a caller holds a level on a repo (Plan R ruling
+// R12): what a format asks before it serves a request at a level above its
+// method's. Without Rights, nothing is allowed.
+func (s *Service) Allowed(c authz.Caller, repo string, lvl auth.Level) bool {
+	return s.d.Rights != nil && s.d.Rights.Allowed(c.Principal, repo, lvl)
+}
+
+// RequireLevel checks that a caller holds a level on a hosted repo, and
+// refuses the request otherwise, audited as refused under action and key
+// with the level it needed (Plan R ruling R12): npm's unpublish is a PUT,
+// which the front door admitted at the write level, that removes a version,
+// which needs delete (hosted spec §7.1). The refusal is ErrForbidden: 403.
+func (s *Service) RequireLevel(ctx context.Context, c authz.Caller, repo *config.Repo, lvl auth.Level, action, key string) error {
+	if err := s.hostedRepo(repo); err != nil {
+		return err
+	}
+	if s.Allowed(c, repo.Name, lvl) {
+		return nil
+	}
+	s.auditRefused(ctx, c, action, repo.Name, clip(key, maxRefusedName), map[string]any{"reason": lvl.String() + " needed"})
+	return fmt.Errorf("%w: %s may not %s in repo %s (%s needed)", ErrForbidden, c.Principal.Name, lvl.String(), repo.Name, lvl.String())
 }
 
 // auditRefused records a refused write, best effort: the write is refused

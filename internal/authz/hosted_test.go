@@ -2,6 +2,7 @@ package authz
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -330,4 +331,61 @@ func TestRequireAdmin(t *testing.T) {
 	err := h.s.RequireAdmin(ctx, session("alice"), audit.ActionHold, "tools")
 	wantErr(t, err, ErrForbidden)
 	checkRecord(t, h.last(t), "alice", audit.ActionHold, "repo:tools", audit.ResultRefused)
+}
+
+// A request's level is its method's, but for npm's dist-tag removal on a
+// hosted npm repo, which needs write (Plan R ruling R12): a DELETE of
+// /-/package/<name>/dist-tags/<tag>, the name scoped or not; and for npm's
+// audit and search POSTs there, which read (ruling R31). Anything else of
+// that repo, and the same path on another repo, is its method's.
+func TestRequestLevel(t *testing.T) {
+	h := newHarness(t)
+	withHosted(h)
+	h.cfg.Repos = append(h.cfg.Repos, &config.Repo{Name: "js", Format: config.FormatNPM, Type: config.TypeHosted})
+	for _, c := range []struct {
+		repo, method, path string
+		want               auth.Level
+	}{
+		{"js", http.MethodDelete, "/js/-/package/demo/dist-tags/beta", auth.Write},
+		{"js", http.MethodDelete, "/js/-/package/@corp/lib/dist-tags/beta", auth.Write},
+		{"js", http.MethodPut, "/js/-/package/@corp/lib/dist-tags/beta", auth.Write},
+		{"js", http.MethodGet, "/js/-/package/@corp/lib/dist-tags", auth.Read},
+		{"js", http.MethodDelete, "/js/-/package/demo/dist-tags/", auth.Delete},
+		{"js", http.MethodDelete, "/js/-/package/demo/dist-tags", auth.Delete},
+		{"js", http.MethodDelete, "/js/-/package/demo/dist-tags/beta/x", auth.Delete},
+		{"js", http.MethodDelete, "/js/-/package/a/b/dist-tags/beta", auth.Delete},
+		{"js", http.MethodDelete, "/js/-/package/@corp/@lib/dist-tags/beta", auth.Delete},
+		{"js", http.MethodDelete, "/js/-/package/../dist-tags/beta", auth.Delete},
+		{"js", http.MethodDelete, "/js/-/package/demo/other/beta", auth.Delete},
+		{"js", http.MethodDelete, "/js/demo/-rev/1-abc", auth.Delete},
+		{"js", http.MethodDelete, "/js/demo/-/demo-1.0.0.tgz/-rev/1-abc", auth.Delete},
+		{"js", http.MethodDelete, "/js/x/-/package/demo/dist-tags/beta", auth.Delete},
+		{"tools", http.MethodDelete, "/tools/-/package/demo/dist-tags/beta", auth.Delete},
+		{"npm", http.MethodDelete, "/npm/-/package/demo/dist-tags/beta", auth.Read},
+		// npm install's bulk audit and npm search POST on every repo they
+		// meet: on a hosted npm repo they read (Plan R ruling R31), and the
+		// format answers them 404, which npm install takes quietly.
+		{"js", http.MethodPost, "/js/-/npm/v1/security/advisories/bulk", auth.Read},
+		{"js", http.MethodPost, "/js/-/npm/v1/security/audits/quick", auth.Read},
+		{"js", http.MethodPost, "/js/-/v1/search", auth.Read},
+		{"js", http.MethodGet, "/js/-/v1/search", auth.Read},
+		{"js", http.MethodPut, "/js/-/npm/v1/security/advisories/bulk", auth.Write},
+		{"js", http.MethodDelete, "/js/-/npm/v1/security/advisories/bulk", auth.Delete},
+		{"js", http.MethodPost, "/js/-/npm/v1/security", auth.Write},
+		{"js", http.MethodPost, "/js/-/npm/v1/security/", auth.Write},
+		{"js", http.MethodPost, "/js/-/v1/search/x", auth.Write},
+		{"js", http.MethodPost, "/js/x/-/npm/v1/security/advisories/bulk", auth.Write},
+		{"js", http.MethodPost, "/js/-/npm/v1/security/../../../demo", auth.Write},
+		{"tools", http.MethodPost, "/tools/-/npm/v1/security/advisories/bulk", auth.Write},
+	} {
+		r := httptest.NewRequest(c.method, "http://h"+c.path, nil)
+		if got := h.s.RequestLevel(c.repo, r); got != c.want {
+			t.Errorf("%s %s: %v, want %v", c.method, c.path, got, c.want)
+		}
+	}
+	// A scope's "/" encoded as %2f arrives decoded in the path.
+	r := httptest.NewRequest(http.MethodDelete, "http://h/js/-/package/@corp%2flib/dist-tags/beta", nil)
+	if got := h.s.RequestLevel("js", r); got != auth.Write {
+		t.Errorf("%%2f: %v", got)
+	}
 }

@@ -6017,3 +6017,350 @@ rows:
         maven_artifacts_min: 4
         maven_artifacts_last: 0
         maven_artifact_repeats_max: 1
+
+  # ------------------------------------------------------- hosted npm
+  #
+  # The hosted npm repos of hosted spec §8.3 (test/e2e/hosted_npm_test.go):
+  # npm-local, npm-local-ro (read_only) and npm-local-small (max_upload
+  # 1KiB). Each row publishes its own family's packages under the guides'
+  # scope, {{.NPMLib}} (@corp/<family>-lib), with one client, and installs
+  # them back with another, from clean caches: Yarn keeps a tarball's bytes
+  # by name and version. KISSMIRROR_WRITE_TOKEN is a token with write alone
+  # on npm-local; KISSMIRROR_TOKEN may delete. The guides' PACKAGE, VERSION
+  # and MESSAGE are what a reader sets.
+
+  - id: hosted-npm-npm
+    title: "npm 11.19 publishes to a hosted npm repo with the scope line, the token in ~/.npmrc and publishConfig; a prerelease needs --tag, a version again is 403; dist-tags, deprecate and undeprecate at write, unpublish refused there; install warns of the deprecation; unpublish a version at delete moves latest, its republish is 403, and the whole package goes"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    auth: token
+    format: npm
+    repo: npm-local
+    guide: npm-publish
+    snippets: [npmrc.scope, npm.token, npm.publish-config, npm.publish, npm.install, npm.dist-tag, npm.deprecate, npm.undeprecate, npm.unpublish, npm.unpublish-package]
+    env: ["NPM_CONFIG_UPDATE_NOTIFIER=false", "NPM_CONFIG_FUND=false"]
+    script: |
+      npm --version
+      mkpkg() { mkdir -p "$1"; printf '{"name":"%s","version":"%s","main":"index.js","license":"MIT"}\n' "$2" "$3" > "$1/package.json"; echo "module.exports = \"$2@$3\";" > "$1/index.js"; }
+      export NPM_CONFIG_CACHE={{.Work}}/cache-publish
+      touch ~/.npmrc && chmod 644 ~/.npmrc
+      sh -e {{.Work}}/snippets/npm.token
+      test "$(stat -c %a ~/.npmrc)" = 600 && echo KM-NPMRC-PRIVATE
+      mkpkg {{.Work}}/lib {{.NPMLib}} 1.0.0
+      cd {{.Work}}/lib
+      cp {{.Work}}/snippets/npmrc.scope .npmrc
+      sh -e {{.Work}}/snippets/npm.publish-config
+      [ "$(node -p "require('./package.json').publishConfig.registry")" = "{{.Registry}}" ] && echo KM-PUBLISH-CONFIG
+      sh -e {{.Work}}/snippets/npm.publish && echo KM-PUBLISHED-1.0.0
+      npm pkg set version=1.1.0
+      sh -e {{.Work}}/snippets/npm.publish && echo KM-PUBLISHED-1.1.0
+      # A prerelease without a tag: npm refuses it before it asks.
+      npm pkg set version=2.0.0-rc.1
+      if sh -e {{.Work}}/snippets/npm.publish > pre.txt 2>&1; then echo KM-PRERELEASE-ACCEPTED; fi
+      cat pre.txt
+      grep -q 'You must specify a tag using --tag' pre.txt && echo KM-PRERELEASE-NEEDS-TAG
+      npm publish --tag next && echo KM-PRERELEASE-NEXT
+      # A version again, the same bytes forced past npm's own check: 403.
+      npm pkg set version=1.1.0
+      if npm publish --force > dup.txt 2>&1; then echo KM-DUP-ACCEPTED; fi
+      cat dup.txt
+      grep -q 'You cannot publish over the previously published versions: 1.1.0.' dup.txt && echo KM-DUP-403
+      echo "KM-WHOAMI=$(npm whoami --registry {{.Registry}})"
+      npm view {{.NPMLib}} > view.txt
+      cat view.txt
+      grep -q 'by e2e-matrix$' view.txt && ! grep -q undefined view.txt && echo KM-VIEW-PUBLISHER
+      # Write alone: dist-tags and deprecations, not an unpublish.
+      KISSMIRROR_TOKEN="$KISSMIRROR_WRITE_TOKEN" sh -e {{.Work}}/snippets/npm.token
+      echo "KM-WRITER=$(npm whoami --registry {{.Registry}})"
+      PACKAGE={{.NPMLib}} VERSION=1.0.0 sh -e {{.Work}}/snippets/npm.dist-tag > tags.txt
+      cat tags.txt
+      grep -qx 'stable: 1.0.0' tags.txt && grep -qx -- '-stable: {{.NPMLib}}@1.0.0' tags.txt && echo KM-DIST-TAG-WRITE
+      if npm dist-tag rm {{.NPMLib}} latest > rmlatest.txt 2>&1; then echo KM-LATEST-REMOVED; fi
+      cat rmlatest.txt
+      grep -q 'the latest dist-tag cannot be removed, only moved' rmlatest.txt && echo KM-LATEST-KEPT
+      PACKAGE={{.NPMLib}} VERSION=1.0.0 MESSAGE="e2e: use 1.1.0" sh -e {{.Work}}/snippets/npm.deprecate
+      [ "$(npm view {{.NPMLib}}@1.0.0 deprecated)" = "e2e: use 1.1.0" ] && echo KM-DEPRECATED
+      if PACKAGE={{.NPMLib}} VERSION=1.1.0 sh -e {{.Work}}/snippets/npm.unpublish > unpub-writer.txt 2>&1; then echo KM-WRITER-UNPUBLISHED; fi
+      cat unpub-writer.txt
+      grep -q 'needs the delete right on the repo npm-local' unpub-writer.txt && echo KM-UNPUBLISH-NEEDS-DELETE
+      # Another project installs, from empty caches: latest, then the
+      # deprecated version with npm's warning.
+      mkdir -p {{.Work}}/app
+      cd {{.Work}}/app
+      echo '{"name":"km-consumer","version":"1.0.0","private":true}' > package.json
+      cp {{.Work}}/snippets/npmrc.scope .npmrc
+      PACKAGE={{.NPMLib}} NPM_CONFIG_CACHE={{.Work}}/cache-app sh -e {{.Work}}/snippets/npm.install
+      node -e "console.log('KM-INSTALLED ' + require('{{.NPMLib}}/package.json').version)"
+      PACKAGE={{.NPMLib}}@1.0.0 NPM_CONFIG_CACHE={{.Work}}/cache-app-2 sh -e {{.Work}}/snippets/npm.install > deprecated.txt 2>&1
+      cat deprecated.txt
+      grep -q 'deprecated {{.NPMLib}}@1.0.0: e2e: use 1.1.0' deprecated.txt && echo KM-DEPRECATION-WARNED
+      PACKAGE={{.NPMLib}} VERSION=1.0.0 sh -e {{.Work}}/snippets/npm.undeprecate
+      [ -z "$(npm view {{.NPMLib}}@1.0.0 deprecated)" ] && echo KM-UNDEPRECATED
+      # Delete: unpublish a version, whose number is never published again,
+      # then the whole package.
+      cd {{.Work}}/lib
+      sh -e {{.Work}}/snippets/npm.token
+      PACKAGE={{.NPMLib}} VERSION=1.1.0 sh -e {{.Work}}/snippets/npm.unpublish && echo KM-UNPUBLISHED-1.1.0
+      npm dist-tag ls {{.NPMLib}} > after.txt
+      cat after.txt
+      grep -qx 'latest: 1.0.0' after.txt && grep -qx 'next: 2.0.0-rc.1' after.txt && echo KM-LATEST-MOVED
+      if npm publish > again.txt 2>&1; then echo KM-REPUBLISHED; fi
+      cat again.txt
+      grep -q 'You cannot publish over the previously published versions: 1.1.0. (it was deleted; npm versions are never reused)' again.txt && echo KM-TOMBSTONE-403
+      PACKAGE={{.NPMLib}} sh -e {{.Work}}/snippets/npm.unpublish-package && echo KM-PACKAGE-UNPUBLISHED
+      if npm view {{.NPMLib}} > gone.txt 2>&1; then echo KM-PACKAGE-STILL-THERE; fi
+      cat gone.txt
+      grep -q E404 gone.txt && echo KM-PACKAGE-GONE
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-NPMRC-PRIVATE, KM-PUBLISH-CONFIG, KM-PUBLISHED-1.0.0, KM-PUBLISHED-1.1.0, KM-PRERELEASE-NEEDS-TAG, KM-PRERELEASE-NEXT,
+        KM-DUP-403, KM-WHOAMI=e2e-matrix, KM-VIEW-PUBLISHER, KM-WRITER=e2e-npm-writer, KM-DIST-TAG-WRITE, KM-LATEST-KEPT, KM-DEPRECATED,
+        KM-UNPUBLISH-NEEDS-DELETE, "KM-INSTALLED 1.1.0", KM-DEPRECATION-WARNED, KM-UNDEPRECATED, KM-UNPUBLISHED-1.1.0,
+        KM-LATEST-MOVED, KM-TOMBSTONE-403, KM-PACKAGE-UNPUBLISHED, KM-PACKAGE-GONE, KM-OK]
+      stdout_absent: [KM-PRERELEASE-ACCEPTED, KM-DUP-ACCEPTED, KM-LATEST-REMOVED, KM-WRITER-UNPUBLISHED, KM-REPUBLISHED, KM-PACKAGE-STILL-THERE]
+      audit:
+        - {action: publish, repo: npm-local, key: "{{.NPMLib}}/-/{{.Family}}-lib-1.0.0.tgz"}
+        - {action: publish, repo: npm-local, key: "{{.NPMLib}}/-/{{.Family}}-lib-2.0.0-rc.1.tgz"}
+        - {action: publish, repo: npm-local, key: "{{.NPMLib}}/-/{{.Family}}-lib-1.1.0.tgz", result: refused}
+        - {action: tag.set, repo: npm-local, key: "{{.NPMLib}}"}
+        - {action: tag.delete, repo: npm-local, key: "{{.NPMLib}}"}
+        - {action: deprecate, repo: npm-local, key: "{{.NPMLib}}@1.0.0"}
+        - {action: undeprecate, repo: npm-local, key: "{{.NPMLib}}@1.0.0"}
+        - {action: delete, repo: npm-local, key: "{{.NPMLib}}@1.1.0", result: refused}
+        - {action: delete, repo: npm-local, key: "{{.NPMLib}}/-/{{.Family}}-lib-1.1.0.tgz"}
+        - {action: delete, repo: npm-local, key: "{{.NPMLib}}/-/{{.Family}}-lib-2.0.0-rc.1.tgz"}
+
+  - id: hosted-npm-pnpm
+    title: "pnpm 12.6.0 publishes to a hosted npm repo with the scope line and the token in ~/.npmrc, a version again is 403, a prerelease without --tag becomes latest; pnpm installs with the scope excluded from the release age, npm installs too; deprecate, whoami, unpublish"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    network: "corepack downloads pnpm itself from registry.npmjs.org"
+    env: ["COREPACK_ENABLE_DOWNLOAD_PROMPT=0", "COREPACK_ENABLE_AUTO_PIN=0", "NPM_CONFIG_UPDATE_NOTIFIER=false", "NPM_CONFIG_FUND=false"]
+    auth: token
+    format: npm
+    repo: npm-local
+    guide: pnpm-publish
+    snippets: [pnpm.npmrc.scope, pnpm.token, pnpm.workspace, pnpm.publish, pnpm.add, npm-publish/npm.install]
+    setup: |
+      corepack enable
+      corepack prepare pnpm@12.6.0 --activate >/dev/null
+    script: |
+      pnpm --version
+      mkpkg() { mkdir -p "$1"; printf '{"name":"%s","version":"%s","main":"index.js","license":"MIT"}\n' "$2" "$3" > "$1/package.json"; echo "module.exports = \"$2@$3\";" > "$1/index.js"; }
+      sh -e {{.Work}}/snippets/pnpm.token
+      mkpkg {{.Work}}/lib {{.NPMLib}} 1.0.0
+      cd {{.Work}}/lib
+      cp {{.Work}}/snippets/pnpm.npmrc.scope .npmrc
+      sh -e {{.Work}}/snippets/pnpm.publish && echo KM-PUBLISHED-1.0.0
+      npm pkg set version=1.1.0
+      sh -e {{.Work}}/snippets/pnpm.publish && echo KM-PUBLISHED-1.1.0
+      if sh -e {{.Work}}/snippets/pnpm.publish > dup.txt 2>&1; then echo KM-DUP-ACCEPTED; fi
+      cat dup.txt
+      # pnpm wraps the instance's message: its first words are on one line.
+      grep -q 'status 403' dup.txt && grep -q 'You cannot publish over the previously published' dup.txt && echo KM-DUP-403
+      # A prerelease without --tag: pnpm publishes it as latest (the guides'
+      # pitfall), where npm refuses it.
+      mkpkg {{.Work}}/pre {{.NPMApp}} 2.0.0-rc.1
+      cd {{.Work}}/pre
+      cp {{.Work}}/snippets/pnpm.npmrc.scope .npmrc
+      sh -e {{.Work}}/snippets/pnpm.publish
+      pnpm dist-tag ls {{.NPMApp}} | tee tags.txt
+      grep -qx 'latest: 2.0.0-rc.1' tags.txt && echo KM-PRERELEASE-LATEST
+      cd {{.Work}}/lib
+      pnpm deprecate {{.NPMLib}}@1.0.0 "e2e: pnpm deprecated it"
+      [ "$(pnpm view {{.NPMLib}}@1.0.0 deprecated)" = "e2e: pnpm deprecated it" ] && echo KM-PNPM-DEPRECATED
+      echo "KM-WHOAMI=$(pnpm whoami --registry {{.Registry}})"
+      # pnpm installs, into an empty store, with the scope excluded from
+      # its release age: it writes nothing into pnpm-workspace.yaml.
+      mkdir -p {{.Work}}/app
+      cd {{.Work}}/app
+      echo '{"name":"km-consumer","version":"1.0.0","private":true}' > package.json
+      cp {{.Work}}/snippets/pnpm.npmrc.scope .npmrc
+      cp {{.Work}}/snippets/pnpm.workspace pnpm-workspace.yaml
+      PACKAGE={{.NPMLib}} sh -e {{.Work}}/snippets/pnpm.add > add.txt 2>&1
+      cat add.txt pnpm-workspace.yaml
+      node -e "console.log('KM-PNPM-INSTALLED ' + require('{{.NPMLib}}/package.json').version)"
+      ! grep -q 'minimumReleaseAgeExclude in pnpm-workspace.yaml' add.txt && ! grep -q '{{.NPMLib}}@' pnpm-workspace.yaml && echo KM-NO-AGE-ENTRIES
+      # Without the file, pnpm writes the version it took into one: what
+      # the guide's pnpm-workspace.yaml spares.
+      mkdir -p {{.Work}}/app-aged
+      cd {{.Work}}/app-aged
+      echo '{"name":"km-consumer","version":"1.0.0","private":true}' > package.json
+      cp {{.Work}}/snippets/pnpm.npmrc.scope .npmrc
+      pnpm add {{.NPMLib}} > aged.txt 2>&1
+      cat aged.txt
+      grep -q "{{.NPMLib}}@1.1.0" pnpm-workspace.yaml && echo KM-AGE-ENTRY-WRITTEN
+      # npm installs what pnpm published, from an empty cache.
+      mkdir -p {{.Work}}/app-npm
+      cd {{.Work}}/app-npm
+      echo '{"name":"km-consumer","version":"1.0.0","private":true}' > package.json
+      cp {{.Work}}/snippets/pnpm.npmrc.scope .npmrc
+      PACKAGE={{.NPMLib}}@1.0.0 NPM_CONFIG_CACHE={{.Work}}/cache-npm sh -e {{.Work}}/snippets/npm.install > install.txt 2>&1
+      cat install.txt
+      node -e "console.log('KM-NPM-INSTALLED ' + require('{{.NPMLib}}/package.json').version)"
+      grep -q 'deprecated {{.NPMLib}}@1.0.0: e2e: pnpm deprecated it' install.txt && echo KM-DEPRECATION-WARNED
+      cd {{.Work}}/lib
+      pnpm unpublish {{.NPMLib}}@1.0.0 && echo KM-PNPM-UNPUBLISHED
+      [ "$(npm view {{.NPMLib}} versions)" = 1.1.0 ] && echo KM-ONE-VERSION-LEFT
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-PUBLISHED-1.0.0, KM-PUBLISHED-1.1.0, KM-DUP-403, KM-PRERELEASE-LATEST, KM-PNPM-DEPRECATED, KM-WHOAMI=e2e-matrix,
+        "KM-PNPM-INSTALLED 1.1.0", KM-NO-AGE-ENTRIES, KM-AGE-ENTRY-WRITTEN, "KM-NPM-INSTALLED 1.0.0", KM-DEPRECATION-WARNED,
+        KM-PNPM-UNPUBLISHED, KM-ONE-VERSION-LEFT, KM-OK]
+      stdout_absent: [KM-DUP-ACCEPTED]
+      audit:
+        - {action: publish, repo: npm-local, key: "{{.NPMLib}}/-/{{.Family}}-lib-1.1.0.tgz"}
+        - {action: publish, repo: npm-local, key: "{{.NPMLib}}/-/{{.Family}}-lib-1.1.0.tgz", result: refused}
+        - {action: publish, repo: npm-local, key: "{{.NPMApp}}/-/{{.Family}}-app-2.0.0-rc.1.tgz"}
+        - {action: deprecate, repo: npm-local, key: "{{.NPMLib}}@1.0.0"}
+        - {action: delete, repo: npm-local, key: "{{.NPMLib}}/-/{{.Family}}-lib-1.0.0.tgz"}
+
+  - id: hosted-npm-yarn
+    title: "Yarn 4.18.1 publishes to a hosted npm repo with npmScopes and the token from the environment, a version again is 403 (YN0035); tags add, list and remove; Yarn installs past its age gate, npm installs too"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    network: "corepack downloads Yarn itself from registry.npmjs.org"
+    env: ["COREPACK_ENABLE_DOWNLOAD_PROMPT=0", "COREPACK_ENABLE_AUTO_PIN=0", "YARN_ENABLE_GLOBAL_CACHE=false", "YARN_ENABLE_TELEMETRY=0", "NPM_CONFIG_UPDATE_NOTIFIER=false", "NPM_CONFIG_FUND=false"]
+    auth: token
+    format: npm
+    repo: npm-local
+    guide: yarn-publish
+    snippets: [yarnrc.yml.scope, yarn.publish, yarn.add, yarn.tag, npm-publish/npmrc.scope, npm-publish/npm.token, npm-publish/npm.install]
+    setup: |
+      corepack enable
+      corepack prepare yarn@4.18.1 --activate >/dev/null
+    script: |
+      yarn --version
+      mkpkg() { mkdir -p "$1"; printf '{"name":"%s","version":"%s","main":"index.js","license":"MIT"}\n' "$2" "$3" > "$1/package.json"; echo "module.exports = \"$2@$3\";" > "$1/index.js"; }
+      mkpkg {{.Work}}/lib {{.NPMLib}} 1.0.0
+      cd {{.Work}}/lib
+      cp {{.Work}}/snippets/yarnrc.yml.scope .yarnrc.yml
+      touch yarn.lock
+      # The project's own install, which yarn npm publish needs its lockfile
+      # from.
+      yarn install
+      sh -e {{.Work}}/snippets/yarn.publish && echo KM-PUBLISHED-1.0.0
+      if sh -e {{.Work}}/snippets/yarn.publish > dup.txt 2>&1; then echo KM-DUP-ACCEPTED; fi
+      cat dup.txt
+      grep -q 'YN0035: You cannot publish over the previously published versions: 1.0.0.' dup.txt && echo KM-DUP-403
+      PACKAGE={{.NPMLib}} VERSION=1.0.0 sh -e {{.Work}}/snippets/yarn.tag > tags.txt
+      cat tags.txt
+      grep -q '{{.NPMLib}}@stable → 1.0.0' tags.txt && grep -q 'Tag stable removed from package {{.NPMLib}}' tags.txt && echo KM-YARN-TAGS
+      yarn npm whoami --scope corp | tee whoami.txt
+      grep -q 'e2e-matrix' whoami.txt && echo KM-YARN-WHOAMI
+      # Yarn installs in another project, from an empty cache, a version it
+      # would otherwise hold back for a day.
+      mkdir -p {{.Work}}/app
+      cd {{.Work}}/app
+      echo '{"name":"km-consumer","version":"1.0.0","private":true}' > package.json
+      cp {{.Work}}/snippets/yarnrc.yml.scope .yarnrc.yml
+      echo 'nodeLinker: node-modules' >> .yarnrc.yml
+      touch yarn.lock
+      PACKAGE={{.NPMLib}} sh -e {{.Work}}/snippets/yarn.add
+      node -e "console.log('KM-YARN-INSTALLED ' + require('{{.NPMLib}}/package.json').version)"
+      # Without npmPreapprovedPackages, Yarn holds the version back.
+      mkdir -p {{.Work}}/app-gated
+      cd {{.Work}}/app-gated
+      echo '{"name":"km-consumer","version":"1.0.0","private":true}' > package.json
+      grep -v -e npmPreapprovedPackages -e '"@corp/\*"' {{.Work}}/snippets/yarnrc.yml.scope > .yarnrc.yml
+      touch yarn.lock
+      if yarn add {{.NPMLib}} > gated.txt 2>&1; then echo KM-GATE-OPEN; fi
+      cat gated.txt
+      grep -q 'quarantined' gated.txt && echo KM-AGE-GATED
+      # npm installs what Yarn published.
+      sh -e {{.Work}}/snippets/npm.token
+      mkdir -p {{.Work}}/app-npm
+      cd {{.Work}}/app-npm
+      echo '{"name":"km-consumer","version":"1.0.0","private":true}' > package.json
+      cp {{.Work}}/snippets/npmrc.scope .npmrc
+      PACKAGE={{.NPMLib}} NPM_CONFIG_CACHE={{.Work}}/cache-npm sh -e {{.Work}}/snippets/npm.install
+      node -e "console.log('KM-NPM-INSTALLED ' + require('{{.NPMLib}}/package.json').version)"
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-PUBLISHED-1.0.0, KM-DUP-403, KM-YARN-TAGS, KM-YARN-WHOAMI, "KM-YARN-INSTALLED 1.0.0", KM-AGE-GATED,
+        "KM-NPM-INSTALLED 1.0.0", KM-OK]
+      stdout_absent: [KM-DUP-ACCEPTED, KM-GATE-OPEN]
+      audit:
+        - {action: publish, repo: npm-local, key: "{{.NPMLib}}/-/{{.Family}}-lib-1.0.0.tgz"}
+        - {action: publish, repo: npm-local, key: "{{.NPMLib}}/-/{{.Family}}-lib-1.0.0.tgz", result: refused}
+        - {action: tag.set, repo: npm-local, key: "{{.NPMLib}}"}
+        - {action: tag.delete, repo: npm-local, key: "{{.NPMLib}}"}
+
+  - id: hosted-npm-refused
+    title: "a read_only hosted npm repo answers 405 to npm publish, audited; one of max_upload 1KiB answers 413 to a larger tarball; a name with capitals is refused 400"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    auth: token
+    format: npm
+    repo: npm-local-ro
+    guide: npm-publish
+    snippets: [npmrc.scope, npm.token, npm.publish-config, npm.publish]
+    env: ["NPM_CONFIG_UPDATE_NOTIFIER=false", "NPM_CONFIG_FUND=false"]
+    script: |
+      mkpkg() { mkdir -p "$1"; printf '{"name":"%s","version":"%s","main":"index.js","license":"MIT"}\n' "$2" "$3" > "$1/package.json"; echo "module.exports = \"$2@$3\";" > "$1/index.js"; }
+      sh -e {{.Work}}/snippets/npm.token
+      mkpkg {{.Work}}/lib {{.NPMLib}} 1.0.0
+      cd {{.Work}}/lib
+      cp {{.Work}}/snippets/npmrc.scope .npmrc
+      sh -e {{.Work}}/snippets/npm.publish-config
+      if sh -e {{.Work}}/snippets/npm.publish > ro.txt 2>&1; then echo KM-RO-ACCEPTED; fi
+      cat ro.txt
+      grep -q 'E405' ro.txt && echo KM-READ-ONLY-405
+      # npm-local-small: a tarball of 4 KiB of random bytes, past 1KiB.
+      npm config set --location=user "//{{.HostPort}}/npm-local-small/:_authToken" "$KISSMIRROR_TOKEN"
+      mkpkg {{.Work}}/big {{.NPMLib}} 1.0.0
+      head -c 4096 /dev/urandom > {{.Work}}/big/pad.bin
+      cd {{.Work}}/big
+      if npm publish --registry {{.Host}}/npm-local-small/ > big.txt 2>&1; then echo KM-BIG-ACCEPTED; fi
+      cat big.txt
+      grep -q 'E413' big.txt && echo KM-MAX-UPLOAD-413
+      # A new package's name in capitals, which npm installs from no
+      # registry since 2017: 400, with npm's words.
+      mkpkg {{.Work}}/caps "@corp/{{.Family}}-Caps" 1.0.0
+      cd {{.Work}}/caps
+      if npm publish --registry {{.Host}}/npm-local-small/ > caps.txt 2>&1; then echo KM-CAPS-ACCEPTED; fi
+      cat caps.txt
+      grep -q 'E400' caps.txt && echo KM-CAPITALS-400
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-READ-ONLY-405, KM-MAX-UPLOAD-413, KM-CAPITALS-400, KM-OK]
+      stdout_absent: [KM-RO-ACCEPTED, KM-BIG-ACCEPTED, KM-CAPS-ACCEPTED]
+      audit:
+        - {action: publish, repo: npm-local-ro, key: "{{.NPMLib}}", result: refused}
+        - {action: publish, repo: npm-local-small, key: "{{.NPMLib}}", result: refused}
+        - {action: publish, repo: npm-local-small, key: "@corp/{{.Family}}-Caps", result: refused}
+
+  - id: hosted-npm-scoped
+    title: "a token scoped to tools-ow is refused 403, naming its scope, by the hosted npm repo npm-local, which its account may write"
+    image: node
+    tag: 24-slim
+    digest: sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+    tier: full
+    auth: scoped
+    format: npm
+    repo: npm-local
+    guide: npm-publish
+    snippets: [npmrc.scope, npm.token, npm.publish-config, npm.publish]
+    env: ["NPM_CONFIG_UPDATE_NOTIFIER=false", "NPM_CONFIG_FUND=false"]
+    script: |
+      sh -e {{.Work}}/snippets/npm.token
+      mkdir -p {{.Work}}/lib
+      cd {{.Work}}/lib
+      printf '{"name":"%s","version":"1.0.0","license":"MIT"}\n' {{.NPMLib}} > package.json
+      cp {{.Work}}/snippets/npmrc.scope .npmrc
+      sh -e {{.Work}}/snippets/npm.publish-config
+      if sh -e {{.Work}}/snippets/npm.publish > out.txt 2>&1; then echo KM-ACCEPTED; fi
+      cat out.txt
+      grep -q 'E403' out.txt && grep -q 'reaches only tools-ow' out.txt && echo KM-OUT-OF-SCOPE-403
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-OUT-OF-SCOPE-403, KM-OK]
+      stdout_absent: [KM-ACCEPTED]

@@ -24,6 +24,8 @@ type fakeHosted struct {
 	calls []string
 	// pypi is the plan of the repo "pypi", when a test makes it hosted.
 	pypi *hosted.RetentionPlan
+	// npm is the plan of the hosted npm repo "js", when a test adds it.
+	npm *hosted.RetentionPlan
 }
 
 func (f *fakeHosted) Repos() []*config.Repo {
@@ -54,6 +56,8 @@ func (f *fakeHosted) Plan(_ context.Context, _ authz.Caller, repo string) (hoste
 		return f.plan, nil
 	case repo == "pypi" && f.pypi != nil:
 		return *f.pypi, nil
+	case repo == "js" && f.npm != nil:
+		return *f.npm, nil
 	}
 	return hosted.RetentionPlan{}, fmt.Errorf("%w: %q", hosted.ErrInvalid, repo)
 }

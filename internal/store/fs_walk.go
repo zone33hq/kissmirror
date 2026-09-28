@@ -69,12 +69,20 @@ func newerSidecar(b []byte) bool {
 // entries that cannot be examined, are skipped. Orphans is where the latter
 // are reported.
 func (s *FS) Walk(ctx context.Context, fn func(*Meta) error) error {
-	return s.walkMeta(ctx, s.meta, fn)
+	return s.walkMeta(ctx, s.meta, fn, nil)
 }
 
 // WalkHosted is Walk over the hosted repos' objects only, meta/<repo>/_hosted/
 // of every repo: what the hosted resync reads (Plan Q final review I2),
-// which has no use for the cache's objects.
+// which has no use for the cache's objects. What it cannot examine, a
+// directory or a sidecar it may not read, a sidecar that does not decode or
+// names another object, or an object it cannot look at, it passes over and
+// goes on (Plan R ruling R18, Plan Q re-review R1): once the walk is over it
+// returns an *UnexaminedError that counts them, so that one unreadable file
+// no longer stops the resync of every other, and names the first ones: a
+// directory as Dir, a sidecar by its repo and key, which the resync looks
+// up in the index (Plan R ruling R35). An undescribed object is not
+// counted: it is restamp's, not a read that failed.
 func (s *FS) WalkHosted(ctx context.Context, fn func(*Meta) error) error {
 	repos, err := os.ReadDir(s.meta)
 	if err != nil {
@@ -83,22 +91,40 @@ func (s *FS) WalkHosted(ctx context.Context, fn func(*Meta) error) error {
 		}
 		return fmt.Errorf("store: walk: %w", err)
 	}
+	var skipped unexamined
 	for _, r := range repos {
 		if !r.IsDir() {
 			continue
 		}
-		if err := s.walkMeta(ctx, filepath.Join(s.meta, r.Name(), HostedUpstream), fn); err != nil {
+		repo, root := r.Name(), filepath.Join(s.meta, r.Name(), HostedUpstream)
+		skip := func(path string, dir bool, err error) {
+			e := Unexamined{Path: path, Dir: dir, Repo: repo, Err: err}
+			if rel, rerr := filepath.Rel(root, path); rerr == nil && !dir && strings.HasSuffix(rel, ".json") {
+				e.Repo, e.Key = repo, strings.TrimSuffix(filepath.ToSlash(rel), ".json")
+			}
+			skipped.add(e)
+		}
+		if err := s.walkMeta(ctx, root, fn, skip); err != nil {
 			return err
 		}
 	}
-	return nil
+	return skipped.err()
 }
 
-// walkMeta is Walk under one directory of meta/.
-func (s *FS) walkMeta(ctx context.Context, root string, fn func(*Meta) error) error {
+// walkMeta is Walk under one directory of meta/. With skip set, what cannot
+// be examined is handed to it and the walk goes on; without, a directory
+// that cannot be read stops the walk, and a sidecar that cannot be read is
+// passed over.
+func (s *FS) walkMeta(ctx context.Context, root string, fn func(*Meta) error, skip func(path string, dir bool, err error)) error {
 	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if absent(err) {
+				return nil
+			}
+			if skip != nil {
+				// A directory whose entries could not be listed: what is in
+				// it is unknown.
+				skip(path, d == nil || d.IsDir(), fmt.Errorf("store: walk: %w", err))
 				return nil
 			}
 			return fmt.Errorf("store: walk: %w", err)
@@ -109,11 +135,83 @@ func (s *FS) walkMeta(ctx context.Context, root string, fn func(*Meta) error) er
 		if d.IsDir() || !strings.HasSuffix(path, ".json") {
 			return nil
 		}
-		if m, _, _ := s.sidecarAt(path); m != nil {
+		m, reason, err := s.sidecarAt(path)
+		switch {
+		case m != nil:
 			return fn(m)
+		case skip == nil, errors.Is(err, ErrNotDescribed):
+		case err != nil:
+			skip(path, false, fmt.Errorf("store: walk: %s: %w", path, err))
+		case reason == ReasonUnreadable:
+			skip(path, false, fmt.Errorf("store: walk: %s: %w", path, ErrUnreadable))
 		}
 		return nil
 	})
+}
+
+// ErrUnexamined is what a walk that went on past entries it could not
+// examine returns once it is over, as an *UnexaminedError, and what an
+// engine read of one such entry wraps: those entries are left as they are.
+var ErrUnexamined = errors.New("store: some entries could not be examined")
+
+// UnexaminedError counts the entries a walk passed over, with the first
+// one's error, and names the first MaxUnexamined of them (Plan R ruling
+// R35): the hosted resync passes over an unreadable sidecar whose index row
+// stands, and keeps the hosted part stale for anything else, which it must
+// tell apart. Count past len(Entries) are entries it cannot judge.
+type UnexaminedError struct {
+	Count   int
+	First   error
+	Entries []Unexamined
+}
+
+// MaxUnexamined bounds the entries an UnexaminedError names.
+const MaxUnexamined = 100
+
+// Unexamined is one entry a walk passed over: a directory whose entries are
+// unknown (Dir), or a file at Path. Repo is the repo whose directory the
+// entry is in, meta/<repo> or records/<repo>, which the hosted resync
+// judges by (Plan R Task 7 review, minor); Key names the hosted object of
+// a sidecar (WalkHosted) or the record key (WalkRecords). Each is empty
+// when the walk could not tell.
+type Unexamined struct {
+	Path      string
+	Dir       bool
+	Repo, Key string
+	Err       error
+}
+
+func (e *UnexaminedError) Error() string {
+	return fmt.Sprintf("store: %d entries could not be examined and were left alone, the first: %v", e.Count, e.First)
+}
+
+func (e *UnexaminedError) Is(target error) bool { return target == ErrUnexamined }
+
+func (e *UnexaminedError) Unwrap() error { return e.First }
+
+// unexamined counts what a walk passed over, naming the first
+// MaxUnexamined entries.
+type unexamined struct {
+	n       int
+	first   error
+	entries []Unexamined
+}
+
+func (u *unexamined) add(e Unexamined) {
+	if u.n++; u.first == nil {
+		u.first = e.Err
+	}
+	if len(u.entries) < MaxUnexamined {
+		u.entries = append(u.entries, e)
+	}
+}
+
+// err is the walk's *UnexaminedError, nil when it passed nothing over.
+func (u *unexamined) err() error {
+	if u.n == 0 {
+		return nil
+	}
+	return &UnexaminedError{Count: u.n, First: u.first, Entries: u.entries}
 }
 
 // Orphans calls fn for every file of meta/ and objects/ that is positively

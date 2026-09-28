@@ -84,14 +84,15 @@ func PyPIReleaseKey(version string) string {
 
 func isDigit(c byte) bool { return '0' <= c && c <= '9' }
 
-// maxProjectFiles bounds the files of one project that a page is rendered
+// maxProjectFiles bounds the files of one package that a page is rendered
 // from (Plan Q ruling Q12), and the files of one release that a unit
-// operation reads (Plan Q ruling Q30): the page of a project past it cannot
-// be rendered whole, and retention is the remedy, which reads no more than
-// one release at a time.
+// operation reads (Plan Q ruling Q30): the page of a PyPI project or an npm
+// package past it cannot be rendered whole (an npm package of more than
+// 10,000 versions, Plan R ruling R6), and retention is the remedy, which
+// reads no more than one release at a time.
 const maxProjectFiles = 10000
 
-// ErrTooManyFiles is a project of a hosted repo with more than 10,000 files,
+// ErrTooManyFiles is a package of a hosted repo with more than 10,000 files,
 // whose page Rows refuses to render with some of them missing, or a release
 // with more than 10,000, which no unit operation reads whole.
 var ErrTooManyFiles = fmt.Errorf("hosted: more than %d files", maxProjectFiles)
@@ -99,10 +100,17 @@ var ErrTooManyFiles = fmt.Errorf("hosted: more than %d files", maxProjectFiles)
 // projectRows returns the index rows of one project of a hosted pypi repo,
 // ordered by key, at most max of them (ErrTooManyFiles past it).
 func projectRows(ix Index, repo, project string, max int) ([]index.Row, error) {
+	return packageRows(ix, repo, pypiFiles+project+"/", "the project "+project, max)
+}
+
+// packageRows returns the index rows of the keys that start with prefix, one
+// package's (packagePrefix), ordered by key, at most max of them
+// (ErrTooManyFiles past it, which names what).
+func packageRows(ix Index, repo, prefix, what string, max int) ([]index.Row, error) {
 	var out []index.Row
-	err := eachProjectRow(context.Background(), ix, repo, project, func(row index.Row) error {
+	err := eachPackageRow(context.Background(), ix, repo, prefix, func(row index.Row) error {
 		if len(out) == max {
-			return fmt.Errorf("%w: the project %s", ErrTooManyFiles, project)
+			return fmt.Errorf("%w: %s", ErrTooManyFiles, what)
 		}
 		out = append(out, row)
 		return nil
@@ -114,20 +122,38 @@ func projectRows(ix Index, repo, project string, max int) ([]index.Row, error) {
 }
 
 // eachProjectRow calls fn with each index row of one project of a hosted
-// pypi repo, ordered by key, a page at a time, so that what the caller keeps
-// is all it holds: a unit operation on a project of any size keeps only its
-// release's rows (Plan Q ruling Q30). The keys of one project share the
-// prefix files/<project>/, and keys that share a prefix are contiguous in
-// key order: the first key without it ends them. An error of fn stops the
-// walk and is returned.
+// pypi repo, ordered by key: eachPackageRow of its prefix files/<project>/.
 func eachProjectRow(ctx context.Context, ix Index, repo, project string, fn func(index.Row) error) error {
-	prefix := pypiFiles + project + "/"
+	return eachPackageRow(ctx, ix, repo, pypiFiles+project+"/", fn)
+}
+
+// eachPackageRow calls fn with each index row whose key starts with prefix,
+// ordered by key, a page at a time, so that what the caller keeps is all it
+// holds: a unit operation on a project of any size keeps only its release's
+// rows (Plan Q ruling Q30). The keys of one package share a prefix
+// (packagePrefix: files/<project>/ for pypi, <name>/-/ for npm), and keys
+// that share a prefix are contiguous in key order: the first key without it
+// ends them. An error of fn stops the walk and is returned.
+func eachPackageRow(ctx context.Context, ix Index, repo, prefix string, fn func(index.Row) error) error {
+	return eachRowOf(ctx, ix.HostedRows, repo, prefix, fn)
+}
+
+// eachPackageRowBare is eachPackageRow without the summaries (Plan R ruling
+// R34): a row's Summary is "{}" for a JSON object, "" otherwise. What reads
+// only keys, versions and states reads it, so that an npm package's 64 KiB
+// summaries are never held a page at a time.
+func eachPackageRowBare(ctx context.Context, ix Index, repo, prefix string, fn func(index.Row) error) error {
+	return eachRowOf(ctx, ix.HostedRowsBare, repo, prefix, fn)
+}
+
+// eachRowOf is eachPackageRow over the rows that page reads.
+func eachRowOf(ctx context.Context, page func(repo, afterKey string, limit int) ([]index.Row, error), repo, prefix string, fn func(index.Row) error) error {
 	after := prefix
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		rows, err := ix.HostedRows(repo, after, unitPage)
+		rows, err := page(repo, after, unitPage)
 		if err != nil {
 			return fmt.Errorf("hosted: %w", err)
 		}
@@ -276,16 +302,21 @@ var errFound = errors.New("found")
 // and whether it was deleted. The caller holds the package lock, under
 // which every object and tombstone of the package is written, the index
 // row and the tombstone row with them. The keys of a package are those of
-// its project, files/<project>/ (pypi); a format of no packages has none.
+// its prefix (packagePrefix): files/<project>/ for pypi, where it is a
+// file's identity, and <name>/-/ for npm, where it is a version's, the same
+// under ASCII case folding (Plan R ruling R3); a format of no packages has
+// none.
 func (s *Service) sameFile(ctx context.Context, repo *config.Repo, key, pkg string, same func(string) bool) (string, bool, error) {
-	if repo.Format != config.FormatPyPI {
+	prefix, ok := packagePrefix(repo, pkg)
+	if !ok {
 		return "", false, fmt.Errorf("%w: the upload of %s asks for the same file among a %s repo's packages", ErrInternal, key, repo.Format)
 	}
 	if !s.IndexReady() {
 		return "", false, ErrIndexNotReady
 	}
 	found := ""
-	err := eachProjectRow(ctx, s.d.Index, repo.Name, pkg, func(row index.Row) error {
+	// The keys only (Plan R ruling R34).
+	err := eachPackageRowBare(ctx, s.d.Index, repo.Name, prefix, func(row index.Row) error {
 		if row.Key != key && same(row.Key) {
 			found = row.Key
 			return errFound
@@ -298,7 +329,6 @@ func (s *Service) sameFile(ctx context.Context, repo *config.Repo, key, pkg stri
 	case err != nil:
 		return "", false, err
 	}
-	prefix := pypiFiles + pkg + "/"
 	after := prefix
 	for {
 		if err := ctx.Err(); err != nil {

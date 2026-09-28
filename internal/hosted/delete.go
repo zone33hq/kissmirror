@@ -29,6 +29,22 @@ import (
 // reuse and loses nothing, and a delete retried finds the object and
 // finishes. The reverse would free the name of something deleted, and a
 // republish under it would pass for the original.
+//
+// An npm tarball is its version (Plan R rulings R9, R11): a client's delete
+// of it first moves its package's dist-tags away from the version
+// (retagLocked: each audited, fail closed, latest moved to the highest
+// version left), which reads the index, so it answers ErrIndexNotReady while
+// the index cannot; once every check has passed the delete goes through
+// whatever the client does (Plan Q final review I1). Retention's delete of a
+// dist-tagged version is ErrTagged: a tag protects it (hosted spec §9.2).
+// The version's tags move first, each move audited and made before the
+// version's own delete record is written (Plan R final review M2): a delete
+// whose record then cannot be written (ErrUnaudited), or whose tombstone
+// cannot, leaves the version live with its tags moved away from it. That
+// loses nothing, as the version is still there and a dist-tag add points a
+// tag at it again, and the delete run again finishes it. An npm key that is
+// another version's only under ASCII case folding is ErrNotFound, read from
+// the index before the store (Plan R final review M4).
 func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo, key, reason string) error {
 	if err := s.hostedRepo(repo); err != nil {
 		return err
@@ -54,6 +70,20 @@ func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 			s.auditRefused(ctx, c, action, repo.Name, key, map[string]any{"reason": "read_only"})
 		}
 		return ErrReadOnly
+	}
+	tagged := pointerKind(repo.Format) != ""
+	if tagged && !s.IndexReady() {
+		return ErrIndexNotReady
+	}
+	// An npm key that is another version's under ASCII case folding is no
+	// version, read from the index before the store, whose case-insensitive
+	// filesystem would find the other's files and answer them unreadable
+	// (Plan R final review M4).
+	switch folded, err := s.FoldedVersion(ctx, repo, key); {
+	case err != nil:
+		return err
+	case folded:
+		return fmt.Errorf("%w: %s", ErrNotFound, key)
 	}
 
 	// A sidecar that cannot be read says nothing of what was published
@@ -90,6 +120,18 @@ func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 		}
 		return held
 	}
+	// When the repo is npm, the record's Package must match the key's
+	// package: a foreign or empty package must not choose the lock
+	// (Plan R review I1).
+	if repo.Format == config.FormatNPM && m.Record != nil {
+		if recordPkg := m.Record.Package; recordPkg != PackageOf(repo, key) {
+			if reason == store.TombstoneDelete {
+				s.auditRefused(ctx, c, action, repo.Name, key, map[string]any{
+					"sha256": m.SHA256, "reason": "invalid package"})
+			}
+			return fmt.Errorf("%w: the record's package %q does not match the key's package", ErrInternal, recordPkg)
+		}
+	}
 	// A delete that could not leave its tombstone does not start: it would
 	// be audited, then fail, and a retry would fail the same (review I3).
 	if err := s.tombstoneRoom(ctx, repo.Name, key); err != nil {
@@ -98,7 +140,31 @@ func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 		}
 		return err
 	}
+	if version := recordVersion(m); tagged && version != "" {
+		gone := map[string]bool{version: true}
+		if reason == store.TombstoneRetention {
+			switch why, err := s.taggedLocked(repo, packageOf(m), gone); {
+			case err != nil:
+				return err
+			case why != "":
+				return fmt.Errorf("%w: %s (%s)", ErrTagged, key, why)
+			}
+		} else {
+			ctx = context.WithoutCancel(ctx)
+			if err := s.retagLocked(ctx, c, repo, packageOf(m), gone); err != nil {
+				return err
+			}
+		}
+	}
 	return s.deleteLocked(ctx, c, repo, unitObject{ID: id, Meta: m, Undescribed: undescribed}, action, reason)
+}
+
+// recordVersion is the version a stored object's record names, "" for none.
+func recordVersion(m *store.Meta) string {
+	if m.Record == nil {
+		return ""
+	}
+	return m.Record.Version
 }
 
 // deleteLocked deletes one object whose package lock the caller holds, and
@@ -202,7 +268,9 @@ func packageOf(m *store.Meta) string {
 
 // DeleteUnit deletes every object of a unit of a hosted repo and leaves a
 // tombstone for each (Plan Q ruling Q33): `kissmirror pypi delete`, a whole
-// release. It is Delete for a unit, under the unit's package lock taken
+// release, or an npm version's unpublish (Plan R ruling R11), which first
+// moves its package's dist-tags away from it (retagLocked, audited, fail
+// closed). It is Delete for a unit, under the unit's package lock taken
 // once (Plan Q ruling Q4): every object is looked at before the first goes,
 // and a hold on any, or a tombstone that could not be written, refuses the
 // whole unit, audited as a refused delete of the unit. Each object then
@@ -231,6 +299,15 @@ func (s *Service) DeleteUnit(ctx context.Context, c authz.Caller, repo *config.R
 				"reason": "held", "hold_reason": r.Hold.Reason, "key": o.ID.Key})
 			return 0, &HeldError{Key: lu.Name, Reason: r.Hold.Reason}
 		}
+		// When the repo is npm, the record's Package must match the key's
+		// package (Plan R review I1).
+		if repo.Format == config.FormatNPM {
+			if r := o.Meta.Record; r != nil && r.Package != PackageOf(repo, o.ID.Key) {
+				s.auditRefused(ctx, c, audit.ActionDelete, repo.Name, lu.Name, map[string]any{
+					"reason": "invalid package", "key": o.ID.Key})
+				return 0, fmt.Errorf("%w: the record's package %q does not match the key's package", ErrInternal, r.Package)
+			}
+		}
 		if err := s.tombstoneRoom(ctx, repo.Name, o.ID.Key); err != nil {
 			if errors.Is(err, ErrTombstoneConflict) {
 				s.auditRefused(ctx, c, audit.ActionDelete, repo.Name, lu.Name, map[string]any{"reason": "tombstone conflict", "key": o.ID.Key})
@@ -243,6 +320,9 @@ func (s *Service) DeleteUnit(ctx context.Context, c authz.Caller, repo *config.R
 	// written with a cancelled context would fail (audit.Log.Write answers
 	// ctx.Err() first) and leave the release half deleted.
 	cctx := context.WithoutCancel(ctx)
+	if err := s.retagLocked(cctx, c, repo, lu.pkg, unitVersions(lu.objects)); err != nil {
+		return 0, err
+	}
 	n := 0
 	for _, o := range lu.objects {
 		if err := s.deleteLocked(cctx, c, repo, o, audit.ActionDelete, store.TombstoneDelete); err != nil {
@@ -252,3 +332,143 @@ func (s *Service) DeleteUnit(ctx context.Context, c authz.Caller, repo *config.R
 	}
 	return n, nil
 }
+
+// unitVersions are the versions the records of a unit's objects name.
+func unitVersions(objects []unitObject) map[string]bool {
+	out := map[string]bool{}
+	for _, o := range objects {
+		if v := recordVersion(o.Meta); v != "" {
+			out[v] = true
+		}
+	}
+	return out
+}
+
+// DeletePackage deletes every version of a package of a hosted npm repo and
+// leaves a tombstone for each (Plan R ruling R11): `npm unpublish <name>
+// --force`, and npm's unpublish of a package's last version. Under the
+// package lock, taken once, every object of the package is looked at before
+// the first goes: a hold on any, a sidecar that cannot be read or a
+// tombstone that could not be written refuses the whole package, audited as
+// a refused delete of it. Once every object is checked the package goes
+// whole, whatever the client does (Plan Q final review I1): its dist-tags
+// first, each audited tag.delete, fail closed, then each version with its
+// own delete record. It returns how many objects went; a failure stops
+// there, and is returned with the count, as a *PartialError once something
+// went (Plan R ruling R36). A package with no object left is
+// ErrNotFound. It reads the index (ErrIndexNotReady); a read_only repo is
+// ErrReadOnly, audited as refused.
+func (s *Service) DeletePackage(ctx context.Context, c authz.Caller, repo *config.Repo, pkg string) (int, error) {
+	if err := s.hostedRepo(repo); err != nil {
+		return 0, err
+	}
+	kind := pointerKind(repo.Format)
+	prefix, ok := packagePrefix(repo, pkg)
+	if kind == "" || !ok {
+		return 0, fmt.Errorf("%w: %.220q is no package of the %s repo %s", ErrInvalid, pkg, repo.Format, repo.Name)
+	}
+	if _, err := hostedID(repo.Name, prefix+"x"); err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	refused := func(detail map[string]any) {
+		s.auditRefused(ctx, c, audit.ActionDelete, repo.Name, pkg, detail)
+	}
+	if repo.ReadOnly {
+		refused(map[string]any{"reason": "read_only"})
+		return 0, ErrReadOnly
+	}
+	if !s.IndexReady() {
+		return 0, ErrIndexNotReady
+	}
+	defer s.d.Engine.PackageLock(repo.Name, pkg)()
+	rows, err := packageRows(s.d.Index, repo.Name, prefix, "the package "+pkg, maxProjectFiles)
+	if err != nil {
+		return 0, err
+	}
+	var objects []unitObject
+	for _, row := range rows {
+		id := store.ID{Repo: repo.Name, Upstream: store.HostedUpstream, Key: row.Key}
+		m, undescribed, err := s.statDescribed(ctx, id)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			continue
+		case errors.Is(err, ErrUnreadable):
+			refused(map[string]any{"reason": "unreadable", "key": row.Key})
+			return 0, err
+		case err != nil:
+			return 0, err
+		}
+		if p := packageOf(m); p != pkg {
+			return 0, fmt.Errorf("%w: %s names the package %q, not %q", ErrInternal, row.Key, p, pkg)
+		}
+		if r := m.Record; r != nil && r.Hold != nil {
+			refused(map[string]any{"reason": "held", "hold_reason": r.Hold.Reason, "key": row.Key})
+			return 0, &HeldError{Key: NPMUnit(pkg, r.Version), Reason: r.Hold.Reason}
+		}
+		if err := s.tombstoneRoom(ctx, repo.Name, row.Key); err != nil {
+			if errors.Is(err, ErrTombstoneConflict) {
+				refused(map[string]any{"reason": "tombstone conflict", "key": row.Key})
+			}
+			return 0, err
+		}
+		objects = append(objects, unitObject{ID: id, Meta: m, Undescribed: undescribed})
+	}
+	if len(objects) == 0 {
+		return 0, fmt.Errorf("%w: %s", ErrNotFound, pkg)
+	}
+	// Every object is checked: the package goes whole (Plan Q final review
+	// I1), its tags first, every one of them, whatever it points to. This
+	// read alone is not bounded by maxPackageTags (Plan R final review I1):
+	// a whole-package delete is the remedy for a package over the bound,
+	// which only records written before it can make, and removes them all.
+	cctx := context.WithoutCancel(ctx)
+	ps, err := s.d.Index.Pointers(repo.Name, kind, pkg)
+	if err != nil {
+		return 0, fmt.Errorf("hosted: %w", err)
+	}
+	changes := make([]tagChange, 0, len(ps))
+	for _, p := range ps {
+		changes = append(changes, tagChange{name: p.Name, old: p.Target})
+	}
+	if _, err := s.auditTags(cctx, c, repo.Name, pkg, changes); err != nil {
+		return 0, err
+	}
+	if err := s.applyTagsLocked(cctx, c, repo, kind, pkg, changes); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, o := range objects {
+		if err := s.deleteLocked(cctx, c, repo, o, audit.ActionDelete, store.TombstoneDelete); err != nil {
+			if n == 0 && len(changes) == 0 {
+				return 0, err
+			}
+			return n, &PartialError{Package: pkg, Deleted: n, Total: len(objects), Tags: len(changes), Err: err}
+		}
+		n++
+	}
+	return n, nil
+}
+
+// PartialError is a package's delete that stopped after some of it went
+// (Plan R ruling R36, as Plan Q final review M7 for a pypi release): its
+// dist-tags were removed, and Deleted of its Total versions deleted, each
+// with its record and its tombstone. Err is what stopped it, whose kind, and
+// so whose answer, the error keeps; the delete run again finishes it.
+type PartialError struct {
+	Package        string
+	Deleted, Total int
+	// Tags is how many dist-tags were removed.
+	Tags int
+	Err  error
+}
+
+func (e *PartialError) Error() string {
+	was := "were"
+	if e.Deleted == 1 {
+		was = "was"
+	}
+	return fmt.Sprintf("hosted: %d of the %d versions of %s %s deleted, and its %d dist-tags removed, before the delete stopped "+
+		"(running it again finishes it): %v", e.Deleted, e.Total, e.Package, was, e.Tags, e.Err)
+}
+
+func (e *PartialError) Unwrap() error { return e.Err }

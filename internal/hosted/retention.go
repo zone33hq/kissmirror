@@ -55,6 +55,13 @@ type Unit struct {
 	// yanked (Plan Q ruling Q13), so that a page offers Yank or Unyank;
 	// empty otherwise.
 	State string `json:"state,omitempty"`
+	// StateReason is why the state was set: an npm version's deprecation
+	// message (Plan R ruling R10), which the operators' listings show.
+	StateReason string `json:"state_reason,omitempty"`
+	// Tags are the dist-tags that point to an npm version, latest first,
+	// then the others in order (Plan R ruling R13): shown whether a tag or
+	// a hold is what protects the unit.
+	Tags []string `json:"dist_tags,omitempty"`
 }
 
 // UnitKey is one object of a unit as the plan saw it: retention deletes it
@@ -221,6 +228,9 @@ const (
 	// SkipUnreadable is a unit with a sidecar that cannot be read, which no
 	// delete may take (Plan P final review M3); reconcile reports it.
 	SkipUnreadable = "unreadable sidecar: restore it from a backup"
+	// SkipTagged is an npm version a dist-tag was moved onto since the plan
+	// (hosted spec §9.2, Plan R ruling R13): the tag protects it.
+	SkipTagged = "dist-tagged since the plan"
 )
 
 // sources are the unit sources by format: raw's here, the later formats'
@@ -229,6 +239,7 @@ func (s *Service) sources() map[string]UnitSource {
 	return map[string]UnitSource{
 		config.FormatRaw:  rawUnits{s.d.Index},
 		config.FormatPyPI: pypiUnits{s.d.Index},
+		config.FormatNPM:  npmUnits{s.d.Index},
 	}
 }
 
@@ -460,6 +471,8 @@ func (s *Service) Run(ctx context.Context, c authz.Caller, repo *config.Repo, co
 			skip = SkipConflict
 		case errors.Is(err, ErrUnreadable):
 			skip = SkipUnreadable
+		case errors.Is(err, ErrTagged):
+			skip = SkipTagged
 		case errors.Is(err, ErrUnaudited):
 			rep.Failed++
 			stop = err
@@ -552,6 +565,15 @@ func (s *Service) deleteUnit(ctx context.Context, c authz.Caller, repo *config.R
 		if err := s.tombstoneRoom(ctx, repo.Name, o.ID.Key); err != nil {
 			return 0, err
 		}
+	}
+	// A dist-tag protects its version (hosted spec §9.2), and one moved onto
+	// it since the plan is read here, under the lock every tag is written
+	// under (Plan R ruling R13).
+	switch why, err := s.taggedLocked(repo, lu.pkg, unitVersions(lu.objects)); {
+	case err != nil:
+		return 0, err
+	case why != "":
+		return 0, fmt.Errorf("%w: %s (%s)", ErrTagged, lu.Name, why)
 	}
 	// Every object is checked: the unit goes whole, whatever happens to
 	// the pass's context in the meantime (Plan Q final review I1), as

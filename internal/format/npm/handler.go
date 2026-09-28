@@ -13,6 +13,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/jonhicks/kissmirror/internal/hosted"
 )
 
 // readOnly is the one line every write endpoint answers (npm spec §4):
@@ -22,8 +23,12 @@ import (
 const readOnly = "this mirror is read-only; publishing is not available"
 
 // Handler serves one repo. The repo prefix is already stripped, so every
-// path starts at the registry's root.
+// path starts at the registry's root. A hosted repo is hostedHandler's
+// (hosted.go).
 func (f *Format) Handler(repo *config.Repo) http.Handler {
+	if repo.Hosted() {
+		return &hostedHandler{f: f, repo: repo, idle: hosted.UploadIdle}
+	}
 	return &repoHandler{f: f, repo: repo}
 }
 

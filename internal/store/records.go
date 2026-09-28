@@ -29,7 +29,11 @@ type Records interface {
 	// WalkRecords calls fn for every record, in the lexical order of the
 	// keys. A file that is not a record (a name that is no record key, a
 	// directory entry that is not a regular file, a document over
-	// MaxRecord) is skipped: it is not ours to report.
+	// MaxRecord) is skipped: it is not ours to report. A directory or a
+	// record it cannot read is passed over, and the walk goes on; once it
+	// is over it returns an *UnexaminedError that counts them (Plan R
+	// ruling R18) and names the first ones, a directory as Dir, a record
+	// by its Key (Plan R ruling R35).
 	WalkRecords(ctx context.Context, fn func(key string, doc []byte) error) error
 }
 
@@ -406,16 +410,31 @@ func (s *FS) RecordConflict(ctx context.Context, key string) error {
 }
 
 // WalkRecords calls fn for every record under records/. A record that
-// vanishes during the walk is skipped; an error reading one stops the walk,
-// because a rebuild that went on would lose a tombstone from the index
-// without a word.
+// vanishes during the walk is skipped; a directory or a record it cannot
+// read is passed over, and named in the *UnexaminedError it returns once it
+// is over, so that a rebuild or a resync that went on never loses a
+// tombstone from the index without a word (Plan R rulings R18, R35).
 func (s *FS) WalkRecords(ctx context.Context, fn func(key string, doc []byte) error) error {
-	return filepath.WalkDir(s.records, func(path string, d fs.DirEntry, err error) error {
+	var skipped unexamined
+	// repoOf is the repo whose records/<repo> path is under, "" for
+	// records/ itself.
+	repoOf := func(path string) string {
+		rel, err := filepath.Rel(s.records, path)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			return ""
+		}
+		repo, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+		return repo
+	}
+	err := filepath.WalkDir(s.records, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if absent(err) {
 				return nil
 			}
-			return fmt.Errorf("store: walk records: %w", err)
+			// A directory whose entries could not be listed: which records
+			// it holds is unknown.
+			skipped.add(Unexamined{Path: path, Dir: d == nil || d.IsDir(), Repo: repoOf(path), Err: fmt.Errorf("store: walk records: %w", err)})
+			return nil
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -438,8 +457,13 @@ func (s *FS) WalkRecords(ctx context.Context, fn func(key string, doc []byte) er
 		case absent(err), errors.Is(err, errNotARecord):
 			return nil
 		}
-		return fmt.Errorf("store: walk records: %w", err)
+		skipped.add(Unexamined{Path: path, Repo: repoOf(path), Key: key, Err: fmt.Errorf("store: walk records: %w", err)})
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	return skipped.err()
 }
 
 // syncDirs fsyncs dir and each of its parents up to and including root, so

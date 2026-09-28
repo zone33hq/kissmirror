@@ -104,6 +104,9 @@ type instance struct {
 	// open instance's, of an account granted "*" read, which /_metrics
 	// needs once a hosted repo is configured (hosted_test.go).
 	scoped, metricsToken string
+	// writer is the closed instance's token of e2e-npm-writer, which may
+	// write in npm-local alone (hosted_npm_test.go).
+	writer string
 
 	logMu sync.Mutex
 	log   strings.Builder // the binary's standard error, one JSON line each
@@ -124,6 +127,7 @@ func start(t *testing.T, m *Matrix) *instance {
 		switch {
 		case r.Format == "oci":
 			images = append(images, r.Family)
+		case r.hostedNPM(): // a hosted npm row publishes its own packages
 		case r.Format == "npm" && r.Upstream == "internal":
 			npmInternal = append(npmInternal, r.Family)
 		case r.Format == "npm":

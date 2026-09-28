@@ -49,6 +49,16 @@ repos:
     retention:
       - match: '.*\.dev[0-9]+'
         keep_last: 5
+  # npm packages, which npm, pnpm and Yarn publish: a unit is a version,
+  # keep_last counts per package, and match is against the version. The
+  # last five prereleases of each package are kept, and a version a
+  # dist-tag points at is kept whatever the rules say.
+  js:
+    type: hosted
+    format: npm
+    retention:
+      - match: '.*-.*'
+        keep_last: 5
 {{end}}
 
 {{define "snippet:hosted.retention"}}
@@ -74,6 +84,20 @@ kissmirror hold libs demo-pkg==1.2 --reason "shipped to customer X"
 # A release published by mistake: delete every file of it. The tombstones
 # stand, so that no spelling of its file names is published again.
 kissmirror pypi delete libs demo-pkg 1.3.0
+{{end}}
+
+{{define "snippet:hosted.npm"}}
+# An npm repo's unit is a version, named <package>@<version> as kissmirror
+# retention plan js lists it, with the dist-tags that keep it. Clients
+# deprecate (write) and unpublish (delete); an admin holds a version to
+# keep it whatever retention says and whoever asks to unpublish it, until
+# kissmirror release lifts the hold.
+kissmirror retention plan js
+kissmirror hold js @corp/lib@1.2.0 --reason "shipped to customer X"
+# A version unpublished by mistake keeps its tombstone, so that its number
+# is never published with other bytes. Lift it to publish it again, when
+# no lockfile holds the old bytes' integrity.
+kissmirror tombstone rm js @corp/lib@1.3.0
 {{end}}
 
 {{define "snippet:hosted.backup"}}

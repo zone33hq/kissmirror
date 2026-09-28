@@ -105,6 +105,48 @@ repos:
 	}
 }
 
+// A hosted npm repo is accepted since Plan R (ruling R19), with the defaults
+// of hosted spec §4: max_upload 256 MiB, the safety valve at one half. The
+// npm upstream's keys (services, file_hosts) have no place on it: a hosted
+// repo has no upstreams at all.
+func TestHostedNPMRepo(t *testing.T) {
+	cfg, err := loadString(t, "data: /d\nrepos: { js: { type: hosted, format: npm } }\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &Repo{Name: "js", Type: TypeHosted, Format: FormatNPM, MaxUpload: 256 << 20, RetentionMaxFraction: 0.5}
+	if got := cfg.Repo("js"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("js:\n got %+v\nwant %+v", got, want)
+	}
+	text := `data: /d
+repos:
+  js:
+    type: hosted
+    format: npm
+    max_upload: 10MiB
+    retention:
+      - match: '.*-(alpha|beta|rc)\..*'
+        keep_last: 3
+`
+	cfg, err = loadString(t, text, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.Repo("js")
+	if r.MaxUpload != 10<<20 || len(r.Retention) != 1 || !r.Retention[0].Match.MatchString("2.0.0-rc.1") || r.Retention[0].Match.MatchString("2.0.0") {
+		t.Fatalf("js: %+v", r)
+	}
+	for yaml, want := range map[string]string{
+		"data: /d\nrepos: { js: { type: hosted, format: npm, upstreams: [ { name: a, url: \"https://x/\", services: true } ] } }\n": "repos.js.upstreams: a hosted repo has no upstreams",
+		"data: /d\nrepos: { js: { type: hosted, format: npm, overwrite: true } }\n":                                                 "repos.js.overwrite: only a raw repo can allow overwriting",
+		"data: /d\nrepos: { js: { type: hosted, format: npm, immutable_tags: true } }\n":                                            "repos.js.immutable_tags: only an oci repo has tags",
+	} {
+		if _, err := loadString(t, yaml, nil); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", yaml, err, want)
+		}
+	}
+}
+
 // Each refusal of Plan P ruling R2 has its own message, which names the key.
 func TestHostedRefusals(t *testing.T) {
 	hosted := func(fields string) string {
@@ -148,7 +190,6 @@ func TestHostedRefusals(t *testing.T) {
 		{"hosted rpm", "data: /d\nrepos: { rpms: { type: hosted, format: rpm } }\n", "repos.rpms.type: hosted repos are raw, pypi, npm or oci"},
 		{"hosted maven", "data: /d\nrepos: { jars: { type: hosted, format: maven } }\n", "repos.jars.type: hosted repos are raw, pypi, npm or oci"},
 		{"hosted unknown format", "data: /d\nrepos: { tools: { type: hosted, format: conda } }\n", "format must be"},
-		{"hosted npm", "data: /d\nrepos: { js: { type: hosted, format: npm } }\n", "repos.js.type: hosted npm repos arrive with a later version"},
 		{"hosted oci", "data: /d\nrepos: { apps: { type: hosted, format: oci } }\n", "repos.apps.type: hosted oci repos arrive with a later version"},
 		{"read_only on proxy", proxy("    read_only: true\n"), "repos.tools.read_only: only a hosted repo (type: hosted) has read_only"},
 		{"max_upload on proxy", proxy("    max_upload: 1GiB\n"), "repos.tools.max_upload: only a hosted repo (type: hosted) has max_upload"},

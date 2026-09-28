@@ -68,6 +68,43 @@ type Upload struct {
 	// allows, as a *SameFileError. The index must be ready
 	// (ErrIndexNotReady): the keys of a package are listed from it.
 	SameFile func(key string) bool
+	// Tags are the pointers set to the upload's version once it is
+	// committed, under the same package lock: npm's dist-tags (Plan R ruling
+	// R9), the body's one tag, and latest too when the package has none.
+	// Each is audited tag.set, fail closed, before the commit.
+	Tags []string
+	// NeedsIndex says that the format's checks read the hosted rows or
+	// tombstones (Plan R, survey §1.7): the upload is refused before a
+	// byte is read while the index cannot answer (ErrIndexNotReady), as
+	// one with SameFile, or of a pypi repo, is.
+	NeedsIndex bool
+	// RefuseIdentical refuses the same bytes again under a stored key as
+	// existing, audited, where the public registry does (Plan R ruling R4:
+	// npm answers "cannot publish over" to a retry of the same version), in
+	// place of ErrIdentical. A restore of lost bytes is still one.
+	RefuseIdentical bool
+	// Resolve, when set, names the upload's key, package, name, version and
+	// tags from its staged body, for a format that knows them only once the
+	// whole body is read: an npm publish's version is in its JSON, which a
+	// client may send after the tarball's attachment (yarn does). Publish
+	// calls it once the body is staged and hashed, before the package lock,
+	// and every check that needs the key runs after it, under the lock, as
+	// for any other upload; Key and Package are the refusals' names until
+	// then, and may be empty. Its ErrBody is a body that failed (the rest
+	// of the document), counted failed and not audited; any other error
+	// refuses the upload, audited. Without it, Key and Package are known
+	// before a byte is read, as for raw and pypi.
+	Resolve func(staged Staged) (Resolved, error)
+}
+
+// Resolved is what a format's Resolve read from a staged upload (Plan R
+// lane B ruling 1): the Upload's Key and Package, which must agree
+// (PackageOf), and its Name, Version and Tags, each replacing the Upload's
+// when set.
+type Resolved struct {
+	Key, Package  string
+	Name, Version string
+	Tags          []string
 }
 
 // SameFileError is an upload refused because another key of its package
@@ -128,23 +165,33 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		return nil, err
 	}
 	repo := u.Repo.Name
-	id, err := hostedID(repo, u.Key)
-	if err != nil {
-		return nil, err
-	}
 	// The package lock's name is the key's package, which the record names
 	// and every later change of the key locks (Plan P carry-over b, Plan Q
 	// ruling Q3): an upload that names another would publish under a lock
 	// that a delete or a hold of the key never takes. That is the format's
 	// mistake, not the client's, and nothing is read.
-	if want := PackageOf(u.Repo, u.Key); u.Package != want {
+	packageMismatch := func() error {
+		want := PackageOf(u.Repo, u.Key)
+		if u.Package == want {
+			return nil
+		}
 		s.uploads.Inc(repo, resultFailed)
 		err := fmt.Errorf("%w: the upload of %s names the package %q, and its key's is %q", ErrInternal, u.Key, u.Package, want)
 		fd := map[string]any{"reason": "package mismatch", "error": err.Error()}
 		if aerr := s.d.Audit.Audit(context.WithoutCancel(ctx), u.Caller, audit.ActionPublish, repo, u.Key, audit.ResultFailed, fd); aerr != nil {
 			s.log.Warn("a publish with the wrong package could not be audited", "repo", repo, "key", u.Key, "err", aerr)
 		}
-		return nil, err
+		return err
+	}
+	var id store.ID
+	if u.Resolve == nil {
+		var err error
+		if id, err = hostedID(repo, u.Key); err != nil {
+			return nil, err
+		}
+		if err := packageMismatch(); err != nil {
+			return nil, err
+		}
 	}
 	limit := int64(u.Repo.MaxUpload)
 	if limit <= 0 {
@@ -172,12 +219,35 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	if u.Length > limit {
 		return refuse(resultTooLarge, "too large", ErrTooLarge, map[string]any{"size": u.Length, "max_upload": limit})
 	}
+	// The tags are checked before a byte is read (Plan R ruling R9): a
+	// format without tags takes none, and a name no pointer can carry is
+	// refused, as is a case of npm's latest that is not latest (Plan R
+	// ruling R43). Tags that Resolve names are checked once it has.
+	checkTags := func(detail map[string]any) (*store.Meta, error) {
+		if len(u.Tags) > 0 && pointerKind(u.Repo.Format) == "" {
+			return refuse(resultRefused, "tags", fmt.Errorf("%w: tags for a %s repo, which has none", ErrInternal, u.Repo.Format), detail)
+		}
+		for _, name := range u.Tags {
+			if !validPointerName(name) {
+				return refuse(resultRefused, "invalid tag", fmt.Errorf("%w: the tag %.220q (1 to %d letters, digits and -_.!~*'())",
+					ErrInvalid, name, maxPointerName), detail)
+			}
+			if err := latestCase(pointerKind(u.Repo.Format), name); err != nil {
+				return refuse(resultRefused, "tag case", err, detail)
+			}
+		}
+		return nil, nil
+	}
+	if _, err := checkTags(nil); err != nil {
+		return nil, err
+	}
 
 	// An upload whose checks read the index (the same file, a release's
 	// yank and hold: Plan Q rulings Q28, Q31) is refused before a byte is
 	// read while the index cannot answer them (Plan Q final review M8),
 	// audited and counted as it is under the lock, where it is read again.
-	if (u.SameFile != nil || u.Repo.Format == config.FormatPyPI) && !s.IndexReady() {
+	// An npm upload's same-version check reads them too (Plan R ruling R3).
+	if (u.SameFile != nil || u.NeedsIndex || u.Repo.Format == config.FormatPyPI || u.Repo.Format == config.FormatNPM) && !s.IndexReady() {
 		return refuse(resultRefused, "index not ready", ErrIndexNotReady, nil)
 	}
 
@@ -217,6 +287,37 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 			store.Discard(tmp)
 		}
 	}()
+	if u.Resolve != nil {
+		// The key is the format's to name once the body is read (Plan R
+		// lane B ruling 1), before the lock, which is the key's package's.
+		r, err := u.Resolve(staged)
+		switch {
+		case errors.Is(err, ErrBody):
+			s.uploads.Inc(repo, resultFailed)
+			return nil, err
+		case err != nil:
+			return refuse(resultRefused, err.Error(), err, map[string]any{"sha256": staged.SHA256})
+		}
+		u.Key, u.Package = r.Key, r.Package
+		if r.Name != "" {
+			u.Name = r.Name
+		}
+		if r.Version != "" {
+			u.Version = r.Version
+		}
+		if len(r.Tags) > 0 {
+			u.Tags = r.Tags
+		}
+		if id, err = hostedID(repo, u.Key); err != nil {
+			return refuse(resultRefused, "invalid key", fmt.Errorf("%w: %w", ErrInvalid, err), map[string]any{"sha256": staged.SHA256})
+		}
+		if err := packageMismatch(); err != nil {
+			return nil, err
+		}
+		if _, err := checkTags(map[string]any{"sha256": staged.SHA256}); err != nil {
+			return nil, err
+		}
+	}
 
 	// Everything from the checks to the commit happens under the package
 	// lock, so that two uploads of one name never both pass (hosted spec
@@ -230,8 +331,12 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	// own tombstone and object: on a case-insensitive filesystem
 	// Foo-1.0.tar.gz is where foo-1.0.tar.gz is stored, or its tombstone,
 	// and is refused as the file it is, as on any other.
-	if u.SameFile != nil {
-		other, deleted, err := s.sameFile(ctx, u.Repo, u.Key, u.Package, u.SameFile)
+	same := u.SameFile
+	if same == nil && u.Repo.Format == config.FormatNPM {
+		same = npmSameVersion(u.Key)
+	}
+	if same != nil {
+		other, deleted, err := s.sameFile(ctx, u.Repo, u.Key, u.Package, same)
 		switch {
 		case errors.Is(err, ErrIndexNotReady):
 			return refuse(resultRefused, "index not ready", err, map[string]any{"sha256": staged.SHA256})
@@ -269,6 +374,12 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	switch {
 	case err == nil:
 		if existing.SHA256 == staged.SHA256 && existing.Size == staged.Size {
+			if u.RefuseIdentical {
+				// npm refuses a version published before, the same
+				// bytes too (Plan R ruling R4).
+				return refuse(resultRefused, "exists", fmt.Errorf("%w: %s", ErrExists, u.Key),
+					map[string]any{"sha256": staged.SHA256, "old_sha256": existing.SHA256})
+			}
 			// A retried job: the answer the public registries give, and
 			// nothing written or audited (hosted spec §8.1).
 			s.uploads.Inc(repo, resultIdentical)
@@ -382,6 +493,44 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 			formatDoc = derived.Format
 		}
 		summary = derived.Summary
+		// The summary is held to its format's bound (Plan R ruling R5):
+		// npm's render slice may be 64 KiB, every other format's 1 KiB,
+		// which the sidecar alone cannot tell apart. Measured as the
+		// sidecar holds it, before the audit record.
+		if max := summaryBound(u.Repo.Format); store.SummaryOver(summary, max) {
+			return refuse(resultRefused, "invalid record",
+				fmt.Errorf("hosted: the record summary of %s is larger than %d bytes", u.Key, max), map[string]any{"sha256": staged.SHA256})
+		}
+	}
+	// A package holds at most what its format's pages can render (Plan R
+	// ruling R34): a new version past it is refused, audited, before it is
+	// written, rather than published into a package whose every packument
+	// and metadata PUT would then fail. Read under the package lock, from
+	// the index, which the same-version check found ready.
+	if bound, ok := packageBoundOf(u.Repo.Format); ok && existing == nil {
+		prefix, prefixOk := packagePrefix(u.Repo, u.Package)
+		if !prefixOk {
+			return nil, fmt.Errorf("%w: the package %q is not an npm package of repo %s", ErrInternal, u.Package, repo)
+		}
+		if !s.IndexReady() {
+			return refuse(resultRefused, "index not ready", ErrIndexNotReady, map[string]any{"sha256": staged.SHA256})
+		}
+		n, size, err := s.d.Index.HostedPackageSize(repo, prefix)
+		if err != nil {
+			s.uploads.Inc(repo, resultFailed)
+			return nil, fmt.Errorf("hosted: %w", err)
+		}
+		var full *PackageFullError
+		switch {
+		case n >= bound.versions:
+			full = &PackageFullError{Package: u.Package, Versions: true, Limit: int64(bound.versions)}
+		case size+int64(len(summary)) > bound.summaryBytes:
+			full = &PackageFullError{Package: u.Package, Limit: bound.summaryBytes}
+		}
+		if full != nil {
+			return refuse(resultRefused, "package full", full,
+				map[string]any{"sha256": staged.SHA256, "versions": n, "summary_bytes": size})
+		}
 	}
 	// A file published into a release takes the release's yank and hold
 	// (Plan Q ruling Q31): a yank is of the version, which a resolver would
@@ -430,6 +579,19 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	if _, err := m.Encode(); err != nil {
 		return refuse(resultRefused, "invalid record", fmt.Errorf("hosted: %w", err), nil)
 	}
+	// The tags the version takes, read from their records under the
+	// package lock (Plan R ruling R9): what it is asked for, and npm's
+	// latest when the package has none.
+	tags, err := s.publishTags(ctx, u.Repo, u.Package, version, u.Tags)
+	switch {
+	case errors.Is(err, ErrInternal):
+		return refuse(resultRefused, "tags", err, map[string]any{"sha256": staged.SHA256})
+	case errors.Is(err, ErrInvalid), errors.Is(err, ErrIndexNotReady):
+		return refuse(resultRefused, refusalOf(err), err, map[string]any{"sha256": staged.SHA256})
+	case err != nil:
+		s.uploads.Inc(repo, resultFailed)
+		return nil, err
+	}
 
 	action := audit.ActionPublish
 	detail := map[string]any{"sha256": staged.SHA256, "size": staged.Size}
@@ -461,10 +623,29 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		s.uploads.Inc(repo, resultFailed)
 		return nil, fmt.Errorf("%w: %w", ErrUnaudited, err)
 	}
-
-	// The record is written: the commit goes through even if the client
-	// has gone in the meantime, which it will see as an identical retry.
+	// The record is written: the tags' records and the commit go through
+	// even if the client has gone in the meantime, which it will see as a
+	// retry refused or identical (Plan R ruling R38): a client that leaves
+	// is no audit log that cannot be written.
 	cctx := context.WithoutCancel(ctx)
+	// So is each tag's, before anything is committed: a tag whose record
+	// cannot be written stops the publish, and the publish record is
+	// followed by the one that says it did not happen, naming the tags
+	// whose records were written (Plan R ruling R39): the log never shows a
+	// tag moved to a version that does not exist without the record that
+	// says the version was not published.
+	if n, err := s.auditTags(cctx, u.Caller, repo, u.Package, tags); err != nil {
+		s.uploads.Inc(repo, resultFailed)
+		fd := map[string]any{"sha256": staged.SHA256, "error": err.Error()}
+		if n > 0 {
+			fd["tags"] = tagNames(tags[:n])
+		}
+		if aerr := s.d.Audit.Audit(cctx, u.Caller, audit.ActionPublishFailed, repo, u.Key, audit.ResultFailed, fd); aerr != nil {
+			s.log.Warn("publish.failed could not be audited", "repo", repo, "key", u.Key, "err", aerr)
+		}
+		return nil, err
+	}
+
 	committed = true // CommitStaged owns tmp from here, and removes it on failure
 	err = s.d.Engine.CommitStaged(cctx, id, tmp, m)
 	// The pages of the package are rendered again, after the commit and
@@ -482,6 +663,9 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		// Best effort: the publish record says what was attempted, and this
 		// one that it did not happen (hosted spec §6.1).
 		fd := map[string]any{"sha256": staged.SHA256, "error": err.Error()}
+		if len(tags) > 0 {
+			fd["tags"] = tagNames(tags)
+		}
 		if aerr := s.d.Audit.Audit(cctx, u.Caller, audit.ActionPublishFailed, repo, u.Key, audit.ResultFailed, fd); aerr != nil {
 			s.log.Warn("publish.failed could not be audited", "repo", repo, "key", u.Key, "err", aerr)
 		}
@@ -500,7 +684,43 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	}
 	s.setFull(repo, false)
 	s.uploads.Inc(repo, resultPublished)
+	// The tags land with the version, under its lock (Plan R ruling R9). A
+	// crash before them leaves a version without its tags, which loses
+	// nothing: a packument's latest falls back to the highest version.
+	if err := s.applyTagsLocked(cctx, u.Caller, u.Repo, pointerKind(u.Repo.Format), u.Package, tags); err != nil {
+		return m, fmt.Errorf("%w: %w", ErrPointerNotSet, err)
+	}
 	return m, nil
+}
+
+// packageBound is the most a package of a format holds (Plan R ruling R34):
+// its versions, and the bytes of their summaries.
+type packageBound struct {
+	versions     int
+	summaryBytes int64
+}
+
+// npmPackageBound is an npm package's: 10,000 versions, as many as a
+// packument lists, and 64 MiB of summaries, the npm format's largest
+// packument (its maxDocument). A variable, for the tests.
+var npmPackageBound = packageBound{versions: maxProjectFiles, summaryBytes: 64 << 20}
+
+// packageBoundOf is the bound of a format's packages; false for a format
+// whose packages are not bounded so (raw, pypi).
+func packageBoundOf(format string) (packageBound, bool) {
+	if format == config.FormatNPM {
+		return npmPackageBound, true
+	}
+	return packageBound{}, false
+}
+
+// summaryBound is the largest record summary of a format (Plan R ruling
+// R5): npm's render slice, or the 1 KiB of every other.
+func summaryBound(format string) int {
+	if format == config.FormatNPM {
+		return store.MaxRecordSummaryNPM
+	}
+	return store.MaxRecordSummary
 }
 
 // stageWriter is where stage writes the staged file's bytes: the file
@@ -600,3 +820,23 @@ func (s *Service) Tombstoned(ctx context.Context, repo, key string) (bool, error
 	}
 	return false, fmt.Errorf("hosted: tombstone of %s/%s: %w", repo, key, err)
 }
+
+// PackageFullError is a publish refused because its package holds the most
+// a package of its format may (Plan R ruling R34): Versions when it has as
+// many versions as it may (Limit), else its summaries would pass Limit
+// bytes. It is ErrPackageFull.
+type PackageFullError struct {
+	Package  string
+	Versions bool
+	Limit    int64
+}
+
+func (e *PackageFullError) Error() string {
+	if e.Versions {
+		return fmt.Sprintf("hosted: the package %s has %d versions, the most a hosted package of its format holds", e.Package, e.Limit)
+	}
+	return fmt.Sprintf("hosted: the metadata of the package %s would pass %d MiB, the most a hosted package of its format holds",
+		e.Package, e.Limit>>20)
+}
+
+func (e *PackageFullError) Unwrap() error { return ErrPackageFull }

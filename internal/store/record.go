@@ -71,10 +71,21 @@ const (
 	// version manifest, and PyPI's core metadata of a wheel whose METADATA
 	// embeds a long README (Plan Q ruling Q19), fit within it.
 	MaxRecordFormat = 1 << 20
-	// MaxRecordSummary is the largest summary a record carries (Plan Q
-	// ruling Q20): it is copied into the index row of every file, and a page
-	// holds the summaries of all its files at once.
+	// MaxRecordSummary is the largest summary of a format that sets no
+	// bound of its own, PyPI's (Plan Q ruling Q20): it is copied into the
+	// index row of every file, and a page holds the summaries of all its
+	// files at once. The hosted package holds each upload's summary to its
+	// format's bound (SummaryOver); a sidecar may carry up to the largest,
+	// maxRecordSummary, whatever its format.
 	MaxRecordSummary = 1 << 10
+	// MaxRecordSummaryNPM is npm's (Plan R ruling R5): the render slice of
+	// a version's manifest (its dependencies, bin, engines and the other
+	// fields of a packument), so that a packument is rendered from the index
+	// rows alone, a page of one version per row.
+	MaxRecordSummaryNPM = 64 << 10
+	// maxRecordSummary is the largest summary any format writes: what a
+	// sidecar may carry.
+	maxRecordSummary = MaxRecordSummaryNPM
 )
 
 // stateRE is what a well-formed state looks like. Decoding accepts any of
@@ -131,8 +142,8 @@ func (r *Record) validate(where string) error {
 	if overBound(r.Format, MaxRecordFormat) {
 		return fmt.Errorf("store: sidecar of %s: record format is larger than %d bytes", where, MaxRecordFormat)
 	}
-	if overBound(r.Summary, MaxRecordSummary) {
-		return fmt.Errorf("store: sidecar of %s: record summary is larger than %d bytes", where, MaxRecordSummary)
+	if overBound(r.Summary, maxRecordSummary) {
+		return fmt.Errorf("store: sidecar of %s: record summary is larger than %d bytes", where, maxRecordSummary)
 	}
 	return nil
 }
@@ -194,6 +205,12 @@ func overBound(doc json.RawMessage, max int) bool {
 	json.HTMLEscape(&e, c.Bytes())
 	return e.Len() > max
 }
+
+// SummaryOver reports whether a record's summary is larger than max bytes as
+// a sidecar holds it (overBound): what the hosted package holds an upload's
+// summary to, its format's bound (MaxRecordSummary, MaxRecordSummaryNPM),
+// before the upload is audited.
+func SummaryOver(doc json.RawMessage, max int) bool { return overBound(doc, max) }
 
 // isJSONObject reports whether b is one valid JSON object.
 func isJSONObject(b []byte) bool {

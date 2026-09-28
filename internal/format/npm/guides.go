@@ -8,6 +8,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/guides"
 )
 
@@ -17,7 +18,8 @@ import (
 // HTML escaping belongs to the page that shows it.
 //
 // Every template holds the blocks "purpose", "check", "pitfalls" and one
-// "snippet:<id>" per snippet, and the shared blocks of common.tmpl.
+// "snippet:<id>" per snippet, and the shared blocks of common.tmpl; the
+// templates of a hosted repo also those of hosted.tmpl.
 //
 //go:embed guides/*.tmpl
 var guideFiles embed.FS
@@ -29,16 +31,21 @@ type snippetSpec struct {
 }
 
 // guideSpec declares one environment: its template file, and the snippets
-// it renders, in the order they are shown.
+// it renders, in the order they are shown. A hosted environment is a guide
+// of hosted repos only, and every other one of proxy repos only (Plan R
+// ruling R17, as Plan Q ruling Q14 for pypi): a proxy repo takes no
+// publish, and a hosted repo holds only what is published to it.
 type guideSpec struct {
 	env, title string
 	snippets   []snippetSpec
+	hosted     bool
 }
 
 // specs are the six environments of npm spec §9.1, in the order the index
 // lists them: the four installers, then the image build. Each ends with
 // its snippet "with a token" for a closed repo (auth spec §11), whose
-// identifier ends in .token.
+// identifier ends in .token. The three of a hosted repo follow (Plan R
+// ruling R17): npm first, which the dashboard shows a hosted repo with.
 var specs = []guideSpec{
 	{env: "npm", title: "npm", snippets: []snippetSpec{
 		{id: "npmrc", title: ".npmrc", lang: "ini"},
@@ -66,6 +73,31 @@ var specs = []guideSpec{
 		{id: "dockerfile.node", title: "Dockerfile", lang: "dockerfile"},
 		{id: "dockerfile.node.token", title: "With a token: Dockerfile with a BuildKit secret", lang: "dockerfile"},
 	}},
+	{env: "npm-publish", title: "npm publish", hosted: true, snippets: []snippetSpec{
+		{id: "npmrc.scope", title: "The project's .npmrc: your scope from this repo", lang: "ini"},
+		{id: "npm.token", title: "With a token: ~/.npmrc", lang: "bash"},
+		{id: "npm.publish-config", title: "package.json: publish to this repo", lang: "bash"},
+		{id: "npm.publish", title: "Publish", lang: "bash"},
+		{id: "npm.install", title: "Install a package of the scope", lang: "bash"},
+		{id: "npm.dist-tag", title: "Dist-tags (write)", lang: "bash"},
+		{id: "npm.deprecate", title: "Deprecate a version (write)", lang: "bash"},
+		{id: "npm.undeprecate", title: "Take a deprecation back (write)", lang: "bash"},
+		{id: "npm.unpublish", title: "Unpublish a version (delete)", lang: "bash"},
+		{id: "npm.unpublish-package", title: "Unpublish a whole package (delete)", lang: "bash"},
+	}},
+	{env: "pnpm-publish", title: "pnpm publish", hosted: true, snippets: []snippetSpec{
+		{id: "pnpm.npmrc.scope", title: "The project's .npmrc: your scope from this repo", lang: "ini"},
+		{id: "pnpm.token", title: "With a token: ~/.npmrc", lang: "bash"},
+		{id: "pnpm.workspace", title: "pnpm-workspace.yaml: your scope needs no release age", lang: "yaml"},
+		{id: "pnpm.publish", title: "Publish", lang: "bash"},
+		{id: "pnpm.add", title: "Install a package of the scope", lang: "bash"},
+	}},
+	{env: "yarn-publish", title: "Yarn 2 and later: yarn npm publish", hosted: true, snippets: []snippetSpec{
+		{id: "yarnrc.yml.scope", title: "The project's .yarnrc.yml: your scope from this repo", lang: "yaml"},
+		{id: "yarn.publish", title: "Publish", lang: "bash"},
+		{id: "yarn.add", title: "Install a package of the scope", lang: "bash"},
+		{id: "yarn.tag", title: "Dist-tags (write)", lang: "bash"},
+	}},
 }
 
 // Guides returns the npm guide templates, one per environment.
@@ -77,7 +109,8 @@ func Guides() []guides.Template {
 	return out
 }
 
-// Guides are the six npm environments of npm spec §9.1.
+// Guides are the six npm environments of npm spec §9.1 and the three of a
+// hosted npm repo.
 func (f *Format) Guides() []guides.Template { return Guides() }
 
 // guideTemplate renders one environment's guide.
@@ -90,7 +123,11 @@ type guideTemplate struct {
 // blocks. A template that does not parse is a programming error caught by
 // the package's tests, never at run time.
 func newGuideTemplate(s guideSpec) *guideTemplate {
-	t, err := template.New(s.env).ParseFS(guideFiles, "guides/common.tmpl", "guides/"+s.env+".tmpl")
+	files := []string{"guides/common.tmpl", "guides/" + s.env + ".tmpl"}
+	if s.hosted {
+		files = append(files, "guides/hosted.tmpl")
+	}
+	t, err := template.New(s.env).ParseFS(guideFiles, files...)
 	if err != nil {
 		panic(fmt.Sprintf("npm: guide %s: %v", s.env, err))
 	}
@@ -99,6 +136,10 @@ func newGuideTemplate(s guideSpec) *guideTemplate {
 
 func (g *guideTemplate) Env() string   { return g.spec.env }
 func (g *guideTemplate) Title() string { return g.spec.title }
+
+// ForRepo scopes the guide (guides.RepoScoped): a hosted environment is a
+// hosted repo's, every other one a proxy repo's (Plan R ruling R17).
+func (g *guideTemplate) ForRepo(r *config.Repo) bool { return r.Hosted() == g.spec.hosted }
 
 // Render produces the guide for one instance and one repo.
 func (g *guideTemplate) Render(d guides.Data) (guides.Guide, error) {
@@ -167,6 +208,11 @@ type view struct {
 	// Tok says that a template shared by an environment's two variants is
 	// rendering the one with a token (WithToken).
 	Tok bool
+
+	// ReadOnly and MaxUpload are a hosted repo's settings, which its
+	// guides' pitfalls name.
+	ReadOnly  bool
+	MaxUpload string
 }
 
 // WithToken is the view for the "with a token" variant of a template that
@@ -194,5 +240,15 @@ func newView(d guides.Data) (view, error) {
 		Registry: host + "/" + d.Repo.Name + "/",
 		Insecure: d.Insecure, Pinned: d.Pinned,
 		Token: d.Secret(), AuthKey: "//" + hostPort + "/" + d.Repo.Name + "/", BerryKey: "//" + hostPort + "/" + d.Repo.Name,
+		ReadOnly: d.Repo.ReadOnly, MaxUpload: maxUpload(d.Repo),
 	}, nil
+}
+
+// maxUpload is a hosted repo's max_upload as its configuration spells it,
+// "" for a proxy repo.
+func maxUpload(r *config.Repo) string {
+	if !r.Hosted() || r.MaxUpload == 0 {
+		return ""
+	}
+	return r.MaxUpload.String()
 }
