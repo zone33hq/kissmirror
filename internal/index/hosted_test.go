@@ -417,6 +417,12 @@ func TestLateHostedQueriesWithoutAnIndex(t *testing.T) {
 	if rows, err := l.HostedRows("tools", "", 0); err != nil || len(rows) != 0 {
 		t.Errorf("HostedRows: %v, %v", rows, err)
 	}
+	if rows, err := l.HostedRowsBare("tools", "", 0); err != nil || len(rows) != 0 {
+		t.Errorf("HostedRowsBare: %v, %v", rows, err)
+	}
+	if n, size, err := l.HostedPackageSize("tools", "a/-/"); err != nil || n != 0 || size != 0 {
+		t.Errorf("HostedPackageSize: %d, %d, %v", n, size, err)
+	}
 	if err := l.PutPointer(Pointer{Repo: "a"}); err != nil {
 		t.Errorf("PutPointer: %v", err)
 	}
@@ -493,5 +499,55 @@ func TestLateHostedQueriesWithAnIndex(t *testing.T) {
 	}
 	if err := l.DeleteTombstone("a", "k"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// HostedRowsBare reads what a caller that does not render needs of a
+// package's rows, without their summaries (Plan R ruling R34): a summary is
+// "{}" when it is a JSON object, "" otherwise. HostedPackageSize counts the
+// rows under a prefix and their summaries' bytes, the package's size a
+// publish is held to.
+func TestBareHostedRowsAndPackageSize(t *testing.T) {
+	ix := newIndex(t)
+	hosted := store.HostedUpstream
+	put := func(key, summary string) {
+		r := row("js", hosted, key, "file", key, 1, t0)
+		r.Version, r.SHA256, r.State, r.StateReason, r.Summary = "1.0.0", "ab", store.StateDeprecated, "old", summary
+		mustUpsert(t, ix, r)
+	}
+	put("demo/-/demo-1.0.0.tgz", `{"description":"`+strings.Repeat("d", 1000)+`"}`)
+	put("demo/-/demo-1.0.1.tgz", `["not","an","object"]`)
+	put("demo/-/demo-1.0.2.tgz", `{not json`)
+	put("demo-x/-/demo-x-1.0.0.tgz", `{"a":1}`)
+	put("demo.js/-/demo.js-1.0.0.tgz", `{"b":2}`)
+	rows, err := ix.HostedRowsBare("js", "demo/-/", 2)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("HostedRowsBare: %+v, %v", rows, err)
+	}
+	if r := rows[0]; r.Key != "demo/-/demo-1.0.0.tgz" || r.Summary != "{}" || r.SHA256 != "ab" || r.Version != "1.0.0" ||
+		r.State != store.StateDeprecated || r.StateReason != "old" {
+		t.Fatalf("row %+v", r)
+	}
+	if rows[1].Summary != "" {
+		t.Fatalf("row %+v", rows[1])
+	}
+	var got []string
+	rows, _ = ix.HostedRowsBare("js", "", 0)
+	for _, r := range rows {
+		got = append(got, r.Key+"="+r.Summary)
+	}
+	if want := []string{"demo-x/-/demo-x-1.0.0.tgz={}", "demo.js/-/demo.js-1.0.0.tgz={}", "demo/-/demo-1.0.0.tgz={}",
+		"demo/-/demo-1.0.1.tgz=", "demo/-/demo-1.0.2.tgz="}; strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("rows %q", got)
+	}
+	n, size, err := ix.HostedPackageSize("js", "demo/-/")
+	if err != nil || n != 3 || size != int64(len(`{"description":"`)+1000+2+len(`["not","an","object"]`)+len(`{not json`)) {
+		t.Fatalf("HostedPackageSize: %d, %d, %v", n, size, err)
+	}
+	if n, size, err := ix.HostedPackageSize("js", "none/-/"); err != nil || n != 0 || size != 0 {
+		t.Fatalf("HostedPackageSize of none: %d, %d, %v", n, size, err)
+	}
+	if _, _, err := ix.HostedPackageSize("js", ""); err == nil {
+		t.Fatal("an empty prefix was counted")
 	}
 }

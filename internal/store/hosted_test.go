@@ -159,11 +159,11 @@ func TestRecordValidation(t *testing.T) {
 		"hold without when": func(r *Record) { r.Hold = &Hold{By: "a", Reason: "x"} },
 		"huge format":       func(r *Record) { r.Format = json.RawMessage(`"` + strings.Repeat("x", MaxRecordFormat) + `"`) },
 		"huge summary": func(r *Record) {
-			r.Summary = json.RawMessage(`{"a":"` + strings.Repeat("x", MaxRecordSummary) + `"}`)
+			r.Summary = json.RawMessage(`{"a":"` + strings.Repeat("x", MaxRecordSummaryNPM) + `"}`)
 		},
-		// Every < becomes \u003c in the sidecar: 1,200 bytes past 1 KiB.
+		// Every < becomes \u003c in the sidecar: 78 KB past 64 KiB.
 		"summary escaped past its bound": func(r *Record) {
-			r.Summary = json.RawMessage(`{"a":"` + strings.Repeat("<", 200) + `"}`)
+			r.Summary = json.RawMessage(`{"a":"` + strings.Repeat("<", MaxRecordSummaryNPM/5) + `"}`)
 		},
 		"summary not an object": func(r *Record) { r.Summary = json.RawMessage(`["requires_python"]`) },
 		"summary null":          func(r *Record) { r.Summary = json.RawMessage(`null`) },
@@ -208,6 +208,40 @@ func TestRecordSummaryAndLargestFormat(t *testing.T) {
 	must(t, json.Compact(&summary, got.Record.Summary))
 	if string(got.Record.Format) != string(r.Format) || summary.String() != string(r.Summary) {
 		t.Fatalf("read back %d and %d bytes", len(got.Record.Format), summary.Len())
+	}
+}
+
+// The summary bound is the format's (Plan R ruling R5): a sidecar carries
+// npm's render slice of up to 64 KiB, and SummaryOver holds a summary to a
+// format's bound as the sidecar measures it, escaped.
+func TestNPMSummaryAndSummaryOver(t *testing.T) {
+	s := newFS(t)
+	r := sampleRecord()
+	r.Summary = json.RawMessage(`{"a":"` + strings.Repeat("y", MaxRecordSummaryNPM-8) + `"}`)
+	putHosted(t, s, hostedFile, "kept", r)
+	got, err := s.Stat(ctx, hostedFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var summary bytes.Buffer
+	must(t, json.Compact(&summary, got.Record.Summary))
+	if summary.String() != string(r.Summary) {
+		t.Fatalf("read back %d bytes", summary.Len())
+	}
+	for _, c := range []struct {
+		doc  string
+		max  int
+		over bool
+	}{
+		{`{"a":"` + strings.Repeat("x", MaxRecordSummary-8) + `"}`, MaxRecordSummary, false},
+		{`{"a":"` + strings.Repeat("x", MaxRecordSummary-7) + `"}`, MaxRecordSummary, true},
+		{`{"a":"` + strings.Repeat("<", 200) + `"}`, MaxRecordSummary, true},
+		{`{"a":"` + strings.Repeat("<", 200) + `"}`, MaxRecordSummaryNPM, false},
+		{`{"a": 1,` + "\n" + ` "b": 2}`, 13, false},
+	} {
+		if got := SummaryOver(json.RawMessage(c.doc), c.max); got != c.over {
+			t.Errorf("%.40s… of %d bytes against %d: over %v, want %v", c.doc, len(c.doc), c.max, got, c.over)
+		}
 	}
 }
 

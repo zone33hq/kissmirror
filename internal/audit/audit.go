@@ -133,6 +133,7 @@ const (
 	ActionRetentionPass          = "retention.pass"
 	ActionRetentionStopped       = "retention.stopped"
 	ActionReconcileAcceptMissing = "reconcile.accept_missing"
+	ActionUndeprecate            = "undeprecate" // clears an npm deprecation, as unyank a yank (Plan R ruling R10)
 )
 
 // secretKeys are detail keys that could only hold what a record must never

@@ -45,6 +45,24 @@ func (l *Late) HostedRows(repo, afterKey string, limit int) ([]Row, error) {
 	return nil, nil
 }
 
+// HostedRowsBare is Index.HostedRowsBare of the index that is open, or
+// nothing.
+func (l *Late) HostedRowsBare(repo, afterKey string, limit int) ([]Row, error) {
+	if ix := l.get(); ix != nil {
+		return ix.HostedRowsBare(repo, afterKey, limit)
+	}
+	return nil, nil
+}
+
+// HostedPackageSize is Index.HostedPackageSize of the index that is open,
+// or nothing.
+func (l *Late) HostedPackageSize(repo, prefix string) (int, int64, error) {
+	if ix := l.get(); ix != nil {
+		return ix.HostedPackageSize(repo, prefix)
+	}
+	return 0, 0, nil
+}
+
 // PutPointer is Index.PutPointer of the index that is open, or nothing.
 func (l *Late) PutPointer(p Pointer) error {
 	if ix := l.get(); ix != nil {
