@@ -210,6 +210,7 @@ func (h *hostedHandler) upload(w http.ResponseWriter, r *http.Request) cache.Out
 	if err != nil {
 		early()
 		if !errors.Is(err, ErrBadForm) {
+			h.f.deps.Hosted.FailedUpload(h.repo.Name)
 			return h.bodyFailed(w, r)
 		}
 		h.f.deps.Hosted.RefuseUpload(ctx, c, h.repo.Name, "", clientText(err))

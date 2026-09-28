@@ -1093,6 +1093,31 @@ func TestHostedPyPIBodyFailsAfterTheFile(t *testing.T) {
 	}
 }
 
+// A body that fails while the head of the form is read, before the file's
+// part, is a body that could not be read too: 400 with Connection: close,
+// nothing audited, and counted as failed, as one that fails during or after
+// the file is (Plan Q final review M2).
+func TestHostedPyPIBodyFailsDuringTheFormHead(t *testing.T) {
+	g := newHostedPyPI(t)
+	src := sdist(t, "demo-1.0", "Name: demo\n")
+	ct, form := buildForm(t, append(uploadFields("demo", "1.0", "sdist", src), formField{name: "content", value: string(src), file: "demo-1.0.tar.gz"})...)
+	cut := io.MultiReader(bytes.NewReader(form[:40]), errReader{io.ErrUnexpectedEOF})
+	req := httptest.NewRequest(http.MethodPost, "/", cut)
+	req.Header.Set("Content-Type", ct)
+	req = req.WithContext(authz.WithCaller(req.Context(), authz.Caller{Principal: auth.Principal{Name: "ci-bot", Kind: auth.KindServiceAccount}}))
+	rec := httptest.NewRecorder()
+	g.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || rec.Header().Get("Connection") != "close" || !strings.Contains(rec.Body.String(), "could not be read whole") {
+		t.Fatalf("%d %v %q", rec.Code, rec.Header(), rec.Body.String())
+	}
+	if got := g.audit.take(); len(got) != 0 {
+		t.Errorf("audit %q", got)
+	}
+	if g.uploads("failed") != 1 || g.uploads("refused") != 0 {
+		t.Errorf("counted failed %d, refused %d; want 1, 0", g.uploads("failed"), g.uploads("refused"))
+	}
+}
+
 // DELETE of a hosted file deletes it through the hosted service (Plan Q
 // ruling Q33): 204, audited, tombstoned, so that its name, and every name
 // of the same file, is refused after; 404 for nothing there, 409 for a held

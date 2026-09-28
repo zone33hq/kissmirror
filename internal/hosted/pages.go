@@ -191,6 +191,17 @@ func (s *Service) RefuseUpload(ctx context.Context, c authz.Caller, repo, name, 
 	s.auditRefused(ctx, c, audit.ActionPublish, repo, clip(name, maxRefusedName), map[string]any{"reason": clip(reason, maxRefusedReason)})
 }
 
+// FailedUpload counts an upload whose body could not be read before it had
+// a key, a form that failed in its head, as failed in
+// kissmirror_hosted_uploads_total (Plan Q final review M2): a body that
+// fails later is counted by Publish. It is not audited, as no body that
+// fails is: it is the client's connection, not a refusal.
+func (s *Service) FailedUpload(repo string) {
+	if r := s.d.Config.Repo(repo); r != nil && r.Hosted() {
+		s.uploads.Inc(repo, resultFailed)
+	}
+}
+
 // clip cuts s to at most n bytes of valid UTF-8, marking the cut.
 func clip(s string, n int) string {
 	s = strings.ToValidUTF8(s, "�")
