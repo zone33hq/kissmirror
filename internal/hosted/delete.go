@@ -37,6 +37,14 @@ import (
 // the index cannot; once every check has passed the delete goes through
 // whatever the client does (Plan Q final review I1). Retention's delete of a
 // dist-tagged version is ErrTagged: a tag protects it (hosted spec §9.2).
+// The version's tags move first, each move audited and made before the
+// version's own delete record is written (Plan R final review M2): a delete
+// whose record then cannot be written (ErrUnaudited), or whose tombstone
+// cannot, leaves the version live with its tags moved away from it. That
+// loses nothing, as the version is still there and a dist-tag add points a
+// tag at it again, and the delete run again finishes it. An npm key that is
+// another version's only under ASCII case folding is ErrNotFound, read from
+// the index before the store (Plan R final review M4).
 func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo, key, reason string) error {
 	if err := s.hostedRepo(repo); err != nil {
 		return err
