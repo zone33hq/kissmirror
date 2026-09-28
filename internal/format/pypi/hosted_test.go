@@ -566,13 +566,15 @@ func TestHostedPyPIUploadAnswers(t *testing.T) {
 	if !strings.HasPrefix(body, "File already exists") {
 		t.Errorf("exists: %q", body)
 	}
-	// Held: 409, before the file's existence.
+	// Held: still PyPI's "File already exists", which twine recognises, not
+	// the hold, which the upload could never have passed anyway (Plan Q
+	// final review M3).
 	if err := g.svc.Hold(context.Background(), admin, g.repo, "demo==1.0", "legal"); err != nil {
 		t.Fatal(err)
 	}
 	resp, body = g.upload("demo-1.0.tar.gz", other, uploadFields("demo", "1.0", "sdist", other)...)
-	g.want(resp, body, http.StatusConflict)
-	if !strings.Contains(body, "held (legal)") {
+	g.want(resp, body, http.StatusBadRequest)
+	if !strings.HasPrefix(body, "File already exists") {
 		t.Errorf("held: %q", body)
 	}
 	if err := g.svc.Release(context.Background(), admin, g.repo, "demo==1.0"); err != nil {
@@ -590,12 +592,14 @@ func TestHostedPyPIUploadAnswers(t *testing.T) {
 	got := g.audit.take()
 	for _, want := range []string{
 		"publish refused files/demo/demo-1.0.tar.gz: exists",
-		"publish refused files/demo/demo-1.0.tar.gz: held",
 		"publish refused files/demo/demo-1.0.tar.gz: tombstone",
 	} {
 		if !slices.Contains(got, want) {
 			t.Errorf("audit %q, want %q", got, want)
 		}
+	}
+	if slices.Contains(got, "publish refused files/demo/demo-1.0.tar.gz: held") {
+		t.Errorf("audit %q: other bytes over a held file are refused as existing", got)
 	}
 	// No credentials: 401, which the auth audit records, not this one.
 	src2 := sdist(t, "demo-2.0", "Name: demo\n")

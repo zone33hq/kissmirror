@@ -307,6 +307,14 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	// backup or the client's own copy, audited as a publish that says so,
 	// under the record that was there (who published it and when, a hold).
 	restore := lost && existing.SHA256 == staged.SHA256 && existing.Size == staged.Size
+	// Without overwrite, other bytes over a described object are refused as
+	// existing before its hold is read (Plan Q final review M3): nothing
+	// could replace it, held or not, and a pypi client recognises PyPI's
+	// "File already exists", not a hold.
+	if existing != nil && !restore && !lost && !undescribed && !u.Overwrite {
+		return refuse(resultRefused, "exists", fmt.Errorf("%w: %s", ErrExists, u.Key),
+			map[string]any{"sha256": staged.SHA256, "old_sha256": existing.SHA256})
+	}
 	// A hold stands against every change of what it holds, an overwrite as
 	// much as a delete (Plan P ruling R28, review C1): a legal hold that the
 	// write level could replace would not be one. It is read here, under the
@@ -323,9 +331,6 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	case restore:
 	case lost && !u.Overwrite:
 		return refuse(resultRefused, "lost", fmt.Errorf("%w: %s", ErrLost, u.Key),
-			map[string]any{"sha256": staged.SHA256, "old_sha256": existing.SHA256})
-	case existing != nil && !undescribed && !u.Overwrite:
-		return refuse(resultRefused, "exists", fmt.Errorf("%w: %s", ErrExists, u.Key),
 			map[string]any{"sha256": staged.SHA256, "old_sha256": existing.SHA256})
 	case undescribed && !u.Overwrite:
 		// Without overwrite, what is there is an original all the same, and

@@ -429,3 +429,30 @@ func TestPublishIntoAReleaseInheritsItsYankAndHold(t *testing.T) {
 		t.Fatalf("audit %+v", calls)
 	}
 }
+
+// Other bytes under the name of a held file, in a repo that does not allow
+// overwriting, are refused as existing, PyPI's "File already exists", not
+// as held (Plan Q final review M3): no upload could replace the file held
+// or not, and twine and uv recognise the first. Under overwrite, the hold
+// is what refuses.
+func TestOtherBytesOverAHeldFileAreRefusedAsExisting(t *testing.T) {
+	for _, overwrite := range []bool{false, true} {
+		g := pypiRig(t, func(r *config.Repo) { r.Overwrite = overwrite })
+		g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+		if err := g.svc.Hold(ctx, admin, g.repo, "demo==1.0", "legal"); err != nil {
+			t.Fatal(err)
+		}
+		g.audit.reset()
+		_, err := g.svc.Publish(ctx, g.pypiUpload("demo", "demo-1.0.tar.gz", "1.0", "other bytes"))
+		calls := g.audit.recorded()
+		if overwrite {
+			if !errors.Is(err, ErrHeld) || len(calls) != 1 || calls[0].detail["reason"] != "held" {
+				t.Errorf("overwrite: %v, audit %+v; want held", err, calls)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrExists) || errors.Is(err, ErrHeld) || len(calls) != 1 || calls[0].detail["reason"] != "exists" {
+			t.Errorf("no overwrite: %v, audit %+v; want exists", err, calls)
+		}
+	}
+}
