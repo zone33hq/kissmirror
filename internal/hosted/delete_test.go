@@ -532,81 +532,83 @@ func TestAUnitDeleteIsNotCutShortByACancelledRequest(t *testing.T) {
 }
 
 // An npm delete of a key whose sidecar record names Package "" or another
-// package is refused with ErrInternal, deletes nothing, and changes no
+// valid package is refused with ErrInternal, deletes nothing, and changes no
 // dist-tag of any package (Plan R review I1): the record's package must
-// match the key's, and the check happens before any lock.
+// match the key's, checked before any lock.
 func TestAnNPMDeleteRefusesABadRecordPackage(t *testing.T) {
 	for _, testName := range []string{"Delete", "DeleteUnit"} {
-		t.Run(testName, func(t *testing.T) {
-			g := npmRig(t)
-			// Create two npm packages with versions and dist-tags
-			g.mustPublishNPM("@corp/a", "1.0.0", "latest", "next")
-			g.mustPublishNPM("@corp/b", "1.0.0", "latest")
-			g.audit.reset()
+		for _, badPkg := range []string{"", "@corp/b"} {
+			t.Run(testName+"/"+badPkg, func(t *testing.T) {
+				g := npmRig(t)
+				// Create two npm packages with versions and dist-tags
+				g.mustPublishNPM("@corp/a", "1.0.0", "latest", "next")
+				g.mustPublishNPM("@corp/b", "1.0.0", "latest")
+				g.audit.reset()
 
-			// Verify initial state: both packages have their dist-tags
-			aTags := g.tags("@corp/a")
-			bTags := g.tags("@corp/b")
-			if aTags["latest"] != "1.0.0" || aTags["next"] != "1.0.0" || bTags["latest"] != "1.0.0" {
-				t.Fatalf("initial tags: @corp/a %v, @corp/b %v", aTags, bTags)
-			}
-			aGen := g.svc.Generation("tools", "@corp/a")
-			bGen := g.svc.Generation("tools", "@corp/b")
+				// Verify initial state: both packages have their dist-tags
+				aTags := g.tags("@corp/a")
+				bTags := g.tags("@corp/b")
+				if aTags["latest"] != "1.0.0" || aTags["next"] != "1.0.0" || bTags["latest"] != "1.0.0" {
+					t.Fatalf("initial tags: @corp/a %v, @corp/b %v", aTags, bTags)
+				}
+				aGen := g.svc.Generation("tools", "@corp/a")
+				bGen := g.svc.Generation("tools", "@corp/b")
 
-			// Corrupt the sidecar of @corp/a@1.0.0 to have Package ""
-			key := NPMKey("@corp/a", "1.0.0")
-			sidecardPath := g.sidecarPath(key)
-			data, err := os.ReadFile(sidecardPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var m store.Meta
-			if err := json.Unmarshal(data, &m); err != nil {
-				t.Fatal(err)
-			}
-			m.Record.Package = "" // Corrupt it
-			corruptData, _ := json.MarshalIndent(&m, "", "  ")
-			corruptData = append(corruptData, '\n')
-			if err := os.WriteFile(sidecardPath, corruptData, 0o644); err != nil {
-				t.Fatal(err)
-			}
+				// Corrupt the sidecar of @corp/a@1.0.0 to have Package badPkg
+				key := NPMKey("@corp/a", "1.0.0")
+				sidecardPath := g.sidecarPath(key)
+				data, err := os.ReadFile(sidecardPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var m store.Meta
+				if err := json.Unmarshal(data, &m); err != nil {
+					t.Fatal(err)
+				}
+				m.Record.Package = badPkg // Corrupt it
+				corruptData, _ := json.MarshalIndent(&m, "", "  ")
+				corruptData = append(corruptData, '\n')
+				if err := os.WriteFile(sidecardPath, corruptData, 0o644); err != nil {
+					t.Fatal(err)
+				}
 
-			// Test Delete (or DeleteUnit) fails
-			if testName == "Delete" {
-				err = g.svc.Delete(ctx, ci, g.repo, key, store.TombstoneDelete)
-			} else {
-				_, err = g.svc.DeleteUnit(ctx, ci, g.repo, "@corp/a@1.0.0")
-			}
-			wantErr(t, err, ErrInternal)
-			if !strings.Contains(err.Error(), "does not match") {
-				t.Errorf("delete error: %v", err)
-			}
+				// Test Delete (or DeleteUnit) fails
+				if testName == "Delete" {
+					err = g.svc.Delete(ctx, ci, g.repo, key, store.TombstoneDelete)
+				} else {
+					_, err = g.svc.DeleteUnit(ctx, ci, g.repo, "@corp/a@1.0.0")
+				}
+				wantErr(t, err, ErrInternal)
+				if !strings.Contains(err.Error(), "does not match") {
+					t.Errorf("delete error: %v", err)
+				}
 
-			// Verify nothing changed: the object and sidecar are still there
-			if _, ok := g.held(key); !ok {
-				t.Error("the object was deleted")
-			}
-			if _, err := os.Stat(sidecardPath); err != nil {
-				t.Errorf("sidecar gone: %v", err)
-			}
+				// Verify nothing changed: the object and sidecar are still there
+				if _, ok := g.held(key); !ok {
+					t.Error("the object was deleted")
+				}
+				if _, err := os.Stat(sidecardPath); err != nil {
+					t.Errorf("sidecar gone: %v", err)
+				}
 
-			// Verify no tombstone was written
-			if ok, err := g.svc.Tombstoned(ctx, "tools", key); ok || err != nil {
-				t.Errorf("tombstone written: %v %v", ok, err)
-			}
+				// Verify no tombstone was written
+				if ok, err := g.svc.Tombstoned(ctx, "tools", key); ok || err != nil {
+					t.Errorf("tombstone written: %v %v", ok, err)
+				}
 
-			// Verify dist-tags of both packages are unchanged (records and index)
-			aTags = g.tags("@corp/a")
-			bTags = g.tags("@corp/b")
-			if aTags["latest"] != "1.0.0" || aTags["next"] != "1.0.0" || bTags["latest"] != "1.0.0" {
-				t.Errorf("tags changed: @corp/a %v, @corp/b %v", aTags, bTags)
-			}
-			if g.svc.Generation("tools", "@corp/a") != aGen {
-				t.Error("@corp/a generation moved")
-			}
-			if g.svc.Generation("tools", "@corp/b") != bGen {
-				t.Error("@corp/b generation moved")
-			}
-		})
+				// Verify dist-tags of both packages are unchanged (records and index)
+				aTags = g.tags("@corp/a")
+				bTags = g.tags("@corp/b")
+				if aTags["latest"] != "1.0.0" || aTags["next"] != "1.0.0" || bTags["latest"] != "1.0.0" {
+					t.Errorf("tags changed: @corp/a %v, @corp/b %v", aTags, bTags)
+				}
+				if g.svc.Generation("tools", "@corp/a") != aGen {
+					t.Error("@corp/a generation moved")
+				}
+				if g.svc.Generation("tools", "@corp/b") != bGen {
+					t.Error("@corp/b generation moved")
+				}
+			})
+		}
 	}
 }
