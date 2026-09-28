@@ -122,12 +122,21 @@ type testIndex struct {
 	fillRelease  chan struct{}
 	fillsAtOnce  atomic.Int32
 	fillsRunning atomic.Int32
+	// applyEntered and applyRelease hold the next ApplyAccess open, once.
+	applyEntered chan struct{}
+	applyRelease chan struct{}
 }
 
 func (t *testIndex) ApplyAccess(batch []index.Access) error {
 	t.mu.Lock()
 	err := t.applyErr
+	entered, release := t.applyEntered, t.applyRelease
+	t.applyEntered, t.applyRelease = nil, nil
 	t.mu.Unlock()
+	if release != nil {
+		close(entered)
+		<-release
+	}
 	if err != nil {
 		return err
 	}

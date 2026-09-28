@@ -268,6 +268,9 @@ type Workers struct {
 	// nightly, on a disk-watch trigger and on demand, and two passes at once
 	// would fight over the same least recently used rows.
 	cleanupSem chan struct{}
+	// flushMu serialises FlushStamps (Plan S final review M1): the loop's
+	// flush and a retention or cleanup pass's may otherwise overlap.
+	flushMu sync.Mutex
 	// reconcileSem is held by the reconcile pass that runs: the weekly one
 	// or one an admin asked for, never both (review M5).
 	reconcileSem chan struct{}

@@ -13,7 +13,17 @@ import "fmt"
 // entry per object, however many flushes failed in a row — and the next
 // flush writes the stamps of both rounds, which is exactly right, because
 // ApplyAccess adds hits and keeps the later access time.
+//
+// One flush at a time (Plan S final review M1): the loop flushes every ten
+// seconds, and a retention or cleanup pass flushes before it reads the
+// index. A second Drain while a batch is being written would replace the
+// batch Peek reads, and the first flush's Applied would then clear the
+// second's, so that for a moment a stamp would be neither in the engine
+// nor in the index (Plan S ruling S87). The lock is held around the index
+// write, and nothing else is taken under it but the index's own.
 func (w *Workers) FlushStamps() error {
+	w.flushMu.Lock()
+	defer w.flushMu.Unlock()
 	stamps := w.deps.Engine.Stamps()
 	batch := stamps.Drain()
 	if len(batch) == 0 {
