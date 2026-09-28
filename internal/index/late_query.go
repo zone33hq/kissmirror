@@ -142,3 +142,20 @@ func (l *Late) Tombstones(repo, afterKey string, limit int) ([]Tombstone, error)
 	}
 	return nil, nil
 }
+
+// HostedRowsContaining is Index.HostedRowsContaining of the index that is
+// open, or nothing.
+func (l *Late) HostedRowsContaining(repo, prefix, needle, afterKey string, limit int) ([]Row, error) {
+	if ix := l.get(); ix != nil {
+		return ix.HostedRowsContaining(repo, prefix, needle, afterKey, limit)
+	}
+	return nil, nil
+}
+
+// HostedNames is Index.HostedNames of the index that is open, or nothing.
+func (l *Late) HostedNames(repo, prefix, afterName string, limit int) ([]string, error) {
+	if ix := l.get(); ix != nil {
+		return ix.HostedNames(repo, prefix, afterName, limit)
+	}
+	return nil, nil
+}

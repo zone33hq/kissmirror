@@ -34,3 +34,30 @@ func TestStampsMergeHitsAndKeepTheLatestAccess(t *testing.T) {
 		t.Fatalf("a drain empties the batch: %+v", rest)
 	}
 }
+
+// Peek sees a drained batch until the worker says it is in the index, or
+// puts it back (Plan S ruling S87): the blob collection never finds a
+// stamp in neither place.
+func TestPeekSeesADrainedBatchUntilApplied(t *testing.T) {
+	at := time.Date(2026, 9, 18, 11, 30, 0, 0, time.UTC)
+	id := store.ID{Repo: "tools", Upstream: "_hosted", Key: "blobs/sha256/ab"}
+	s := newStamps()
+	s.Record(id, at)
+	batch := s.Drain()
+	if got := s.Peek(id); !got.Equal(at) {
+		t.Fatalf("drained, not applied: %v", got)
+	}
+	s.Record(id, at.Add(time.Minute))
+	if got := s.Peek(id); !got.Equal(at.Add(time.Minute)) {
+		t.Fatalf("a newer stamp: %v", got)
+	}
+	s.Drain()
+	s.Applied()
+	if got := s.Peek(id); !got.IsZero() {
+		t.Fatalf("applied: %v", got)
+	}
+	s.Restore(batch)
+	if got := s.Peek(id); !got.Equal(at) {
+		t.Fatalf("put back: %v", got)
+	}
+}

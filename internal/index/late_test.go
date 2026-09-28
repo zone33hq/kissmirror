@@ -302,3 +302,67 @@ func TestCloseStopsTheRetry(t *testing.T) {
 		t.Error("a Start after Close opened an index")
 	}
 }
+
+// A process killed with the index open (Plan S lane E): the next one's
+// Late finds the running mark it left, and marks the hosted part stale, so
+// that the hosted resync repairs a row the kill lost between a hosted
+// commit and its row's write. A process that stopped leaves nothing to
+// repair; tools that open the index of a stopped instance change nothing.
+func TestAKilledProcessLeavesAHostedResync(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.OpenFS(root, store.FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	path := filepath.Join(root, FileName)
+
+	// The first process stops: the second opens clean.
+	l := NewLate(path, st, nil, metrics.NewEvents(), metrics.NewRegistry(), time.Now)
+	l.Start(context.Background())
+	l.Close()
+	l = NewLate(path, st, nil, metrics.NewEvents(), metrics.NewRegistry(), time.Now)
+	t.Cleanup(l.Close)
+	l.Start(context.Background())
+	if l.HostedStale() {
+		t.Fatal("hosted stale after a clean stop")
+	}
+	// The second is killed: its index is left open, as the kill leaves the
+	// file. A tool that opens and closes it meanwhile changes nothing.
+	ix, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix.Close()
+	l3 := NewLate(path, st, nil, metrics.NewEvents(), metrics.NewRegistry(), time.Now)
+	l3.Start(context.Background())
+	defer l3.Close()
+	if !l3.HostedStale() {
+		t.Fatal("the process after a kill does not resync the hosted part")
+	}
+}
+
+// A process whose shutdown did not drain every handler abandons the index
+// before closing it (Plan S ruling S107, re-review 1 M-new-2): a handler
+// cut after the grace may commit a hosted object once the index is closed,
+// and its row write goes nowhere, so the stop is not recorded as clean and
+// the next start resyncs the hosted part.
+func TestAnAbandonedIndexLeavesAHostedResync(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.OpenFS(root, store.FSOptions{AllowCaseInsensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	path := filepath.Join(root, FileName)
+	l := NewLate(path, st, nil, metrics.NewEvents(), metrics.NewRegistry(), time.Now)
+	l.Start(context.Background())
+	l.Abandon()
+	l.Close()
+	l = NewLate(path, st, nil, metrics.NewEvents(), metrics.NewRegistry(), time.Now)
+	l.Start(context.Background())
+	defer l.Close()
+	if !l.HostedStale() {
+		t.Fatal("the start after an abandoned stop does not resync the hosted part")
+	}
+}

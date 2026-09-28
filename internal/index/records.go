@@ -234,6 +234,54 @@ func (ix *Index) HostedRowsBare(repo, afterKey string, limit int) ([]Row, error)
 		WHERE repo = ? AND upstream = `+hostedUpstream+` AND key > ? ORDER BY key LIMIT ?`, repo, afterKey, sqlLimit(limit))
 }
 
+// HostedRowsContaining returns up to limit hosted rows of a repo whose keys
+// start with prefix and follow afterKey, ordered by key, whose summary holds
+// needle as a substring: what the referrers API reads of an image (Plan S
+// ruling S82), the rows whose summary may name a subject, filtered where
+// the rows are, so that the others' summaries are never read into memory.
+// A match is a candidate only: the caller decodes it. The prefix must not
+// be empty.
+func (ix *Index) HostedRowsContaining(repo, prefix, needle, afterKey string, limit int) ([]Row, error) {
+	if prefix == "" || prefix[len(prefix)-1] == 0xff {
+		return nil, fmt.Errorf("index: package prefix %q", prefix)
+	}
+	end := prefix[:len(prefix)-1] + string([]byte{prefix[len(prefix)-1] + 1})
+	if afterKey < prefix {
+		afterKey = prefix
+	}
+	return ix.queryRows(`SELECT `+rowColumns+` FROM objects
+		WHERE repo = ? AND upstream = `+hostedUpstream+` AND key >= ? AND key > ? AND key < ? AND instr(summary, ?) > 0
+		ORDER BY key LIMIT ?`, repo, prefix, afterKey, end, needle, sqlLimit(limit))
+}
+
+// HostedNames returns up to limit distinct names (the name column: an OCI
+// manifest's image) of the hosted rows of a repo whose keys start with
+// prefix, after afterName, in byte order: what _catalog pages through
+// (Plan S ruling S95), one query a page, read from the (repo, name) index
+// rather than one query per name. The prefix must not be empty.
+func (ix *Index) HostedNames(repo, prefix, afterName string, limit int) ([]string, error) {
+	if prefix == "" || prefix[len(prefix)-1] == 0xff {
+		return nil, fmt.Errorf("index: package prefix %q", prefix)
+	}
+	end := prefix[:len(prefix)-1] + string([]byte{prefix[len(prefix)-1] + 1})
+	rows, err := ix.r.Query(`SELECT DISTINCT name FROM objects INDEXED BY objects_name
+		WHERE repo = ? AND name > ? AND upstream = `+hostedUpstream+` AND key >= ? AND key < ?
+		ORDER BY name LIMIT ?`, repo, afterName, prefix, end, sqlLimit(limit))
+	if err != nil {
+		return nil, fmt.Errorf("index: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("index: %w", err)
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}
+
 // HostedPackageSize counts the hosted rows of a repo whose keys start with
 // prefix, one package's, and the bytes of their summaries: what a publish
 // into the package is held to (Plan R ruling R34). The prefix must not be
