@@ -55,6 +55,13 @@ type Unit struct {
 	// yanked (Plan Q ruling Q13), so that a page offers Yank or Unyank;
 	// empty otherwise.
 	State string `json:"state,omitempty"`
+	// StateReason is why the state was set: an npm version's deprecation
+	// message (Plan R ruling R10), which the operators' listings show.
+	StateReason string `json:"state_reason,omitempty"`
+	// Tags are the dist-tags that point to an npm version, latest first,
+	// then the others in order (Plan R ruling R13): shown whether a tag or
+	// a hold is what protects the unit.
+	Tags []string `json:"dist_tags,omitempty"`
 }
 
 // UnitKey is one object of a unit as the plan saw it: retention deletes it

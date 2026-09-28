@@ -71,6 +71,10 @@ type Hosted interface {
 	// RefuseUpload audits and counts an upload refused before it had a key
 	// (Plan Q ruling Q8): a malformed form, a file name of no distribution.
 	RefuseUpload(ctx context.Context, c authz.Caller, repo, name, reason string)
+	// RefuseRequest audits any other request refused before the hosted
+	// package was asked for the change: npm's tag names, metadata PUTs and
+	// _revs (Plan R).
+	RefuseRequest(ctx context.Context, c authz.Caller, repo, action, key, reason string)
 	// FailedUpload counts an upload whose body failed before it had a key
 	// (Plan Q final review M2), unaudited, as Publish counts one whose body
 	// failed after.
@@ -103,6 +107,9 @@ type Hosted interface {
 	Allowed(c authz.Caller, repo string, lvl auth.Level) bool
 	RequireLevel(ctx context.Context, c authz.Caller, repo *config.Repo, lvl auth.Level, action, key string) error
 	SetLatestOf(format string, fn hosted.LatestOf)
+	// BareRows is Rows without the summaries (Plan R ruling R34): what
+	// npm's _rev and deprecations are compared with.
+	BareRows(ctx context.Context, repo, project string) ([]index.Row, error)
 }
 
 // Format is one repository format.

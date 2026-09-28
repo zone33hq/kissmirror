@@ -221,7 +221,8 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	}
 	// The tags are checked before a byte is read (Plan R ruling R9): a
 	// format without tags takes none, and a name no pointer can carry is
-	// refused. Tags that Resolve names are checked once it has.
+	// refused, as is a case of npm's latest that is not latest (Plan R
+	// ruling R43). Tags that Resolve names are checked once it has.
 	checkTags := func(detail map[string]any) (*store.Meta, error) {
 		if len(u.Tags) > 0 && pointerKind(u.Repo.Format) == "" {
 			return refuse(resultRefused, "tags", fmt.Errorf("%w: tags for a %s repo, which has none", ErrInternal, u.Repo.Format), detail)
@@ -230,6 +231,9 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 			if !validPointerName(name) {
 				return refuse(resultRefused, "invalid tag", fmt.Errorf("%w: the tag %.220q (1 to %d letters, digits and -_.!~*'())",
 					ErrInvalid, name, maxPointerName), detail)
+			}
+			if err := latestCase(pointerKind(u.Repo.Format), name); err != nil {
+				return refuse(resultRefused, "tag case", err, detail)
 			}
 		}
 		return nil, nil
@@ -498,6 +502,33 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 				fmt.Errorf("hosted: the record summary of %s is larger than %d bytes", u.Key, max), map[string]any{"sha256": staged.SHA256})
 		}
 	}
+	// A package holds at most what its format's pages can render (Plan R
+	// ruling R34): a new version past it is refused, audited, before it is
+	// written, rather than published into a package whose every packument
+	// and metadata PUT would then fail. Read under the package lock, from
+	// the index, which the same-version check found ready.
+	if bound, ok := packageBoundOf(u.Repo.Format); ok && existing == nil {
+		prefix, _ := packagePrefix(u.Repo, u.Package)
+		if !s.IndexReady() {
+			return refuse(resultRefused, "index not ready", ErrIndexNotReady, map[string]any{"sha256": staged.SHA256})
+		}
+		n, size, err := s.d.Index.HostedPackageSize(repo, prefix)
+		if err != nil {
+			s.uploads.Inc(repo, resultFailed)
+			return nil, fmt.Errorf("hosted: %w", err)
+		}
+		var full *PackageFullError
+		switch {
+		case n >= bound.versions:
+			full = &PackageFullError{Package: u.Package, Versions: true, Limit: int64(bound.versions)}
+		case size+int64(len(summary)) > bound.summaryBytes:
+			full = &PackageFullError{Package: u.Package, Limit: bound.summaryBytes}
+		}
+		if full != nil {
+			return refuse(resultRefused, "package full", full,
+				map[string]any{"sha256": staged.SHA256, "versions": n, "summary_bytes": size})
+		}
+	}
 	// A file published into a release takes the release's yank and hold
 	// (Plan Q ruling Q31): a yank is of the version, which a resolver would
 	// otherwise pick again for the new file, and a legal hold covers the
@@ -552,6 +583,8 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	switch {
 	case errors.Is(err, ErrInternal):
 		return refuse(resultRefused, "tags", err, map[string]any{"sha256": staged.SHA256})
+	case errors.Is(err, ErrInvalid), errors.Is(err, ErrIndexNotReady):
+		return refuse(resultRefused, refusalOf(err), err, map[string]any{"sha256": staged.SHA256})
 	case err != nil:
 		s.uploads.Inc(repo, resultFailed)
 		return nil, err
@@ -587,21 +620,29 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		s.uploads.Inc(repo, resultFailed)
 		return nil, fmt.Errorf("%w: %w", ErrUnaudited, err)
 	}
+	// The record is written: the tags' records and the commit go through
+	// even if the client has gone in the meantime, which it will see as a
+	// retry refused or identical (Plan R ruling R38): a client that leaves
+	// is no audit log that cannot be written.
+	cctx := context.WithoutCancel(ctx)
 	// So is each tag's, before anything is committed: a tag whose record
 	// cannot be written stops the publish, and the publish record is
-	// followed by the one that says it did not happen.
-	if err := s.auditTags(ctx, u.Caller, repo, u.Package, tags); err != nil {
+	// followed by the one that says it did not happen, naming the tags
+	// whose records were written (Plan R ruling R39): the log never shows a
+	// tag moved to a version that does not exist without the record that
+	// says the version was not published.
+	if n, err := s.auditTags(cctx, u.Caller, repo, u.Package, tags); err != nil {
 		s.uploads.Inc(repo, resultFailed)
 		fd := map[string]any{"sha256": staged.SHA256, "error": err.Error()}
-		if aerr := s.d.Audit.Audit(context.WithoutCancel(ctx), u.Caller, audit.ActionPublishFailed, repo, u.Key, audit.ResultFailed, fd); aerr != nil {
+		if n > 0 {
+			fd["tags"] = tagNames(tags[:n])
+		}
+		if aerr := s.d.Audit.Audit(cctx, u.Caller, audit.ActionPublishFailed, repo, u.Key, audit.ResultFailed, fd); aerr != nil {
 			s.log.Warn("publish.failed could not be audited", "repo", repo, "key", u.Key, "err", aerr)
 		}
 		return nil, err
 	}
 
-	// The record is written: the commit goes through even if the client
-	// has gone in the meantime, which it will see as an identical retry.
-	cctx := context.WithoutCancel(ctx)
 	committed = true // CommitStaged owns tmp from here, and removes it on failure
 	err = s.d.Engine.CommitStaged(cctx, id, tmp, m)
 	// The pages of the package are rendered again, after the commit and
@@ -619,6 +660,9 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		// Best effort: the publish record says what was attempted, and this
 		// one that it did not happen (hosted spec §6.1).
 		fd := map[string]any{"sha256": staged.SHA256, "error": err.Error()}
+		if len(tags) > 0 {
+			fd["tags"] = tagNames(tags)
+		}
 		if aerr := s.d.Audit.Audit(cctx, u.Caller, audit.ActionPublishFailed, repo, u.Key, audit.ResultFailed, fd); aerr != nil {
 			s.log.Warn("publish.failed could not be audited", "repo", repo, "key", u.Key, "err", aerr)
 		}
@@ -644,6 +688,27 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		return m, fmt.Errorf("%w: %w", ErrPointerNotSet, err)
 	}
 	return m, nil
+}
+
+// packageBound is the most a package of a format holds (Plan R ruling R34):
+// its versions, and the bytes of their summaries.
+type packageBound struct {
+	versions     int
+	summaryBytes int64
+}
+
+// npmPackageBound is an npm package's: 10,000 versions, as many as a
+// packument lists, and 64 MiB of summaries, the npm format's largest
+// packument (its maxDocument). A variable, for the tests.
+var npmPackageBound = packageBound{versions: maxProjectFiles, summaryBytes: 64 << 20}
+
+// packageBoundOf is the bound of a format's packages; false for a format
+// whose packages are not bounded so (raw, pypi).
+func packageBoundOf(format string) (packageBound, bool) {
+	if format == config.FormatNPM {
+		return npmPackageBound, true
+	}
+	return packageBound{}, false
 }
 
 // summaryBound is the largest record summary of a format (Plan R ruling
@@ -752,3 +817,23 @@ func (s *Service) Tombstoned(ctx context.Context, repo, key string) (bool, error
 	}
 	return false, fmt.Errorf("hosted: tombstone of %s/%s: %w", repo, key, err)
 }
+
+// PackageFullError is a publish refused because its package holds the most
+// a package of its format may (Plan R ruling R34): Versions when it has as
+// many versions as it may (Limit), else its summaries would pass Limit
+// bytes. It is ErrPackageFull.
+type PackageFullError struct {
+	Package  string
+	Versions bool
+	Limit    int64
+}
+
+func (e *PackageFullError) Error() string {
+	if e.Versions {
+		return fmt.Sprintf("hosted: the package %s has %d versions, the most a hosted package of its format holds", e.Package, e.Limit)
+	}
+	return fmt.Sprintf("hosted: the metadata of the package %s would pass %d MiB, the most a hosted package of its format holds",
+		e.Package, e.Limit>>20)
+}
+
+func (e *PackageFullError) Unwrap() error { return ErrPackageFull }

@@ -315,7 +315,8 @@ func unitVersions(objects []unitObject) map[string]bool {
 // whole, whatever the client does (Plan Q final review I1): its dist-tags
 // first, each audited tag.delete, fail closed, then each version with its
 // own delete record. It returns how many objects went; a failure stops
-// there, and is returned with the count. A package with no object left is
+// there, and is returned with the count, as a *PartialError once something
+// went (Plan R ruling R36). A package with no object left is
 // ErrNotFound. It reads the index (ErrIndexNotReady); a read_only repo is
 // ErrReadOnly, audited as refused.
 func (s *Service) DeletePackage(ctx context.Context, c authz.Caller, repo *config.Repo, pkg string) (int, error) {
@@ -387,7 +388,7 @@ func (s *Service) DeletePackage(ctx context.Context, c authz.Caller, repo *confi
 	for _, p := range ps {
 		changes = append(changes, tagChange{name: p.Name, old: p.Target})
 	}
-	if err := s.auditTags(cctx, c, repo.Name, pkg, changes); err != nil {
+	if _, err := s.auditTags(cctx, c, repo.Name, pkg, changes); err != nil {
 		return 0, err
 	}
 	if err := s.applyTagsLocked(cctx, c, repo, kind, pkg, changes); err != nil {
@@ -396,9 +397,36 @@ func (s *Service) DeletePackage(ctx context.Context, c authz.Caller, repo *confi
 	n := 0
 	for _, o := range objects {
 		if err := s.deleteLocked(cctx, c, repo, o, audit.ActionDelete, store.TombstoneDelete); err != nil {
-			return n, err
+			if n == 0 && len(changes) == 0 {
+				return 0, err
+			}
+			return n, &PartialError{Package: pkg, Deleted: n, Total: len(objects), Tags: len(changes), Err: err}
 		}
 		n++
 	}
 	return n, nil
 }
+
+// PartialError is a package's delete that stopped after some of it went
+// (Plan R ruling R36, as Plan Q final review M7 for a pypi release): its
+// dist-tags were removed, and Deleted of its Total versions deleted, each
+// with its record and its tombstone. Err is what stopped it, whose kind, and
+// so whose answer, the error keeps; the delete run again finishes it.
+type PartialError struct {
+	Package        string
+	Deleted, Total int
+	// Tags is how many dist-tags were removed.
+	Tags int
+	Err  error
+}
+
+func (e *PartialError) Error() string {
+	was := "were"
+	if e.Deleted == 1 {
+		was = "was"
+	}
+	return fmt.Sprintf("hosted: %d of the %d versions of %s %s deleted, and its %d dist-tags removed, before the delete stopped "+
+		"(running it again finishes it): %v", e.Deleted, e.Total, e.Package, was, e.Tags, e.Err)
+}
+
+func (e *PartialError) Unwrap() error { return e.Err }

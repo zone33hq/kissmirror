@@ -3,12 +3,15 @@ package hosted
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
 
@@ -390,5 +393,116 @@ func TestNeedsIndex(t *testing.T) {
 	}
 	if _, err := g.svc.Publish(ctx, g.upload("a.txt", "a")); err != nil {
 		t.Fatalf("without it: %v", err)
+	}
+}
+
+// fullRowsCounting counts the reads of hosted rows with their summaries.
+type fullRowsCounting struct {
+	*index.Index
+	full atomic.Int64
+}
+
+func (c *fullRowsCounting) HostedRows(repo, after string, limit int) ([]index.Row, error) {
+	c.full.Add(1)
+	return c.Index.HostedRows(repo, after, limit)
+}
+
+// What reads an npm package's rows only for their keys, versions and states
+// reads them without their summaries (Plan R ruling R34, review 1 I1), which
+// may be 64 KiB each: a publish's same-version check, a tag moved off a
+// deleted version, a unit's lookup. BareRows is Rows so, for the format's
+// _rev and deprecations.
+func TestNPMChecksReadRowsWithoutSummaries(t *testing.T) {
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0")
+	g.mustPublishNPM("demo", "1.1.0", "latest")
+	ix := &fullRowsCounting{Index: g.ix}
+	svc, err := New(Deps{Config: g.cfg, Store: g.st, Index: ix, Engine: g.eng, Audit: g.audit, Now: g.clock.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetLatestOf(config.FormatNPM, testLatestOf)
+	if _, err := svc.Publish(ctx, g.npmUpload("demo", "1.2.0-RC.1", "rc")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Publish(ctx, g.npmUpload("demo", "1.2.0-rc.1", "rc2")); !errors.Is(err, ErrExists) {
+		t.Fatalf("the same version under another case: %v", err)
+	}
+	if err := svc.Delete(ctx, admin, g.repo, NPMKey("demo", "1.1.0"), store.TombstoneDelete); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SetState(ctx, admin, g.repo, "demo@1.0.0", store.StateDeprecated, "old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.DeleteUnit(ctx, admin, g.repo, "demo@1.2.0-RC.1"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := svc.BareRows(ctx, "tools", "demo")
+	if err != nil || len(rows) != 1 || rows[0].Version != "1.0.0" || rows[0].State != store.StateDeprecated || rows[0].Summary != "" {
+		t.Fatalf("BareRows: %+v, %v", rows, err)
+	}
+	if n := ix.full.Load(); n != 0 {
+		t.Errorf("%d reads of rows with their summaries", n)
+	}
+}
+
+// A publish into a package that holds the most an npm package may is
+// refused, audited, before anything is written (Plan R ruling R34, review
+// 1 I1): the 10,001st version, or one whose summary would take the
+// package's summaries past 64 MiB, after which every packument and every
+// metadata PUT of the package would fail.
+func TestAnNPMPackageIsBounded(t *testing.T) {
+	g := npmRig(t)
+	defer func(b packageBound) { npmPackageBound = b }(npmPackageBound)
+	npmPackageBound = packageBound{versions: 2, summaryBytes: 1000}
+	summary := func(n int) func(Staged) (Derived, error) {
+		return func(Staged) (Derived, error) {
+			return Derived{Summary: json.RawMessage(`{"d":"` + strings.Repeat("x", n) + `"}`)}, nil
+		}
+	}
+	for _, v := range []string{"1.0.0", "1.1.0"} {
+		u := g.npmUpload("demo", v, v)
+		u.Check = summary(100)
+		if _, err := g.svc.Publish(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.audit.reset()
+	u := g.npmUpload("demo", "1.2.0", "1.2.0")
+	u.Check = summary(100)
+	_, err := g.svc.Publish(ctx, u)
+	var full *PackageFullError
+	if !errors.As(err, &full) || !errors.Is(err, ErrPackageFull) || !full.Versions || full.Package != "demo" {
+		t.Fatalf("the third version: %v", err)
+	}
+	if _, ok := g.held(u.Key); ok {
+		t.Fatal("published")
+	}
+	// Summaries: two of 900 bytes pass 1,000.
+	u = g.npmUpload("other", "1.0.0", "o1")
+	u.Check = summary(890)
+	if _, err := g.svc.Publish(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	u = g.npmUpload("other", "1.1.0", "o2")
+	u.Check = summary(890)
+	_, err = g.svc.Publish(ctx, u)
+	if !errors.As(err, &full) || full.Versions || full.Package != "other" {
+		t.Fatalf("past the summaries' bound: %v", err)
+	}
+	var calls []auditCall
+	for _, c := range g.audit.recorded() {
+		if c.action == audit.ActionPublish {
+			calls = append(calls, c)
+		}
+	}
+	if len(calls) != 3 || calls[0].result != audit.ResultRefused || calls[0].detail["reason"] != "package full" ||
+		calls[1].result != audit.ResultOK || calls[2].result != audit.ResultRefused || calls[2].detail["reason"] != "package full" {
+		t.Fatalf("audit %+v", calls)
+	}
+	// Other formats are not bounded so.
+	p := pypiRig(t)
+	for i := 0; i < 3; i++ {
+		p.mustPublishPyPI("demo", fmt.Sprintf("demo-1.%d.tar.gz", i), fmt.Sprintf("1.%d", i))
 	}
 }

@@ -3,6 +3,8 @@ package hosted
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -296,6 +298,11 @@ func TestPointersWaitForTheIndex(t *testing.T) {
 	}
 	if _, err := g.svc.Pointers(ctx, "tools", "demo"); !errors.Is(err, ErrIndexNotReady) {
 		t.Errorf("stale: %v", err)
+	}
+	// A tag's change reads the package's tags from the index (Plan R ruling
+	// R37), and waits for it too.
+	if err := g.svc.SetPointer(ctx, ci, g.repo, "demo", "beta", "1.0.0"); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("set while stale: %v", err)
 	}
 	g.svc.d.Index = notReady{g.ix}
 	if _, err := g.svc.Pointers(ctx, "tools", "demo"); !errors.Is(err, ErrIndexNotReady) {
@@ -813,4 +820,300 @@ func TestLatestMovesByTheFormatsOrder(t *testing.T) {
 	if _, err := g.svc.DeleteUnit(ctx, admin, g.repo, "demo@1.1.0"); err != nil {
 		t.Fatalf("a version latest is not on: %v", err)
 	}
+}
+
+// A client that leaves once the publish record is written does not stop
+// the tags' records (Plan R ruling R38, review 1 M3): they are written
+// under context.WithoutCancel, as the commit is, and the version is
+// published with its tags rather than refused as an unwritable audit log.
+func TestAPublishAuditsItsTagsAfterTheClientLeft(t *testing.T) {
+	g := npmRig(t)
+	g.audit.honorCtx = true
+	c, cancel := context.WithCancel(ctx)
+	defer cancel()
+	g.audit.before = func(call auditCall) {
+		if call.action == audit.ActionPublish && call.result == audit.ResultOK {
+			cancel()
+		}
+	}
+	u := g.npmUpload("demo", "1.0.0", "t")
+	u.Tags = []string{"beta"}
+	if _, err := g.svc.Publish(c, u); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	g.audit.before = nil
+	if _, ok := g.held(u.Key); !ok {
+		t.Fatal("the version is not there")
+	}
+	wantTags(t, g.tags("demo"), map[string]string{"beta": "1.0.0", "latest": "1.0.0"})
+	for _, call := range g.audit.recorded() {
+		if call.action == audit.ActionPublishFailed {
+			t.Fatalf("publish.failed recorded: %+v", call)
+		}
+	}
+	wantCalls(t, g.tagCalls(), "tag.set demo beta >1.0.0 ok", "tag.set demo latest >1.0.0 ok")
+}
+
+// oneTagFailing fails the tag.set record of one tag, as an audit log that
+// fills up between two records does.
+type oneTagFailing struct {
+	*fakeAuditor
+	tag string
+}
+
+func (a oneTagFailing) Audit(ctx context.Context, c authz.Caller, action, repo, key, result string, detail map[string]any) error {
+	if action == audit.ActionTagSet && result == audit.ResultOK && detail["tag"] == a.tag {
+		return authz.ErrAuditUnavailable
+	}
+	return a.fakeAuditor.Audit(ctx, c, action, repo, key, result, detail)
+}
+
+// publishFailedTags is the tags named by the one publish.failed record.
+func (g *rig) publishFailedTags() any {
+	g.t.Helper()
+	var out []any
+	for _, c := range g.audit.recorded() {
+		if c.action == audit.ActionPublishFailed {
+			out = append(out, c.detail["tags"])
+		}
+	}
+	if len(out) != 1 {
+		g.t.Fatalf("publish.failed records: %v", out)
+	}
+	return out[0]
+}
+
+// publish.failed names the tags audited as set to the version that was not
+// published (Plan R ruling R39, review 1 M4), so that the log never shows a
+// tag moved to a version that does not exist without the record that says
+// so: those audited before the one that could not be, or all of them when
+// the commit failed after their records.
+func TestPublishFailedNamesTheAuditedTags(t *testing.T) {
+	g := npmRig(t)
+	svc, err := New(Deps{Config: g.cfg, Store: g.st, Index: g.ix, Engine: g.eng, Audit: oneTagFailing{g.audit, "latest"}, Now: g.clock.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetLatestOf(config.FormatNPM, testLatestOf)
+	u := g.npmUpload("demo", "1.0.0", "t")
+	u.Tags = []string{"beta"}
+	_, err = svc.Publish(ctx, u)
+	wantErr(t, err, ErrUnaudited)
+	if got := g.publishFailedTags(); !reflect.DeepEqual(got, []string{"beta"}) {
+		t.Fatalf("publish.failed tags %#v", got)
+	}
+
+	// The commit fails after every tag was audited: "demo/-" is a file, so
+	// nothing can be stored under it.
+	g = npmRig(t)
+	if err := os.MkdirAll(filepath.Dir(g.objectPath("demo/-")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(g.objectPath("demo/-"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u = g.npmUpload("demo", "1.0.0", "t")
+	u.Tags = []string{"beta"}
+	if _, err := g.svc.Publish(ctx, u); err == nil {
+		t.Fatal("published under a file")
+	}
+	wantCalls(t, g.tagCalls(), "tag.set demo beta >1.0.0 ok", "tag.set demo latest >1.0.0 ok")
+	if got := g.publishFailedTags(); !reflect.DeepEqual(got, []string{"beta", "latest"}) {
+		t.Fatalf("publish.failed tags %#v", got)
+	}
+}
+
+// A package's delete that stops part way says what went (Plan R ruling
+// R36, review 1 M1): its error is a *PartialError that counts the versions
+// deleted and the tags removed, keeps the kind of what stopped it, and says
+// that running it again finishes it; run again, it does.
+func TestAPackageDeleteThatStopsPartWaySaysWhatWent(t *testing.T) {
+	g := npmRig(t)
+	for _, v := range []string{"1.0.0", "1.1.0", "1.2.0"} {
+		g.mustPublishNPM("demo", v)
+	}
+	g.audit.reset()
+	deletes := 0
+	g.audit.mu.Lock()
+	g.audit.before = func(c auditCall) {
+		if c.action == audit.ActionDelete && c.result == audit.ResultOK {
+			if deletes++; deletes == 1 {
+				g.audit.failing(audit.ResultOK, true)
+			}
+		}
+	}
+	g.audit.mu.Unlock()
+	n, err := g.svc.DeletePackage(ctx, admin, g.repo, "demo")
+	g.audit.mu.Lock()
+	g.audit.before = nil
+	g.audit.mu.Unlock()
+	g.audit.failing(audit.ResultOK, false)
+	wantErr(t, err, ErrUnaudited)
+	var partial *PartialError
+	if n != 1 || !errors.As(err, &partial) || partial.Deleted != 1 || partial.Total != 3 || partial.Tags != 1 {
+		t.Fatalf("deleted %d, %v (%+v)", n, err, partial)
+	}
+	if !strings.Contains(err.Error(), "1 of the 3 versions of demo was deleted") || !strings.Contains(err.Error(), "running it again finishes it") {
+		t.Fatalf("error %q", err)
+	}
+	if rows, _ := g.svc.Rows(ctx, "tools", "demo"); len(rows) != 2 {
+		t.Fatalf("%d versions left", len(rows))
+	}
+	n, err = g.svc.DeletePackage(ctx, admin, g.repo, "demo")
+	if err != nil || n != 2 {
+		t.Fatalf("again: %d, %v", n, err)
+	}
+	// A delete refused before anything went is no partial one.
+	g.mustPublishNPM("demo", "2.0.0")
+	g.audit.failing(audit.ResultOK, true)
+	_, err = g.svc.DeletePackage(ctx, admin, g.repo, "demo")
+	g.audit.failing(audit.ResultOK, false)
+	wantErr(t, err, ErrUnaudited)
+	if errors.As(err, &partial) {
+		t.Fatalf("partial: %v", err)
+	}
+}
+
+// caseInsensitive reports whether the filesystem of the test's temporary
+// directories folds case, as macOS's does by default.
+func caseInsensitive(t *testing.T) bool {
+	t.Helper()
+	d := t.TempDir()
+	if err := os.WriteFile(filepath.Join(d, "a"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Stat(filepath.Join(d, "A"))
+	return err == nil
+}
+
+// A dist-tag that differs from another tag of its package only by ASCII
+// case is refused, audited (Plan R ruling R37, review 1 M2): the index
+// tells LATEST from latest, a case-insensitive filesystem keeps one record
+// for both, and a write-level `npm dist-tag rm demo LATEST` would remove
+// latest's record behind the index's back. A publish that asks for one is
+// refused too, and nothing it names changes.
+func TestTagsThatDifferOnlyByCaseAreRefused(t *testing.T) {
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0")
+	g.mustPublishNPM("demo", "2.0.0", "latest")
+	if err := g.svc.SetPointer(ctx, ci, g.repo, "demo", "beta", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	for _, name := range []string{"LATEST", "Beta"} {
+		err := g.svc.SetPointer(ctx, ci, g.repo, "demo", name, "1.0.0")
+		wantErr(t, err, ErrInvalid)
+		if !strings.Contains(err.Error(), "only by case") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	u := g.npmUpload("demo", "3.0.0", "t")
+	u.Tags = []string{"BETA"}
+	_, err := g.svc.Publish(ctx, u)
+	wantErr(t, err, ErrInvalid)
+	if _, ok := g.held(u.Key); ok {
+		t.Error("the version was published")
+	}
+	calls := g.audit.recorded()
+	if len(calls) != 3 {
+		t.Fatalf("audit %+v", calls)
+	}
+	for i, want := range []string{audit.ActionTagSet, audit.ActionTagSet, audit.ActionPublish} {
+		if c := calls[i]; c.action != want || c.result != audit.ResultRefused || c.detail["reason"] != "tag case" {
+			t.Errorf("record %d: %+v", i, c)
+		}
+	}
+	// The removal of LATEST finds latest's record on a case-insensitive
+	// filesystem, which pointerTarget refuses as another tag's; on any
+	// other there is no such tag. latest stays either way.
+	err = g.svc.DeletePointer(ctx, ci, g.repo, "demo", "LATEST")
+	if caseInsensitive(t) {
+		wantErr(t, err, ErrInvalid)
+	} else {
+		wantErr(t, err, ErrNotFound)
+	}
+	wantTags(t, g.tags("demo"), map[string]string{"latest": "2.0.0", "beta": "1.0.0"})
+}
+
+// pointerTarget refuses a record whose pointer is not the one asked for
+// (Plan R ruling R37): what a case-insensitive filesystem answers for
+// another spelling of a tag, made here by hand on any filesystem.
+func TestPointerTargetRefusesAnotherTagsRecord(t *testing.T) {
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0")
+	p := &store.Pointer{Repo: "tools", Kind: store.RecordDistTags, Scope: "demo", Name: "Odd", Target: "1.0.0",
+		SetAt: g.clock.now(), SetBy: store.Publisher{Actor: "ci-bot"}}
+	doc, err := p.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.st.PutRecord(ctx, store.PointerKey("tools", store.RecordDistTags, "demo", "odd"), doc); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	wantErr(t, g.svc.SetPointer(ctx, ci, g.repo, "demo", "odd", "1.0.0"), ErrInvalid)
+	wantErr(t, g.svc.DeletePointer(ctx, ci, g.repo, "demo", "odd"), ErrInvalid)
+	calls := g.audit.recorded()
+	if len(calls) != 2 || calls[0].result != audit.ResultRefused || calls[1].result != audit.ResultRefused ||
+		calls[0].detail["reason"] != "tag case" || calls[1].detail["reason"] != "tag case" {
+		t.Fatalf("audit %+v", calls)
+	}
+}
+
+// A tag that is npm's latest under ASCII case folding but is not latest is
+// refused, audited "tag case" (Plan R ruling R43, re-review 1 I1), and so is
+// a publish whose tags differ only by case among themselves: the case check
+// runs over the whole change set, the tags asked for and the automatic
+// latest, not only over the tags the index holds. Before the ruling, a
+// package's first publish tagged LATEST set LATEST and latest together (one
+// record on a case-insensitive filesystem), and every later publish with the
+// default tag latest was refused.
+func TestAFirstPublishTaggedLATESTIsRefused(t *testing.T) {
+	g := npmRig(t)
+	sets := [][]string{{"LATEST"}, {"Latest"}, {"lAtEsT"}, {"next", "NEXT"}, {"beta", "latest", "Beta"}}
+	for _, tags := range sets {
+		u := g.npmUpload("demo", "1.0.0", "t")
+		u.Tags = tags
+		_, err := g.svc.Publish(ctx, u)
+		wantErr(t, err, ErrInvalid)
+		if !strings.Contains(err.Error(), "only by case") {
+			t.Errorf("%v: %v", tags, err)
+		}
+		if _, ok := g.held(u.Key); ok {
+			t.Fatalf("%v: the version was published", tags)
+		}
+	}
+	for _, n := range []string{"latest", "LATEST", "next", "NEXT"} {
+		if _, err := g.st.GetRecord(ctx, store.PointerKey("tools", store.RecordDistTags, "demo", n)); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("the record of %s: %v", n, err)
+		}
+	}
+	calls := g.audit.recorded()
+	if len(calls) != len(sets) {
+		t.Fatalf("audit %+v", calls)
+	}
+	for i, c := range calls {
+		if c.action != audit.ActionPublish || c.result != audit.ResultRefused || c.detail["reason"] != "tag case" {
+			t.Errorf("record %d: %+v", i, c)
+		}
+	}
+	// The package is published with latest, and a dist-tag add of a case
+	// of latest is refused as well, before the index is read.
+	g.mustPublishNPM("demo", "1.0.0")
+	g.audit.reset()
+	for _, name := range []string{"LATEST", "Latest"} {
+		err := g.svc.SetPointer(ctx, ci, g.repo, "demo", name, "1.0.0")
+		wantErr(t, err, ErrInvalid)
+		if !strings.Contains(err.Error(), "only by case from the tag latest") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	calls = g.audit.recorded()
+	if len(calls) != 2 || calls[0].detail["reason"] != "tag case" || calls[1].detail["reason"] != "tag case" {
+		t.Fatalf("audit %+v", calls)
+	}
+	// Every later publish with the default tag moves latest as it should.
+	g.mustPublishNPM("demo", "2.0.0", "latest")
+	g.mustPublishNPM("demo", "3.0.0", "next")
+	wantTags(t, g.tags("demo"), map[string]string{"latest": "2.0.0", "next": "3.0.0"})
 }

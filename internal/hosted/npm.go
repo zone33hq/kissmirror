@@ -132,7 +132,9 @@ func (n npmUnits) Units(ctx context.Context, repo *config.Repo) ([]Unit, error) 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		rows, err := n.ix.HostedRows(repo.Name, after, unitPage)
+		// A unit is made of keys, versions, states and times: the rows
+		// without their summaries (Plan R ruling R34).
+		rows, err := n.ix.HostedRowsBare(repo.Name, after, unitPage)
 		if err != nil {
 			return nil, fmt.Errorf("hosted: %w", err)
 		}
@@ -161,7 +163,7 @@ func (n npmUnits) Unit(ctx context.Context, repo *config.Repo, name string) (Uni
 		return Unit{}, fmt.Errorf("%w: %s (an npm unit is <package>@<version>)", ErrNotFound, name)
 	}
 	units := map[string]*Unit{}
-	err := eachPackageRow(ctx, n.ix, repo.Name, pkg+npmSep, func(row index.Row) error {
+	err := eachPackageRowBare(ctx, n.ix, repo.Name, pkg+npmSep, func(row index.Row) error {
 		if row.Version == version {
 			addNPMRow(units, repo.Name, row)
 		}
@@ -204,6 +206,9 @@ func addNPMRow(units map[string]*Unit, repo string, row index.Row) {
 	u := units[name]
 	if u == nil {
 		u = &Unit{Name: name, Match: row.Version, Group: pkg, Time: at, State: row.State}
+		if row.State != "" {
+			u.StateReason = row.StateReason
+		}
 		units[name] = u
 	}
 	if at.Before(u.Time) {
@@ -218,18 +223,23 @@ func addNPMRow(units map[string]*Unit, repo string, row index.Row) {
 	}
 }
 
-// protectTagged protects a version that dist-tags point to (hosted spec
-// §9.2), unless a hold already does: "dist-tag: latest", or "dist-tags:
-// latest, next", latest first, then the others in order.
+// protectTagged gives a version the dist-tags that point to it, latest
+// first, and protects it by them (hosted spec §9.2), unless a hold already
+// does: "dist-tag: latest", or "dist-tags: latest, next", latest first, then
+// the others in order.
 func protectTagged(u *Unit, tags []string) {
-	if len(tags) == 0 || u.Protected != "" {
+	if len(tags) == 0 {
 		return
 	}
-	u.Protected = tagReason(tags)
+	u.Tags = sortTags(tags)
+	if u.Protected == "" {
+		u.Protected = tagReason(u.Tags)
+	}
 }
 
-// tagReason says which dist-tags point to a version, latest first.
-func tagReason(tags []string) string {
+// sortTags is a copy of dist-tags in the order the operators read them:
+// latest first, then the others in order.
+func sortTags(tags []string) []string {
 	tags = append([]string(nil), tags...)
 	sort.Slice(tags, func(a, b int) bool {
 		if (tags[a] == npmLatest) != (tags[b] == npmLatest) {
@@ -237,6 +247,12 @@ func tagReason(tags []string) string {
 		}
 		return tags[a] < tags[b]
 	})
+	return tags
+}
+
+// tagReason says which dist-tags point to a version, latest first.
+func tagReason(tags []string) string {
+	tags = sortTags(tags)
 	if len(tags) == 1 {
 		return "dist-tag: " + tags[0]
 	}

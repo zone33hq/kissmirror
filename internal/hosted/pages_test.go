@@ -281,6 +281,28 @@ func TestRefuseUpload(t *testing.T) {
 	}
 }
 
+// A request a format refused is audited as a refused action, bounded as
+// RefuseUpload's, and counted as no upload.
+func TestRefuseRequest(t *testing.T) {
+	g := npmRig(t)
+	g.svc.RefuseRequest(ctx, ci, "tools", audit.ActionTagSet, "@corp/lib", "Tag name must not be a valid SemVer range: 1.x")
+	g.svc.RefuseRequest(ctx, ci, "tools", audit.ActionDelete, strings.Repeat("n", 10000), strings.Repeat("é", 10000))
+	calls := g.audit.recorded()
+	if len(calls) != 2 {
+		t.Fatalf("audit %+v", calls)
+	}
+	if c := calls[0]; c.action != audit.ActionTagSet || c.result != audit.ResultRefused || c.key != "@corp/lib" ||
+		c.detail["reason"] != "Tag name must not be a valid SemVer range: 1.x" || c.actor != "ci-bot" {
+		t.Fatalf("audit %+v", c)
+	}
+	if reason, _ := calls[1].detail["reason"].(string); len(calls[1].key) > maxRefusedName || len(reason) > maxRefusedReason {
+		t.Fatalf("not bounded: key %d bytes, reason %d bytes", len(calls[1].key), len(reason))
+	}
+	if g.uploads(resultRefused) != 0 {
+		t.Error("a refused request is counted as an upload")
+	}
+}
+
 // An index rebuild that finishes moves every generation (Plan Q ruling
 // Q35): it can add the rows of objects written while there was no index,
 // of any project, without a change of theirs, and a page rendered from the

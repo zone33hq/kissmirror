@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/authz"
@@ -153,11 +154,18 @@ func (s *Service) SetPointer(ctx context.Context, c authz.Caller, repo *config.R
 	if err := s.checkPointer(repo, pkg, name); err != nil {
 		return refuse("invalid", err)
 	}
+	if err := latestCase(kind, name); err != nil {
+		return refuse("tag case", err)
+	}
 	if !validPointerTarget(target) {
 		return refuse("invalid", fmt.Errorf("%w: version %.80q", ErrInvalid, target))
 	}
 	if repo.ReadOnly {
 		return refuse("read_only", ErrReadOnly)
+	}
+	// The tags of the package are read from the index (Plan R ruling R37).
+	if !s.IndexReady() {
+		return refuse("index not ready", ErrIndexNotReady)
 	}
 	defer s.d.Engine.PackageLock(repo.Name, pkg)()
 	there, err := s.targets[repo.Format](ctx, repo, index.Pointer{Repo: repo.Name, Kind: kind, Scope: pkg, Name: name, Target: target})
@@ -169,15 +177,24 @@ func (s *Service) SetPointer(ctx context.Context, c authz.Caller, repo *config.R
 	case !there:
 		return refuse("no such version", fmt.Errorf("%w: %s", ErrNotFound, NPMUnit(pkg, target)))
 	}
+	switch err := s.tagCaseClash(repo.Name, kind, pkg, name); {
+	case errors.Is(err, ErrInvalid), errors.Is(err, ErrIndexNotReady):
+		return refuse(refusalOf(err), err)
+	case err != nil:
+		return err
+	}
 	old, err := s.pointerTarget(ctx, repo.Name, kind, pkg, name)
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrInvalid):
+		return refuse("tag case", err)
+	case err != nil:
 		return err
 	}
 	if old == target {
 		return nil
 	}
 	changes := []tagChange{{name: name, old: old, new: target}}
-	if err := s.auditTags(ctx, c, repo.Name, pkg, changes); err != nil {
+	if _, err := s.auditTags(ctx, c, repo.Name, pkg, changes); err != nil {
 		return err
 	}
 	return s.applyTagsLocked(context.WithoutCancel(ctx), c, repo, kind, pkg, changes)
@@ -214,13 +231,15 @@ func (s *Service) DeletePointer(ctx context.Context, c authz.Caller, repo *confi
 	defer s.d.Engine.PackageLock(repo.Name, pkg)()
 	old, err := s.pointerTarget(ctx, repo.Name, kind, pkg, name)
 	switch {
+	case errors.Is(err, ErrInvalid):
+		return refuse("tag case", err)
 	case err != nil:
 		return err
 	case old == "":
 		return fmt.Errorf("%w: the tag %s of %s", ErrNotFound, name, pkg)
 	}
 	changes := []tagChange{{name: name, old: old}}
-	if err := s.auditTags(ctx, c, repo.Name, pkg, changes); err != nil {
+	if _, err := s.auditTags(ctx, c, repo.Name, pkg, changes); err != nil {
 		return err
 	}
 	return s.applyTagsLocked(context.WithoutCancel(ctx), c, repo, kind, pkg, changes)
@@ -245,7 +264,10 @@ func (s *Service) checkPointer(repo *config.Repo, pkg, name string) error {
 // pointerTarget reads the target of a pointer from its record, the truth:
 // "" when there is none. A record that cannot be decoded is taken for none,
 // and is replaced by the next change: a pointer is no original, it is
-// rebuilt by the next `npm dist-tag add`.
+// rebuilt by the next `npm dist-tag add`. A record of another pointer is
+// ErrInvalid (Plan R ruling R37): what a case-insensitive filesystem answers
+// for LATEST is latest's record, which a change of LATEST must not replace
+// or remove.
 func (s *Service) pointerTarget(ctx context.Context, repo, kind, pkg, name string) (string, error) {
 	doc, err := s.d.Store.GetRecord(ctx, store.PointerKey(repo, kind, pkg, name))
 	switch {
@@ -259,14 +281,88 @@ func (s *Service) pointerTarget(ctx context.Context, repo, kind, pkg, name strin
 		s.log.Warn("a pointer record could not be decoded: it is taken for none", "repo", repo, "kind", kind, "package", pkg, "name", name, "err", err)
 		return "", nil
 	}
+	if p.Name != name || p.Scope != pkg {
+		return "", fmt.Errorf("%w: the tag %q of %s is stored where the tag %q of %s is (a case-insensitive filesystem keeps them as one)",
+			ErrInvalid, name, pkg, p.Name, p.Scope)
+	}
 	return p.Target, nil
+}
+
+// tagCaseClash refuses a pointer name that differs from another pointer of
+// the package only by ASCII case (Plan R ruling R37), as ErrInvalid: the
+// index tells LATEST from latest, and a case-insensitive filesystem keeps
+// one record for both, whose change would change the other's behind the
+// index's back. It reads the index, under the package's lock:
+// ErrIndexNotReady while the index cannot answer.
+func (s *Service) tagCaseClash(repo, kind, pkg, name string) error {
+	if !s.IndexReady() {
+		return ErrIndexNotReady
+	}
+	ps, err := s.d.Index.Pointers(repo, kind, pkg)
+	if err != nil {
+		return fmt.Errorf("hosted: %w", err)
+	}
+	for _, p := range ps {
+		if p.Name != name && strings.EqualFold(p.Name, name) {
+			return fmt.Errorf("%w: the tag %q differs only by case from the tag %q of %s, and a case-insensitive filesystem keeps them as one",
+				ErrInvalid, name, p.Name, pkg)
+		}
+	}
+	return nil
+}
+
+// latestCase refuses a dist-tag that is npm's latest under ASCII case
+// folding but is not latest (Plan R ruling R43, re-review 1 I1), as
+// ErrInvalid: every package has latest, or takes it with its first
+// version, so such a tag always differs only by case from one the package
+// has or is given. A package's first publish tagged LATEST would otherwise
+// set LATEST and latest together, one record on a case-insensitive
+// filesystem, and every later publish with the default tag would be
+// refused. A removal is not refused: the tag cannot be set any more, and
+// on a case-sensitive filesystem one set before can still go.
+func latestCase(kind, name string) error {
+	if kind == store.RecordDistTags && name != npmLatest && strings.EqualFold(name, npmLatest) {
+		return fmt.Errorf("%w: the tag %q differs only by case from the tag latest, which every package has, and a case-insensitive filesystem keeps them as one",
+			ErrInvalid, name)
+	}
+	return nil
+}
+
+// changeSetCase refuses a change set of a publish two of whose names differ
+// only by ASCII case (Plan R ruling R43), as ErrInvalid: the tags asked for
+// and, for npm, latest, which the package has or the publish gives it. The
+// index cannot see such a clash, as none of the names is there yet.
+func changeSetCase(kind, pkg string, names []string) error {
+	seen := make(map[string]string, len(names)+1)
+	if kind == store.RecordDistTags {
+		seen[npmLatest] = npmLatest
+	}
+	for _, name := range names {
+		folded := strings.ToLower(name)
+		if other, ok := seen[folded]; ok && other != name {
+			return fmt.Errorf("%w: the tag %q differs only by case from the tag %q of %s, and a case-insensitive filesystem keeps them as one",
+				ErrInvalid, name, other, pkg)
+		}
+		seen[folded] = name
+	}
+	return nil
+}
+
+// refusalOf is the audit reason of a refusal by tagCaseClash.
+func refusalOf(err error) string {
+	if errors.Is(err, ErrIndexNotReady) {
+		return "index not ready"
+	}
+	return "tag case"
 }
 
 // auditTags writes the record of each change, fail closed: when one cannot
 // be written none is made (ErrUnaudited). The key of the record is the
-// package, and its detail the tag, its old and its new target.
-func (s *Service) auditTags(ctx context.Context, c authz.Caller, repo, pkg string, changes []tagChange) error {
-	for _, ch := range changes {
+// package, and its detail the tag, its old and its new target. It returns
+// how many records were written, the first changes', which a publish that
+// fails names in its publish.failed (Plan R ruling R39).
+func (s *Service) auditTags(ctx context.Context, c authz.Caller, repo, pkg string, changes []tagChange) (int, error) {
+	for i, ch := range changes {
 		action, detail := audit.ActionTagSet, map[string]any{"tag": ch.name, "new": ch.new}
 		if ch.new == "" {
 			action, detail = audit.ActionTagDelete, map[string]any{"tag": ch.name}
@@ -275,10 +371,19 @@ func (s *Service) auditTags(ctx context.Context, c authz.Caller, repo, pkg strin
 			detail["old"] = ch.old
 		}
 		if err := s.d.Audit.Audit(ctx, c, action, repo, pkg, audit.ResultOK, detail); err != nil {
-			return fmt.Errorf("%w: %w", ErrUnaudited, err)
+			return i, fmt.Errorf("%w: %w", ErrUnaudited, err)
 		}
 	}
-	return nil
+	return len(changes), nil
+}
+
+// tagNames are the names of changes, as a publish.failed detail gives them.
+func tagNames(changes []tagChange) []string {
+	out := make([]string, len(changes))
+	for i, ch := range changes {
+		out[i] = ch.name
+	}
+	return out
 }
 
 // applyTagsLocked makes changes audited by auditTags, the package's lock
@@ -327,7 +432,9 @@ func (s *Service) applyTagsLocked(ctx context.Context, c authz.Caller, repo *con
 // pointers (Plan R ruling R9), read from the records under the package's
 // lock: each tag asked for that does not point there yet, and npm's latest
 // when the package has none and it was not asked for. A format without
-// pointers takes no tags (ErrInternal: the format's mistake).
+// pointers takes no tags (ErrInternal: the format's mistake); a tag that
+// differs from another only by case, one the index holds or one of the
+// change set, latest included, is ErrInvalid (Plan R rulings R37, R43).
 func (s *Service) publishTags(ctx context.Context, repo *config.Repo, pkg, version string, tags []string) ([]tagChange, error) {
 	kind := pointerKind(repo.Format)
 	if kind == "" {
@@ -339,6 +446,11 @@ func (s *Service) publishTags(ctx context.Context, repo *config.Repo, pkg, versi
 	if !validPointerTarget(version) {
 		return nil, fmt.Errorf("%w: tags for the version %.80q", ErrInternal, version)
 	}
+	// The case check runs over the whole change set first (Plan R ruling
+	// R43): the index holds none of its new names yet.
+	if err := changeSetCase(kind, pkg, tags); err != nil {
+		return nil, err
+	}
 	var out []tagChange
 	asked := map[string]bool{}
 	for _, name := range tags {
@@ -346,6 +458,9 @@ func (s *Service) publishTags(ctx context.Context, repo *config.Repo, pkg, versi
 			continue
 		}
 		asked[name] = true
+		if err := s.tagCaseClash(repo.Name, kind, pkg, name); err != nil {
+			return nil, err
+		}
 		old, err := s.pointerTarget(ctx, repo.Name, kind, pkg, name)
 		if err != nil {
 			return nil, err
@@ -399,7 +514,7 @@ func (s *Service) retagPlan(ctx context.Context, repo *config.Repo, kind, pkg st
 	prefix, _ := packagePrefix(repo, pkg)
 	var left []string
 	seen := map[string]bool{}
-	err = eachPackageRow(ctx, s.d.Index, repo.Name, prefix, func(row index.Row) error {
+	err = eachPackageRowBare(ctx, s.d.Index, repo.Name, prefix, func(row index.Row) error {
 		if v := row.Version; v != "" && !gone[v] && !seen[v] {
 			seen[v] = true
 			left = append(left, v)
@@ -433,7 +548,7 @@ func (s *Service) retagLocked(ctx context.Context, c authz.Caller, repo *config.
 	if err != nil || len(changes) == 0 {
 		return err
 	}
-	if err := s.auditTags(ctx, c, repo.Name, pkg, changes); err != nil {
+	if _, err := s.auditTags(ctx, c, repo.Name, pkg, changes); err != nil {
 		return err
 	}
 	return s.applyTagsLocked(context.WithoutCancel(ctx), c, repo, kind, pkg, changes)

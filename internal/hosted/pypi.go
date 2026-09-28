@@ -135,12 +135,25 @@ func eachProjectRow(ctx context.Context, ix Index, repo, project string, fn func
 // that share a prefix are contiguous in key order: the first key without it
 // ends them. An error of fn stops the walk and is returned.
 func eachPackageRow(ctx context.Context, ix Index, repo, prefix string, fn func(index.Row) error) error {
+	return eachRowOf(ctx, ix.HostedRows, repo, prefix, fn)
+}
+
+// eachPackageRowBare is eachPackageRow without the summaries (Plan R ruling
+// R34): a row's Summary is "{}" for a JSON object, "" otherwise. What reads
+// only keys, versions and states reads it, so that an npm package's 64 KiB
+// summaries are never held a page at a time.
+func eachPackageRowBare(ctx context.Context, ix Index, repo, prefix string, fn func(index.Row) error) error {
+	return eachRowOf(ctx, ix.HostedRowsBare, repo, prefix, fn)
+}
+
+// eachRowOf is eachPackageRow over the rows that page reads.
+func eachRowOf(ctx context.Context, page func(repo, afterKey string, limit int) ([]index.Row, error), repo, prefix string, fn func(index.Row) error) error {
 	after := prefix
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		rows, err := ix.HostedRows(repo, after, unitPage)
+		rows, err := page(repo, after, unitPage)
 		if err != nil {
 			return fmt.Errorf("hosted: %w", err)
 		}
@@ -302,7 +315,8 @@ func (s *Service) sameFile(ctx context.Context, repo *config.Repo, key, pkg stri
 		return "", false, ErrIndexNotReady
 	}
 	found := ""
-	err := eachPackageRow(ctx, s.d.Index, repo.Name, prefix, func(row index.Row) error {
+	// The keys only (Plan R ruling R34).
+	err := eachPackageRowBare(ctx, s.d.Index, repo.Name, prefix, func(row index.Row) error {
 		if row.Key != key && same(row.Key) {
 			found = row.Key
 			return errFound

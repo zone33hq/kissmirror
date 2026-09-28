@@ -53,6 +53,9 @@ var (
 	// be written (hosted spec §6.1 step 5). It wraps the Auditor's error as
 	// well, authz.ErrAuditUnavailable for the real one.
 	ErrUnaudited = errors.New("hosted: the audit record could not be written, so nothing was changed")
+	// ErrPackageFull is a publish refused because its package holds the most
+	// a package of its format may (Plan R ruling R34): a *PackageFullError.
+	ErrPackageFull = errors.New("hosted: the package is full")
 	// ErrBody is an upload whose body could not be read whole: the client
 	// went away, stalled past UploadIdle, or sent fewer bytes than its
 	// Content-Length.
@@ -129,6 +132,13 @@ type Index interface {
 	// Delete removes a hosted row the resync found without its sidecar.
 	Delete(repo, upstream, key string) error
 	HostedRows(repo, afterKey string, limit int) ([]index.Row, error)
+	// HostedRowsBare is HostedRows without the summaries (a Summary is "{}"
+	// for a JSON object, "" otherwise), and HostedPackageSize counts one
+	// package's rows and their summaries' bytes: what the checks that read
+	// only keys, versions and states read, and what a publish is held to
+	// (Plan R ruling R34).
+	HostedRowsBare(repo, afterKey string, limit int) ([]index.Row, error)
+	HostedPackageSize(repo, prefix string) (rows int, summaryBytes int64, err error)
 	// Get is one row, for a unit source's lookup of one unit by its name.
 	Get(repo, upstream, key string) (index.Row, bool, error)
 	PutTombstone(t index.Tombstone) error
