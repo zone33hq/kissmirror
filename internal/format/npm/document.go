@@ -69,6 +69,10 @@ type rendered struct {
 	// dist-tags endpoint are slices of the copy, and cost no parse of it.
 	versions map[string]span
 	tags     span
+	// status, when set, says the copy is a hosted packument that cannot be
+	// served, cached under its generation as a copy is: body is then the
+	// answer's JSON, {"error": ...} (Plan R ruling R6).
+	status int
 }
 
 // rewrite renders the document the clients receive (npm spec §4.2): the

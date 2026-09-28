@@ -32,6 +32,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/jonhicks/kissmirror/internal/semver"
 	"github.com/jonhicks/kissmirror/internal/store"
 )
 
@@ -98,6 +99,12 @@ func New(d format.Deps) *Format {
 	var events reporter
 	if d.Events != nil {
 		events = newOnceEvents(d.Events)
+	}
+	if d.Hosted != nil {
+		// Where latest moves when the version it names goes (Plan R rulings
+		// R9, R22, R25): the hosted package keeps no version order, and
+		// npm's is node-semver's.
+		d.Hosted.SetLatestOf(config.FormatNPM, semver.Latest)
 	}
 	return &Format{
 		deps: d, events: events,
