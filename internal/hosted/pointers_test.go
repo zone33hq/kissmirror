@@ -1135,3 +1135,46 @@ func TestRetagRefusesAnInvalidPackage(t *testing.T) {
 		t.Errorf("taggedLocked: %v", err)
 	}
 }
+
+// A delete whose index went stale between its first check and the package
+// lock refuses without changing any tag (Plan R final review M1): the
+// retag and the retention's tag check read the index under the lock, and
+// ask for it there again, as SetPointer and Publish do.
+func TestARetagWaitsForTheIndexUnderTheLock(t *testing.T) {
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0")
+	g.mustPublishNPM("demo", "2.0.0", "latest")
+	if err := g.svc.SetPointer(ctx, ci, g.repo, "demo", "beta", "2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	unlock := g.eng.PackageLock("tools", "demo")
+	done := make(chan error, 1)
+	go func() { done <- g.svc.Delete(ctx, admin, g.repo, NPMKey("demo", "2.0.0"), store.TombstoneDelete) }()
+	if !blocked(done) {
+		unlock()
+		t.Fatalf("the delete did not wait for the package lock: %v", <-done)
+	}
+	if err := g.ix.MarkHostedStale(); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+	wantErr(t, <-done, ErrIndexNotReady)
+	if _, err := g.svc.DeleteUnit(ctx, admin, g.repo, "demo@2.0.0"); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("delete unit: %v", err)
+	}
+	if _, err := g.svc.taggedLocked(g.repo, "demo", map[string]bool{"2.0.0": true}); !errors.Is(err, ErrIndexNotReady) {
+		t.Errorf("taggedLocked: %v", err)
+	}
+	if calls := g.audit.recorded(); len(calls) != 0 {
+		t.Errorf("audit %+v", calls)
+	}
+	if _, ok := g.held(NPMKey("demo", "2.0.0")); !ok {
+		t.Fatal("the version went")
+	}
+	if cleared, err := g.svc.Resync(ctx); !cleared || err != nil {
+		t.Fatalf("resync: %v %v", cleared, err)
+	}
+	wantTags(t, g.tags("demo"), map[string]string{"latest": "2.0.0", "beta": "2.0.0"})
+}

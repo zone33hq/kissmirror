@@ -483,15 +483,22 @@ func (s *Service) publishTags(ctx context.Context, repo *config.Repo, pkg, versi
 
 // retagPlan is what a delete of the versions gone does to the pointers of
 // their package (Plan R ruling R9), read under the package's lock from the
-// index, which the caller checked is ready: every tag that points to a gone
-// version goes, except npm's latest, which moves to the version the
-// format's LatestOf picks among those that remain, and goes only with the
-// last version. A format that registered no LatestOf cannot move it:
-// ErrInternal, before anything is audited.
+// index: every tag that points to a gone version goes, except npm's
+// latest, which moves to the version the format's LatestOf picks among
+// those that remain, and goes only with the last version. A format that
+// registered no LatestOf cannot move it: ErrInternal, before anything is
+// audited. The index is asked for again here, under the lock, as
+// SetPointer and Publish ask for it (Plan R final review M1): a caller's
+// check before the lock does not say that it is still ready, and a plan
+// read from a stale index would move tags by rows that may be wrong, so
+// it is ErrIndexNotReady and nothing changes.
 func (s *Service) retagPlan(ctx context.Context, repo *config.Repo, kind, pkg string, gone map[string]bool) ([]tagChange, error) {
 	prefix, ok := packagePrefix(repo, pkg)
 	if pkg == "" || !ok {
 		return nil, fmt.Errorf("%w: the package %q is not an npm package of repo %s", ErrInternal, pkg, repo.Name)
+	}
+	if !s.IndexReady() {
+		return nil, ErrIndexNotReady
 	}
 	ps, err := s.d.Index.Pointers(repo.Name, kind, pkg)
 	if err != nil {
@@ -563,7 +570,9 @@ func (s *Service) retagLocked(ctx context.Context, c authz.Caller, repo *config.
 
 // taggedLocked says which of the package's pointers point to one of the
 // versions, the package's lock held, from the index: "" for none, or the
-// reason a retention delete is skipped (tagReason, latest first).
+// reason a retention delete is skipped (tagReason, latest first). The index
+// is asked for under the lock (Plan R final review M1): ErrIndexNotReady
+// while it cannot answer, and nothing is deleted.
 func (s *Service) taggedLocked(repo *config.Repo, pkg string, versions map[string]bool) (string, error) {
 	kind := pointerKind(repo.Format)
 	if kind == "" {
@@ -572,6 +581,9 @@ func (s *Service) taggedLocked(repo *config.Repo, pkg string, versions map[strin
 	_, ok := packagePrefix(repo, pkg)
 	if pkg == "" || !ok {
 		return "", fmt.Errorf("%w: the package %q is not an npm package of repo %s", ErrInternal, pkg, repo.Name)
+	}
+	if !s.IndexReady() {
+		return "", ErrIndexNotReady
 	}
 	ps, err := s.d.Index.Pointers(repo.Name, kind, pkg)
 	if err != nil {
