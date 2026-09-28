@@ -1,0 +1,53 @@
+{{define "purpose"}}
+Publish your scope's packages to {{.Repo}} with Yarn 2 and later, and install them from it. {{template "hosted-purpose" .}}
+{{end}}
+
+{{define "snippet:yarnrc.yml.scope"}}
+# .yarnrc.yml next to package.json, committed with the project: the scope
+# @corp, named without its @, from {{.Repo}}, to install and to publish,
+# with the token Yarn reads from KISSMIRROR_TOKEN when it runs. Every
+# other package comes from npmRegistryServer (the proxy repo's guide).
+npmScopes:
+  corp:
+    npmRegistryServer: "{{.Registry}}"
+    npmPublishRegistry: "{{.Registry}}"
+    npmAuthToken: "${KISSMIRROR_TOKEN}"
+# Yarn 4.18 (the version tested) installs no version younger than a day
+# (npmMinimalAgeGate) unless its package is approved: yours are.
+npmPreapprovedPackages:
+  - "@corp/*"
+{{- if .Insecure}}
+unsafeHttpWhitelist:
+  - "{{.Hostname}}"
+{{- end}}
+{{end}}
+
+{{define "snippet:yarn.publish"}}
+# Publish the package of this directory. A prerelease needs --tag next:
+# Yarn would publish it as latest.
+yarn npm publish
+{{end}}
+
+{{define "snippet:yarn.add"}}
+PACKAGE="${PACKAGE:-@corp/your-package}"
+yarn add "$PACKAGE"
+{{end}}
+
+{{define "snippet:yarn.tag"}}
+# Point the tag stable at a version, list the tags, and remove stable.
+PACKAGE="${PACKAGE:-@corp/your-package}"
+VERSION="${VERSION:-1.0.0}"
+yarn npm tag add "$PACKAGE@$VERSION" stable
+yarn npm tag list "$PACKAGE"
+yarn npm tag remove "$PACKAGE" stable
+{{end}}
+
+{{define "check"}}
+`yarn npm whoami --scope corp` prints the account of the token. `yarn npm info <package>` lists the versions and dist-tags {{.Repo}} holds.
+{{end}}
+
+{{define "pitfalls"}}
+Without KISSMIRROR_TOKEN in the environment Yarn stops at the file, before any request (`Environment variable not found (KISSMIRROR_TOKEN)`): set it in every job that installs.
+If the project's .yarnrc.yml already has an `unsafeHttpWhitelist` or `npmScopes` (the proxy repo's guide), merge the two into one: of a key written twice, Yarn reads the last and ignores the first.
+{{template "hosted-pitfalls" .}}
+{{end}}

@@ -37,10 +37,15 @@ func guideData(host string, pinned bool) guides.Data {
 	return guides.DataForHost(host, repo, "")
 }
 
+// renderAll renders every guide of d's repo: the proxy environments for a
+// proxy repo, the hosted ones for a hosted repo (Plan R ruling R17).
 func renderAll(t *testing.T, d guides.Data) map[string]guides.Guide {
 	t.Helper()
 	out := map[string]guides.Guide{}
 	for _, tpl := range Guides() {
+		if !tpl.(guides.RepoScoped).ForRepo(d.Repo) {
+			continue
+		}
 		g, err := tpl.Render(d)
 		if err != nil {
 			t.Fatalf("%s: %v", tpl.Env(), err)
@@ -59,13 +64,14 @@ func snippet(g guides.Guide, id string) string {
 	return ""
 }
 
-func TestGuidesCoverTheSixEnvironments(t *testing.T) {
+// The six environments of npm spec §9.1, then the three of a hosted repo.
+func TestGuidesCoverTheNineEnvironments(t *testing.T) {
 	reg := guides.New()
 	for _, tpl := range New(format.Deps{}).Guides() {
 		reg.Add(config.FormatNPM, tpl)
 	}
 	envs := reg.Envs(config.FormatNPM)
-	if strings.Join(envs, ",") != "npm,yarn,yarn-berry,pnpm,bun,docker" {
+	if strings.Join(envs, ",") != "npm,yarn,yarn-berry,pnpm,bun,docker,npm-publish,pnpm-publish,yarn-publish" {
 		t.Errorf("environments %v", envs)
 	}
 }

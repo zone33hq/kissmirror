@@ -106,7 +106,9 @@ func TestHostedGuidePitfalls(t *testing.T) {
 			"a file uploaded into a yanked release is yanked with it", "held with it",
 			"`curl -X DELETE -u \"__token__:$KISSMIRROR_TOKEN\" http://mirror.example:8080/libs/files/_hosted/<project>/<file>`",
 			"`kissmirror pypi delete libs <project> <version>`",
-			"uploads and pages answer 503 with `Retry-After`", "twine 7 (the version tested) refuses it",
+			"uploads and pages answer 503 with `Retry-After`",
+			"after a write of the index failed (a full disk, say), until the resync that runs about every minute repairs it", "twine 7 (the version tested) refuses it",
+			"If the log says the resync cannot read a file, naming it, uploads, pages, yanks and deletes keep answering 503 until an admin makes that file readable (its owner or permissions) or restores it",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s: the pitfalls do not say %q", env, want)

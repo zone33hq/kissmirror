@@ -27,7 +27,7 @@ func TestHostedGuide(t *testing.T) {
 		ids[s.ID] = s.Body
 		order = append(order, s.ID)
 	}
-	if got := strings.Join(order, ","); got != "hosted.token,hosted.layout,hosted.retention,hosted.pypi,hosted.backup,hosted.restore" {
+	if got := strings.Join(order, ","); got != "hosted.token,hosted.layout,hosted.retention,hosted.pypi,hosted.npm,hosted.backup,hosted.restore" {
 		t.Errorf("snippets %s", got)
 	}
 	for id, want := range map[string]string{
@@ -37,6 +37,7 @@ func TestHostedGuide(t *testing.T) {
 		"hosted.restore":   "kissmirror index restamp",
 		"hosted.pypi":      "kissmirror pypi yank libs demo-pkg 1.2.0 --reason",
 		"hosted.layout":    "match is against\n  # the release key",
+		"hosted.npm":       "kissmirror hold js @corp/lib@1.2.0 --reason",
 	} {
 		if !strings.Contains(ids[id], want) {
 			t.Errorf("%s lacks %q:\n%s", id, want, ids[id])
@@ -61,8 +62,8 @@ func TestHostedGuide(t *testing.T) {
 }
 
 // The layout snippet is a configuration this build loads as it stands: the
-// three raw repos and the pypi one are hosted repos with the retention the
-// comments describe.
+// three raw repos, the pypi one and the npm one are hosted repos with the
+// retention the comments describe.
 func TestHostedLayoutLoads(t *testing.T) {
 	g, err := HostedGuide(Data{Host: "https://mirror.example"})
 	if err != nil {
@@ -94,6 +95,12 @@ func TestHostedLayoutLoads(t *testing.T) {
 	if r := cfg.Repo("libs"); r == nil || !r.Hosted() || r.Format != config.FormatPyPI || len(r.Retention) != 1 ||
 		!r.Retention[0].Match.MatchString("1.3.0.dev4") || r.Retention[0].Match.MatchString("1.3.0") || r.Retention[0].KeepLast != 5 {
 		t.Errorf("libs: %+v", r)
+	}
+	// An npm repo's rule matches the version (Plan R ruling R13): its
+	// prereleases, never a release.
+	if r := cfg.Repo("js"); r == nil || !r.Hosted() || r.Format != config.FormatNPM || len(r.Retention) != 1 ||
+		!r.Retention[0].Match.MatchString("2.0.0-rc.1") || r.Retention[0].Match.MatchString("2.0.0") || r.Retention[0].KeepLast != 5 {
+		t.Errorf("js: %+v", r)
 	}
 	if r := cfg.Repo("tools-snapshots"); r != nil && len(r.Retention) == 2 {
 		if !r.Retention[0].Match.MatchString("nightly/tool-2026-09-27.tar.gz") || r.Retention[0].KeepLast != 10 ||

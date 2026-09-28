@@ -1,0 +1,38 @@
+{{define "purpose"}}
+Publish your scope's packages to {{.Repo}} with pnpm, and install them from it. {{template "hosted-purpose" .}}
+{{end}}
+
+{{define "snippet:pnpm.npmrc.scope"}}{{template "scope-npmrc" .}}{{end}}
+
+{{define "snippet:pnpm.token"}}{{template "token-npmrc" .}}{{end}}
+
+{{define "snippet:pnpm.workspace"}}
+# pnpm-workspace.yaml of every project that installs from {{.Repo}}. pnpm
+# 12 (the version tested) holds back a version younger than a day
+# (minimumReleaseAge): it takes one of yours anyway, but writes each into
+# this file, or asks first under minimumReleaseAgeStrict. Your scope
+# needs no age.
+minimumReleaseAgeExclude:
+  - "@corp/*"
+{{end}}
+
+{{define "snippet:pnpm.publish"}}
+# Publish the package of this directory. --no-git-checks: pnpm otherwise
+# publishes only from a clean checkout of its main branch, which a CI
+# job's detached checkout is not. A prerelease needs --tag next: pnpm
+# would publish it as latest.
+pnpm publish --no-git-checks
+{{end}}
+
+{{define "snippet:pnpm.add"}}
+PACKAGE="${PACKAGE:-@corp/your-package}"
+pnpm add "$PACKAGE"
+{{end}}
+
+{{define "check"}}
+`pnpm whoami --registry {{.Registry}}` prints the account of the token. `pnpm view <package>` lists the versions and dist-tags {{.Repo}} holds. `pnpm dist-tag`, `pnpm deprecate` and `pnpm unpublish` work as npm's do.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "hosted-pitfalls" .}}
+{{end}}
