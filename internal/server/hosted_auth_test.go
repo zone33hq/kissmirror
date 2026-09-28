@@ -151,3 +151,83 @@ func TestMetricsCloseWithAHostedRepo(t *testing.T) {
 		t.Errorf("a '*: read' token: %d", resp.StatusCode)
 	}
 }
+
+// npm's dist-tag removal is a DELETE that needs write on a hosted npm repo
+// (Plan R ruling R12), however the client encodes the scope's "/"; every
+// other DELETE of the repo needs delete.
+func TestHostedNPMDistTagRemovalNeedsWrite(t *testing.T) {
+	g := newRig(t, func(o *rigOptions) {
+		o.Auth = true
+		o.Configure = func(c *config.Config) { c.Repos[0].Type, c.Repos[0].Format = config.TypeHosted, config.FormatNPM }
+	})
+	g.setStub(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("reached " + r.Method)) })
+	writer := g.tokenWith("writer", false, map[string]auth.Level{"stubs": auth.Write}, false)
+	for path, want := range map[string]int{
+		"/stubs/-/package/demo/dist-tags/beta":        http.StatusOK,
+		"/stubs/-/package/@corp%2flib/dist-tags/beta": http.StatusOK,
+		"/stubs/-/package/@corp%2Flib/dist-tags/beta": http.StatusOK,
+		"/stubs/-/package/@corp/lib/dist-tags/beta":   http.StatusOK,
+		"/stubs/demo/-rev/1-abc":                      http.StatusForbidden,
+		"/stubs/demo/-/demo-1.0.0.tgz/-rev/1-abc":     http.StatusForbidden,
+		"/stubs/-/package/demo/dist-tags":             http.StatusForbidden,
+	} {
+		resp, body, err := g.try(http.MethodDelete, path, "Authorization", "Bearer "+writer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != want {
+			t.Errorf("DELETE %s: %d %q, want %d", path, resp.StatusCode, body, want)
+		}
+	}
+}
+
+// npm install's bulk audit and npm search are POSTs that read (Plan R
+// ruling R31): on a hosted npm repo a token with read reaches the format,
+// which answers them 404, and any other POST there still needs write.
+func TestHostedNPMAuditAndSearchRead(t *testing.T) {
+	g := newRig(t, func(o *rigOptions) {
+		o.Auth = true
+		o.Configure = func(c *config.Config) { c.Repos[0].Type, c.Repos[0].Format = config.TypeHosted, config.FormatNPM }
+	})
+	g.setStub(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("reached " + r.Method)) })
+	reader := g.tokenWith("reader", false, map[string]auth.Level{"stubs": auth.Read}, false)
+	for path, want := range map[string]int{
+		"/stubs/-/npm/v1/security/advisories/bulk": http.StatusOK,
+		"/stubs/-/npm/v1/security/audits/quick":    http.StatusOK,
+		"/stubs/-/v1/search":                       http.StatusOK,
+		"/stubs/demo":                              http.StatusForbidden,
+		"/stubs/-/npm/v1/security":                 http.StatusForbidden,
+	} {
+		resp, body, err := g.try(http.MethodPost, path, "Authorization", "Bearer "+reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != want {
+			t.Errorf("POST %s: %d %q, want %d", path, resp.StatusCode, body, want)
+		}
+	}
+	if resp, _, err := g.try(http.MethodPost, "/stubs/-/npm/v1/security/advisories/bulk"); err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("anonymous: %v %v", resp, err)
+	}
+}
+
+// A refusal of a caller's right on an npm repo is npm's JSON error, which
+// npm, pnpm and Yarn print, where they print nothing of a text body: the
+// 403 of a token that reaches other repos says which (hosted spec §7.2).
+// Another repo's refusal stays text.
+func TestNPMRefusalsSayWhyInJSON(t *testing.T) {
+	g := newRig(t, func(o *rigOptions) {
+		o.Auth = true
+		o.Configure = func(c *config.Config) { c.Repos[0].Type, c.Repos[0].Format = config.TypeHosted, config.FormatNPM }
+	})
+	g.setStub(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("reached " + r.Method)) })
+	writer := g.tokenWith("writer", false, map[string]auth.Level{"stubs": auth.Write}, false)
+	resp, body, err := g.try(http.MethodDelete, "/stubs/demo/-rev/1-abc", "Authorization", "Bearer "+writer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusForbidden || resp.Header.Get("Content-Type") != "application/json" ||
+		body != `{"error":"writer may not delete from repo stubs (delete needed)"}` {
+		t.Errorf("an npm repo's 403: %d %q %q", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+}

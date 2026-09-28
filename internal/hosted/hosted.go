@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/cache"
 	"github.com/jonhicks/kissmirror/internal/config"
@@ -77,6 +78,10 @@ var (
 	// "a.json/b" (review I3): the delete could never leave its tombstone,
 	// so neither happens. It wraps store.ErrConflict: 409.
 	ErrTombstoneConflict = fmt.Errorf("%w: its tombstone would collide with the tombstone of another path", store.ErrConflict)
+	// ErrForbidden is a request whose caller lacks the level it needs, which
+	// a format checks with RequireLevel when the request needs more than its
+	// method did at the front door (Plan R ruling R12): 403.
+	ErrForbidden = errors.New("hosted: the caller lacks the right this needs")
 	// ErrInternal is a format's mistake, never the client's: an upload
 	// whose package is not its key's (Plan Q ruling Q3), a Check that calls
 	// an upload identical when nothing described is stored (Plan P
@@ -151,6 +156,16 @@ type Auditor interface {
 	Audit(ctx context.Context, c authz.Caller, action, repo, key, result string, detail map[string]any) error
 }
 
+// Rights says what a principal may do on a repo: *authz.Service implements
+// it. A format asks it, through Service.Allowed and RequireLevel, for a
+// request that needs more than its method did at the front door (Plan R
+// ruling R12): npm's unpublish is a PUT that removes a version.
+type Rights interface {
+	Allowed(p auth.Principal, repo string, lvl auth.Level) bool
+}
+
+var _ Rights = (*authz.Service)(nil)
+
 // Store is the store with its records/ tree (hosted spec §5.1).
 type Store interface {
 	store.Store
@@ -181,8 +196,8 @@ type Store interface {
 	WalkHosted(ctx context.Context, fn func(*store.Meta) error) error
 }
 
-// Deps is what the service is built from. Events, Metrics, Logger, Now and
-// Cleanup can be nil.
+// Deps is what the service is built from. Events, Metrics, Logger, Now,
+// Cleanup and Rights can be nil.
 type Deps struct {
 	Config  *config.Config
 	Store   Store
@@ -198,6 +213,10 @@ type Deps struct {
 	// it refuses an upload (Plan P ruling R22). It must not wait for a pass
 	// already running (review I5): it fails at once instead.
 	Cleanup func(ctx context.Context) error
+	// Rights is who may do what; nil takes Audit when it answers it too, as
+	// *authz.Service does, and else allows nothing more than the front
+	// door did (Service.Allowed is false).
+	Rights Rights
 }
 
 // Service is the hosted repositories' engine side.
@@ -265,6 +284,9 @@ func New(d Deps) (*Service, error) {
 	}
 	if d.Metrics == nil {
 		d.Metrics = metrics.NewRegistry()
+	}
+	if r, ok := d.Audit.(Rights); ok && d.Rights == nil {
+		d.Rights = r
 	}
 	s := &Service{d: d, log: d.Logger, now: d.Now, full: map[string]bool{}, targets: map[string]PointerTarget{},
 		cleaning: make(chan struct{}, 1), gens: newGenerations(d.Config)}
@@ -374,6 +396,29 @@ func (s *Service) List(repo string, afterKey string, limit int) ([]index.Row, er
 		return nil, ErrIndexNotReady
 	}
 	return s.d.Index.HostedRows(repo, afterKey, limit)
+}
+
+// Allowed reports whether a caller holds a level on a repo (Plan R ruling
+// R12): what a format asks before it serves a request at a level above its
+// method's. Without Rights, nothing is allowed.
+func (s *Service) Allowed(c authz.Caller, repo string, lvl auth.Level) bool {
+	return s.d.Rights != nil && s.d.Rights.Allowed(c.Principal, repo, lvl)
+}
+
+// RequireLevel checks that a caller holds a level on a hosted repo, and
+// refuses the request otherwise, audited as refused under action and key
+// with the level it needed (Plan R ruling R12): npm's unpublish is a PUT,
+// which the front door admitted at the write level, that removes a version,
+// which needs delete (hosted spec §7.1). The refusal is ErrForbidden: 403.
+func (s *Service) RequireLevel(ctx context.Context, c authz.Caller, repo *config.Repo, lvl auth.Level, action, key string) error {
+	if err := s.hostedRepo(repo); err != nil {
+		return err
+	}
+	if s.Allowed(c, repo.Name, lvl) {
+		return nil
+	}
+	s.auditRefused(ctx, c, action, repo.Name, clip(key, maxRefusedName), map[string]any{"reason": lvl.String() + " needed"})
+	return fmt.Errorf("%w: %s may not %s in repo %s (%s needed)", ErrForbidden, c.Principal.Name, lvl.String(), repo.Name, lvl.String())
 }
 
 // auditRefused records a refused write, best effort: the write is refused

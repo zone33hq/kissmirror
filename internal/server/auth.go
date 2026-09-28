@@ -12,6 +12,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/limiter"
 )
 
@@ -157,9 +158,10 @@ func authAttrs(r *http.Request) []any {
 	return attrs
 }
 
-// admitRepo decides a request for a repo (§6.2) at the level its method
-// needs, which authz says (Plan P ruling R7): on a hosted repo PUT, POST and
-// PATCH need write and DELETE needs delete; anything else, and every method
+// admitRepo decides a request for a repo (§6.2) at the level it needs,
+// which authz says (Plan P ruling R7, Plan R ruling R12): on a hosted repo
+// PUT, POST and PATCH need write and DELETE needs delete, but npm's dist-tag
+// removal, a DELETE that needs write; anything else, and every method
 // on a proxy repo, needs read, since a POST the format refuses or passes
 // through (npm's audit) still names only the repo's content. It answers the
 // refusal itself and returns false. A read_only repo's 405 and max_upload's
@@ -173,7 +175,7 @@ func (s *Server) admitRepo(w http.ResponseWriter, r *http.Request, repo string, 
 		s.refuseCredentials(w, r, st, repo, v2, challengeBasic)
 		return false
 	}
-	need := s.authz.MethodLevel(repo, r.Method)
+	need := s.authz.RequestLevel(repo, r)
 	if s.authz.Allowed(st.caller.Principal, repo, need) {
 		return true
 	}
@@ -340,7 +342,25 @@ func (s *Server) refuseRight(w http.ResponseWriter, st *authState, repo string, 
 		ociError(w, http.StatusForbidden, "DENIED", msg)
 		return
 	}
+	if cfg := s.cfg.Repo(repo); cfg != nil && cfg.Format == config.FormatNPM {
+		npmError(w, http.StatusForbidden, msg)
+		return
+	}
 	http.Error(w, msg, http.StatusForbidden)
+}
+
+// npmError is a refusal as npm's registry words it, {"error": msg}: npm,
+// pnpm and Yarn print that message after the status, and nothing of a text
+// body, so that a 403 of an npm repo says why only in JSON (Plan R).
+func npmError(w http.ResponseWriter, status int, msg string) {
+	b, _ := json.Marshal(struct {
+		Error string `json:"error"`
+	}{msg})
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
 }
 
 // refusal is the 403's sentence: "alice may not read repo tools", "alice

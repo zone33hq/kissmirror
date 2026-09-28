@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jonhicks/kissmirror/internal/audit"
 	"github.com/jonhicks/kissmirror/internal/config"
@@ -216,4 +217,117 @@ func TestAVersionThatFoldsToAnotherIsRefused(t *testing.T) {
 	if _, err := g.svc.Publish(ctx, u); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// An npm version is deprecated with a message, and undeprecated (Plan R
+// ruling R10): its record and row say so, with who and when; each change is
+// audited first, fail closed; a new message replaces the old, whose record
+// names it; a held version is deprecated all the same; a version published
+// later inherits nothing.
+func TestDeprecateAndUndeprecate(t *testing.T) {
+	g := npmRig(t)
+	g.mustPublishNPM("@corp/lib", "1.0.0")
+	g.mustPublishNPM("@corp/lib", "1.1.0")
+	if err := g.svc.Hold(ctx, admin, g.repo, "@corp/lib@1.0.0", "legal"); err != nil {
+		t.Fatal(err)
+	}
+	g.audit.reset()
+	g.clock.advance(time.Hour)
+	key := NPMKey("@corp/lib", "1.0.0")
+	before := g.svc.Generation("tools", "@corp/lib")
+	if err := g.svc.SetState(ctx, ci, g.repo, "@corp/lib@1.0.0", store.StateDeprecated, " use 2.x "); err != nil {
+		t.Fatal(err)
+	}
+	if g.svc.Generation("tools", "@corp/lib") == before {
+		t.Error("the package's generation did not move")
+	}
+	m, err := g.st.Stat(ctx, g.id(key))
+	if err != nil || m.Record.State != store.StateDeprecated || m.Record.StateReason != "use 2.x" || m.Record.StateBy != "ci-bot" ||
+		!m.Record.StateAt.Equal(g.clock.now()) || m.Record.Hold == nil {
+		t.Fatalf("record %+v %v", m.Record, err)
+	}
+	if row, _, _ := g.ix.Get("tools", store.HostedUpstream, key); row.State != store.StateDeprecated || row.StateReason != "use 2.x" {
+		t.Errorf("row %+v", row)
+	}
+	if err := g.svc.SetState(ctx, ci, g.repo, "@corp/lib@1.0.0", store.StateDeprecated, "use 3.x"); err != nil {
+		t.Fatal(err)
+	}
+	g.mustPublishNPM("@corp/lib", "1.0.1")
+	if m, _ := g.st.Stat(ctx, g.id(NPMKey("@corp/lib", "1.0.1"))); m.Record.State != "" {
+		t.Error("a later version inherited the deprecation")
+	}
+	units, _ := g.svc.Units(ctx, g.repo)
+	if units[0].Name != "@corp/lib@1.0.0" || units[0].State != store.StateDeprecated || units[1].State != "" {
+		t.Fatalf("units %+v", units)
+	}
+	if err := g.svc.SetState(ctx, ci, g.repo, "@corp/lib@1.0.0", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := g.st.Stat(ctx, g.id(key)); m.Record.State != "" || m.Record.StateReason != "" || m.Record.StateBy != "" || !m.Record.StateAt.IsZero() {
+		t.Fatalf("record %+v", m.Record)
+	}
+	wantErr(t, g.svc.SetState(ctx, ci, g.repo, "@corp/lib@1.0.0", "", ""), ErrNotDeprecated)
+	var calls []auditCall
+	for _, c := range g.audit.recorded() {
+		if c.action != audit.ActionPublish {
+			calls = append(calls, c)
+		}
+	}
+	if len(calls) != 3 || calls[0].action != audit.ActionDeprecate || calls[0].key != "@corp/lib@1.0.0" || calls[0].detail["reason"] != "use 2.x" ||
+		calls[1].detail["old_reason"] != "use 2.x" || calls[1].detail["reason"] != "use 3.x" ||
+		calls[2].action != audit.ActionUndeprecate || calls[2].detail["reason"] != "use 3.x" {
+		t.Fatalf("audit %+v", calls)
+	}
+
+	// Fail closed, and bounded.
+	g.audit.failing(audit.ResultOK, true)
+	wantErr(t, g.svc.SetState(ctx, ci, g.repo, "@corp/lib@1.1.0", store.StateDeprecated, "x"), ErrUnaudited)
+	g.audit.failing(audit.ResultOK, false)
+	if m, _ := g.st.Stat(ctx, g.id(NPMKey("@corp/lib", "1.1.0"))); m.Record.State != "" {
+		t.Fatal("deprecated without its record")
+	}
+	for _, msg := range []string{"", "  ", "two\nlines", "esc \x1b[31m", strings.Repeat("x", maxDeprecation+1), "\xff"} {
+		wantErr(t, g.svc.SetState(ctx, ci, g.repo, "@corp/lib@1.1.0", store.StateDeprecated, msg), ErrInvalid)
+	}
+	if err := g.svc.SetState(ctx, ci, g.repo, "@corp/lib@1.1.0", store.StateDeprecated, strings.Repeat("x", maxDeprecation)); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, g.svc.SetState(ctx, ci, g.repo, "@corp/lib@1.1.0", store.StateYanked, "x"), ErrInvalid)
+	wantErr(t, g.svc.Yank(ctx, ci, g.repo, "@corp/lib@1.1.0", "x"), ErrInvalid)
+	wantErr(t, g.svc.SetState(ctx, ci, g.repo, "@corp/lib@9.0.0", store.StateDeprecated, "x"), ErrNotFound)
+
+	p := pypiRig(t)
+	p.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
+	wantErr(t, p.svc.SetState(ctx, ci, p.repo, "demo==1.0", store.StateDeprecated, "x"), ErrInvalid)
+	raw := newRig(t)
+	raw.mustPublish("a.txt", "a")
+	wantErr(t, raw.svc.SetState(ctx, ci, raw.repo, "a.txt", "", ""), ErrInvalid)
+
+	g.repo.ReadOnly = true
+	g.audit.reset()
+	wantErr(t, g.svc.SetState(ctx, ci, g.repo, "@corp/lib@1.1.0", "", ""), ErrReadOnly)
+	if calls := g.audit.recorded(); len(calls) != 1 || calls[0].action != audit.ActionUndeprecate || calls[0].detail["reason"] != "read_only" {
+		t.Fatalf("audit %+v", calls)
+	}
+}
+
+// A deprecation reads the index, waits for it, and takes the package lock.
+func TestDeprecateWaitsForTheIndexAndTheLock(t *testing.T) {
+	g := npmRig(t)
+	g.mustPublishNPM("demo", "1.0.0")
+	unlock := g.eng.PackageLock("tools", "demo")
+	done := make(chan error, 1)
+	go func() { done <- g.svc.SetState(ctx, ci, g.repo, "demo@1.0.0", store.StateDeprecated, "old") }()
+	if !blocked(done) {
+		unlock()
+		t.Fatal("the deprecation did not wait for the package lock")
+	}
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := g.ix.MarkHostedStale(); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, g.svc.SetState(ctx, ci, g.repo, "demo@1.0.0", "", ""), ErrIndexNotReady)
 }

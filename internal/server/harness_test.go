@@ -290,6 +290,9 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 		Config: g.cfg, Engine: g.eng, Registry: reg, Logger: logger, Guides: guideReg,
 		Formats: map[string]format.Format{
 			config.FormatRaw: rawFormat, config.FormatOCI: ociFormat, "stub": stubFormat{h: &g.stub},
+			// A hosted npm repo's front door (Plan R ruling R12): the stub
+			// stands for the npm format.
+			config.FormatNPM: stubFormat{h: &g.stub},
 		},
 		Health:      o.Health,
 		Dashboard:   o.Dashboard,

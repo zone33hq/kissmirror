@@ -312,6 +312,86 @@ func (s *Service) MethodLevel(repo, method string) auth.Level {
 	return auth.Read
 }
 
+// RequestLevel is the level one request needs on a repo: MethodLevel, but
+// for the requests a format serves at a lower level than their method's
+// (Plan R ruling R12). npm's `npm dist-tag rm` is a DELETE of
+// /-/package/<name>/dist-tags/<tag>, which removes a tag and no version: on
+// a hosted npm repo it needs write, as `npm dist-tag add`'s PUT does (hosted
+// spec §7.1). The path is the request's, from /<repo>/ on, as the server
+// routes it; the npm format serves a DELETE of that shape as a tag's removal
+// and nothing else. A request a format escalates (npm's PUT that removes a
+// version) is checked by the format against the level it needs.
+//
+// npm install's bulk audit and npm search are POSTs that change nothing,
+// sent to every registry a project names (ruling R31): on a hosted npm repo
+// they read, so that a token with read alone meets the format's 404, which
+// npm install takes quietly, instead of a 403 it reports.
+func (s *Service) RequestLevel(repo string, r *http.Request) auth.Level {
+	lvl := s.MethodLevel(repo, r.Method)
+	if lvl == auth.Read {
+		return lvl
+	}
+	cfg := s.cfg.Repo(repo)
+	if cfg == nil || cfg.Format != config.FormatNPM {
+		return lvl
+	}
+	p := strings.TrimPrefix(r.URL.Path, "/"+repo)
+	switch {
+	case lvl == auth.Delete && npmDistTagPath(p):
+		return auth.Write
+	case r.Method == http.MethodPost && npmServicePath(p):
+		return auth.Read
+	}
+	return lvl
+}
+
+// npmServicePath reports whether a repo's path is one of npm's audit or
+// search endpoints: /-/v1/search, or one below /-/npm/v1/security/, every
+// segment non-empty and none a dot segment.
+func npmServicePath(p string) bool {
+	if p == "/-/v1/search" {
+		return true
+	}
+	rest, ok := strings.CutPrefix(p, "/-/npm/v1/security/")
+	if !ok {
+		return false
+	}
+	for _, seg := range strings.Split(rest, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// npmDistTagPath reports whether a repo's path names one dist-tag of one
+// package: /-/package/<name>/dist-tags/<tag>, the name one segment or a
+// scope and a name (@corp/lib, however the client encoded its "/"), every
+// segment non-empty.
+func npmDistTagPath(p string) bool {
+	rest, ok := strings.CutPrefix(p, "/-/package/")
+	if !ok {
+		return false
+	}
+	segs := strings.Split(rest, "/")
+	n := len(segs)
+	switch {
+	case n == 3 && !strings.HasPrefix(segs[0], "@"):
+	case n == 4 && strings.HasPrefix(segs[0], "@") && !strings.HasPrefix(segs[1], "@"):
+	default:
+		return false
+	}
+	if segs[n-2] != "dist-tags" {
+		return false
+	}
+	for _, seg := range segs {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 // Audit writes one audit record of an action on a hosted repo (hosted spec
 // §7.3), for the hosted package: publish, overwrite, delete and the others
 // of audit's hosted actions. It is fail closed: when the record cannot be

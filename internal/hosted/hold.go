@@ -55,8 +55,14 @@ func (s *Service) Hold(ctx context.Context, c authz.Caller, repo *config.Repo, u
 // review F2, Plan Q ruling Q13): one line of at most maxHoldReason bytes of
 // UTF-8, with no control character.
 func checkReason(what, reason string) error {
-	if len(reason) > maxHoldReason || !utf8.ValidString(reason) || strings.IndexFunc(reason, unprintable) >= 0 {
-		return fmt.Errorf("%w: %s is one line of at most %d bytes, without control characters", ErrInvalid, what, maxHoldReason)
+	return checkReasonMax(what, reason, maxHoldReason)
+}
+
+// checkReasonMax is checkReason with its own bound: an npm deprecation's
+// message is at most 1 KiB (Plan R ruling R10).
+func checkReasonMax(what, reason string, max int) error {
+	if len(reason) > max || !utf8.ValidString(reason) || strings.IndexFunc(reason, unprintable) >= 0 {
+		return fmt.Errorf("%w: %s is one line of at most %d bytes, without control characters", ErrInvalid, what, max)
 	}
 	return nil
 }
