@@ -47,39 +47,15 @@ type ociCandidate struct {
 // never reached the index (a crash between the commit and the upsert, a
 // power loss that rolled the index back, an index restored from an older
 // backup) must not cost a stored manifest its layers, which only the weekly
-// reconcile would otherwise notice. A record that cannot be read, or whose
-// summary does not decode, stops it, the error naming its key: what it
-// references cannot be told, and nothing is swept. It does not run while
-// the hosted index is not ready: the candidates are read from it, and a
-// resync that is owed may be putting rows back.
+// reconcile would otherwise notice. What ociMarked cannot judge stops it:
+// nothing is swept. It does not run while the hosted index is not ready:
+// the candidates are read from it, and a resync that is owed may be putting
+// rows back.
 func (s *Service) ociMark(ctx context.Context, repo *config.Repo) (*ociSweep, error) {
 	if !s.IndexReady() {
 		return nil, ErrIndexNotReady
 	}
-	marked := map[string]bool{}
-	err := s.d.Store.WalkHostedSidecars(ctx, repo.Name, strings.TrimSuffix(ociManifests, "/"), func(m *store.Meta) error {
-		if _, _, ok := ociManifestOfKey(m.Key); !ok {
-			return nil
-		}
-		if m.Record == nil {
-			return fmt.Errorf("%s: a manifest without its record", m.Key)
-		}
-		// Only the digests are decoded: a summary's annotations and its
-		// children are not the mark's.
-		var sum struct {
-			Blobs []string `json:"blobs"`
-		}
-		if len(m.Record.Summary) == 0 {
-			return fmt.Errorf("%s: a manifest without its summary", m.Key)
-		}
-		if err := json.Unmarshal(m.Record.Summary, &sum); err != nil {
-			return fmt.Errorf("%s: a manifest's summary: %w", m.Key, err)
-		}
-		for _, b := range sum.Blobs {
-			marked[b] = true
-		}
-		return nil
-	})
+	marked, err := s.ociMarked(ctx, repo.Name)
 	if err != nil {
 		return nil, fmt.Errorf("hosted: the layers of %s cannot be collected: %w", repo.Name, err)
 	}
@@ -112,6 +88,43 @@ func (s *Service) ociMark(ctx context.Context, repo *config.Repo) (*ociSweep, er
 		return nil, err
 	}
 	return sw, nil
+}
+
+// ociMarked is the hex of every config and layer the manifest records of a
+// hosted oci repo in the store name. It fails closed, the error naming the
+// key, on what it cannot judge: a record it cannot read, a sidecar under
+// manifests/ whose key is not a manifest's (Plan S final review T6-61),
+// which would otherwise be passed over with the layers it names, and a
+// manifest without its record or its summary.
+func (s *Service) ociMarked(ctx context.Context, repo string) (map[string]bool, error) {
+	marked := map[string]bool{}
+	err := s.d.Store.WalkHostedSidecars(ctx, repo, strings.TrimSuffix(ociManifests, "/"), func(m *store.Meta) error {
+		if _, _, ok := ociManifestOfKey(m.Key); !ok {
+			return fmt.Errorf("%s: a sidecar under manifests/ whose key is not a manifest's", m.Key)
+		}
+		if m.Record == nil {
+			return fmt.Errorf("%s: a manifest without its record", m.Key)
+		}
+		// Only the digests are decoded: a summary's annotations and its
+		// children are not the mark's.
+		var sum struct {
+			Blobs []string `json:"blobs"`
+		}
+		if len(m.Record.Summary) == 0 {
+			return fmt.Errorf("%s: a manifest without its summary", m.Key)
+		}
+		if err := json.Unmarshal(m.Record.Summary, &sum); err != nil {
+			return fmt.Errorf("%s: a manifest's summary: %w", m.Key, err)
+		}
+		for _, b := range sum.Blobs {
+			marked[b] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return marked, nil
 }
 
 // digests are the first maxListedKeys candidates, as the record names them.

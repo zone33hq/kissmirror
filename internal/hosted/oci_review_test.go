@@ -870,3 +870,76 @@ func TestDeletePackageRefusesAnOCIRepo(t *testing.T) {
 		t.Fatalf("the image's tag after a refused DeletePackage: %q, %v", got, err)
 	}
 }
+
+// moveManifestSidecar moves the sidecar of a stored manifest to another key
+// under meta/, rewritten to name it, and removes the manifest's bytes: what
+// the store then holds is a record under manifests/ at that key.
+func (g *rig) moveManifestSidecar(img, digest, key string) {
+	g.t.Helper()
+	id := g.id(OCIManifestKey(img, hexOf(digest)))
+	m, err := g.st.Sidecar(ctx, id)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	m.Key = key
+	b, err := m.Encode()
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	root := g.st.Root()
+	dst := root + "/meta/tools/_hosted/" + key + ".json"
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		g.t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, b, 0o600); err != nil {
+		g.t.Fatal(err)
+	}
+	for _, p := range []string{root + "/meta/tools/_hosted/" + id.Key + ".json", root + "/objects/tools/_hosted/" + id.Key} {
+		if err := os.Remove(p); err != nil {
+			g.t.Fatal(err)
+		}
+	}
+}
+
+// A sidecar under manifests/ whose key is not a manifest's stops the
+// collection, the error naming its key (Plan S final review T6-61): what it
+// references cannot be told, and skipping it would leave the layers its
+// record names unmarked.
+func TestAManifestRecordAtAStrayKeyStopsTheCollection(t *testing.T) {
+	g := ociRig(t)
+	d := g.simpleImage("app", "", "a")
+	g.moveManifestSidecar("app", d, "manifests/stray")
+	g.clock.advance(OCIBlobGrace + time.Hour)
+	g.audit.reset()
+	rep, err := g.svc.Run(ctx, admin, g.repo, false)
+	if err != nil || rep.GC || rep.GCBlobs != 0 {
+		t.Fatalf("run: %+v %v", rep, err)
+	}
+	for _, b := range []string{"sha256:" + sum("config a"), "sha256:" + sum("layer a")} {
+		if !g.blobThere(b) {
+			t.Fatalf("a layer the stray record names went: %s", b)
+		}
+	}
+	calls := g.calls(audit.ActionRetentionPass)
+	if len(calls) != 1 || !strings.Contains(fmt.Sprint(calls[0].detail["gc_error"]), "manifests/stray") {
+		t.Fatalf("records %+v", calls)
+	}
+}
+
+// The mark does not run while the hosted index is not ready (Plan S final
+// review T6-61, folded in): its candidates are read from the index, and a
+// resync that is owed may be putting rows back.
+func TestTheMarkWaitsForTheHostedIndex(t *testing.T) {
+	g := ociRig(t)
+	orphan := g.blob("orphan")
+	g.clock.advance(OCIBlobGrace + time.Hour)
+	if err := g.ix.MarkHostedStale(); err != nil {
+		t.Fatal(err)
+	}
+	if sw, err := g.svc.ociMark(ctx, g.repo); !errors.Is(err, ErrIndexNotReady) || sw != nil {
+		t.Fatalf("mark %+v %v", sw, err)
+	}
+	if !g.blobThere(orphan) {
+		t.Fatal("the orphan went")
+	}
+}
