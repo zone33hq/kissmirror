@@ -171,8 +171,11 @@ func (e *Engine) HostedIndexFailed(op string, id store.ID, err error) {
 // ghost of a delete whose row removal failed. A key whose sidecar stands
 // but whose object is lost, undescribed or unreadable keeps the row it
 // has: reconcile and accept-missing judge those (hosted spec §11). A
-// failed index write is returned, not marked: the resync that called it
-// does not clear the mark.
+// sidecar or an object the store cannot read at all (a file it may not
+// open) keeps its row too, and the error wraps store.ErrUnexamined, which
+// the resync counts and passes over (Plan R ruling R18). A failed index
+// write is returned, not marked: the resync that called it does not clear
+// the mark.
 func (e *Engine) ReindexHosted(ctx context.Context, id store.ID) error {
 	if !id.Hosted() {
 		return fmt.Errorf("%w: %s", ErrNotHosted, id)
@@ -188,7 +191,7 @@ func (e *Engine) ReindexHosted(ctx context.Context, id store.ID) error {
 	case errors.Is(err, store.ErrNotFound):
 		return e.index.Delete(id.Repo, id.Upstream, id.Key)
 	case err != nil:
-		return err
+		return fmt.Errorf("%w: %w", store.ErrUnexamined, err)
 	}
 	m, err := e.store.Stat(ctx, id)
 	switch {
@@ -197,7 +200,7 @@ func (e *Engine) ReindexHosted(ctx context.Context, id store.ID) error {
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrNotDescribed):
 		return nil
 	}
-	return err
+	return fmt.Errorf("%w: %w", store.ErrUnexamined, err)
 }
 
 // DeleteHostedIfGone removes the sidecar and the index row of a hosted
