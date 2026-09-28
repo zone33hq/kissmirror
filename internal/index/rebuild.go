@@ -40,13 +40,10 @@ func (ix *Index) Builds() uint64 { return builds.Load() }
 // before it went, and the row it then writes describes an object that is
 // gone. Such a ghost row lives until reconcile removes it (Plan D).
 //
-// A write that failed while it ran (MarkStale) makes it ErrStale, and the
-// index is left not ready: the walk may have passed that object before its
-// sidecar was written.
+// A hosted write that failed while it ran marks the hosted part stale
+// (MarkHostedStale), which the hosted resync, not this, clears: a rebuild
+// never deletes, and a failed write can leave a row to remove.
 func (ix *Index) Rebuild(ctx context.Context, st store.Store, now time.Time) (int, error) {
-	ix.completion.Lock()
-	stale := ix.stale
-	ix.completion.Unlock()
 	batch := make([]Row, 0, rebuildBatch)
 	n := 0
 	flush := func() error {
@@ -82,11 +79,6 @@ func (ix *Index) Rebuild(ctx context.Context, st store.Store, now time.Time) (in
 	// Completion is written only here, at the successful end, the build
 	// time first: a complete flag beside an older build time would let
 	// reconcile take an original for an unanswered upload.
-	ix.completion.Lock()
-	defer ix.completion.Unlock()
-	if ix.stale != stale {
-		return n, fmt.Errorf("index: rebuild: %w", ErrStale)
-	}
 	if err := setBuiltAt(ix.w, now); err != nil {
 		return n, fmt.Errorf("index: rebuild: %w", err)
 	}

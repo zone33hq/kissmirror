@@ -161,8 +161,10 @@ func (s *Service) RemoveTombstone(ctx context.Context, c authz.Caller, repo *con
 		}
 		return fmt.Errorf("hosted: tombstone of %s/%s: %w", repo.Name, key, err)
 	}
-	if err := s.d.Index.DeleteTombstone(repo.Name, key); err != nil {
-		s.log.Warn("index write failed", "op", "delete tombstone", "repo", repo.Name, "key", key, "err", err)
-	}
+	// A tombstone row left behind would refuse a publish of a free key: the
+	// hosted part is stale until the resync removes it (Plan Q final review
+	// I2).
+	s.d.Engine.HostedIndexFailed("delete tombstone", store.ID{Repo: repo.Name, Upstream: store.HostedUpstream, Key: key},
+		s.d.Index.DeleteTombstone(repo.Name, key))
 	return nil
 }

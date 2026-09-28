@@ -104,7 +104,9 @@ func (w *Workers) RunRetention(ctx context.Context, c authz.Caller, repoName str
 	case <-ctx.Done():
 		return hosted.RetentionReport{Repo: repoName}, ctx.Err()
 	}
-	if !w.deps.Index.Ready() {
+	// The hosted rows must describe the store too: a pass refuses while a
+	// failed hosted write waits for its resync (Plan Q final review I2).
+	if !w.deps.Index.Ready() || w.deps.Index.HostedStale() {
 		return hosted.RetentionReport{Repo: repoName}, ErrIndexNotReady
 	}
 	w.report("stamps", w.FlushStamps())

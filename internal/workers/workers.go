@@ -69,6 +69,11 @@ const (
 type Index interface {
 	// Ready reports whether the index describes the whole store.
 	Ready() bool
+	// HostedStale reports whether a hosted index write failed since the
+	// last hosted resync (Plan Q final review I2): the rebuild worker then
+	// runs the resync, and what judges hosted objects by their rows waits.
+	// Ready is not affected, and neither is anything proxy.
+	HostedStale() bool
 	// Fill rebuilds the index when it does not describe the store, one
 	// rebuild at a time, and reports whether this call was the one that ran.
 	// The guard is the index holder's, because it starts a rebuild of its
@@ -134,6 +139,10 @@ type Hosted interface {
 	// has neither sidecar nor row when its tombstone names its bytes'
 	// sha256 (Plan P final review I1), and reports whether it did.
 	FinishDeletedWithoutRow(ctx context.Context, o store.Orphan) (bool, error)
+	// Resync restores the hosted part of the index after a failed hosted
+	// write, and reports whether it cleared the mark (Plan Q final review
+	// I2): the rebuild worker runs it while HostedStale says so.
+	Resync(ctx context.Context) (bool, error)
 }
 
 // Engine is what the workers need of the cache engine: the batch of access

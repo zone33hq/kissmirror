@@ -69,6 +69,11 @@ type Hosted interface {
 	// RefuseUpload audits and counts an upload refused before it had a key
 	// (Plan Q ruling Q8): a malformed form, a file name of no distribution.
 	RefuseUpload(ctx context.Context, c authz.Caller, repo, name, reason string)
+	// IndexReady says whether the hosted rows and tombstones of the index
+	// describe the store: not while it is built, nor while its hosted part
+	// is stale after a failed write (Plan Q final review I2). A page or a
+	// listing cached from the index is not served otherwise: 503.
+	IndexReady() bool
 }
 
 // Format is one repository format.

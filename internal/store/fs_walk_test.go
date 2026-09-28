@@ -355,3 +355,28 @@ func TestWalkAndOrphansStopWhenCancelled(t *testing.T) {
 		t.Errorf("Orphans: %v", err)
 	}
 }
+
+// WalkHosted is Walk over the hosted objects of every repo, and nothing
+// else (Plan Q final review I2): what the hosted resync reads.
+func TestWalkHosted(t *testing.T) {
+	s := newFS(t)
+	var none []string
+	if err := s.WalkHosted(ctx, func(m *Meta) error { none = append(none, m.ID().String()); return nil }); err != nil || len(none) != 0 {
+		t.Fatalf("empty store: %v, %v", none, err)
+	}
+	put(t, s, wheel, "abc")
+	put(t, s, rawID("a/b.tar.gz"), "abc")
+	putHosted(t, s, ID{Repo: "tools", Upstream: HostedUpstream, Key: "dir/f.txt"}, "x", sampleRecord())
+	putHosted(t, s, ID{Repo: "libs", Upstream: HostedUpstream, Key: "g.txt"}, "y", sampleRecord())
+	putHosted(t, s, ID{Repo: "tools", Upstream: HostedUpstream, Key: "lost"}, "z", sampleRecord())
+	must(t, os.Remove(s.objectPath(ID{Repo: "tools", Upstream: HostedUpstream, Key: "lost"})))
+	var got []string
+	if err := s.WalkHosted(ctx, func(m *Meta) error { got = append(got, m.ID().String()); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(got)
+	want := []string{"libs/_hosted/g.txt", "tools/_hosted/dir/f.txt"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("walk: %v, want %v", got, want)
+	}
+}

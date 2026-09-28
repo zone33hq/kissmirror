@@ -42,6 +42,10 @@ type generations struct {
 	// repos counts every change of a configured hosted repo, for its root
 	// listing; the map is built at New and only read after.
 	repos map[string]*atomic.Uint64
+	// resyncs counts the hosted resyncs that finished, which move every
+	// generation as a rebuild does: a resync can add or remove rows of any
+	// project (Plan Q final review I2).
+	resyncs atomic.Uint64
 }
 
 // lastEpoch is the latest epoch handed out in this process: each service's
@@ -96,7 +100,7 @@ func (g *generations) bump(repo, pkg string) {
 // current while the generation is the same. The values are opaque: equal
 // means unchanged. Each part only grows, so their sum never comes back.
 func (s *Service) Generation(repo, project string) uint64 {
-	g := s.gens.epoch + s.d.Index.Builds()
+	g := s.gens.epoch + s.d.Index.Builds() + s.gens.resyncs.Load()
 	if project == "" {
 		if c := s.gens.repos[repo]; c != nil {
 			return g + c.Load()
@@ -135,7 +139,7 @@ func (s *Service) Rows(ctx context.Context, repo, project string) ([]index.Row, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !s.d.Index.Ready() {
+	if !s.IndexReady() {
 		return nil, ErrIndexNotReady
 	}
 	return projectRows(s.d.Index, repo, project, maxProjectFiles)

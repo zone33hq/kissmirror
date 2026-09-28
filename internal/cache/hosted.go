@@ -132,31 +132,72 @@ func (e *Engine) UpdateHosted(ctx context.Context, id store.ID, edit func(m *sto
 	return nil
 }
 
-// staleMarker is an index that can be told that a write to it failed
-// (*index.Late, *index.Index).
-type staleMarker interface{ MarkStale() error }
+// hostedStaleMarker is an index that can be told that a write about a
+// hosted object failed (*index.Late, *index.Index).
+type hostedStaleMarker interface{ MarkHostedStale() error }
 
-var _ staleMarker = (*index.Late)(nil) // the index of a running server
+var _ hostedStaleMarker = (*index.Late)(nil) // the index of a running server
 
 // HostedIndexFailed handles the outcome of an index write about a hosted
-// object: a row, a row's removal, a tombstone. The write follows the
-// sidecar or the record, which is the truth, so the operation stands; but
-// the checks that refuse a publish from the index (the identity of a file,
-// the state of its release: Plan Q rulings Q28, Q31) would pass on what it
-// failed to say. So a failure is logged and counted, and the index marked
-// stale (Plan Q ruling Q41): not ready, which those checks wait for, until
-// the rebuild restores it. A nil err is nothing.
+// object: a row, a row's removal, a tombstone, a tombstone's removal. The
+// write follows the sidecar or the record, which is the truth, so the
+// operation stands; but the checks that refuse a publish from the index
+// (the identity of a file, the state of its release: Plan Q rulings Q28,
+// Q31) would pass on what it failed to say, and a unit operation would act
+// on a row that is not the store's. So a failure is logged and counted,
+// and the hosted part of the index marked stale (Plan Q final review I2):
+// the hosted checks refuse until the hosted resync restores it, while the
+// proxy side (cleanup, the disk watch, search, the proxy listings) goes on
+// as before. A nil err is nothing.
 func (e *Engine) HostedIndexFailed(op string, id store.ID, err error) {
 	if err == nil {
 		return
 	}
 	e.indexed(op, id, err)
-	if m, ok := e.index.(staleMarker); ok {
-		if merr := m.MarkStale(); merr != nil {
-			e.log.Error("the index could not be marked for a rebuild after a failed write; it is not ready until the process stops",
+	if m, ok := e.index.(hostedStaleMarker); ok {
+		if merr := m.MarkHostedStale(); merr != nil {
+			e.log.Error("the index could not record that its hosted part needs a resync; the hosted checks refuse until the resync runs in this process, and a restart before it would not know to run it",
 				"op", op, "id", id.String(), "err", merr)
 		}
 	}
+}
+
+// ReindexHosted writes the index row of one hosted object as the store
+// has it, under the object's lock, which every other write of the row
+// takes: what the hosted resync does for each object it finds and each
+// row it reads (Plan Q final review I2). A described object gets its row,
+// with its last access kept (the zero time written, the later of the two
+// kept, hosted spec §9.1); a key whose sidecar is gone loses its row, the
+// ghost of a delete whose row removal failed. A key whose sidecar stands
+// but whose object is lost, undescribed or unreadable keeps the row it
+// has: reconcile and accept-missing judge those (hosted spec §11). A
+// failed index write is returned, not marked: the resync that called it
+// does not clear the mark.
+func (e *Engine) ReindexHosted(ctx context.Context, id store.ID) error {
+	if !id.Hosted() {
+		return fmt.Errorf("%w: %s", ErrNotHosted, id)
+	}
+	r, ok := e.store.(sidecarReader)
+	if !ok {
+		return nil
+	}
+	defer e.keys.Lock(id)()
+	switch _, err := r.Sidecar(ctx, id); {
+	case errors.Is(err, store.ErrUnreadable):
+		return nil
+	case errors.Is(err, store.ErrNotFound):
+		return e.index.Delete(id.Repo, id.Upstream, id.Key)
+	case err != nil:
+		return err
+	}
+	m, err := e.store.Stat(ctx, id)
+	switch {
+	case err == nil:
+		return e.index.Upsert(index.RowFromMeta(m, time.Time{}))
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrNotDescribed):
+		return nil
+	}
+	return err
 }
 
 // DeleteHostedIfGone removes the sidecar and the index row of a hosted
@@ -181,9 +222,9 @@ func (e *Engine) DeleteHostedIfGone(ctx context.Context, id store.ID) (bool, err
 	if err := e.store.Delete(ctx, id); err != nil {
 		return false, err
 	}
-	if err := e.index.Delete(id.Repo, id.Upstream, id.Key); err != nil {
-		return false, err
-	}
+	// The object is gone whatever the index says: a row that could not be
+	// removed is the hosted resync's to remove (Plan Q final review I2).
+	e.HostedIndexFailed("delete", id, e.index.Delete(id.Repo, id.Upstream, id.Key))
 	return true, nil
 }
 
@@ -216,9 +257,9 @@ func (e *Engine) DeleteHostedWithoutSidecar(ctx context.Context, id store.ID) (b
 	if err := e.store.Delete(ctx, id); err != nil {
 		return false, err
 	}
-	if err := e.index.Delete(id.Repo, id.Upstream, id.Key); err != nil {
-		return false, err
-	}
+	// The object is gone whatever the index says: a row that could not be
+	// removed is the hosted resync's to remove (Plan Q final review I2).
+	e.HostedIndexFailed("delete", id, e.index.Delete(id.Repo, id.Upstream, id.Key))
 	return true, nil
 }
 

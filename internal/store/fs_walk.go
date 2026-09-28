@@ -69,7 +69,34 @@ func newerSidecar(b []byte) bool {
 // entries that cannot be examined, are skipped. Orphans is where the latter
 // are reported.
 func (s *FS) Walk(ctx context.Context, fn func(*Meta) error) error {
-	return filepath.WalkDir(s.meta, func(path string, d fs.DirEntry, err error) error {
+	return s.walkMeta(ctx, s.meta, fn)
+}
+
+// WalkHosted is Walk over the hosted repos' objects only, meta/<repo>/_hosted/
+// of every repo: what the hosted resync reads (Plan Q final review I2),
+// which has no use for the cache's objects.
+func (s *FS) WalkHosted(ctx context.Context, fn func(*Meta) error) error {
+	repos, err := os.ReadDir(s.meta)
+	if err != nil {
+		if absent(err) {
+			return nil
+		}
+		return fmt.Errorf("store: walk: %w", err)
+	}
+	for _, r := range repos {
+		if !r.IsDir() {
+			continue
+		}
+		if err := s.walkMeta(ctx, filepath.Join(s.meta, r.Name(), HostedUpstream), fn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// walkMeta is Walk under one directory of meta/.
+func (s *FS) walkMeta(ctx context.Context, root string, fn func(*Meta) error) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if absent(err) {
 				return nil

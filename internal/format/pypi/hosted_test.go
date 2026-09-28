@@ -1295,16 +1295,25 @@ func TestHostedPyPIPageRenderPanicIs500(t *testing.T) {
 }
 
 // The identity rule and yank inheritance read the index (Plan Q rulings
-// Q28, Q31): a hosted index write that fails marks it not ready, so that a
-// respelling of a file whose row was not written, or of one whose
-// tombstone was not, is not published meanwhile; uploads answer 503 until
-// the rebuild restores the index (Plan Q re-review N4, ruling Q41).
+// Q28, Q31): a hosted index write that fails marks its hosted part stale,
+// so that a respelling of a file whose row was not written, or of one whose
+// tombstone was not, is not published meanwhile; uploads and pages answer
+// 503 until the hosted resync restores it, and the index stays ready for
+// everything else (Plan Q final review I2, which replaces ruling Q41's
+// instance-wide mark).
 func TestHostedPyPIIndexWriteFailureFailsClosed(t *testing.T) {
 	g := newHostedPyPI(t)
 	rebuild := func() {
 		t.Helper()
-		if _, err := g.ix.Rebuild(context.Background(), g.st, time.Now()); err != nil {
-			t.Fatal(err)
+		if !g.ix.Ready() || !g.ix.HostedStale() {
+			t.Fatalf("before the resync: ready %v, hosted stale %v; want true, true", g.ix.Ready(), g.ix.HostedStale())
+		}
+		resp, body := g.get("/libs/simple/demo/")
+		g.want(resp, body, http.StatusServiceUnavailable)
+		resp, body = g.get("/libs/simple/")
+		g.want(resp, body, http.StatusServiceUnavailable)
+		if cleared, err := g.svc.Resync(context.Background()); !cleared || err != nil {
+			t.Fatalf("resync: cleared %v, %v", cleared, err)
 		}
 	}
 	src := sdist(t, "demo-1.0", "Name: demo\n")

@@ -144,7 +144,7 @@ func (s *Service) source(repo *config.Repo) (UnitSource, error) {
 	if err := s.hostedRepo(repo); err != nil {
 		return nil, err
 	}
-	if !s.d.Index.Ready() {
+	if !s.IndexReady() {
 		return nil, ErrIndexNotReady
 	}
 	src, ok := s.sources()[repo.Format]

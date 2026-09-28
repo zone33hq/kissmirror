@@ -112,6 +112,7 @@ type testIndex struct {
 
 	mu           sync.Mutex
 	applyErr     error
+	upsertErr    error
 	addStatsErr  error
 	getErr       error
 	getErrKey    string
@@ -131,6 +132,24 @@ func (t *testIndex) ApplyAccess(batch []index.Access) error {
 		return err
 	}
 	return t.Index.ApplyAccess(batch)
+}
+
+// Upsert fails with upsertErr: a test sees a failed hosted write mark the
+// hosted part of the index stale, and nothing else.
+func (t *testIndex) Upsert(row index.Row) error {
+	t.mu.Lock()
+	err := t.upsertErr
+	t.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return t.Index.Upsert(row)
+}
+
+func (t *testIndex) setUpsertErr(err error) {
+	t.mu.Lock()
+	t.upsertErr = err
+	t.mu.Unlock()
 }
 
 // Get fails with getErr for getErrKey: a test sees reconcile survive an

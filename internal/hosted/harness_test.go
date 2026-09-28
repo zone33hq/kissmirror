@@ -109,6 +109,19 @@ type diskStore struct {
 	// putRecordErr makes every PutRecord fail, as a store that cannot
 	// write does.
 	putRecordErr error
+	// walkHook runs as a hosted walk starts: a test makes something happen
+	// while the resync walks the store.
+	walkHook func()
+}
+
+func (s *diskStore) WalkHosted(ctx context.Context, fn func(*store.Meta) error) error {
+	s.mu.Lock()
+	hook := s.walkHook
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return s.FS.WalkHosted(ctx, fn)
 }
 
 func (s *diskStore) PutRecord(ctx context.Context, key string, doc []byte) error {

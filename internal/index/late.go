@@ -278,14 +278,39 @@ func (l *Late) BuiltAt() (time.Time, error) {
 	return time.Time{}, nil
 }
 
-// MarkStale is Index.MarkStale of the index that is open (Plan Q ruling
-// Q41). Without one, there is nothing to mark: the writes go nowhere, and
-// the late open rebuilds (dirty).
-func (l *Late) MarkStale() error {
+// MarkHostedStale is Index.MarkHostedStale of the index that is open (Plan
+// Q final review I2). Without one, there is nothing to mark: the writes go
+// nowhere, and the late open marks the hosted part stale itself (open).
+func (l *Late) MarkHostedStale() error {
 	if ix := l.get(); ix != nil {
-		return ix.MarkStale()
+		return ix.MarkHostedStale()
 	}
 	return nil
+}
+
+// HostedStale is Index.HostedStale of the index that is open; false without
+// one, which is not Ready anyway.
+func (l *Late) HostedStale() bool {
+	ix := l.get()
+	return ix != nil && ix.HostedStale()
+}
+
+// HostedStaleMarks is Index.HostedStaleMarks of the index that is open, 0
+// without one.
+func (l *Late) HostedStaleMarks() uint64 {
+	if ix := l.get(); ix != nil {
+		return ix.HostedStaleMarks()
+	}
+	return 0
+}
+
+// ClearHostedStale is Index.ClearHostedStale of the index that is open.
+// Without one there is no mark to clear, and nothing was resynced.
+func (l *Late) ClearHostedStale(marks uint64) (bool, error) {
+	if ix := l.get(); ix != nil {
+		return ix.ClearHostedStale(marks)
+	}
+	return false, nil
 }
 
 func (l *Late) Ready() bool {
@@ -348,6 +373,14 @@ func (l *Late) open(late bool) error {
 		l.dirty = true
 	}
 	l.mu.Unlock()
+	if late {
+		// The removals of hosted rows and tombstones went nowhere too, and
+		// a rebuild never deletes: the hosted resync removes them (Plan Q
+		// final review I2).
+		if err := ix.MarkHostedStale(); err != nil {
+			l.log.Warn("the index could not record that its hosted part needs a resync; the resync runs in this process all the same", "err", err)
+		}
+	}
 	return nil
 }
 

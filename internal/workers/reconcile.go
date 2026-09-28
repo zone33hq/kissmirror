@@ -389,6 +389,13 @@ func (w *Workers) hostedWithoutSidecar(ctx context.Context, o store.Orphan, rep 
 // otherwise kept and reported. A build time the index cannot give, or does
 // not have, keeps them too.
 func (w *Workers) hostedWithoutRow(ctx context.Context, o store.Orphan, rep *ReconcileReport) {
+	// A row missing because its write failed is no evidence: nothing is
+	// judged by it until the hosted resync has run (Plan Q final review
+	// I2), and the next pass looks again.
+	if w.deps.Index.HostedStale() {
+		rep.Skipped++
+		return
+	}
 	built, err := w.deps.Index.BuiltAt()
 	if err != nil {
 		rep.Errors++

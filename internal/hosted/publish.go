@@ -479,8 +479,10 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		// by a failure here blocks nothing under overwrite, so it is logged.
 		if err := s.d.Store.DeleteRecord(cctx, store.TombstoneKey(repo, u.Key)); err != nil {
 			s.log.Warn("tombstone not removed after a publish over it", "repo", repo, "key", u.Key, "err", err)
-		} else if err := s.d.Index.DeleteTombstone(repo, u.Key); err != nil {
-			s.log.Warn("index write failed", "op", "delete tombstone", "repo", repo, "key", u.Key, "err", err)
+		} else {
+			// A tombstone row left behind is stale: the resync removes it
+			// (Plan Q final review I2).
+			s.d.Engine.HostedIndexFailed("delete tombstone", id, s.d.Index.DeleteTombstone(repo, u.Key))
 		}
 	}
 	s.setFull(repo, false)

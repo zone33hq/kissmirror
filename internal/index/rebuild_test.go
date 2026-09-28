@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -166,9 +165,11 @@ func TestBuildsCountsFinishedRebuilds(t *testing.T) {
 	}
 }
 
-// A write that failed marks the index stale (Plan Q ruling Q41): not ready
-// at once and after a restart, until a rebuild restores it.
-func TestMarkStale(t *testing.T) {
+// A hosted write that failed marks the hosted part of the index stale (Plan
+// Q final review I2): at once and after a restart, and never the whole
+// index, which stays ready for cleanup, search and the proxy listings.
+// Only a resync that no mark ran across clears it, in the database too.
+func TestMarkHostedStale(t *testing.T) {
 	st := newStore(t)
 	path := filepath.Join(t.TempDir(), FileName)
 	ix, err := Open(path)
@@ -179,57 +180,61 @@ func TestMarkStale(t *testing.T) {
 	if _, err := ix.Rebuild(context.Background(), st, t0); err != nil || !ix.Ready() {
 		t.Fatalf("rebuild: %v, ready %v", err, ix.Ready())
 	}
-	if err := ix.MarkStale(); err != nil {
+	if ix.HostedStale() {
+		t.Fatal("a new index is hosted stale")
+	}
+	if err := ix.MarkHostedStale(); err != nil {
 		t.Fatal(err)
 	}
-	if ix.Ready() {
-		t.Fatal("ready after a failed write")
+	if !ix.HostedStale() || !ix.Ready() {
+		t.Fatalf("after a failed hosted write: hosted stale %v, ready %v; want true, true", ix.HostedStale(), ix.Ready())
 	}
 	ix.Close()
 	if ix, err = Open(path); err != nil {
 		t.Fatal(err)
 	}
-	if ix.Ready() {
-		t.Fatal("ready after a restart")
+	if !ix.HostedStale() || !ix.Ready() {
+		t.Fatalf("after a restart: hosted stale %v, ready %v; want true, true", ix.HostedStale(), ix.Ready())
 	}
-	if _, err := ix.Rebuild(context.Background(), st, t0); err != nil || !ix.Ready() {
-		t.Fatalf("rebuild: %v, ready %v", err, ix.Ready())
+	// A resync that a mark ran across does not clear it.
+	marks := ix.HostedStaleMarks()
+	if err := ix.MarkHostedStale(); err != nil {
+		t.Fatal(err)
 	}
-}
-
-// staleDuringWalk is a store whose walk sees a write fail on the way.
-type staleDuringWalk struct {
-	*store.FS
-	ix *Index
-}
-
-func (s staleDuringWalk) Walk(ctx context.Context, fn func(*store.Meta) error) error {
-	if err := s.ix.MarkStale(); err != nil {
-		return err
+	if cleared, err := ix.ClearHostedStale(marks); cleared || err != nil || !ix.HostedStale() {
+		t.Fatalf("a resync across a mark: cleared %v, %v, stale %v", cleared, err, ix.HostedStale())
 	}
-	return s.FS.Walk(ctx, fn)
-}
-
-// A rebuild that a failed write ran across leaves the index not ready: its
-// walk may have passed the object (Plan Q ruling Q41).
-func TestRebuildAcrossAFailedWriteIsNotReady(t *testing.T) {
-	st := newStore(t)
-	ix := newIndex(t)
-	_, err := ix.Rebuild(context.Background(), staleDuringWalk{FS: st, ix: ix}, t0)
-	if !errors.Is(err, ErrStale) || ix.Ready() {
-		t.Fatalf("got %v, ready %v; want ErrStale, not ready", err, ix.Ready())
+	marks = ix.HostedStaleMarks()
+	if cleared, err := ix.ClearHostedStale(marks); !cleared || err != nil || ix.HostedStale() {
+		t.Fatalf("a resync: cleared %v, %v, stale %v", cleared, err, ix.HostedStale())
 	}
-	if _, err := ix.Rebuild(context.Background(), st, t0); err != nil || !ix.Ready() {
-		t.Fatalf("the next rebuild: %v, ready %v", err, ix.Ready())
+	ix.Close()
+	if ix, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	if ix.HostedStale() {
+		t.Fatal("the clear was not recorded")
+	}
+	// A full rebuild neither needs nor clears the mark: it never deletes.
+	if err := ix.MarkHostedStale(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ix.Rebuild(context.Background(), st, t0); err != nil || !ix.HostedStale() {
+		t.Fatalf("rebuild: %v, hosted stale %v", err, ix.HostedStale())
 	}
 }
 
-// Late.MarkStale marks the index that is open; without one it does nothing.
-func TestLateMarkStale(t *testing.T) {
+// Late.MarkHostedStale marks the index that is open; without one it does
+// nothing. A late open marks it itself: the removals of hosted rows made
+// while there was no index went nowhere.
+func TestLateMarkHostedStale(t *testing.T) {
 	st := newStore(t)
 	l := NewLate(filepath.Join(t.TempDir(), FileName), st, nil, nil, nil, nil)
-	if err := l.MarkStale(); err != nil {
-		t.Fatal(err)
+	if err := l.MarkHostedStale(); err != nil || l.HostedStale() {
+		t.Fatalf("%v, stale %v", err, l.HostedStale())
+	}
+	if cleared, err := l.ClearHostedStale(l.HostedStaleMarks()); cleared || err != nil {
+		t.Fatalf("without an index: cleared %v, %v", cleared, err)
 	}
 	l.Start(context.Background())
 	defer l.Close()
@@ -239,10 +244,22 @@ func TestLateMarkStale(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if err := l.MarkStale(); err != nil || l.Ready() {
-		t.Fatalf("%v, ready %v", err, l.Ready())
+	if l.HostedStale() {
+		t.Fatal("an index opened at start is hosted stale")
 	}
-	if !l.Fill(context.Background()) || !l.Ready() {
-		t.Fatal("the fill did not restore it")
+	if err := l.MarkHostedStale(); err != nil || !l.HostedStale() || !l.Ready() {
+		t.Fatalf("%v, hosted stale %v, ready %v", err, l.HostedStale(), l.Ready())
+	}
+	if cleared, err := l.ClearHostedStale(l.HostedStaleMarks()); !cleared || err != nil || l.HostedStale() {
+		t.Fatalf("cleared %v, %v, stale %v", cleared, err, l.HostedStale())
+	}
+
+	late := NewLate(filepath.Join(t.TempDir(), FileName), st, nil, nil, nil, nil)
+	if err := late.open(true); err != nil {
+		t.Fatal(err)
+	}
+	defer late.Close()
+	if !late.HostedStale() {
+		t.Fatal("a late open is not hosted stale")
 	}
 }

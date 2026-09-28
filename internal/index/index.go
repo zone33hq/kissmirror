@@ -62,6 +62,12 @@ const (
 	// rebuild could not write, its sidecar being gone already. The row goes
 	// with the index; a fresh index gets the time of its own first rebuild.
 	builtName = "built_at"
+	// hostedStaleName is the row of the schema table that says whether a
+	// write about a hosted object failed since the last hosted resync
+	// finished: 1 while it is owed, absent or 0 otherwise (Plan Q final
+	// review I2). It survives a restart, so that the resync the process
+	// owed is run by the next one.
+	hostedStaleName = "hosted_stale"
 	// walLimit caps the WAL file. SQLite never shrinks one without it, and
 	// a long cursor whose callback writes can grow it without end.
 	walLimit = 64 << 20
@@ -153,13 +159,16 @@ type Index struct {
 	ready    atomic.Bool
 	replaced error
 
-	// stale counts the writes the index was told failed (MarkStale), under
-	// completion, which also covers a rebuild's writing of its completion:
-	// a rebuild that ran across a failed write does not mark the index
-	// ready, since its walk may have passed the object before its sidecar
-	// was written (Plan Q ruling Q41).
-	completion sync.Mutex
-	stale      uint64
+	// hostedStale says that a write about a hosted object failed, so that
+	// the hosted part of the index no longer describes the store (Plan Q
+	// final review I2): the hosted checks refuse while it is set, and the
+	// hosted resync clears it. It is kept in the schema table too
+	// (hostedStaleName), so that a restart resyncs. hostedMarks counts the
+	// marks, under completion: a resync that a mark ran across does not
+	// clear the flag, since its walk may have passed the object.
+	completion  sync.Mutex
+	hostedMarks uint64
+	hostedStale atomic.Bool
 }
 
 func dsn(path string) string {
@@ -278,8 +287,12 @@ func (ix *Index) init() error {
 	if _, err := ensureTable(tx, "stats", statsVersion, createStats); err != nil {
 		return err
 	}
-	var complete int
+	var complete, hostedStale int
 	err = tx.QueryRow(`SELECT version FROM schema WHERE name = ?`, completeName).Scan(&complete)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	err = tx.QueryRow(`SELECT version FROM schema WHERE name = ?`, hostedStaleName).Scan(&hostedStale)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -289,6 +302,7 @@ func (ix *Index) init() error {
 	// The rows of an unfinished rebuild are kept: upserts are idempotent, so
 	// the next rebuild completes them. Only Ready is withheld.
 	ix.ready.Store(objectsKept && complete == 1)
+	ix.hostedStale.Store(hostedStale == 1)
 	return nil
 }
 
@@ -333,31 +347,72 @@ func (ix *Index) markIncomplete() error {
 	return nil
 }
 
-// ErrStale is a rebuild that a failed write ran across (MarkStale): it is
-// not complete, and the next one is (the rebuild worker's next pass).
-var ErrStale = errors.New("index: a write failed while the index was rebuilt")
-
-// MarkStale records that a write to the index failed, so that it no longer
-// describes the store (Plan Q ruling Q41): Ready is false at once, whatever
-// the database answers, and the objects table is marked incomplete in the
-// database too, so that a restart rebuilds it as well. The next rebuild
-// (Late.Fill, which the rebuild worker calls every minute) restores it; one
-// under way when the write failed does not. The error is the database's,
-// when it could not record the mark: Ready is false all the same until the
-// process stops.
+// MarkHostedStale records that a write to the index about a hosted object
+// failed (a row, a row's removal, a tombstone), so that the hosted part of
+// the index no longer describes the store (Plan Q final review I2, which
+// replaces ruling Q41's instance-wide mark). HostedStale is true at once,
+// whatever the database answers, and the mark is kept in the database too,
+// so that a restart resyncs as well. The hosted resync
+// (hosted.Service.Resync, which the rebuild worker runs every minute while
+// the mark stands) clears it; one under way when the write failed does
+// not. Ready is not affected: cleanup, the disk watch, search and the proxy
+// listings read the proxy rows, which the failed write did not touch.
 //
-// The hosted checks that read the index to refuse a publish (the identity
-// of a file, the state of its release, Plan Q rulings Q28, Q31) fail closed
-// on it: they wait for Ready.
-func (ix *Index) MarkStale() error {
+// The error is the database's, when it could not record the mark: the
+// mark holds in memory all the same, until a resync clears it or the
+// process stops, and a restart before the resync does not know it is owed.
+func (ix *Index) MarkHostedStale() error {
 	ix.completion.Lock()
 	defer ix.completion.Unlock()
-	ix.stale++
-	ix.ready.Store(false)
-	if err := setComplete(ix.w, 0); err != nil {
+	ix.hostedMarks++
+	ix.hostedStale.Store(true)
+	if err := setSchema(ix.w, hostedStaleName, 1); err != nil {
 		return fmt.Errorf("index: %w", err)
 	}
 	return nil
+}
+
+// HostedStale reports whether a hosted write failed since the last hosted
+// resync finished (MarkHostedStale): the checks that read the hosted rows
+// and tombstones to refuse a publish or to act on a unit wait for it to be
+// false (hosted spec §15, Plan Q final review I2).
+func (ix *Index) HostedStale() bool { return ix.hostedStale.Load() }
+
+// HostedStaleMarks is the number of MarkHostedStale calls so far, which a
+// hosted resync reads before it walks the store and hands back to
+// ClearHostedStale once it is done.
+func (ix *Index) HostedStaleMarks() uint64 {
+	ix.completion.Lock()
+	defer ix.completion.Unlock()
+	return ix.hostedMarks
+}
+
+// ClearHostedStale clears the hosted mark after a hosted resync that read
+// HostedStaleMarks as marks before its walk, and reports whether it did: a
+// mark made since (a write that failed while the resync ran, whose object
+// its walk may have passed) keeps it, for the next resync. The mark is
+// cleared in the database first; when that fails it stands in memory too,
+// and the error is returned.
+func (ix *Index) ClearHostedStale(marks uint64) (bool, error) {
+	ix.completion.Lock()
+	defer ix.completion.Unlock()
+	if ix.hostedMarks != marks {
+		return false, nil
+	}
+	if err := setSchema(ix.w, hostedStaleName, 0); err != nil {
+		return false, fmt.Errorf("index: %w", err)
+	}
+	ix.hostedStale.Store(false)
+	return true, nil
+}
+
+// setSchema writes one integer row of the schema table.
+func setSchema(e interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}, name string, version int64) error {
+	_, err := e.Exec(`INSERT INTO schema (name, version) VALUES (?, ?)
+		ON CONFLICT (name) DO UPDATE SET version = excluded.version`, name, version)
+	return err
 }
 
 // SetReconciledAt records when a reconcile pass finished.

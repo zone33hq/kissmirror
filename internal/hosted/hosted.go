@@ -53,8 +53,10 @@ var (
 	ErrBody = errors.New("hosted: the upload body could not be read")
 	// ErrNotFound is a delete of a key that holds nothing.
 	ErrNotFound = errors.New("hosted: not found")
-	// ErrIndexNotReady is a listing asked for while the index is being
-	// built: a hosted listing is rendered from it (hosted spec §8.1).
+	// ErrIndexNotReady is a listing, a page, a check or a unit operation
+	// asked for while the index is being built, or while its hosted part is
+	// stale after a failed write (Plan Q final review I2): each reads the
+	// hosted rows or tombstones (hosted spec §8.1, §15).
 	ErrIndexNotReady = errors.New("hosted: the index is not ready")
 	// ErrUnreadable is a change of a hosted key whose sidecar is there but
 	// cannot be read, or names another object (Plan P re-review N1): what
@@ -105,6 +107,17 @@ const UploadIdle = 60 * time.Second
 // operation.
 type Index interface {
 	Ready() bool
+	// HostedStale says that a write about a hosted object failed since the
+	// last hosted resync (Plan Q final review I2): what reads the hosted
+	// rows waits for it to be false, as it waits for Ready. MarkHostedStale
+	// sets it, and Resync reads HostedStaleMarks before its walk and hands
+	// them to ClearHostedStale after.
+	HostedStale() bool
+	MarkHostedStale() error
+	HostedStaleMarks() uint64
+	ClearHostedStale(marks uint64) (bool, error)
+	// Delete removes a hosted row the resync found without its sidecar.
+	Delete(repo, upstream, key string) error
 	HostedRows(repo, afterKey string, limit int) ([]index.Row, error)
 	// Get is one row, for a unit source's lookup of one unit by its name.
 	Get(repo, upstream, key string) (index.Row, bool, error)
@@ -121,6 +134,8 @@ type Index interface {
 	// judges and accept-missing removes (hosted spec §11).
 	Pointers(repo, kind, scope string) ([]index.Pointer, error)
 	DeletePointer(repo, kind, scope, name string) error
+	// PutPointer writes a pointer the resync found in records/.
+	PutPointer(p index.Pointer) error
 }
 
 // Auditor writes one audit record of a hosted action (Plan P design §5.1):
@@ -155,6 +170,9 @@ type Store interface {
 	// of bytes that have neither sidecar nor row only when the tombstone
 	// names them (Plan P final review I1).
 	HashObject(ctx context.Context, id store.ID) (string, time.Time, error)
+	// WalkHosted is Walk over the hosted repos' objects only: what the
+	// hosted resync reads (Plan Q final review I2).
+	WalkHosted(ctx context.Context, fn func(*store.Meta) error) error
 }
 
 // Deps is what the service is built from. Events, Metrics, Logger, Now and
@@ -204,6 +222,10 @@ type Service struct {
 
 	// gens are the pages' change counters (pages.go, Plan Q ruling Q12).
 	gens *generations
+
+	// resyncing is held by the hosted resync that runs (resync.go): one at
+	// a time.
+	resyncing sync.Mutex
 }
 
 // The results of kissmirror_hosted_uploads_total.
@@ -301,12 +323,21 @@ func hostedID(repo, key string) (store.ID, error) {
 	return id, nil
 }
 
+// IndexReady reports whether the hosted rows and tombstones of the index
+// describe the store: the index is ready, and no hosted write failed since
+// the last hosted resync (Plan Q final review I2). Every check, listing,
+// page and unit operation that reads them answers ErrIndexNotReady
+// otherwise, and a format asks it before it serves a cached page.
+func (s *Service) IndexReady() bool {
+	return s.d.Index.Ready() && !s.d.Index.HostedStale()
+}
+
 // List returns up to limit objects of a hosted repo ordered by key, after
 // afterKey: what a hosted listing renders (hosted spec §8.1). It answers
-// ErrIndexNotReady while the index is being built, rather than a listing
-// that looks empty.
+// ErrIndexNotReady while the index is being built or its hosted part is
+// stale, rather than a listing that looks empty or wrong.
 func (s *Service) List(repo string, afterKey string, limit int) ([]index.Row, error) {
-	if !s.d.Index.Ready() {
+	if !s.IndexReady() {
 		return nil, ErrIndexNotReady
 	}
 	return s.d.Index.HostedRows(repo, afterKey, limit)

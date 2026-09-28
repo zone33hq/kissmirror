@@ -140,8 +140,8 @@ func (s *Service) deleteLocked(ctx context.Context, c authz.Caller, repo *config
 		return failed(fmt.Errorf("hosted: tombstone of %s: %w", id, err))
 	}
 	// A tombstone the index does not have lets a respelling of the file
-	// through: the index is then stale until it is rebuilt (Plan Q ruling
-	// Q41).
+	// through: the hosted part of the index is then stale until the hosted
+	// resync restores it (Plan Q final review I2).
 	s.d.Engine.HostedIndexFailed("put tombstone", id, s.d.Index.PutTombstone(index.TombstoneFromRecord(&t)))
 	if err := s.d.Engine.DeleteHosted(cctx, id); err != nil {
 		return failed(fmt.Errorf("hosted: delete %s: %w", id, err))

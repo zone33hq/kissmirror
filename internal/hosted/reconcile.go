@@ -268,7 +268,7 @@ func (s *Service) AcceptMissing(ctx context.Context, c authz.Caller, repo *confi
 	if err := s.hostedRepo(repo); err != nil {
 		return rep, err
 	}
-	if !s.d.Index.Ready() {
+	if !s.IndexReady() {
 		return rep, ErrIndexNotReady
 	}
 	lost, held, err := s.lostObjects(ctx, repo.Name)

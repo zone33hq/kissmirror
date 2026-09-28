@@ -281,7 +281,7 @@ func (s *Service) sameFile(ctx context.Context, repo *config.Repo, key, pkg stri
 	if repo.Format != config.FormatPyPI {
 		return "", false, fmt.Errorf("%w: the upload of %s asks for the same file among a %s repo's packages", ErrInternal, key, repo.Format)
 	}
-	if !s.d.Index.Ready() {
+	if !s.IndexReady() {
 		return "", false, ErrIndexNotReady
 	}
 	found := ""
@@ -339,7 +339,7 @@ type inheritance struct {
 // holds are written. A sidecar that cannot be read gives what its row says,
 // the reason, without who and when.
 func (s *Service) releaseState(ctx context.Context, repo *config.Repo, pkg, key, version string) (inheritance, error) {
-	if !s.d.Index.Ready() {
+	if !s.IndexReady() {
 		return inheritance{}, ErrIndexNotReady
 	}
 	release := PyPIReleaseKey(version)

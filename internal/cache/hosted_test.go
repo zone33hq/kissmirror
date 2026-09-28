@@ -504,7 +504,8 @@ func TestRemoveHostedOrphanNeedsTheSidecarGoneAndTheSameFile(t *testing.T) {
 	}
 }
 
-// staleCountingIndex fails every write, and counts the times it is marked stale.
+// staleCountingIndex fails every write, and counts the times its hosted
+// part is marked stale.
 type staleCountingIndex struct {
 	*index.Index
 	stale int
@@ -514,16 +515,16 @@ func (x *staleCountingIndex) Upsert(index.Row) error { return errors.New("index:
 func (x *staleCountingIndex) Delete(repo, upstream, key string) error {
 	return errors.New("index: disk I/O error")
 }
-func (x *staleCountingIndex) MarkStale() error {
+func (x *staleCountingIndex) MarkHostedStale() error {
 	x.stale++
-	return x.Index.MarkStale()
+	return x.Index.MarkHostedStale()
 }
 
 // A hosted index write that fails leaves the operation done (the sidecar is
-// the truth) and marks the index stale, which the hosted checks that read
-// it wait for (Plan Q re-review N4, ruling Q41); a write that works marks
-// nothing.
-func TestAFailedHostedIndexWriteMarksTheIndexStale(t *testing.T) {
+// the truth) and marks the hosted part of the index stale, which the hosted
+// checks wait for, never the whole index, which cleanup and the proxy
+// listings read (Plan Q final review I2); a write that works marks nothing.
+func TestAFailedHostedIndexWriteMarksTheHostedIndexStale(t *testing.T) {
 	g := newRig(t)
 	if _, err := g.ix.Rebuild(ctx, g.st, g.clock.now()); err != nil {
 		t.Fatal(err)
@@ -532,7 +533,7 @@ func TestAFailedHostedIndexWriteMarksTheIndexStale(t *testing.T) {
 	if err := g.eng.CommitStaged(ctx, id, g.staged("first"), hostedMeta(g, "first")); err != nil {
 		t.Fatal(err)
 	}
-	if !g.ix.Ready() {
+	if g.ix.HostedStale() {
 		t.Fatal("a write that worked marked the index stale")
 	}
 	fi := &staleCountingIndex{Index: g.ix}
@@ -540,8 +541,8 @@ func TestAFailedHostedIndexWriteMarksTheIndexStale(t *testing.T) {
 	if err := g.eng.CommitStaged(ctx, id, g.staged("second"), hostedMeta(g, "second")); err != nil {
 		t.Fatal(err)
 	}
-	if fi.stale != 1 || g.ix.Ready() {
-		t.Fatalf("after a failed upsert: marked %d, ready %v", fi.stale, g.ix.Ready())
+	if fi.stale != 1 || !g.ix.HostedStale() || !g.ix.Ready() {
+		t.Fatalf("after a failed upsert: marked %d, hosted stale %v, ready %v", fi.stale, g.ix.HostedStale(), g.ix.Ready())
 	}
 	if err := g.eng.UpdateHosted(ctx, id, func(m *store.Meta) error { m.Record.State = store.StateYanked; return nil }); err != nil {
 		t.Fatal(err)
@@ -556,5 +557,84 @@ func TestAFailedHostedIndexWriteMarksTheIndexStale(t *testing.T) {
 	g.reg.WriteText(&b)
 	if !strings.Contains(b.String(), "kissmirror_index_write_errors_total 3") {
 		t.Errorf("the failed writes are not counted:\n%s", b.String())
+	}
+}
+
+// The row removals of DeleteHostedIfGone and DeleteHostedWithoutSidecar go
+// the way of every other hosted index write (Plan Q final review I2): the
+// removal stands, answered as done, and a row that could not be removed
+// marks the hosted part stale for the resync to remove.
+func TestAFailedRowRemovalOfALostObjectMarksTheHostedIndexStale(t *testing.T) {
+	g := newRig(t)
+	root := g.st.Root()
+	lost, bare := hostedID("dir/lost.txt"), hostedID("dir/bare.txt")
+	for _, id := range []store.ID{lost, bare} {
+		if err := g.eng.CommitStaged(ctx, id, g.staged(id.Key), hostedMeta(g, id.Key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(root, "objects", "tools", store.HostedUpstream, "dir", "lost.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "meta", "tools", store.HostedUpstream, "dir", "bare.txt.json")); err != nil {
+		t.Fatal(err)
+	}
+	fi := &staleCountingIndex{Index: g.ix}
+	g.eng.index = fi
+	if gone, err := g.eng.DeleteHostedIfGone(ctx, lost); !gone || err != nil {
+		t.Errorf("if gone: removed %v, %v", gone, err)
+	}
+	if gone, err := g.eng.DeleteHostedWithoutSidecar(ctx, bare); !gone || err != nil {
+		t.Errorf("without sidecar: removed %v, %v", gone, err)
+	}
+	if fi.stale != 2 || !g.ix.HostedStale() {
+		t.Errorf("marked %d times, hosted stale %v; want 2, true", fi.stale, g.ix.HostedStale())
+	}
+}
+
+// ReindexHosted writes a hosted row as the store has it, under the
+// object's lock (Plan Q final review I2): a missing row comes back, a ghost
+// row goes, a row keeps its last access, and the row of a lost object, or
+// of one whose sidecar cannot be read, stays for reconcile to judge.
+func TestReindexHosted(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	root := g.st.Root()
+	missing, ghost, used, lost, garbled := hostedID("dir/missing.txt"), hostedID("dir/ghost.txt"), hostedID("dir/used.txt"),
+		hostedID("dir/lost.txt"), hostedID("dir/garbled.txt")
+	for _, id := range []store.ID{missing, ghost, used, lost, garbled} {
+		if err := g.eng.CommitStaged(ctx, id, g.staged(id.Key), hostedMeta(g, id.Key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := g.ix.Delete(missing.Repo, missing.Upstream, missing.Key); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"objects/tools/_hosted/dir/ghost.txt", "meta/tools/_hosted/dir/ghost.txt.json", "objects/tools/_hosted/dir/lost.txt"} {
+		if err := os.Remove(filepath.Join(root, filepath.FromSlash(p))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "meta", "tools", store.HostedUpstream, "dir", "garbled.txt.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at := g.clock.now().Add(time.Hour).Truncate(time.Second)
+	if err := g.ix.ApplyAccess([]index.Access{{Repo: used.Repo, Upstream: used.Upstream, Key: used.Key, At: at, Hits: 3}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []store.ID{missing, ghost, used, lost, garbled} {
+		if err := g.eng.ReindexHosted(ctx, id); err != nil {
+			t.Fatalf("%s: %v", id.Key, err)
+		}
+	}
+	for id, want := range map[store.ID]bool{missing: true, ghost: false, used: true, lost: true, garbled: true} {
+		if _, ok, _ := g.ix.Get(id.Repo, id.Upstream, id.Key); ok != want {
+			t.Errorf("%s: row %v, want %v", id.Key, ok, want)
+		}
+	}
+	if row, _, _ := g.ix.Get(used.Repo, used.Upstream, used.Key); !row.LastAccess.Equal(at) || row.Hits != 3 {
+		t.Errorf("the used row: last access %v, hits %d; want %v, 3", row.LastAccess, row.Hits, at)
+	}
+	if err := g.eng.ReindexHosted(ctx, rawID("up", "a.txt")); !errors.Is(err, ErrNotHosted) {
+		t.Errorf("proxy ID: %v", err)
 	}
 }

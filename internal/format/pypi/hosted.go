@@ -539,6 +539,13 @@ func (h *hostedHandler) page(w http.ResponseWriter, r *http.Request, project str
 		http.Error(w, "no acceptable representation: ask for HTML or PEP 691 JSON", http.StatusNotAcceptable)
 		return cache.Outcome{Status: http.StatusNotAcceptable}
 	}
+	// A page cached from rows that a failed write has since made wrong is
+	// not served, like one that would be rendered from them (Plan Q final
+	// review I2).
+	if !h.f.deps.Hosted.IndexReady() {
+		w.Header().Set("Retry-After", "30")
+		return cache.Fail(w, http.StatusServiceUnavailable, cache.Failed, "", "the index is being built: pages are back in a moment")
+	}
 	gen := h.f.deps.Hosted.Generation(h.repo.Name, project)
 	k := pageKey{repo: h.repo.Name, upstream: store.HostedUpstream, project: project, json: out.IsJSON(), gen: gen}
 	doc, ok := h.f.pages.Get(k)
@@ -686,9 +693,11 @@ func (h *hostedHandler) root(w http.ResponseWriter, r *http.Request) cache.Outco
 		return cache.Outcome{Status: http.StatusNotAcceptable}
 	}
 	ix := h.f.deps.Index
-	if ix == nil || !ix.Ready() {
+	if ix == nil || !h.f.deps.Hosted.IndexReady() {
 		// A hosted repo's listing is its content, not a cache's: an empty
-		// one would say that nothing was ever published.
+		// one would say that nothing was ever published, and one read while
+		// the hosted part of the index is stale may be wrong (Plan Q final
+		// review I2).
 		w.Header().Set("Retry-After", "30")
 		return cache.Fail(w, http.StatusServiceUnavailable, cache.Failed, "", "the index is being built: the listing is back in a moment")
 	}
