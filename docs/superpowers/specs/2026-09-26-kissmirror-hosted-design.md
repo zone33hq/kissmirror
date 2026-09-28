@@ -383,3 +383,54 @@ Plan R was drafted code first like Plans P and Q (five lanes, a whole-draft revi
 
 **The hosted resync (all hosted formats)**
 - The resync skips an unreadable sidecar whose index row exists, keeping that row. An unreadable tombstone or pointer record, a sidecar without a row, or a directory under `meta/<repo>/_hosted` or `records/<repo>` it cannot read keeps the hosted part stale: identity checks depend on them, so uploads, pages and packuments, listings, yank, hold, release and dist-tag changes answer 503 until an admin makes the named file readable or restores it (one log line per pass names it). Only entries of configured hosted repos keep the mark: an unreadable entry of a proxy repo, or of a repo no longer configured, is passed over and logged. The pointer step takes the package lock.
+
+## 17. Amendments from the drafting of Plan S (hosted OCI)
+
+Plan S was drafted code first like Plans P to R (five lanes, a whole-draft review, two fix rounds, a scoped re-review, an integration pass after Plan R merged), with every flow run against docker 29, buildx with BuildKit 0.33, crane, oras 1.3, cosign 3.1, helm 3 and 4, skopeo 1.22 and podman 5.8, and the distribution-spec conformance suite v1.1.1 (pull, push, content discovery and content management: 74 passed, 5 skipped by configuration). What it settled for OCI, beyond §8.4:
+
+**Keys, digests and names**
+- A layer is `blobs/sha256/<hex>` in the shared blob tree, with a reference in the repo's `_hosted`; a manifest is `manifests/<image>/-/sha256/<hex>`, whose record names the image as its package and `sha256:<hex>` as its version; a tag is a pointer record (`tags/<image>/<tag>.json`), as dist-tags are.
+- Only `sha256:` and 64 lower-case hexadecimal digits are accepted, in URLs, descriptors, subjects and admin units: nothing is canonicalised, and sha512 answers `DIGEST_INVALID` "only sha256 digests are supported".
+- An image name follows the distribution grammar, lower case, at most 255 bytes, each segment at most 250 (a store key's segment), no segment ending in `.json` (its tags' records would collide with a parent image's tag). OCI tags are case-sensitive: npm's case-folding check does not apply to them.
+- OCI keeps no tombstones: a deleted digest can be pushed again, and its history is the audit log. `tombstone rm` on an oci repo says so.
+
+**Manifests**
+- §8.4's "any media type" applies to configs, layers and `artifactType`; a manifest itself is one of the four known types (OCI image manifest and index, Docker v2 manifest and list). Schema 1 is refused.
+- A manifest is at most 4 MiB, parsed within bounds (10,000 descriptors, depth 64, 16 KiB of top-level annotations); a member spelled in another case, or given twice, is refused, so that the checked and the pulled lists cannot differ. The body's `mediaType` and the Content-Type must agree when both are there; either alone decides (helm sends no `mediaType`). Descriptors need a media type; a missing size is 0 (docker omits it for the empty layer); embedded `data` must match its size and digest. Non-distributable layers (`urls`, foreign media types) are refused `MANIFEST_INVALID`.
+- Every config and layer must be a layer of this repo, every child manifest a manifest of this image: otherwise `MANIFEST_BLOB_UNKNOWN` or `MANIFEST_UNKNOWN` (400). An index entry whose media type is not a manifest type is a layer (BuildKit's `image-manifest=false` cache is such an index). Declared sizes are not compared with the stored layers, as distribution does. The subject may be absent.
+- The row's summary keeps the digests the manifest references, bounded at 64 KiB (about 900 digests); a larger manifest is refused `MANIFEST_INVALID` rather than stored without its references.
+- A PUT with a subject answers `OCI-Subject`, so oras and cosign write no fallback tag. A manifest by tag is served `no-cache`, by digest immutable; stored bytes are served whatever the Accept.
+
+**Uploads**
+- Monolithic (`POST ?digest=`), `POST` then `PUT`, streamed or placed `PATCH` (`Content-Range` exactly `start-end`, else 416 with `Range`), `GET` status and `DELETE` cancel (at write). A session belongs to its principal (another gets `BLOB_UPLOAD_UNKNOWN`), lives in memory with its tmp file, and ends after an hour idle, five minutes if it never received a byte, or at a restart. At most 256 open sessions per repo and 64 per principal (429 `TOOMANYREQUESTS`); `max_upload` bounds a session's total (413 `SIZE_INVALID` ends it); disk space is checked per chunk (507).
+- A mount (`?mount=&from=`) tries `from` as a repo, then the default repo, then this repo, each only when the caller can read it, and answers 201 when that repo holds the layer; otherwise 202 and an upload, which reveals nothing. A mount onto a lost reference is refused so that the upload restores it.
+- A blob `DELETE` is 405 `UNSUPPORTED`: layers go by the collection.
+
+**Tags, holds and deletes**
+- Tag writes take the image's package lock; a tag cannot be re-pointed while its record is unreadable if it is immutable. An immutable tag re-pointed to another digest is 409 `DENIED` "tag X is immutable (immutable_tags)", audited; the same digest answers 201 and writes nothing; the manifest by digest is stored either way. A client cannot remove an immutable tag, by untagging or by deleting its manifest: `kissmirror oci delete <repo> <unit>` (admin) and retention can.
+- An image holds at most 10,000 tags (400 `DENIED`, audited "too many tags"), counted from the records, not npm's 1,000. Tag removals are written in one batch (each directory synced once), which keeps "the changes before a failing one stand".
+- `untagged_at` is written into a manifest's record when a tag leaves it, before the pointer moves, and fails the move closed if it cannot be written.
+- Units are `<image>:<tag>` and `<image>@sha256:<hex>`. A hold by tag holds the manifest the tag names, its children and its referrers, and remembers the tag: a release by that tag frees it only while the hold still names it, else the release names the digest to use. A hold does not freeze the tag name; `immutable_tags` does.
+- A client `DELETE` by tag untags (202, audited `tag.delete`); by digest it removes the manifest and its tags (202), refused 409 `DENIED` when held, when an immutable tag names it, or when a kept index lists it. A client delete does not cascade to children or referrers; retention and an admin's delete do, and an admin may delete a referrer by its digest. A whole-image delete does not exist.
+- Retention: `keep_*` count an image's tags; `untagged_days` counts from `untagged_at` (a never-tagged manifest from its publish); untagged children and referrers stay while their index or subject stays.
+
+**Layers go by collection**
+- §8.4's "a layer goes when its last reference goes" becomes: at the nightly pass, for every hosted oci repo with or without rules, a layer that no manifest record of the repo references and that has not been used for 24 hours (its publish, a mount, an identical upload, a HEAD or GET) is removed, without a tombstone, under its layer lock and checked again there. The mark is read from the manifest records, not the index, and waits for the index to be ready; an unreadable record stops the collection (event, `gc_error`). One `retention.pass` record per repo carries the count, the bytes and the first 100 digests, written before the sweep, fail closed. A pass the safety valve stopped collects nothing. The collection finishes a layer a kill left half removed.
+- Reconcile never removes the bytes of a layer whose reference is lost: it reports it (`HostedNoSidecar`) and leaves unreferenced ones to the collection.
+
+**Listings and referrers**
+- `tags/list` gives every tag, with `n`, `last` and `Link`. `_catalog` lists the images of the hosted oci repos the caller can read (a repo's images under `<repo>/`, the default repo's bare, a listener's own), never proxy repos, paged at 1,000 with `Link`; anonymous with nothing readable is challenged, a token with nothing readable gets an empty list.
+- `GET …/referrers/<digest>` answers an image index of the image's manifests whose subject is that digest (found in the index, then decoded), with `?artifactType=` applied and `OCI-Filters-Applied`, paged at 4 MiB with `Link`; an image with more than 10,000 manifests answers 500 rather than a partial list.
+- Tag resolution and tag writes read the records, so pulls and pushes by tag work while the hosted part is stale; listings, referrers and deletes answer 503 then.
+
+**Configuration and serving**
+- A hosted oci repo may be `oci.default_repo` or have a `listen:`. `oci.default_repo` is required only while a proxy oci repo is enabled; without one, `/v2/` is answered by the server and a bare `/v2/<name>` is `NAME_UNKNOWN`.
+- podman, skopeo and buildah (containers/image) ping `/v2/` without credentials and never send them when it answers 200, which it does on a listener whose anonymous group reads an oci repo. Such a listener serving a hosted oci repo is warned about at start and on the dashboard (to viewers who can read the repo); the guides push through the hosted repo's own `listen:` port. A Bearer token flow is a later step.
+- Every OCI answer's error is the distribution JSON (`{"errors":[…]}`), the proxy's included; client texts carry no internal prefixes or store messages.
+
+**Operations and guides**
+- `kissmirror oci delete <repo> <unit>` (admin, `/hosted/oci/delete`) deletes a unit, immutable tags included; `kissmirror hold` prints the digest it held. The retention page shows image, tag or digest, what keeps a manifest, and the last collection's count; the plan does not preview the collection. Yank, `pypi delete` and `tombstone rm` on an oci repo name what to use instead.
+- Guides: docker login and push, buildx multi-platform and registry cache, crane, oras, helm, cosign (offline key pair; referrers), podman and skopeo through the repo's port, and the lifecycle layout (`apps` with immutable release tags and `untagged_days`, `buildcache`); the mirror guides are for proxy repos only.
+
+**All hosted formats**
+- The index records that it is open. A start after a process that did not stop cleanly (a kill, or a shutdown whose grace ran out with handlers still running) marks the hosted part stale and runs the hosted resync at once, not at the weekly reconcile, since a kill between a hosted commit and its row's write leaves an object without its row. Until it ends, hosted listings, uploads that check identities and deletes answer 503 (§16's resync).
