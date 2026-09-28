@@ -1,7 +1,10 @@
 // Package hostedapi is the operators' side of hosted repositories (hosted
 // spec §7.1, §8.2, §9.3 to §9.5, §11): retention plans and runs, holds and
 // releases, yanks and unyanks, deletes of a pypi release, tombstone
-// removals, reconcile and accept-missing. Ops checks the admin right
+// removals, reconcile and accept-missing. An npm repo's unit, a version, is
+// named <package>@<version> (Plan R ruling R13); its deprecations, dist-tags
+// and unpublishes are the clients' (npm deprecate, dist-tag, unpublish), so
+// no endpoint here does them. Ops checks the admin right
 // through authz and calls the hosted service and the workers, which audit
 // what they change; Handler serves Ops on the admin socket for `kissmirror
 // retention`, `hold`, `release`, `pypi yank`, `unyank` and `delete`,
@@ -26,6 +29,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/format/pypi"
 	"github.com/jonhicks/kissmirror/internal/hosted"
+	"github.com/jonhicks/kissmirror/internal/semver"
 	"github.com/jonhicks/kissmirror/internal/workers"
 )
 
@@ -111,8 +115,9 @@ func (o *Ops) Run(ctx context.Context, c authz.Caller, repo string, confirm bool
 }
 
 // Hold exempts a unit from retention (hosted spec §9.5). A unit of a pypi
-// repo is named "<project>==<version>" and may be written as a person types
-// it: the project and the version are normalised first.
+// repo is named "<project>==<version>", one of an npm repo
+// "<package>@<version>" (Plan R ruling R13), and may be written as a person
+// types it: it is normalised first (unitName).
 func (o *Ops) Hold(ctx context.Context, c authz.Caller, repo, unit, reason string) error {
 	r, err := o.repo(ctx, c, audit.ActionHold, repo)
 	if err != nil {
@@ -145,6 +150,9 @@ func (o *Ops) Yank(ctx context.Context, c authz.Caller, repo, project, version, 
 	if err != nil {
 		return "", err
 	}
+	if err := yankable(r); err != nil {
+		return "", err
+	}
 	unit, err := pypiUnit(project, version)
 	if err != nil {
 		return "", err
@@ -156,6 +164,9 @@ func (o *Ops) Yank(ctx context.Context, c authz.Caller, repo, project, version, 
 func (o *Ops) Unyank(ctx context.Context, c authz.Caller, repo, project, version string) (string, error) {
 	r, err := o.repo(ctx, c, audit.ActionUnyank, repo)
 	if err != nil {
+		return "", err
+	}
+	if err := yankable(r); err != nil {
 		return "", err
 	}
 	unit, err := pypiUnit(project, version)
@@ -178,7 +189,15 @@ func (o *Ops) DeleteRelease(ctx context.Context, c authz.Caller, repo, project, 
 	if err != nil {
 		return res, err
 	}
-	if r.Format != config.FormatPyPI {
+	switch r.Format {
+	case config.FormatPyPI:
+	case config.FormatNPM:
+		// An npm version is one tarball, which a client with the delete
+		// right removes (Plan R ruling R13): there is no admin command for
+		// it, and the operator is told which one does it.
+		return res, fmt.Errorf("%w: only the releases of a pypi repo are deleted whole; an npm version is deleted by "+
+			"npm unpublish <package>@<version> with a token that has the delete right on %s", admin.ErrInvalid, repo)
+	default:
 		return res, fmt.Errorf("%w: only the releases of a pypi repo are deleted whole, and %s is a %s repo", admin.ErrInvalid, repo, r.Format)
 	}
 	if res.Unit, err = pypiUnit(project, version); err != nil {
@@ -237,25 +256,78 @@ func validProject(s string) bool {
 	return alnum(s[0]) && alnum(s[len(s)-1])
 }
 
-// unitName is the unit name a hold or a release gives, normalised for a
-// pypi repo, whose units are "<project>==<version>"; a raw repo's unit, a
-// path, is its own name.
-func unitName(r *config.Repo, unit string) (string, error) {
-	if r.Format != config.FormatPyPI {
-		return unit, nil
+// yankable refuses a yank or an unyank of a repo whose versions are not
+// yanked: an npm version is deprecated instead, by a client at the write
+// level (Plan R ruling R10), which the refusal names.
+func yankable(r *config.Repo) error {
+	if r.Format == config.FormatNPM {
+		return fmt.Errorf("%w: only the versions of a pypi repo are yanked; an npm version is deprecated by "+
+			"npm deprecate <package>@<version> <message> with a token that has the write right on %s", admin.ErrInvalid, r.Name)
 	}
-	project, version, ok := strings.Cut(unit, "==")
-	if !ok {
-		return "", fmt.Errorf("%w: %q is not a unit of a pypi repo, which is named <project>==<version>", admin.ErrInvalid, unit)
-	}
-	return pypiUnit(project, version)
+	return nil
 }
 
-// RemoveTombstone frees a deleted key for reuse (hosted spec §9.3).
+// unitName is the unit name a hold or a release gives, normalised for a
+// pypi repo, whose units are "<project>==<version>", and for an npm repo,
+// whose units are "<package>@<version>"; a raw repo's unit, a path, is its
+// own name.
+func unitName(r *config.Repo, unit string) (string, error) {
+	switch r.Format {
+	case config.FormatPyPI:
+		project, version, ok := strings.Cut(unit, "==")
+		if !ok {
+			return "", fmt.Errorf("%w: %q is not a unit of a pypi repo, which is named <project>==<version>", admin.ErrInvalid, unit)
+		}
+		return pypiUnit(project, version)
+	case config.FormatNPM:
+		return npmUnit(unit)
+	}
+	return unit, nil
+}
+
+// maxNPMUnit bounds an npm unit as a request gives it: a package name of
+// at most 214 bytes, "@", and a version npm bounds.
+const maxNPMUnit = 214 + 1 + semver.MaxLength
+
+// npmUnit is the unit of an npm version as the hosted service names it
+// (Plan R ruling R13): <package>@<version>, split at the last "@" so that a
+// scope stays whole (@corp/lib@1.2.3), the version cleaned as npm cleans
+// one (surrounding space, a leading "v" or "=" dropped, as `npm view` and
+// `npm deprecate` take it), so that `hold js @corp/lib@v1.2.3` finds the
+// unit the plan lists as @corp/lib@1.2.3. The package's case is kept: npm
+// folds no name, and a hosted package's name is lower case already (ruling
+// R2), so another spelling is another package, which is not there. What is
+// not a unit, or a version that is not SemVer, is a request to correct.
+func npmUnit(unit string) (string, error) {
+	unit = strings.TrimSpace(unit)
+	if len(unit) > maxNPMUnit {
+		return "", fmt.Errorf("%w: the unit is longer than %d bytes", admin.ErrInvalid, maxNPMUnit)
+	}
+	pkg, version, ok := hosted.SplitNPMUnit(unit)
+	if !ok {
+		return "", fmt.Errorf("%w: %q is not a unit of an npm repo, which is named <package>@<version> (demo@1.2.3, @corp/lib@1.2.3)",
+			admin.ErrInvalid, unit)
+	}
+	v, ok := semver.Clean(version)
+	if !ok {
+		return "", fmt.Errorf("%w: %q is not a semver version (%s)", admin.ErrInvalid, version, unit)
+	}
+	return hosted.NPMUnit(pkg, v), nil
+}
+
+// RemoveTombstone frees a deleted key for reuse (hosted spec §9.3). The
+// tombstone of an npm version is named by its key (a path with "/-/") or by
+// its unit, <package>@<version>, normalised as for a hold (Plan R ruling
+// R13).
 func (o *Ops) RemoveTombstone(ctx context.Context, c authz.Caller, repo, key string) error {
 	r, err := o.repo(ctx, c, audit.ActionTombstoneRemove, repo)
 	if err != nil {
 		return err
+	}
+	if r.Format == config.FormatNPM && !strings.Contains(key, "/-/") {
+		if key, err = npmUnit(key); err != nil {
+			return err
+		}
 	}
 	return o.Hosted.RemoveTombstone(ctx, c, r, key)
 }

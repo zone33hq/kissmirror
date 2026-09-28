@@ -4,16 +4,23 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jonhicks/kissmirror/internal/admin/hostedapi"
 	"github.com/jonhicks/kissmirror/internal/hosted"
+	"github.com/jonhicks/kissmirror/internal/store"
 )
 
 // The commands of hosted repos' operators (hosted spec §9.3 to §9.5):
 // `retention plan` and `run`, `hold`, `release` and `tombstone rm` (and, in
-// pypi_cmd.go, `pypi yank` and `unyank`). Like the
+// pypi_cmd.go, `pypi yank` and `unyank`). An npm repo's unit is a version,
+// <package>@<version> (Plan R ruling R13); its dist-tags, deprecations and
+// unpublishes are the npm clients' (npm dist-tag, deprecate, unpublish), so
+// there is no `npm` command here. Like the
 // identity commands they are clients of the admin socket, which acts as root;
 // the running instance's hosted service does the work and audits it.
 
@@ -42,6 +49,15 @@ named as ` + "`kissmirror retention plan`" + ` lists it:
   a raw repo's unit is a file, named by its path          dist/tool-1.2.tgz
   a pypi repo's unit is a release with all its files,     demo-pkg==1.0
   named <project>==<version> (normalised: Demo_Pkg==v1.0.0 names it too)
+  an npm repo's unit is a version, named                  @corp/lib@1.2.0
+  <package>@<version>, split at the last @ so that a
+  scope stays whole (a leading v is dropped:
+  @corp/lib@v1.2.0 names it too)
+
+Examples:
+  kissmirror hold files dist/tool-1.2.tgz --reason "the 1.2 installer downloads it"
+  kissmirror hold libs demo-pkg==1.0 --reason "pinned by the reporting job"
+  kissmirror hold js @corp/lib@1.2.0 --reason "the mobile app 4.1 lockfile"
 
 Flags:
   --reason text    why, one line; required` + socketFlags
@@ -50,12 +66,23 @@ const releaseUsage = `Usage: kissmirror release <repo> <unit>
 
 Lifts a unit's hold: retention applies to it again. The unit is named as for
 hold: a raw repo's file by its path, a pypi repo's release as
-<project>==<version>.` + socketFlags
+<project>==<version>, an npm repo's version as <package>@<version>.
+
+Example:
+  kissmirror release js @corp/lib@1.2.0` + socketFlags
 
 const tombstoneUsage = `Usage: kissmirror tombstone rm <repo> <key>
 
 Removes the tombstone a delete left, so that the key can be published again:
-the rare legitimate reuse of a name.` + socketFlags
+the rare legitimate reuse of a name. In an npm repo a version's tombstone is
+named by its key or by its unit, <package>@<version>: @corp/lib@1.2.0 is the
+key @corp/lib/-/lib-1.2.0.tgz. A lockfile that installed the deleted version
+keeps its integrity, so an npm version published again with other bytes
+fails those installs: publish a new version instead where you can.
+
+Examples:
+  kissmirror tombstone rm files dist/tool-1.2.tgz
+  kissmirror tombstone rm js @corp/lib@1.2.0` + socketFlags
 
 func runRetention(args []string, stdout, stderr io.Writer) int {
 	c := newCLI("retention", retentionUsage, stdout, stderr)
@@ -105,16 +132,38 @@ func runRetention(args []string, stdout, stderr io.Writer) int {
 }
 
 // printPlan writes the plan as a table, its totals, and the safety valve's
-// warning when it would stop the pass.
+// warning when it would stop the pass. A DIST-TAGS column (an npm version's
+// tags, latest first) and a STATE column (yanked, or deprecated with its
+// message) come before REASON when a unit has one (Plan R rulings R10,
+// R13), so that a raw repo's table is as it was.
 func printPlan(out io.Writer, p hosted.RetentionPlan) {
+	var tags, states bool
+	for _, d := range p.Units {
+		tags = tags || len(d.Tags) > 0
+		states = states || d.State != ""
+	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "UNIT\tSIZE\tAGE\tLAST USE\tDECISION\tREASON")
+	fmt.Fprint(tw, "UNIT\tSIZE\tAGE\tLAST USE\tDECISION\t")
+	if tags {
+		fmt.Fprint(tw, "DIST-TAGS\t")
+	}
+	if states {
+		fmt.Fprint(tw, "STATE\t")
+	}
+	fmt.Fprintln(tw, "REASON")
 	for _, d := range p.Units {
 		decision := "keep"
 		if d.Delete {
 			decision = "delete"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", d.Name, humanBytes(d.Size), age(d.Time, p.At), lastUse(d.LastUse, p.At), decision, d.Reason)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t", d.Name, humanBytes(d.Size), age(d.Time, p.At), lastUse(d.LastUse, p.At), decision)
+		if tags {
+			fmt.Fprintf(tw, "%s\t", orDash(strings.Join(d.Tags, ",")))
+		}
+		if states {
+			fmt.Fprintf(tw, "%s\t", stateText(d.State, d.StateReason))
+		}
+		fmt.Fprintln(tw, d.Reason)
 	}
 	tw.Flush()
 	fmt.Fprintf(out, "%s, %s; the next pass deletes %s, %s", count(p.Total, "unit"), humanBytes(p.Bytes),
@@ -130,6 +179,37 @@ func printPlan(out io.Writer, p hosted.RetentionPlan) {
 		fmt.Fprintf(out, "The safety valve stops this pass: it deletes more than %g of the units, and more than ten. "+
 			"Nothing will be deleted until `kissmirror retention run %s --confirm`.\n", p.MaxFraction, p.Repo)
 	}
+}
+
+// maxStateText bounds a state's message in the plan's table: a deprecation's
+// is up to 1 KiB, which --json prints whole.
+const maxStateText = 60
+
+// stateText is a unit's state as the plan's table shows it: "-", "yanked",
+// or "deprecated: <message>", the message cut at maxStateText bytes on a
+// character boundary, with "...". A tab or a newline in it would break the
+// table: the hosted service refuses them, and they are spaces here anyway.
+func stateText(state, reason string) string {
+	if state == "" {
+		return "-"
+	}
+	if reason == "" || state != store.StateDeprecated {
+		return state
+	}
+	reason = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, reason)
+	if len(reason) > maxStateText {
+		cut := maxStateText
+		for cut > 0 && !utf8.RuneStart(reason[cut]) {
+			cut--
+		}
+		reason = reason[:cut] + "..."
+	}
+	return state + ": " + reason
 }
 
 // age is how long before at t was, in days, or hours under a day.

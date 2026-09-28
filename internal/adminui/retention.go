@@ -20,9 +20,11 @@ import (
 // The retention pages (hosted spec §9.4, §9.5): the hosted repos with what
 // their next pass deletes, and one repo's plan, unit by unit, with a hold or
 // a release per unit and "run now", and for a pypi repo a yank or an unyank
-// per version (§8.2, Plan Q ruling Q13). Admin only (§7.1); the operations
-// are hostedapi.Ops', which check the right again and audit what they
-// change.
+// per version (§8.2, Plan Q ruling Q13). An npm repo's page shows each
+// version's dist-tags and deprecation (Plan R rulings R10, R13), which the
+// clients change (npm dist-tag, npm deprecate), so it has no form for them.
+// Admin only (§7.1); the operations are hostedapi.Ops', which check the
+// right again and audit what they change.
 
 // pathRetention lists the hosted repos; pathRetention/<repo> is one repo's
 // plan.
@@ -89,18 +91,21 @@ func (u *UI) retention(w http.ResponseWriter, r *http.Request, v *visit) {
 }
 
 // unitRow is one unit of a repo's page. Project and Version are a PyPI
-// unit's (its Group and Match), which its yank and unyank forms post.
+// unit's (its Group and Match), which its yank and unyank forms post; Tags
+// an npm version's dist-tags, latest first, and Deprecated its deprecation
+// message.
 type unitRow struct {
 	Name, Size, Age, LastUse, Reason, Held string
 	Project, Version                       string
+	Tags, Deprecated                       string
 	Delete, Yanked                         bool
 }
 
 // unitTable is one table of a repo's page, with what its forms need.
 type unitTable struct {
-	Rows         []unitRow
-	CSRF, Action string
-	PyPI, Frozen bool
+	Rows              []unitRow
+	CSRF, Action      string
+	PyPI, NPM, Frozen bool
 }
 
 type retentionRepoPage struct {
@@ -110,6 +115,7 @@ type retentionRepoPage struct {
 	MaxFraction           string
 	Total, Deletes        string
 	Stopped, Frozen, PyPI bool
+	NPM                   bool
 	Deleted, Kept         []unitRow
 	MoreDeleted, MoreKept int
 }
@@ -196,6 +202,7 @@ func (u *UI) retentionPage(w http.ResponseWriter, r *http.Request, v *visit, nam
 		Deletes:     fmt.Sprintf("%s, %s", plural(plan.Deletes, "unit"), dashboard.HumanBytes(plan.DeleteBytes))}
 	if repo := u.d.Config.Repo(name); repo != nil {
 		p.PyPI = repo.Format == config.FormatPyPI
+		p.NPM = repo.Format == config.FormatNPM
 		for i, rule := range repo.Retention {
 			p.Rules = append(p.Rules, fmt.Sprintf("%d. %s", i+1, ruleText(rule)))
 		}
@@ -205,6 +212,12 @@ func (u *UI) retentionPage(w http.ResponseWriter, r *http.Request, v *visit, nam
 			Reason: d.Reason, Delete: d.Delete}
 		if p.PyPI {
 			row.Project, row.Version, row.Yanked = d.Group, d.Match, d.State == store.StateYanked
+		}
+		if p.NPM {
+			row.Tags = strings.Join(d.Tags, ", ")
+			if d.State == store.StateDeprecated {
+				row.Deprecated = d.StateReason
+			}
 		}
 		if !d.LastUse.IsZero() {
 			row.LastUse = ageText(d.LastUse, plan.At) + " ago"

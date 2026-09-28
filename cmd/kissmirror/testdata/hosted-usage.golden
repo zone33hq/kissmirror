@@ -20,6 +20,15 @@ named as `kissmirror retention plan` lists it:
   a raw repo's unit is a file, named by its path          dist/tool-1.2.tgz
   a pypi repo's unit is a release with all its files,     demo-pkg==1.0
   named <project>==<version> (normalised: Demo_Pkg==v1.0.0 names it too)
+  an npm repo's unit is a version, named                  @corp/lib@1.2.0
+  <package>@<version>, split at the last @ so that a
+  scope stays whole (a leading v is dropped:
+  @corp/lib@v1.2.0 names it too)
+
+Examples:
+  kissmirror hold files dist/tool-1.2.tgz --reason "the 1.2 installer downloads it"
+  kissmirror hold libs demo-pkg==1.0 --reason "pinned by the reporting job"
+  kissmirror hold js @corp/lib@1.2.0 --reason "the mobile app 4.1 lockfile"
 
 Flags:
   --reason text    why, one line; required
@@ -32,7 +41,10 @@ Usage: kissmirror release <repo> <unit>
 
 Lifts a unit's hold: retention applies to it again. The unit is named as for
 hold: a raw repo's file by its path, a pypi repo's release as
-<project>==<version>.
+<project>==<version>, an npm repo's version as <package>@<version>.
+
+Example:
+  kissmirror release js @corp/lib@1.2.0
 
 Flags of every command:
   --admin URL     the instance's admin listener (default: admin_listen from the configuration)
@@ -41,7 +53,15 @@ Flags of every command:
 Usage: kissmirror tombstone rm <repo> <key>
 
 Removes the tombstone a delete left, so that the key can be published again:
-the rare legitimate reuse of a name.
+the rare legitimate reuse of a name. In an npm repo a version's tombstone is
+named by its key or by its unit, <package>@<version>: @corp/lib@1.2.0 is the
+key @corp/lib/-/lib-1.2.0.tgz. A lockfile that installed the deleted version
+keeps its integrity, so an npm version published again with other bytes
+fails those installs: publish a new version instead where you can.
+
+Examples:
+  kissmirror tombstone rm files dist/tool-1.2.tgz
+  kissmirror tombstone rm js @corp/lib@1.2.0
 
 Flags of every command:
   --admin URL     the instance's admin listener (default: admin_listen from the configuration)
