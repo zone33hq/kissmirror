@@ -739,11 +739,11 @@ func TestHostedInvalidNamePublishIncrementsRefusedCount(t *testing.T) {
 // review I2).
 func TestHostedDeprecateAndUnpublishRefusalsAreAudited(t *testing.T) {
 	for _, tc := range []struct {
-		name            string
-		setup           func(g *hostedNPM)
-		op              func(g *hostedNPM) (*http.Response, string)
-		wantStatus      int
-		wantAuditPrefix string // e.g., "deprecate refused", "undeprecate refused", "delete refused"
+		name       string
+		setup      func(g *hostedNPM)
+		op         func(g *hostedNPM) (*http.Response, string)
+		wantStatus int
+		wantAudit  string // the full audit line, action, key and reason pinned
 	}{
 		{
 			name: "deprecate SetState ErrNotFound",
@@ -765,8 +765,8 @@ func TestHostedDeprecateAndUnpublishRefusalsAreAudited(t *testing.T) {
 				}`)
 				return g.put("/npm-local/demo", string(body))
 			},
-			wantStatus:      http.StatusConflict,
-			wantAuditPrefix: "deprecate refused demo@1.0.0:",
+			wantStatus: http.StatusConflict,
+			wantAudit:  "deprecate refused demo@1.0.0: not found",
 		},
 		{
 			name: "undeprecate SetState ErrNotDeprecated",
@@ -798,8 +798,8 @@ func TestHostedDeprecateAndUnpublishRefusalsAreAudited(t *testing.T) {
 				}`)
 				return g.put("/npm-local/demo", string(body))
 			},
-			wantStatus:      http.StatusBadRequest,
-			wantAuditPrefix: "undeprecate refused demo@1.0.0:",
+			wantStatus: http.StatusBadRequest,
+			wantAudit:  "undeprecate refused demo@1.0.0: not deprecated",
 		},
 		{
 			name: "deprecate SetState ErrChanged",
@@ -821,8 +821,8 @@ func TestHostedDeprecateAndUnpublishRefusalsAreAudited(t *testing.T) {
 				}`)
 				return g.put("/npm-local/demo", string(body))
 			},
-			wantStatus:      http.StatusConflict,
-			wantAuditPrefix: "deprecate refused demo@1.0.0:",
+			wantStatus: http.StatusConflict,
+			wantAudit:  "deprecate refused demo@1.0.0: changed",
 		},
 		{
 			name: "deprecate SetState ErrUnreadable",
@@ -844,8 +844,8 @@ func TestHostedDeprecateAndUnpublishRefusalsAreAudited(t *testing.T) {
 				}`)
 				return g.put("/npm-local/demo", string(body))
 			},
-			wantStatus:      http.StatusConflict,
-			wantAuditPrefix: "deprecate refused demo@1.0.0:",
+			wantStatus: http.StatusConflict,
+			wantAudit:  "deprecate refused demo@1.0.0: unreadable",
 		},
 		{
 			name: "unpublish DeleteUnit ErrNotFound",
@@ -869,8 +869,8 @@ func TestHostedDeprecateAndUnpublishRefusalsAreAudited(t *testing.T) {
 				}`)
 				return g.put("/npm-local/demo/-rev/"+rev, string(body))
 			},
-			wantStatus:      http.StatusConflict,
-			wantAuditPrefix: "delete refused demo@1.0.0:",
+			wantStatus: http.StatusConflict,
+			wantAudit:  "delete refused demo@1.0.0: not found",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -878,10 +878,7 @@ func TestHostedDeprecateAndUnpublishRefusalsAreAudited(t *testing.T) {
 			tc.setup(g)
 			resp, text := tc.op(g)
 			g.want(resp, text, tc.wantStatus, "")
-			audits := g.audit.take()
-			if len(audits) == 0 || !strings.HasPrefix(audits[0], tc.wantAuditPrefix) {
-				t.Fatalf("audit: got %v, want prefix %q", audits, tc.wantAuditPrefix)
-			}
+			g.wantAudit(tc.wantAudit)
 		})
 	}
 }

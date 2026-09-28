@@ -83,11 +83,12 @@ func (h *hostedHandler) serve(w http.ResponseWriter, r *http.Request) cache.Outc
 	}
 	if !validName(name) {
 		if r.Method == http.MethodPut || r.Method == http.MethodDelete {
-			c, ok := authz.CallerFrom(r.Context())
-			if !ok || c.Principal.Kind == auth.KindAnonymous || c.Principal.Name == "" {
-				// Anonymous write: 401, no audit (left to auth audit).
-				w.Header().Set("Connection", "close")
-				return jsonFail(w, http.StatusUnauthorized, cache.Refused, "a write needs credentials: put a KissMirror token in .npmrc as _authToken")
+			// The anonymous check is writer()'s (Plan R Task 10 review I2):
+			// same 401, same message, same Connection: close, no audit
+			// (left to auth audit).
+			c, out := writer(w, r)
+			if out != nil {
+				return *out
 			}
 			// Admitted caller: audit the refusal.
 			if r.Method == http.MethodPut && len(rest) == 0 {
@@ -168,11 +169,12 @@ func (h *hostedHandler) serveRegistry(w http.ResponseWriter, r *http.Request, se
 			return jsonFail(w, http.StatusNotFound, cache.NotFound, "not found")
 		case !validName(name):
 			if r.Method == http.MethodPut || r.Method == http.MethodDelete {
-				c, ok := authz.CallerFrom(r.Context())
-				if !ok || c.Principal.Kind == auth.KindAnonymous || c.Principal.Name == "" {
-					// Anonymous write: 401, no audit (left to auth audit).
-					w.Header().Set("Connection", "close")
-					return jsonFail(w, http.StatusUnauthorized, cache.Refused, "a write needs credentials: put a KissMirror token in .npmrc as _authToken")
+				// The anonymous check is writer()'s (Plan R Task 10 review
+				// I2): same 401, same message, same Connection: close, no
+				// audit (left to auth audit).
+				c, out := writer(w, r)
+				if out != nil {
+					return *out
 				}
 				// Admitted caller: audit the refusal.
 				action := audit.ActionTagSet
