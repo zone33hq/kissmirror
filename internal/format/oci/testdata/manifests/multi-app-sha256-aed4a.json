@@ -1,0 +1,1 @@
+{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:4ad467e7e917c7cacfc879d7d601d8048a3faf8029d36e6e7146d8a30991eda8","size":737,"annotations":{"created-by":"ksb","org.opencontainers.image.created":"2026-09-28T12:55:57Z"},"artifactType":"application/spdx+json"}]}

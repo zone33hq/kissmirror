@@ -43,6 +43,8 @@ FUZZ_TARGETS += ./internal/format/npm:FuzzPackageTar
 FUZZ_TARGETS += ./internal/format/npm:FuzzSemver
 FUZZ_TARGETS += ./internal/format/npm:FuzzMetaPut
 FUZZ_TARGETS += ./internal/format/npm:FuzzHostedNPMRequest
+FUZZ_TARGETS += ./internal/format/oci:FuzzOCIManifest
+FUZZ_TARGETS += ./internal/format/oci:FuzzContentRange
 fuzz:
 	@for t in $(FUZZ_TARGETS); do \
 		pkg=$${t%%:*}; name=$${t##*:}; \

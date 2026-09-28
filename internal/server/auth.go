@@ -13,6 +13,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/jonhicks/kissmirror/internal/format/oci"
 	"github.com/jonhicks/kissmirror/internal/limiter"
 )
 
@@ -393,22 +394,11 @@ func challenge(w http.ResponseWriter, v2 bool, scheme string) {
 }
 
 // ociError writes the registry's error document (OCI distribution spec,
-// "Error Codes"). It is written here rather than by the oci format because
-// the refusal happens before any format is chosen.
+// "Error Codes") with the oci format's writer (Plan S ruling S17). It is
+// called here rather than by the oci format because the refusal happens
+// before any format is chosen.
 func ociError(w http.ResponseWriter, status int, code, msg string) {
-	type entry struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	}
-	b, _ := json.Marshal(struct {
-		Errors []entry `json:"errors"`
-	}{[]entry{{code, msg}}})
-	h := w.Header()
-	h.Set("Content-Type", "application/json")
-	h.Set("Docker-Distribution-API-Version", "registry/2.0")
-	h.Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	w.Write(append(b, '\n'))
+	oci.WriteError(w, &oci.Error{Status: status, Code: oci.ErrorCode(code), Message: msg})
 }
 
 // withoutCredentials is the request a format sees (§6.4): no Authorization,

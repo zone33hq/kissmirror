@@ -1,0 +1,11 @@
+{
+	"schemaVersion": 2,
+	"config": {
+		"mediaType": "application/vnd.oci.image.config.v1+json",
+		"digest": "sha256:7841fef2ebf42757a263d697297230640f7c9d1419331961562ddccfd965165e",
+		"size": 129,
+		"data": "ewoJImF1dGhvciI6ICI5YW1SZHdKdVpoWFJBTUs5IiwKCSJhcmNoaXRlY3R1cmUiOiAiYW1kNjQiLAoJIm9zIjogImxpbnV4IiwKCSJyb290ZnMiOiB7CgkJInR5cGUiOiAibGF5ZXJzIiwKCQkiZGlmZl9pZHMiOiBbXQoJfQp9",
+		"newUnspecifiedField": "aGVsbG8gd29ybGQ="
+	},
+	"layers": []
+}
