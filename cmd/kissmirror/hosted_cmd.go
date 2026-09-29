@@ -20,7 +20,9 @@ import (
 // pypi_cmd.go, `pypi yank` and `unyank`). An npm repo's unit is a version,
 // <package>@<version> (Plan R ruling R13); its dist-tags, deprecations and
 // unpublishes are the npm clients' (npm dist-tag, deprecate, unpublish), so
-// there is no `npm` command here. Like the
+// there is no `npm` command here. An oci repo's unit is a tag,
+// <image>:<tag>, or an untagged manifest, <image>@sha256:<hex> (Plan S
+// ruling S12); its admin's delete is `oci delete`, in oci_cmd.go. Like the
 // identity commands they are clients of the admin socket, which acts as root;
 // the running instance's hosted service does the work and audits it.
 
@@ -36,6 +38,10 @@ const retentionUsage = `Usage: kissmirror retention <command> <repo> [flags]
 Commands:
   plan <repo>      show the next pass: every unit, what it deletes and why it keeps the rest
   run <repo>       run a pass now
+
+In a hosted oci repo the pass also removes the layers no manifest references,
+24 h after their upload at the earliest (the blob collection): the plan does
+not preview them, and run says how many went.
 
 Flags:
   --json           print the plan as the instance sent it (plan)
@@ -53,11 +59,17 @@ named as ` + "`kissmirror retention plan`" + ` lists it:
   <package>@<version>, split at the last @ so that a
   scope stays whole (a leading v is dropped:
   @corp/lib@v1.2.0 names it too)
+  an oci repo's unit is a tag, <image>:<tag>, which     team/app:1.2
+  holds the manifest it points to now, its platforms
+  and its referrers, and names its digest (the tag
+  itself can still move), or a manifest by              team/app@sha256:<hex>
+  its digest; written exactly, case and all
 
 Examples:
   kissmirror hold files dist/tool-1.2.tgz --reason "the 1.2 installer downloads it"
   kissmirror hold libs demo-pkg==1.0 --reason "pinned by the reporting job"
   kissmirror hold js @corp/lib@1.2.0 --reason "the mobile app 4.1 lockfile"
+  kissmirror hold images team/app:1.2 --reason "running in production"
 
 Flags:
   --reason text    why, one line; required` + socketFlags
@@ -66,10 +78,14 @@ const releaseUsage = `Usage: kissmirror release <repo> <unit>
 
 Lifts a unit's hold: retention applies to it again. The unit is named as for
 hold: a raw repo's file by its path, a pypi repo's release as
-<project>==<version>, an npm repo's version as <package>@<version>.
+<project>==<version>, an npm repo's version as <package>@<version>, an oci
+repo's tag as <image>:<tag> or manifest as <image>@sha256:<hex>. An oci tag
+releases the manifest it held while it still points there; once it has
+moved, release that manifest by the digest the hold named.
 
-Example:
-  kissmirror release js @corp/lib@1.2.0` + socketFlags
+Examples:
+  kissmirror release js @corp/lib@1.2.0
+  kissmirror release images team/app:1.2` + socketFlags
 
 const tombstoneUsage = `Usage: kissmirror tombstone rm <repo> <key>
 
@@ -78,7 +94,8 @@ the rare legitimate reuse of a name. In an npm repo a version's tombstone is
 named by its key or by its unit, <package>@<version>: @corp/lib@1.2.0 is the
 key @corp/lib/-/lib-1.2.0.tgz. A lockfile that installed the deleted version
 keeps its integrity, so an npm version published again with other bytes
-fails those installs: publish a new version instead where you can.
+fails those installs: publish a new version instead where you can. An oci
+repo keeps no tombstones: a deleted manifest or layer can be pushed again.
 
 Examples:
   kissmirror tombstone rm files dist/tool-1.2.tgz
@@ -123,6 +140,10 @@ func runRetention(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "deleted %s (%d objects, %s); %s, %d failed\n",
 			count(rep.Deleted, "unit"), rep.Keys, humanBytes(rep.Bytes), rep.SkippedText(), rep.Failed)
+		if rep.GC {
+			// A hosted oci repo's blob collection (Plan S rulings S6, S31).
+			fmt.Fprintf(stdout, "collected %s (%s) no manifest references\n", count(rep.GCBlobs, "layer"), humanBytes(rep.GCBytes))
+		}
 		if rep.Failed > 0 {
 			return 1
 		}
@@ -135,7 +156,11 @@ func runRetention(args []string, stdout, stderr io.Writer) int {
 // warning when it would stop the pass. A DIST-TAGS column (an npm version's
 // tags, latest first) and a STATE column (yanked, or deprecated with its
 // message) come before REASON when a unit has one (Plan R rulings R10,
-// R13), so that a raw repo's table is as it was.
+// R13), so that a raw repo's table is as it was. An oci repo's table has a
+// KIND column, "tag" or "untagged" (a manifest no tag points to, whose AGE
+// is how long it has been untagged, Plan S rulings S12, S13), and says
+// after its totals that the pass also collects layers, which the plan does
+// not preview (ruling S6).
 func printPlan(out io.Writer, p hosted.RetentionPlan) {
 	var tags, states bool
 	for _, d := range p.Units {
@@ -144,6 +169,9 @@ func printPlan(out io.Writer, p hosted.RetentionPlan) {
 	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprint(tw, "UNIT\tSIZE\tAGE\tLAST USE\tDECISION\t")
+	if p.GC {
+		fmt.Fprint(tw, "KIND\t")
+	}
 	if tags {
 		fmt.Fprint(tw, "DIST-TAGS\t")
 	}
@@ -157,6 +185,13 @@ func printPlan(out io.Writer, p hosted.RetentionPlan) {
 			decision = "delete"
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t", d.Name, humanBytes(d.Size), age(d.Time, p.At), lastUse(d.LastUse, p.At), decision)
+		if p.GC {
+			kind := "tag"
+			if d.Untagged {
+				kind = "untagged"
+			}
+			fmt.Fprintf(tw, "%s\t", kind)
+		}
 		if tags {
 			fmt.Fprintf(tw, "%s\t", orDash(strings.Join(d.Tags, ",")))
 		}
@@ -172,6 +207,10 @@ func printPlan(out io.Writer, p hosted.RetentionPlan) {
 		fmt.Fprint(out, " (the repo has no retention rules)")
 	}
 	fmt.Fprintln(out)
+	if p.GC && !p.Frozen {
+		fmt.Fprintln(out, "The pass also removes the layers no manifest references, 24 h after their upload at the earliest: "+
+			"the plan does not preview them, and `kissmirror retention run` says how many went.")
+	}
 	if p.Frozen {
 		fmt.Fprintf(out, "%s is read-only: retention is frozen, and no pass deletes anything until read_only is removed from its configuration.\n", p.Repo)
 	}
@@ -248,8 +287,14 @@ func runHold(args []string, stdout, stderr io.Writer) int {
 	if len(pos) != 2 || *reason == "" {
 		return c.usageError()
 	}
-	return c.done(c.post(hostedapi.PathHold, hostedapi.HoldRequest{Repo: pos[0], Unit: pos[1], Reason: *reason}, nil),
-		"%s in %s is held: retention keeps it until it is released", pos[1], pos[0])
+	var out hostedapi.HoldRequest
+	err := c.post(hostedapi.PathHold, hostedapi.HoldRequest{Repo: pos[0], Unit: pos[1], Reason: *reason}, &out)
+	if err == nil && out.Held != "" {
+		// An oci tag holds the manifest it points to now (Plan S ruling
+		// S96): its digest is what releases it once the tag moves.
+		return c.done(nil, "%s in %s is held, the manifest %s: retention keeps it until it is released", pos[1], pos[0], out.Held)
+	}
+	return c.done(err, "%s in %s is held: retention keeps it until it is released", pos[1], pos[0])
 }
 
 func runRelease(args []string, stdout, stderr io.Writer) int {

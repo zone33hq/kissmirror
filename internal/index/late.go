@@ -56,6 +56,9 @@ type Late struct {
 	// closed is set by Close under the mutex, so that a retry that wins the
 	// race against a shutdown does not install an index nobody will close.
 	closed bool
+	// abandoned is set by Abandon: Close then leaves the running mark, so
+	// the next start resyncs the hosted part (Plan S ruling S107).
+	abandoned bool
 
 	// filling is the single-flight guard of Fill. It is separate from mu,
 	// which is only ever held for the length of a field read: a rebuild walks
@@ -373,6 +376,17 @@ func (l *Late) open(late bool) error {
 		l.dirty = true
 	}
 	l.mu.Unlock()
+	// A process killed with the index open may have left a hosted object
+	// without its row, or a row without its object (MarkRunning): the
+	// hosted resync repairs both, the rows it keeps with their last access.
+	if killed, err := ix.MarkRunning(); err != nil {
+		l.log.Warn("the index could not record that it is open; a kill will not be noticed at the next start", "err", err)
+	} else if killed && !late {
+		l.log.Info("the process before did not stop cleanly: the hosted part of the index is resynced")
+		if err := ix.MarkHostedStale(); err != nil {
+			l.log.Warn("the index could not record that its hosted part needs a resync; the resync runs in this process all the same", "err", err)
+		}
+	}
 	if late {
 		// The removals of hosted rows and tombstones went nowhere too, and
 		// a rebuild never deletes: the hosted resync removes them (Plan Q
@@ -465,6 +479,19 @@ func (l *Late) fill(ctx context.Context) {
 	l.event("info", "the index was rebuilt from the store")
 }
 
+// Abandon tells Close not to record a clean stop: the server's shutdown did
+// not drain every handler (its grace ran out, or it stopped serving on an
+// error), and net/http does not stop the handlers it cut. One of them may
+// commit a hosted object once the index is closed, when its row write goes
+// nowhere and HostedIndexFailed marks nothing, so the next start must
+// resync the hosted part as after a kill (Plan S ruling S107, re-review 1
+// M-new-2).
+func (l *Late) Abandon() {
+	l.mu.Lock()
+	l.abandoned = true
+	l.mu.Unlock()
+}
+
 // Close stops the background work and closes the index if it was ever opened.
 // It waits: a retry that is in the middle of an open must not install a
 // handle after the process decided to stop, and a rebuild must not write to a
@@ -480,12 +507,21 @@ func (l *Late) Close() {
 	l.wg.Wait()
 
 	l.mu.Lock()
-	ix := l.ix
+	ix, abandoned := l.ix, l.abandoned
 	l.ix = nil
 	l.mu.Unlock()
-	if ix != nil {
-		ix.Close()
+	if ix == nil {
+		return
 	}
+	switch {
+	case abandoned:
+		l.log.Warn("the stop is not recorded as clean: requests were cut while they ran; the next start resyncs the hosted part")
+	default:
+		if err := ix.MarkStopped(); err != nil {
+			l.log.Warn("the index could not record that the process stopped; the next start resyncs its hosted part", "err", err)
+		}
+	}
+	ix.Close()
 }
 
 func (l *Late) event(level, message string) {

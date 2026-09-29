@@ -53,6 +53,11 @@ type Hold struct {
 	By     string    `json:"by"`
 	At     time.Time `json:"at"`
 	Reason string    `json:"reason"`
+	// Unit is the unit the hold was placed by, when it is not the object's
+	// own: an OCI tag, "<image>:<tag>", whose release must free the
+	// manifest the tag pointed to then, not the one it points to now
+	// (Plan S ruling S96).
+	Unit string `json:"unit,omitempty"`
 }
 
 // The states of a Record.
@@ -86,6 +91,11 @@ const (
 	// maxRecordSummary is the largest summary any format writes: what a
 	// sidecar may carry.
 	maxRecordSummary = MaxRecordSummaryNPM
+	// MaxRecordSummaryOCI is an OCI manifest's (Plan S ruling S11): the
+	// digests of what it references, which the blob collection and the
+	// referrers read from the index rows, so that a manifest that names
+	// more than fit is refused rather than stored without them.
+	MaxRecordSummaryOCI = maxRecordSummary
 )
 
 // stateRE is what a well-formed state looks like. Decoding accepts any of

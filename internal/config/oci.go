@@ -145,9 +145,10 @@ func anyHost(h string) bool {
 // resolveDefaultRepo checks oci.default_repo (§4.1, §5.2): it names an
 // enabled oci repo. With no oci repo enabled there is nothing for it to name
 // and it is left empty, unless the user wrote a name, which is then a
-// mistake worth stopping for. With oci repos enabled, empty is refused:
-// dockerd's registry-mirrors reaches only bare /v2/<name>, and an owner
-// nobody chose would be worse than a start that says so.
+// mistake worth stopping for. With proxy oci repos enabled, empty is
+// refused: dockerd's registry-mirrors reaches only bare /v2/<name>, and an
+// owner nobody chose would be worse than a start that says so. Hosted oci
+// repos alone may leave it empty (Plan S ruling S32), and may be it.
 //
 // The built-in value, docker, is not the user's choice: when it names no
 // enabled oci repo (docker not listed under repos:, or listed disabled), it
@@ -155,26 +156,34 @@ func anyHost(h string) bool {
 // instead of refusing a value the user never wrote (defaults first-run spec
 // §2.4).
 func resolveDefaultRepo(repos []*Repo, name string, userSet bool) (string, error) {
-	first := "" // the first enabled oci repo, for the message
+	first := "" // the first enabled proxy oci repo, for the message
+	found := false
 	for _, r := range repos {
 		if r.Format != FormatOCI {
 			continue
 		}
-		if first == "" {
+		if first == "" && !r.Hosted() {
 			first = r.Name
 		}
 		if r.Name == name {
-			return name, nil
+			found = true
 		}
+	}
+	if found {
+		return name, nil
 	}
 	if !userSet {
 		name = ""
 	}
 	switch {
+	// Hosted oci repos alone need no default (Plan S ruling S32): nothing
+	// but dockerd's registry-mirrors needs bare /v2/<name>, and it only
+	// pulls through a mirror. Clients that push name the repo, or its
+	// listener.
 	case name == "" && first == "":
 		return "", nil
 	case name == "":
-		return "", fmt.Errorf("oci.default_repo: required while an oci repo is enabled; name the repo that serves bare /v2/<name>, such as %s", first)
+		return "", fmt.Errorf("oci.default_repo: required while a proxy oci repo is enabled; name the repo that serves bare /v2/<name>, such as %s", first)
 	}
 	return "", fmt.Errorf("oci.default_repo: %q is not an enabled oci repo", name)
 }

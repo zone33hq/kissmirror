@@ -61,6 +61,11 @@ func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 	default:
 		return fmt.Errorf("hosted: delete reason %q (delete or retention)", reason)
 	}
+	if repo.Format == config.FormatOCI {
+		// A manifest goes with its tags, and never from under an index;
+		// a layer goes only by the blob collection (Plan S ruling S14).
+		return s.deleteOCIKey(ctx, c, repo, key, reason)
+	}
 	// A read-only repo is frozen: a client's delete and retention's alike
 	// (review I6). A client's is audited as refused, since its caller passed
 	// admission holding delete (Plan P final review, ruling R-T8 reversed);
@@ -197,6 +202,14 @@ func (s *Service) deleteLocked(ctx context.Context, c authz.Caller, repo *config
 		return err
 	}
 
+	if s.noTombstones(repo.Name) {
+		// A content-addressed key leaves none (Plan S ruling S2): the audit
+		// record is the history, and the same bytes may come back.
+		if err := s.d.Engine.DeleteHosted(cctx, id); err != nil {
+			return failed(fmt.Errorf("hosted: delete %s: %w", id, err))
+		}
+		return nil
+	}
 	t := store.Tombstone{Repo: repo.Name, Key: id.Key, DeletedAt: s.now().UTC(), DeletedBy: publisher(c), SHA256: m.SHA256, Reason: reason}
 	doc, err := t.Encode()
 	if err != nil {
@@ -285,6 +298,11 @@ func (s *Service) DeleteUnit(ctx context.Context, c authz.Caller, repo *config.R
 		s.auditRefused(ctx, c, audit.ActionDelete, repo.Name, unit, map[string]any{"reason": "read_only"})
 		return 0, ErrReadOnly
 	}
+	if repo.Format == config.FormatOCI {
+		// A tag unit is its tag, then its manifest if nothing keeps it
+		// (Plan S ruling S12).
+		return s.deleteOCIUnitAdmin(ctx, c, repo, unit)
+	}
 	unlock, lu, err := s.lockUnit(ctx, repo, unit)
 	if err != nil {
 		if errors.Is(err, ErrUnreadable) {
@@ -361,6 +379,13 @@ func unitVersions(objects []unitObject) map[string]bool {
 func (s *Service) DeletePackage(ctx context.Context, c authz.Caller, repo *config.Repo, pkg string) (int, error) {
 	if err := s.hostedRepo(repo); err != nil {
 		return 0, err
+	}
+	if repo.Format == config.FormatOCI {
+		// An image's manifests go one by one (DeleteManifest, retention, an
+		// admin's DeleteUnit), which keep immutable tags, holds and the
+		// children of a kept index; a whole-package delete would pass over
+		// all three (Plan S ruling S121).
+		return 0, fmt.Errorf("%w: the oci repo %s deletes an image's manifests one by one, not the image at once (kissmirror oci delete %s <image>:<tag>)", ErrInvalid, repo.Name, repo.Name)
 	}
 	kind := pointerKind(repo.Format)
 	prefix, ok := packagePrefix(repo, pkg)

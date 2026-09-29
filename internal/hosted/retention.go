@@ -119,6 +119,11 @@ type RetentionPlan struct {
 	// Frozen says that the repo is read_only: retention is frozen with the
 	// rest of its writes (review I6), every unit is kept, and no pass runs.
 	Frozen bool `json:"frozen,omitempty"`
+	// GC says that the pass also collects the layers no manifest of the
+	// repo references, 24 h after their upload at the earliest (a hosted oci
+	// repo, Plan S ruling S6): the plan does not preview them, since the
+	// collection marks and sweeps under its own lock when the pass runs.
+	GC bool `json:"gc,omitempty"`
 }
 
 // RetentionReport is what one pass over a repo did.
@@ -146,6 +151,15 @@ type RetentionReport struct {
 	Stopped   bool `json:"stopped"`
 	Would     int  `json:"would,omitempty"`
 	Confirmed bool `json:"confirmed,omitempty"`
+	// GCBlobs and GCBytes are the layers of a hosted oci repo the blob
+	// collection removed in the pass, and their bytes (Plan S ruling S6).
+	GCBlobs int   `json:"gc_blobs,omitempty"`
+	GCBytes int64 `json:"gc_bytes,omitempty"`
+	// GC says that the blob collection ran, GCBlobs (0 included) being what
+	// it removed: false when the pass stopped before it (the safety valve,
+	// an unaudited delete), when its mark failed or when its record could
+	// not be written (Plan S ruling S31).
+	GC bool `json:"gc,omitempty"`
 }
 
 // SkippedText is the skipped units in words: "0 skipped", or "3 skipped (2
@@ -240,6 +254,7 @@ func (s *Service) sources() map[string]UnitSource {
 		config.FormatRaw:  rawUnits{s.d.Index},
 		config.FormatPyPI: pypiUnits{s.d.Index},
 		config.FormatNPM:  npmUnits{s.d.Index},
+		config.FormatOCI:  ociUnits{s.d.Index},
 	}
 }
 
@@ -268,6 +283,7 @@ func (s *Service) Plan(ctx context.Context, repo *config.Repo) (RetentionPlan, e
 func plan(repo *config.Repo, units []Unit, now time.Time) RetentionPlan {
 	p := RetentionPlan{Repo: repo.Name, At: now.UTC(), Rules: len(repo.Retention), MaxFraction: repo.RetentionMaxFraction,
 		Units: decide(repo.Retention, units, now), Total: len(units), Frozen: repo.ReadOnly}
+	p.GC = repo.Format == config.FormatOCI
 	for i := range p.Units {
 		d := &p.Units[i]
 		if p.Frozen && d.Delete {
@@ -416,7 +432,9 @@ func (s *Service) Run(ctx context.Context, c authz.Caller, repo *config.Repo, co
 	if err := s.hostedRepo(repo); err != nil {
 		return rep, err
 	}
-	if len(repo.Retention) == 0 {
+	// A hosted oci repo has its blob collection in every pass, rules or
+	// none (Plan S ruling S6).
+	if len(repo.Retention) == 0 && repo.Format != config.FormatOCI {
 		return rep, nil
 	}
 	if repo.ReadOnly {
@@ -499,10 +517,36 @@ func (s *Service) Run(ctx context.Context, c authz.Caller, repo *config.Repo, co
 			"retention skipped %d units whose object does not match its sidecar: run kissmirror index restamp", n)})
 	}
 
+	// The blob collection, after the units: a manifest retention deleted
+	// no longer marks its layers (Plan S ruling S6). Its lock is held from
+	// the mark to the sweep.
+	var sweep *ociSweep
+	var gcErr error
+	if repo.Format == config.FormatOCI && stop == nil {
+		defer s.d.Engine.PackageLock(repo.Name, ociGCPackage)()
+		if sweep, gcErr = s.ociMark(ctx, repo); gcErr != nil {
+			s.log.Warn("the blob collection did not run", "repo", repo.Name, "err", gcErr)
+			s.d.Events.Add(metrics.Event{Time: s.now(), Level: "warn", Repo: repo.Name, Message: gcErr.Error()})
+		}
+		if len(repo.Retention) == 0 && gcErr == nil && len(sweep.candidates) == 0 {
+			rep.GC = true
+			return rep, nil // no rules and nothing to collect: no pass to record
+		}
+	}
+
 	detail := map[string]any{"units": rep.Units, "deleted": rep.Deleted, "keys": rep.Keys, "bytes": rep.Bytes,
 		"skipped": rep.Skipped, "failed": rep.Failed, "confirmed": rep.Confirmed}
 	if len(rep.SkipReasons) > 0 {
 		detail["skip_reasons"] = rep.SkipReasons
+	}
+	if sweep != nil && len(sweep.candidates) > 0 {
+		detail["gc_blobs"], detail["gc_bytes"], detail["gc_digests"] = len(sweep.candidates), sweep.bytes, sweep.digests()
+		if len(sweep.candidates) > maxListedKeys {
+			detail["gc_truncated"] = true
+		}
+	}
+	if gcErr != nil {
+		detail["gc_error"] = gcErr.Error()
 	}
 	result := audit.ResultOK
 	if stop != nil {
@@ -510,6 +554,19 @@ func (s *Service) Run(ctx context.Context, c authz.Caller, repo *config.Repo, co
 	}
 	if err := s.d.Audit.Audit(context.WithoutCancel(ctx), c, audit.ActionRetentionPass, repo.Name, "", result, detail); err != nil {
 		s.log.Warn("retention.pass could not be audited", "repo", repo.Name, "err", err)
+		if sweep != nil && len(sweep.candidates) > 0 {
+			// The record names the layers the sweep removes, before it
+			// does: without it nothing goes (fail closed).
+			s.log.Warn("the blob collection removed nothing: its record could not be written", "repo", repo.Name, "layers", len(sweep.candidates))
+			sweep = nil
+		}
+	}
+	rep.GC = sweep != nil
+	if sweep != nil && len(sweep.candidates) > 0 {
+		rep.GCBlobs, rep.GCBytes = s.ociSweepLocked(ctx, repo, sweep)
+		if rep.GCBlobs > 0 {
+			s.log.Info("blob collection", "repo", repo.Name, "layers", rep.GCBlobs, "bytes", rep.GCBytes)
+		}
 	}
 	if rep.Deleted > 0 || rep.Failed > 0 {
 		s.log.Info("retention pass", "repo", repo.Name, "deleted", rep.Deleted, "keys", rep.Keys, "bytes", rep.Bytes,
@@ -538,6 +595,9 @@ func (s *Service) Run(ctx context.Context, c authz.Caller, repo *config.Repo, co
 func (s *Service) deleteUnit(ctx context.Context, c authz.Caller, repo *config.Repo, u Unit) (int, error) {
 	if repo.ReadOnly {
 		return 0, ErrReadOnly
+	}
+	if repo.Format == config.FormatOCI {
+		return s.deleteOCIUnit(ctx, c, repo, u)
 	}
 	unlock, lu, err := s.lockUnit(ctx, repo, u.Name)
 	if err != nil {

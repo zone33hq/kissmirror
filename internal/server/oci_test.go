@@ -122,12 +122,18 @@ func TestDefaultRepoIsExemptFromRule1(t *testing.T) {
 }
 
 // With no default repo, bare /v2/<name> has no owner (OCI spec §5.2), and
-// the named repos still answer.
+// the named repos still answer. The probe is the listener's, answered by
+// the server itself (Plan S ruling S32).
 func TestOCIWithoutADefaultRepo(t *testing.T) {
 	g := newRig(t, withOCI(func(c *config.Config) { c.OCI.DefaultRepo = "" }))
-	for _, path := range []string{"/v2/", "/v2/library/nginx/manifests/latest"} {
+	for _, path := range []string{"/v2/library/nginx/manifests/latest", "/v2/_catalog"} {
 		if resp, _ := g.get(path); resp.StatusCode != http.StatusNotFound {
 			t.Errorf("GET %s: %d, want 404", path, resp.StatusCode)
+		}
+	}
+	for _, path := range []string{"/v2/", "/v2"} {
+		if resp, body := g.get(path); resp.StatusCode != http.StatusOK || body != "{}" || resp.Header.Get("Docker-Distribution-API-Version") != "registry/2.0" {
+			t.Errorf("GET %s: %d %q", path, resp.StatusCode, body)
 		}
 	}
 	if resp, body := g.get("/v2/ghcr/owner/app/manifests/v1"); resp.StatusCode != http.StatusOK || !strings.HasPrefix(body, "repo=ghcr ") {

@@ -76,6 +76,8 @@ func (s *Service) DanglingPointers(ctx context.Context, repo *config.Repo) ([]in
 // and it reports true. Anything else, no tombstone, another sha256, the
 // object back, a sidecar it cannot read, is left alone and reported false.
 //
+// A key of a hosted oci repo has no tombstone: finishOCIDelete judges it.
+//
 // Reconcile also calls it for a hosted object whose bytes are there and
 // whose sidecar is not, with a row (Plan P Task 9 review I1): a delete
 // removes the sidecar first, so a crash can leave the bytes and the row
@@ -97,6 +99,9 @@ func (s *Service) FinishDeleted(ctx context.Context, id store.ID, rowSHA string,
 	pkg := s.packageOfKey(id)
 	defer s.d.Engine.PackageLock(id.Repo, pkg)()
 	defer s.bumpIf(&done, id.Repo, pkg)
+	if s.noTombstones(id.Repo) {
+		return s.finishOCIDelete(ctx, id)
+	}
 	doc, err := s.d.Store.GetRecord(ctx, store.TombstoneKey(id.Repo, id.Key))
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -150,6 +155,33 @@ func (s *Service) FinishDeleted(ctx context.Context, id store.ID, rowSHA string,
 	return true, nil
 }
 
+// finishOCIDelete is FinishDeleted for a key of a hosted oci repo, which
+// leaves no tombstone to vouch for a delete (Plan S ruling S2), the key's
+// package lock held (Plan S ruling S88, review 1 m2): a delete removes the
+// sidecar, then the bytes, then the row, so a row whose sidecar and bytes
+// are both gone is a delete cut short, and the row goes. A sidecar that
+// stands, readable or not, over bytes that are gone is a loss, kept and
+// reported; bytes that are there are never removed here. A layer's bytes
+// are looked for in the shared blobs/ tree too, whether or not its
+// reference sidecar is there (Store.HasObject, Plan S ruling S105): a
+// layer that lost only its sidecar is reported, and an unreferenced one
+// whose bytes stand is the blob collection's to judge.
+func (s *Service) finishOCIDelete(ctx context.Context, id store.ID) (bool, error) {
+	switch _, err := s.d.Store.Sidecar(ctx, id); {
+	case errors.Is(err, store.ErrNotFound):
+	case err == nil, errors.Is(err, store.ErrUnreadable):
+		return false, nil
+	default:
+		return false, fmt.Errorf("hosted: %w", err)
+	}
+	gone, err := s.d.Engine.DeleteHostedIfGone(ctx, id)
+	if err != nil || !gone {
+		return false, err
+	}
+	s.log.Info("reconcile finished an oci delete a crash cut short: its sidecar and its bytes were gone", "repo", id.Repo, "key", id.Key)
+	return true, nil
+}
+
 // RemoveUnanswered removes a hosted object without a sidecar that reconcile
 // judged an upload never answered (hosted spec §11), and reports whether it
 // did. It takes the key's package lock, then, inside
@@ -189,6 +221,9 @@ func (s *Service) FinishDeletedWithoutRow(ctx context.Context, o store.Orphan) (
 	pkg := s.packageOfKey(id)
 	defer s.d.Engine.PackageLock(id.Repo, pkg)()
 	defer s.bumpIf(&done, id.Repo, pkg)
+	if s.noTombstones(id.Repo) {
+		return s.finishOCIDelete(ctx, id)
+	}
 	doc, err := s.d.Store.GetRecord(ctx, store.TombstoneKey(id.Repo, id.Key))
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -419,9 +454,11 @@ func (s *Service) removeDangling(ctx context.Context, repo *config.Repo, p index
 		return false, err
 	}
 	s.gens.bump(repo.Name, p.Scope)
-	if err := s.d.Index.DeletePointer(repo.Name, p.Kind, p.Scope, p.Name); err != nil {
-		s.log.Warn("index write failed", "op", "delete pointer", "repo", repo.Name, "err", err)
-	}
+	// A pointer row left behind is the hosted resync's to remove, as every
+	// other failed hosted index write is (Plan Q final review I2; Plan S,
+	// an R gap: this one was only logged).
+	s.d.Engine.HostedIndexFailed("delete pointer", store.ID{Repo: repo.Name, Upstream: store.HostedUpstream, Key: store.PointerKey(repo.Name, p.Kind, p.Scope, p.Name)},
+		s.d.Index.DeletePointer(repo.Name, p.Kind, p.Scope, p.Name))
 	return true, nil
 }
 

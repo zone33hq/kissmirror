@@ -407,6 +407,42 @@ func TestServeGraceTimeoutIsAWarningNotAFailure(t *testing.T) {
 	if strings.Contains(log, `"level":"ERROR"`) {
 		t.Errorf("a designed shutdown logged an error:\n%s", log)
 	}
+	// A handler cut after the grace goes on running once the index is
+	// closed, and a hosted commit it makes then has no row that anything
+	// marks stale: the stop is not recorded as clean, so the next start
+	// resyncs the hosted part (Plan S ruling S107, re-review 1 M-new-2).
+	if stoppedCleanly(t, in.data) {
+		t.Error("a stop whose grace ran out was recorded as clean")
+	}
+}
+
+// A stop that drained every request records a clean stop: the next start
+// opens the index without a hosted resync (Plan S ruling S73, S107).
+func TestServeADrainedStopIsClean(t *testing.T) {
+	up := upstreamServing(t, nil)
+	in := startServe(t, t.TempDir(), up.URL)
+	if code := in.stop(); code != 0 {
+		t.Fatalf("exit code %d; log: %s", code, in.log.String())
+	}
+	if !stoppedCleanly(t, in.data) {
+		t.Error("a drained stop was not recorded as clean")
+	}
+}
+
+// stoppedCleanly reports whether the last process that served data recorded
+// a clean stop in its index (index.MarkRunning answers killed otherwise).
+func stoppedCleanly(t *testing.T, data string) bool {
+	t.Helper()
+	ix, err := index.Open(filepath.Join(data, index.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+	killed, err := ix.MarkRunning()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return !killed
 }
 
 // `dashboard: false` replaces the page with the one-line text page. /_status

@@ -111,6 +111,98 @@ func (s *FS) WalkHosted(ctx context.Context, fn func(*Meta) error) error {
 	return skipped.err()
 }
 
+// WalkHostedSidecars calls fn with the sidecar of every hosted object of a
+// repo whose key starts with dir + "/", whether its object is there or not:
+// what a hosted OCI repo's blob collection marks from (Plan S ruling S80),
+// the records of its manifests, the truth, never the index, which can miss a
+// row after a crash or a restore. It is strict, as a decision to delete
+// bytes must be (blob.go): a directory it cannot list, a sidecar it cannot
+// read, that does not decode, that a later version wrote or that names
+// another object stops it with an error that names the path, since what
+// that object references cannot be told. It streams: one sidecar is held at
+// a time.
+func (s *FS) WalkHostedSidecars(ctx context.Context, repo, dir string, fn func(*Meta) error) error {
+	if err := ValidateRepo(repo); err != nil {
+		return err
+	}
+	if err := ValidateKey(dir); err != nil {
+		return err
+	}
+	root := filepath.Join(s.meta, repo, HostedUpstream, filepath.FromSlash(dir))
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if absent(err) {
+				return nil
+			}
+			return fmt.Errorf("store: walk %s: %w", path, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".json") {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			if absent(err) {
+				return nil // deleted while the walk went by
+			}
+			return fmt.Errorf("store: walk %s: %w", path, err)
+		}
+		m, err := DecodeMeta(b)
+		if err != nil {
+			return fmt.Errorf("store: walk %s: %w", path, ErrUnreadable)
+		}
+		if s.metaPath(m.ID()) != path {
+			return fmt.Errorf("store: walk %s: names %s: %w", path, m.ID(), ErrUnreadable)
+		}
+		return fn(m)
+	})
+}
+
+// WalkHostedObjects calls fn with the key and the time of every file under
+// objects/ of a repo's hosted keys whose key starts with dir + "/", its
+// sidecar there or not: what a hosted OCI repo's blob collection reads to
+// find a manifest whose sidecar is lost, whose layers the records alone
+// would not mark (Plan S final review I2). It is strict as
+// WalkHostedSidecars is: a directory it cannot list stops it with an error
+// that names the path.
+func (s *FS) WalkHostedObjects(ctx context.Context, repo, dir string, fn func(key string, mod time.Time) error) error {
+	if err := ValidateRepo(repo); err != nil {
+		return err
+	}
+	if err := ValidateKey(dir); err != nil {
+		return err
+	}
+	base := filepath.Join(s.objects, repo, HostedUpstream)
+	return filepath.WalkDir(filepath.Join(base, filepath.FromSlash(dir)), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if absent(err) {
+				return nil
+			}
+			return fmt.Errorf("store: walk %s: %w", path, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		fi, err := d.Info()
+		if err != nil {
+			if absent(err) {
+				return nil // deleted while the walk went by
+			}
+			return fmt.Errorf("store: walk %s: %w", path, err)
+		}
+		rel, err := filepath.Rel(base, path)
+		if err != nil {
+			return fmt.Errorf("store: walk %s: %w", path, err)
+		}
+		return fn(filepath.ToSlash(rel), fi.ModTime())
+	})
+}
+
 // walkMeta is Walk under one directory of meta/. With skip set, what cannot
 // be examined is handed to it and the walk goes on; without, a directory
 // that cannot be read stops the walk, and a sidecar that cannot be read is

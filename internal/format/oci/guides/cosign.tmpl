@@ -1,0 +1,49 @@
+{{define "purpose"}}
+Sign the images of {{.Repo}} with cosign and a key pair of your own, and verify them: the signature is kept beside the image, as a referrer. {{template "hosted-purpose" .}}
+{{end}}
+
+{{define "cosign-flags"}}{{if .Insecure}} --allow-http-registry --allow-insecure-registry{{end}}{{end}}
+
+{{define "snippet:cosign.login"}}
+{{- template "login-comment" .}}
+printf '%s\n' "$KISSMIRROR_TOKEN" | cosign login {{.PushHost}} --username token --password-stdin
+{{end}}
+
+{{define "snippet:cosign.sign"}}
+# Sign an image by its digest, with cosign.key from cosign generate-key-pair
+# (COSIGN_PASSWORD holds its password). The signature is a Sigstore bundle,
+# pushed as a referrer of the image. --tlog-upload=false keeps the
+# signature out of the public transparency log; drop it and the signing
+# config flag to record it in Rekor.
+IMAGE="${IMAGE:-app}"
+DIGEST="${DIGEST:?set DIGEST to the image's digest, sha256:...}"
+cosign sign --yes --key cosign.key --tlog-upload=false --use-signing-config=false{{template "cosign-flags" .}} "{{.Push}}/$IMAGE@$DIGEST"
+{{end}}
+
+{{define "snippet:cosign.verify"}}
+IMAGE="${IMAGE:-app}"
+DIGEST="${DIGEST:?set DIGEST to the image's digest, sha256:...}"
+cosign verify --key cosign.pub --insecure-ignore-tlog=true{{template "cosign-flags" .}} "{{.Push}}/$IMAGE@$DIGEST"
+{{end}}
+
+{{define "snippet:cosign.sign.legacy"}}
+# The signature format of cosign 2, for verifiers that read no bundle: a
+# tag sha256-<digest>.sig beside the image, which cosign verify reads with
+# the same flag.
+IMAGE="${IMAGE:-app}"
+DIGEST="${DIGEST:?set DIGEST to the image's digest, sha256:...}"
+cosign sign --yes --key cosign.key --tlog-upload=false --use-signing-config=false --new-bundle-format=false{{template "cosign-flags" .}} "{{.Push}}/$IMAGE@$DIGEST"
+cosign verify --key cosign.pub --insecure-ignore-tlog=true --new-bundle-format=false{{template "cosign-flags" .}} "{{.Push}}/$IMAGE@$DIGEST"
+{{end}}
+
+{{define "check"}}
+`cosign verify` prints the signature's payload and `The signatures were verified against the specified public key`. `cosign tree{{template "cosign-flags" .}} {{.Push}}/<image>@<digest>` lists it among the image's referrers. {{template "check-api" .}}
+{{end}}
+
+{{define "pitfalls"}}
+Sign by digest, never by tag: a tag can move after the signature, and cosign warns. `crane digest` or `docker buildx imagetools inspect` prints an image's digest.
+{{if .Insecure}}`--allow-http-registry` and `--allow-insecure-registry` are what let cosign speak plain HTTP to {{.PushHost}}.{{else}}cosign reads the system's certificate authorities: add this instance's CA to them if it uses a private one.{{end}}
+cosign 3 writes a Sigstore bundle as an OCI 1.1 referrer: {{.Repo}} answers the referrers API and `OCI-Subject`, so no `sha256-<digest>` fallback tag is written. `--new-bundle-format=false` writes the legacy `sha256-<digest>.sig` tag instead, an ordinary tag of the image.
+A signature is a manifest of the image like any other: a token with write signs, and retention or a delete of the signed manifest removes its signatures with it.
+{{template "hosted-pitfalls" .}}
+{{end}}

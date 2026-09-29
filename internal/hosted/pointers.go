@@ -71,6 +71,9 @@ func pointerKind(format string) string {
 	if format == config.FormatNPM {
 		return store.RecordDistTags
 	}
+	if format == config.FormatOCI {
+		return store.RecordTags
+	}
 	return ""
 }
 
@@ -129,7 +132,8 @@ type tagChange struct {
 // is no package of its format, is ErrInvalid. It reads at most
 // maxPackageTags of them (Plan R final review I1): a package over the
 // bound, which only records written before it can make, is given its first
-// maxPackageTags by name, and logged once.
+// maxPackageTags by name, and logged once. An OCI image's tags are all
+// given: npm's bound is not an image's (Plan S rulings S84, S120).
 func (s *Service) Pointers(ctx context.Context, repo, pkg string) ([]index.Pointer, error) {
 	r := s.d.Config.Repo(repo)
 	if err := s.hostedRepo(r); err != nil {
@@ -151,6 +155,17 @@ func (s *Service) Pointers(ctx context.Context, repo, pkg string) ([]index.Point
 	}
 	if !s.IndexReady() {
 		return nil, ErrIndexNotReady
+	}
+	if kind == store.RecordTags {
+		// An image's tags are not held to npm's dist-tag bound (Plan S
+		// rulings S84, S120): an image holds at most maxOCIImageTags, which
+		// its tag writes count in records/, and every one is given, as
+		// tags/list gives them (OCITags).
+		ps, err := s.d.Index.Pointers(repo, kind, pkg)
+		if err != nil {
+			return nil, fmt.Errorf("hosted: %w", err)
+		}
+		return ps, nil
 	}
 	ps, err := s.packagePointers(repo, kind, pkg)
 	if err != nil {
@@ -210,6 +225,9 @@ func (s *Service) tagRoom(repo, kind, pkg string, adding int) error {
 func (s *Service) SetPointer(ctx context.Context, c authz.Caller, repo *config.Repo, pkg, name, target string) error {
 	if err := s.hostedRepo(repo); err != nil {
 		return err
+	}
+	if repo.Format == config.FormatOCI {
+		return s.SetTag(ctx, c, repo, pkg, name, target) // Plan S rulings S7, S10
 	}
 	kind := pointerKind(repo.Format)
 	if kind == "" {
@@ -299,6 +317,9 @@ func (s *Service) SetPointer(ctx context.Context, c authz.Caller, repo *config.R
 func (s *Service) DeletePointer(ctx context.Context, c authz.Caller, repo *config.Repo, pkg, name string) error {
 	if err := s.hostedRepo(repo); err != nil {
 		return err
+	}
+	if repo.Format == config.FormatOCI {
+		return s.Untag(ctx, c, repo, pkg, name) // Plan S ruling S14
 	}
 	kind := pointerKind(repo.Format)
 	if kind == "" {
@@ -485,40 +506,79 @@ func tagNames(changes []tagChange) []string {
 // The package's pages are rendered again after (Plan Q ruling Q12). A
 // record that cannot be written stops there: that change is recorded
 // failed, best effort, and the error returned; the changes before it stand.
+//
+// A run of removals is one store batch (Plan S ruling S103): every record
+// of the run is removed, each directory synced once, then the rows of the
+// ones removed are deleted. A delete by digest of a manifest with N tags
+// otherwise synced four directories per tag under the image's lock. The
+// batch stops at the first record it cannot remove, and reports how many
+// it removed, so the rule above holds: those before stand, rows and all.
 func (s *Service) applyTagsLocked(ctx context.Context, c authz.Caller, repo *config.Repo, kind, pkg string, changes []tagChange) error {
 	if len(changes) == 0 {
 		return nil
 	}
 	defer s.gens.bump(repo.Name, pkg)
-	for _, ch := range changes {
+	for i := 0; i < len(changes); {
+		if changes[i].new == "" {
+			j := i
+			for j < len(changes) && changes[j].new == "" {
+				j++
+			}
+			if err := s.deleteTagsLocked(ctx, c, repo, kind, pkg, changes[i:j]); err != nil {
+				return err
+			}
+			i = j
+			continue
+		}
+		ch := changes[i]
 		key := store.PointerKey(repo.Name, kind, pkg, ch.name)
 		id := store.ID{Repo: repo.Name, Upstream: store.HostedUpstream, Key: key}
-		action := audit.ActionTagSet
-		var err error
-		if ch.new == "" {
-			action = audit.ActionTagDelete
-			if err = s.d.Store.DeleteRecord(ctx, key); err == nil {
-				s.d.Engine.HostedIndexFailed("delete pointer", id, s.d.Index.DeletePointer(repo.Name, kind, pkg, ch.name))
-			}
-		} else {
-			p := store.Pointer{Repo: repo.Name, Kind: kind, Scope: pkg, Name: ch.name, Target: ch.new,
-				SetAt: s.now().UTC(), SetBy: publisher(c)}
-			var doc []byte
-			if doc, err = p.Encode(); err == nil {
-				if err = s.d.Store.PutRecord(ctx, key, doc); err == nil {
-					s.d.Engine.HostedIndexFailed("put pointer", id, s.d.Index.PutPointer(index.PointerFromRecord(&p)))
-				}
+		p := store.Pointer{Repo: repo.Name, Kind: kind, Scope: pkg, Name: ch.name, Target: ch.new,
+			SetAt: s.now().UTC(), SetBy: publisher(c)}
+		doc, err := p.Encode()
+		if err == nil {
+			if err = s.d.Store.PutRecord(ctx, key, doc); err == nil {
+				s.d.Engine.HostedIndexFailed("put pointer", id, s.d.Index.PutPointer(index.PointerFromRecord(&p)))
 			}
 		}
 		if err != nil {
-			fd := map[string]any{"tag": ch.name, "old": ch.old, "new": ch.new, "error": err.Error()}
-			if aerr := s.d.Audit.Audit(ctx, c, action, repo.Name, pkg, audit.ResultFailed, fd); aerr != nil {
-				s.log.Warn("a failed change of a tag could not be audited", "repo", repo.Name, "package", pkg, "tag", ch.name, "err", aerr)
-			}
-			return fmt.Errorf("hosted: %s %s of %s: %w", kind, ch.name, pkg, err)
+			return s.tagChangeFailed(ctx, c, repo, kind, pkg, audit.ActionTagSet, ch, err)
 		}
+		i++
 	}
 	return nil
+}
+
+// deleteTagsLocked removes a run of pointers, applyTagsLocked's batch (Plan
+// S ruling S103): their records in one store batch, then the rows of those
+// it removed. A record the batch could not remove is recorded failed and
+// the error returned; the ones after it are left as they are.
+func (s *Service) deleteTagsLocked(ctx context.Context, c authz.Caller, repo *config.Repo, kind, pkg string, run []tagChange) error {
+	keys := make([]string, len(run))
+	for i, ch := range run {
+		keys[i] = store.PointerKey(repo.Name, kind, pkg, ch.name)
+	}
+	n, err := s.d.Store.DeleteRecords(ctx, keys)
+	for i := range min(n, len(run)) {
+		id := store.ID{Repo: repo.Name, Upstream: store.HostedUpstream, Key: keys[i]}
+		s.d.Engine.HostedIndexFailed("delete pointer", id, s.d.Index.DeletePointer(repo.Name, kind, pkg, run[i].name))
+	}
+	if err == nil {
+		return nil
+	}
+	// The change that failed: the first not removed, or, when every record
+	// went and only their directories' sync failed, the last.
+	return s.tagChangeFailed(ctx, c, repo, kind, pkg, audit.ActionTagDelete, run[min(n, len(run)-1)], err)
+}
+
+// tagChangeFailed records a change of a pointer that could not be made as
+// failed, best effort, and returns its error.
+func (s *Service) tagChangeFailed(ctx context.Context, c authz.Caller, repo *config.Repo, kind, pkg, action string, ch tagChange, err error) error {
+	fd := map[string]any{"tag": ch.name, "old": ch.old, "new": ch.new, "error": err.Error()}
+	if aerr := s.d.Audit.Audit(ctx, c, action, repo.Name, pkg, audit.ResultFailed, fd); aerr != nil {
+		s.log.Warn("a failed change of a tag could not be audited", "repo", repo.Name, "package", pkg, "tag", ch.name, "err", aerr)
+	}
+	return fmt.Errorf("hosted: %s %s of %s: %w", kind, ch.name, pkg, err)
 }
 
 // publishTags are the changes a publish of version makes to its package's
@@ -535,6 +595,15 @@ func (s *Service) publishTags(ctx context.Context, repo *config.Repo, pkg, versi
 	if kind == "" {
 		if len(tags) > 0 {
 			return nil, fmt.Errorf("%w: tags for a %s repo, which has none", ErrInternal, repo.Format)
+		}
+		return nil, nil
+	}
+	if kind == store.RecordTags {
+		// An OCI blob or manifest publish sets no tag itself: a manifest's
+		// is set after it, under the same locks, where immutable_tags is
+		// read (Plan S ruling S10).
+		if len(tags) > 0 {
+			return nil, fmt.Errorf("%w: an oci publish sets its tag with SetTag", ErrInternal)
 		}
 		return nil, nil
 	}

@@ -23,6 +23,12 @@ import (
 // per version (§8.2, Plan Q ruling Q13). An npm repo's page shows each
 // version's dist-tags and deprecation (Plan R rulings R10, R13), which the
 // clients change (npm dist-tag, npm deprecate), so it has no form for them.
+// An oci repo's page shows each tag and each untagged manifest by its image
+// and its tag or digest, how long a manifest has been untagged and what
+// keeps it (Plan S rulings S12, S13), and says that layers go by the blob
+// collection, which the plan does not preview (ruling S6); tags are the
+// clients', and an admin's delete is `kissmirror oci delete`, so it has no
+// form for them either.
 // Admin only (§7.1); the operations are hostedapi.Ops', which check the
 // right again and audit what they change.
 
@@ -93,19 +99,22 @@ func (u *UI) retention(w http.ResponseWriter, r *http.Request, v *visit) {
 // unitRow is one unit of a repo's page. Project and Version are a PyPI
 // unit's (its Group and Match), which its yank and unyank forms post; Tags
 // an npm version's dist-tags, latest first, and Deprecated its deprecation
-// message.
+// message; Image, Ref and Digest an OCI unit's image, its tag or its digest
+// cut short, and its whole digest, and KeptBy what keeps an untagged
+// manifest or a tagged one named by its digest (an index, a subject, tags).
 type unitRow struct {
 	Name, Size, Age, LastUse, Reason, Held string
 	Project, Version                       string
 	Tags, Deprecated                       string
+	Image, Ref, Digest, KeptBy             string
 	Delete, Yanked                         bool
 }
 
 // unitTable is one table of a repo's page, with what its forms need.
 type unitTable struct {
-	Rows              []unitRow
-	CSRF, Action      string
-	PyPI, NPM, Frozen bool
+	Rows                   []unitRow
+	CSRF, Action           string
+	PyPI, NPM, OCI, Frozen bool
 }
 
 type retentionRepoPage struct {
@@ -115,7 +124,7 @@ type retentionRepoPage struct {
 	MaxFraction           string
 	Total, Deletes        string
 	Stopped, Frozen, PyPI bool
-	NPM                   bool
+	NPM, OCI              bool
 	Deleted, Kept         []unitRow
 	MoreDeleted, MoreKept int
 }
@@ -170,7 +179,8 @@ func (u *UI) retentionRepo(w http.ResponseWriter, r *http.Request, v *visit) {
 				return
 			}
 			u.log.Info("a retention pass was run from the admin UI", "client", u.clientAddr(r), "repo", name, "deleted", rep.Deleted)
-			u.retentionPage(w, r, v, name, runNotice(rep))
+			repo := u.d.Config.Repo(name)
+			u.retentionPage(w, r, v, name, runNotice(rep, repo != nil && repo.Format == config.FormatOCI))
 			return
 		}
 		u.fail(w, v, http.StatusBadRequest, "Invalid request", "This form asks for nothing this page does.")
@@ -179,13 +189,21 @@ func (u *UI) retentionRepo(w http.ResponseWriter, r *http.Request, v *visit) {
 	u.retentionPage(w, r, v, name, notice(r))
 }
 
-// runNotice says what a pass run from the page did.
-func runNotice(rep hosted.RetentionReport) string {
+// runNotice says what a pass run from the page did, and for an oci repo
+// what its blob collection removed (Plan S rulings S6, S31).
+func runNotice(rep hosted.RetentionReport, oci bool) string {
 	if rep.Stopped {
 		return fmt.Sprintf("The safety valve stopped the pass: it would delete %s of %d. Nothing was deleted; run it again with the confirmation if the plan is right.",
 			plural(rep.Would, "unit"), rep.Units)
 	}
-	return fmt.Sprintf("The pass deleted %s (%s); %s, %d failed.", plural(rep.Deleted, "unit"), dashboard.HumanBytes(rep.Bytes), rep.SkippedText(), rep.Failed)
+	note := fmt.Sprintf("The pass deleted %s (%s); %s, %d failed.", plural(rep.Deleted, "unit"), dashboard.HumanBytes(rep.Bytes), rep.SkippedText(), rep.Failed)
+	switch {
+	case rep.GC:
+		note += fmt.Sprintf(" The blob collection removed %s (%s).", plural(rep.GCBlobs, "layer"), dashboard.HumanBytes(rep.GCBytes))
+	case oci:
+		note += " The blob collection did not run: the events and the audit log's retention.pass record say why."
+	}
+	return note
 }
 
 // retentionPage renders a repo's plan with a notice.
@@ -203,6 +221,7 @@ func (u *UI) retentionPage(w http.ResponseWriter, r *http.Request, v *visit, nam
 	if repo := u.d.Config.Repo(name); repo != nil {
 		p.PyPI = repo.Format == config.FormatPyPI
 		p.NPM = repo.Format == config.FormatNPM
+		p.OCI = repo.Format == config.FormatOCI
 		for i, rule := range repo.Retention {
 			p.Rules = append(p.Rules, fmt.Sprintf("%d. %s", i+1, ruleText(rule)))
 		}
@@ -218,6 +237,9 @@ func (u *UI) retentionPage(w http.ResponseWriter, r *http.Request, v *visit, nam
 			if d.State == store.StateDeprecated {
 				row.Deprecated = d.StateReason
 			}
+		}
+		if p.OCI {
+			ociRow(&row, d)
 		}
 		if !d.LastUse.IsZero() {
 			row.LastUse = ageText(d.LastUse, plan.At) + " ago"
@@ -237,6 +259,31 @@ func (u *UI) retentionPage(w http.ResponseWriter, r *http.Request, v *visit, nam
 		}
 	}
 	u.render(w, http.StatusOK, "retentionrepo", view{Title: "Retention of " + name, Nav: "retention", who: v, Page: p})
+}
+
+// ociShort is how many hexadecimal digits of a digest a row shows; the
+// whole digest is its title, and the unit's name what its forms post.
+const ociShort = 12
+
+// ociRow fills the OCI columns of a unit's row (Plan S rulings S12, S13):
+// the image, the tag or the digest cut short, the age of an untagged
+// manifest as how long it has been untagged, and what keeps it; a hold is
+// the hold column's.
+func ociRow(row *unitRow, d hosted.Decision) {
+	image, tag, hex, ok := hosted.SplitOCIUnit(d.Name)
+	if !ok {
+		return
+	}
+	row.Image, row.Ref = image, tag
+	if tag == "" {
+		row.Digest, row.Ref = "sha256:"+hex, "sha256:"+hex[:ociShort]+"..."
+	}
+	if d.Untagged {
+		row.Age = "untagged " + row.Age
+	}
+	if !strings.HasPrefix(d.Protected, "hold: ") {
+		row.KeptBy = d.Protected
+	}
 }
 
 type retentionConfirmPage struct {

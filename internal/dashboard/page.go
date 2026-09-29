@@ -119,6 +119,10 @@ type pageData struct {
 	// ReadsNothing is the shell of a signed-in person who can read no
 	// repo: the top bar and a sentence, nothing of the instance.
 	ReadsNothing bool
+	// OpenProbe is the warning of Plan S ruling S48, "" for none: the main
+	// listener's /v2/ is open to anonymous while hosted oci repos the
+	// viewer reads are pushed to through it (authz.OpenProbe).
+	OpenProbe string
 }
 
 // pageOperator is what the signed-in variant adds at the top (step-3 spec
@@ -320,6 +324,7 @@ func build(d Deps, doc StatusDoc, r *http.Request) pageData {
 	if len(idle) > 0 {
 		p.IdleSummary = plural(len(idle), "idle repo", "idle repos") + ": " + strings.Join(idle, ", ")
 	}
+	p.OpenProbe = openProbe(d, doc)
 	p.Available = available(d)
 	if len(p.Available) > 0 {
 		p.AvailableSummary = plural(len(p.Available), "more built-in repo available", "more built-in repos available")
@@ -342,6 +347,35 @@ func build(d Deps, doc StatusDoc, r *http.Request) pageData {
 		})
 	}
 	return p
+}
+
+// openProbe is the warning of Plan S ruling S48 for the hosted oci repos
+// of the document, which holds the repos the viewer reads: a viewer who
+// reads none of them is not told about them. It is asked live, since the
+// anonymous group's grants change while the instance runs.
+func openProbe(d Deps, doc StatusDoc) string {
+	if d.Authz == nil {
+		return ""
+	}
+	p, ok := d.Authz.OpenProbe()
+	if !ok {
+		return ""
+	}
+	shown := map[string]bool{}
+	for _, rd := range doc.Repos {
+		shown[rd.Name] = true
+	}
+	var hosted []string
+	for _, name := range p.Hosted {
+		if shown[name] {
+			hosted = append(hosted, name)
+		}
+	}
+	if len(hosted) == 0 {
+		return ""
+	}
+	p.Hosted = hosted
+	return p.Warning()
 }
 
 // available is the catalogue less the repos the configuration lists, in

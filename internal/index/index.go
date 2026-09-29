@@ -68,6 +68,12 @@ const (
 	// review I2). It survives a restart, so that the resync the process
 	// owed is run by the next one.
 	hostedStaleName = "hosted_stale"
+	// runningName is the row of the schema table that says a serving
+	// process has the index open: 1 from MarkRunning to MarkStopped (Plan S
+	// lane E). A process killed between a hosted object's commit and its
+	// row's write leaves it at 1, and the next one learns that the hosted
+	// part of the index may lack a row or keep one too many.
+	runningName = "running"
 	// walLimit caps the WAL file. SQLite never shrinks one without it, and
 	// a long cursor whose callback writes can grow it without end.
 	walLimit = 64 << 20
@@ -404,6 +410,39 @@ func (ix *Index) ClearHostedStale(marks uint64) (bool, error) {
 	}
 	ix.hostedStale.Store(false)
 	return true, nil
+}
+
+// MarkRunning records that a serving process has the index open, and
+// reports whether the process before it had it open and never said it
+// stopped (MarkStopped): it was killed, or its machine went down (Plan S
+// lane E). A hosted object is committed, then its row is written, and a
+// hosted delete removes the object, then its row: a kill in between leaves
+// the index without the row of a published object, or with the row of one
+// gone, which nothing marks stale. The caller marks the hosted part stale
+// then, so that the hosted resync repairs it before anything reads it:
+// without it, the blob collection of a hosted oci repo, which marks from
+// the manifests' rows, would take the layers of a manifest whose row the
+// kill lost. Tools that open the index of a stopped instance (the crash
+// suite, index restamp) call neither.
+func (ix *Index) MarkRunning() (killed bool, err error) {
+	var running int
+	err = ix.w.QueryRow(`SELECT version FROM schema WHERE name = ?`, runningName).Scan(&running)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("index: %w", err)
+	}
+	if err := setSchema(ix.w, runningName, 1); err != nil {
+		return running == 1, fmt.Errorf("index: %w", err)
+	}
+	return running == 1, nil
+}
+
+// MarkStopped records that the serving process that had the index open
+// stops: the next one opens it clean (MarkRunning).
+func (ix *Index) MarkStopped() error {
+	if err := setSchema(ix.w, runningName, 0); err != nil {
+		return fmt.Errorf("index: %w", err)
+	}
+	return nil
 }
 
 // setSchema writes one integer row of the schema table.

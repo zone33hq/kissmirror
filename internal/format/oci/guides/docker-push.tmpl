@@ -1,0 +1,41 @@
+{{define "purpose"}}
+Push images to {{.Repo}} with docker, and pull them back. {{template "hosted-purpose" .}}
+{{end}}
+
+{{define "snippet:daemon.json.push"}}
+{
+  "insecure-registries": ["{{.PushHost}}"]
+}
+{{end}}
+
+{{define "snippet:docker.login.push"}}
+{{- template "login-comment" .}}
+printf '%s\n' "$KISSMIRROR_TOKEN" | docker login {{.PushHost}} --username token --password-stdin
+{{end}}
+
+{{define "snippet:docker.push"}}
+# An image this docker holds as $IMAGE:$TAG (docker build -t app:1.0.0 .),
+# pushed to {{.Repo}} under the same name.
+IMAGE="${IMAGE:-app}"
+TAG="${TAG:-1.0.0}"
+docker tag "$IMAGE:$TAG" "{{.Push}}/$IMAGE:$TAG"
+docker push "{{.Push}}/$IMAGE:$TAG"
+{{end}}
+
+{{define "snippet:docker.pull.hosted"}}
+IMAGE="${IMAGE:-app}"
+TAG="${TAG:-1.0.0}"
+docker pull "{{.Push}}/$IMAGE:$TAG"
+{{end}}
+
+{{define "check"}}
+`docker push` ends with `<tag>: digest: sha256:… size: …`, and `docker pull` of the same reference on another machine prints the same digest. {{template "check-api" .}}
+{{end}}
+
+{{define "pitfalls"}}
+{{if .Insecure}}This instance is served over plain HTTP, so dockerd needs {{.PushHost}} in `insecure-registries`, as above, and a restart (`sudo systemctl restart docker`) to read it; `docker login` asks the daemon, and fails without it.{{else}}If this instance uses a private certificate authority, put the CA in `/etc/docker/certs.d/{{.PushHost}}/ca.crt` on each host, or docker refuses it.{{end}}
+docker 29 prints a refusal of the registry as `error from registry: <message>` and older releases as `denied: <message>`; both exit 1 without retrying.
+docker pushes the layers first, then the manifest by tag: a layer {{.Repo}} holds already is not sent again, and a push that stops midway leaves the layers it sent, which the next push reuses and the nightly collection removes a day later if no manifest comes.
+docker cannot delete a tag or a manifest: use crane (the crane guide) or oras.
+{{template "hosted-pitfalls" .}}
+{{end}}

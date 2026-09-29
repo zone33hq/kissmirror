@@ -32,6 +32,13 @@ type snippetSpec struct {
 type guideSpec struct {
 	env, title string
 	snippets   []snippetSpec
+	// hosted marks the guides of a hosted oci repo (Plan S ruling S20): a
+	// hosted environment is a guide of hosted repos only, and every other
+	// one of proxy repos only, as npm's are (Plan R ruling R17). A mirror
+	// guide tells a client to pull through a registry's mirror, which a
+	// hosted repo is not; a hosted repo takes pushes, which a proxy repo
+	// refuses.
+	hosted bool
 }
 
 // specs are the six environments of OCI spec §10, in the order the index
@@ -70,6 +77,51 @@ var specs = []guideSpec{
 	{env: "dockerfile", title: "Dockerfile", snippets: []snippetSpec{
 		{id: "dockerfile.from", title: "Dockerfile", lang: "dockerfile"},
 	}},
+	// The seven of a hosted repo (Plan S ruling S20), docker first, which
+	// the dashboard shows a hosted repo with. Each client logs in with a
+	// token first: anonymous never pushes.
+	{env: "docker-push", title: "Docker: push and pull", hosted: true, snippets: []snippetSpec{
+		{id: "daemon.json.push", title: "/etc/docker/daemon.json: plain HTTP to this repo", lang: "json",
+			when: func(v view) bool { return v.Insecure }},
+		{id: "docker.login.push", title: "docker login with a token", lang: "bash"},
+		{id: "docker.push", title: "Push an image", lang: "bash"},
+		{id: "docker.pull.hosted", title: "Pull it back", lang: "bash"},
+	}},
+	{env: "buildx-push", title: "BuildKit and buildx: multi-platform push and the registry cache", hosted: true, snippets: []snippetSpec{
+		{id: "buildx.push", title: "Build and push both platforms", lang: "bash"},
+		{id: "buildx.cache", title: "The registry cache: --cache-to and --cache-from", lang: "bash"},
+	}},
+	{env: "crane", title: "crane", hosted: true, snippets: []snippetSpec{
+		{id: "crane.login", title: "crane auth login with a token", lang: "bash"},
+		{id: "crane.copy", title: "Copy an image into this repo, every platform", lang: "bash"},
+		{id: "crane.ls", title: "List an image's tags, and the images", lang: "bash"},
+		{id: "crane.tag", title: "Add a tag (write)", lang: "bash"},
+		{id: "crane.delete", title: "Remove a tag (delete)", lang: "bash"},
+	}},
+	{env: "oras", title: "ORAS: artifacts, attached files, discovery", hosted: true, snippets: []snippetSpec{
+		{id: "oras.login", title: "oras login with a token", lang: "bash"},
+		{id: "oras.push", title: "Push a file as an artifact", lang: "bash"},
+		{id: "oras.attach", title: "Attach an SBOM to it", lang: "bash"},
+		{id: "oras.discover", title: "List what is attached", lang: "bash"},
+		{id: "oras.pull", title: "Pull the artifact", lang: "bash"},
+	}},
+	{env: "helm", title: "Helm charts", hosted: true, snippets: []snippetSpec{
+		{id: "helm.login", title: "helm registry login with a token", lang: "bash"},
+		{id: "helm.push", title: "Push a chart", lang: "bash"},
+		{id: "helm.pull", title: "Pull or install it", lang: "bash"},
+	}},
+	{env: "cosign", title: "cosign: sign and verify", hosted: true, snippets: []snippetSpec{
+		{id: "cosign.login", title: "cosign login with a token", lang: "bash"},
+		{id: "cosign.sign", title: "Sign an image by digest", lang: "bash"},
+		{id: "cosign.verify", title: "Verify it", lang: "bash"},
+		{id: "cosign.sign.legacy", title: "The legacy signature tag, for older verifiers", lang: "bash"},
+	}},
+	{env: "podman-push", title: "podman, buildah, skopeo: push", hosted: true, snippets: []snippetSpec{
+		{id: "podman.login.push", title: "podman login with a token", lang: "bash"},
+		{id: "podman.push", title: "Push an image", lang: "bash"},
+		{id: "skopeo.login.push", title: "skopeo login with a token, where podman is not installed", lang: "bash"},
+		{id: "skopeo.copy.push", title: "Copy an image into this repo with skopeo", lang: "bash"},
+	}},
 }
 
 // Guides returns the oci guide templates, one per environment.
@@ -90,12 +142,20 @@ type guideTemplate struct {
 // true of an image reference whichever client writes it.
 const commonFile = "guides/common.tmpl"
 
+// hostedFile holds the blocks the guides of a hosted repo share: what it
+// is, and the pitfalls of pushing to it (Plan S ruling S20).
+const hostedFile = "guides/hosted.tmpl"
+
 // newGuideTemplate parses an environment's template file, with the common
 // blocks. A template that does not parse is a programming error caught by
 // the package's tests.
 func newGuideTemplate(s guideSpec) *guideTemplate {
 	t := template.New(s.env)
-	for _, name := range []string{commonFile, "guides/" + s.env + ".tmpl"} {
+	files := []string{commonFile, "guides/" + s.env + ".tmpl"}
+	if s.hosted {
+		files = append(files, hostedFile)
+	}
+	for _, name := range files {
 		body, err := guideFiles.ReadFile(name)
 		if err != nil {
 			panic(fmt.Sprintf("oci: guide %s: %v", s.env, err))
@@ -109,6 +169,10 @@ func newGuideTemplate(s guideSpec) *guideTemplate {
 
 func (g *guideTemplate) Env() string   { return g.spec.env }
 func (g *guideTemplate) Title() string { return g.spec.title }
+
+// ForRepo scopes the guide (guides.RepoScoped): a hosted environment is a
+// hosted repo's, every other one a proxy repo's (Plan S ruling S20).
+func (g *guideTemplate) ForRepo(r *config.Repo) bool { return r.Hosted() == g.spec.hosted }
 
 // Render produces the guide for one instance and one repo.
 func (g *guideTemplate) Render(d guides.Data) (guides.Guide, error) {
@@ -205,6 +269,25 @@ type view struct {
 
 	// Token is the secret, or the <TOKEN> placeholder (auth spec §11).
 	Token string
+
+	// The guides of a hosted repo (Plan S ruling S20). Push is what its
+	// image references start with, host:port/<repo> on the main listener
+	// (host:port for the default repo), or the host and port of its own
+	// listener when it has one: every client pushes and pulls there,
+	// since the main listener's /v2/ asks for no credentials while
+	// anonymous reads an oci repo on it, and podman, skopeo and buildah
+	// then never send theirs (Plan S ruling S48). PushHost is the
+	// host:port a login names, and API the URL the registry API of an
+	// image starts with, <API>/<image>/tags/list.
+	Push, PushHost, API string
+	// Immutable is the repo's immutable_tags pattern, "" for none;
+	// ImmutableAll says that it is `true`, every tag.
+	Immutable    string
+	ImmutableAll bool
+	// ReadOnly and MaxUpload are the repo's settings, which the pitfalls
+	// name; MaxUpload bounds each layer.
+	ReadOnly  bool
+	MaxUpload string
 }
 
 // examples are images the presets' registries serve, for the snippets that
@@ -222,6 +305,9 @@ var examples = map[string]string{
 func newView(d guides.Data) (view, error) {
 	if d.Repo == nil {
 		return view{}, errors.New("oci: the guide has no repo")
+	}
+	if d.Repo.Hosted() {
+		return newHostedView(d), nil
 	}
 	if len(d.Repo.Upstreams) == 0 {
 		return view{}, errors.New("oci: the guide's repo has no upstream")
@@ -254,6 +340,46 @@ func newView(d guides.Data) (view, error) {
 		v.PortURL = scheme + "://" + v.PortHost
 	}
 	return v, nil
+}
+
+// newHostedView is the view of a hosted repo, which mirrors no registry:
+// where its images are pushed, and its settings.
+func newHostedView(d guides.Data) view {
+	host := strings.TrimSuffix(d.Host, "/")
+	scheme, hostPort, ok := strings.Cut(host, "://")
+	if !ok {
+		scheme, hostPort = "http", host
+		if !d.Insecure {
+			scheme = "https"
+		}
+	}
+	v := view{
+		Host: host, HostPort: hostPort, Repo: d.Repo.Name, Insecure: d.Insecure,
+		DefaultRepo: d.DefaultRepo, Default: d.DefaultRepo != "" && d.DefaultRepo == d.Repo.Name,
+		Ref: hostPort + "/" + d.Repo.Name, RepoURL: host + "/v2/" + d.Repo.Name, Token: d.Secret(),
+		ReadOnly: d.Repo.ReadOnly,
+	}
+	if v.Default {
+		v.Ref, v.RepoURL = hostPort, host
+	}
+	v.Push, v.PushHost, v.API = v.Ref, hostPort, v.RepoURL
+	if d.Repo.Listen != "" {
+		v.PortHost = net.JoinHostPort(hostname(hostPort), listenPort(d.Repo.Listen))
+		v.PortURL = scheme + "://" + v.PortHost
+		v.Push, v.PushHost, v.API = v.PortHost, v.PortHost, v.PortURL+"/v2"
+	} else if !v.Default {
+		v.API = host + "/v2/" + d.Repo.Name
+	} else {
+		v.API = host + "/v2"
+	}
+	if p := d.Repo.ImmutableTags; p != nil {
+		v.Immutable = p.Source
+		v.ImmutableAll = p.Source == ".*"
+	}
+	if d.Repo.MaxUpload > 0 {
+		v.MaxUpload = d.Repo.MaxUpload.String()
+	}
+	return v
 }
 
 // mirrored is the upstream whose registry the guide is about: the first one

@@ -47,6 +47,9 @@ var (
 	cleanupEvery    = time.Minute
 	reconcileEvery  = time.Hour
 	rebuildEvery    = time.Minute
+	// uploadsEvery is how often the blob upload sessions of hosted oci
+	// repos idle for an hour are ended (hosted spec §8.4, Plan S ruling S4).
+	uploadsEvery = time.Minute
 )
 
 const (
@@ -143,6 +146,15 @@ type Hosted interface {
 	// write, and reports whether it cleared the mark (Plan Q final review
 	// I2): the rebuild worker runs it while HostedStale says so.
 	Resync(ctx context.Context) (bool, error)
+	// ExpireOCIUploads ends the blob upload sessions of hosted oci repos
+	// idle for an hour, with their files in tmp/ (Plan S ruling S4).
+	ExpireOCIUploads() int
+	// OCIMarkedLayers is the hex of every config and layer the manifest
+	// records of the hosted oci repos name, each with the first repo that
+	// names it, and fails closed on what it cannot judge (Plan S final
+	// review I1): reconcile keeps the bytes of a layer that lost both its
+	// reference and its row while a stored manifest names it.
+	OCIMarkedLayers(ctx context.Context, settle time.Duration) (map[string]string, error)
 }
 
 // Engine is what the workers need of the cache engine: the batch of access
@@ -256,6 +268,9 @@ type Workers struct {
 	// nightly, on a disk-watch trigger and on demand, and two passes at once
 	// would fight over the same least recently used rows.
 	cleanupSem chan struct{}
+	// flushMu serialises FlushStamps (Plan S final review M1): the loop's
+	// flush and a retention or cleanup pass's may otherwise overlap.
+	flushMu sync.Mutex
 	// reconcileSem is held by the reconcile pass that runs: the weekly one
 	// or one an admin asked for, never both (review M5).
 	reconcileSem chan struct{}
@@ -362,7 +377,14 @@ func Start(ctx context.Context, d Deps) (*Workers, error) {
 	})
 	w.every(cleanupEvery, false, w.cleanupPass)
 	w.every(reconcileEvery, false, w.reconcilePass)
-	w.every(rebuildEvery, false, func(ctx context.Context) { w.RunRebuild(ctx) })
+	// A hosted resync owed at start (a failed write before the restart, or
+	// a kill: index.MarkRunning) runs at once rather than a minute later:
+	// until it has, the hosted listings, uploads that check identities and
+	// the blob collection wait for it.
+	w.every(rebuildEvery, w.deps.Hosted != nil && w.deps.Index.HostedStale(), func(ctx context.Context) { w.RunRebuild(ctx) })
+	if w.deps.Hosted != nil {
+		w.every(uploadsEvery, false, func(context.Context) { w.deps.Hosted.ExpireOCIUploads() })
+	}
 	w.startAuth()
 	return w, nil
 }

@@ -1,0 +1,54 @@
+{{define "purpose"}}
+Copy images into {{.Repo}}, list, tag and untag them with crane, without a docker daemon. {{template "hosted-purpose" .}}
+{{end}}
+
+{{define "crane-flags"}}{{if .Insecure}} --insecure{{end}}{{end}}
+
+{{define "snippet:crane.login"}}
+{{- template "login-comment" .}}
+printf '%s\n' "$KISSMIRROR_TOKEN" | crane auth login {{.PushHost}} --username token --password-stdin
+{{end}}
+
+{{define "snippet:crane.copy"}}
+# Every platform of an image from another registry, copied as it is.
+SOURCE="${SOURCE:?set SOURCE to the image to copy, such as docker.io/library/alpine:3.20}"
+IMAGE="${IMAGE:-app}"
+TAG="${TAG:-1.0.0}"
+crane copy{{template "crane-flags" .}} "$SOURCE" "{{.Push}}/$IMAGE:$TAG"
+{{end}}
+
+{{define "snippet:crane.ls"}}
+# The tags of an image, then the images of {{.Repo}}{{if not .PortHost}} (with
+# those of the other repos you may read, each under its repo's name){{end}}.
+IMAGE="${IMAGE:-app}"
+crane ls{{template "crane-flags" .}} "{{.Push}}/$IMAGE"
+crane catalog{{template "crane-flags" .}} {{.PushHost}}
+{{end}}
+
+{{define "snippet:crane.tag"}}
+# A second tag on the image $IMAGE:$TAG points to.
+IMAGE="${IMAGE:-app}"
+TAG="${TAG:-1.0.0}"
+NEWTAG="${NEWTAG:-stable}"
+crane tag{{template "crane-flags" .}} "{{.Push}}/$IMAGE:$TAG" "$NEWTAG"
+{{end}}
+
+{{define "snippet:crane.delete"}}
+# The tag goes, the manifest stays: untagged, retention's untagged_days
+# removes it later. Removing an immutable tag is an admin's
+# kissmirror oci delete.
+IMAGE="${IMAGE:-app}"
+NEWTAG="${NEWTAG:-stable}"
+crane delete{{template "crane-flags" .}} "{{.Push}}/$IMAGE:$NEWTAG"
+{{end}}
+
+{{define "check"}}
+`crane digest{{template "crane-flags" .}} {{.Push}}/<image>:<tag>` prints the digest the tag points to, the source's for a copy. {{template "check-api" .}}
+{{end}}
+
+{{define "pitfalls"}}
+{{if .Insecure}}`--insecure` is what lets crane speak plain HTTP to {{.PushHost}}; it also skips the TLS checks of the source, which `crane copy` reads over HTTPS.{{else}}crane reads the system's certificate authorities: add this instance's CA to them if it uses a private one.{{end}}
+`crane delete` of a tag removes the tag only; of a digest (`{{.Push}}/<image>@sha256:…`) the manifest and its tags. Both need delete on {{.Repo}}.
+`crane copy` of an index copies every platform, and asks {{.Repo}} first for each layer it holds already, which it then does not send.
+{{template "hosted-pitfalls" .}}
+{{end}}

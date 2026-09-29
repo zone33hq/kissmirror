@@ -29,26 +29,57 @@ const maxHoldReason = 1000
 // the hold record is audited first; when it cannot be written nothing is
 // held (ErrUnaudited).
 func (s *Service) Hold(ctx context.Context, c authz.Caller, repo *config.Repo, unit, reason string) error {
+	_, err := s.HoldUnit(ctx, c, repo, unit, reason)
+	return err
+}
+
+// HoldUnit is Hold, and returns what it held: the unit's name, but for an
+// OCI tag, which holds the manifest it points to as the hold is placed
+// (Plan S ruling S96): that manifest's unit, "<image>@sha256:<hex>", which
+// the answer names, since the tag may move. Its hold records the tag, which
+// Release reads.
+func (s *Service) HoldUnit(ctx context.Context, c authz.Caller, repo *config.Repo, unit, reason string) (string, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
-		return fmt.Errorf("%w: a hold needs a reason", ErrInvalid)
+		return "", fmt.Errorf("%w: a hold needs a reason", ErrInvalid)
 	}
 	if err := checkReason("a hold's reason", reason); err != nil {
-		return err
+		return "", err
 	}
 	// A sidecar that cannot be read cannot carry a hold: lockUnit refuses
 	// the unit before the record (re-review N4).
 	unlock, lu, err := s.lockUnit(ctx, repo, unit)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer unlock()
+	held := lu.Name
 	detail := map[string]any{"reason": reason, "objects": len(lu.objects)}
-	if err := s.d.Audit.Audit(ctx, c, audit.ActionHold, repo.Name, lu.Name, audit.ResultOK, detail); err != nil {
-		return fmt.Errorf("%w: %w", ErrUnaudited, err)
-	}
 	h := &store.Hold{By: c.Principal.Name, At: s.now().UTC(), Reason: reason}
-	return s.editUnitLocked(ctx, c, repo, lu, audit.ActionHold, func(r *store.Record) { r.Hold = h })
+	if digestUnit, ok := ociTagTarget(repo, lu); ok {
+		held, detail["manifest"], h.Unit = digestUnit, digestUnit, lu.Name
+	}
+	if err := s.d.Audit.Audit(ctx, c, audit.ActionHold, repo.Name, lu.Name, audit.ResultOK, detail); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrUnaudited, err)
+	}
+	return held, s.editUnitLocked(ctx, c, repo, lu, audit.ActionHold, func(r *store.Record) { r.Hold = h })
+}
+
+// ociTagTarget is, for a locked OCI tag unit, the unit of the manifest the
+// tag points to, its first object (Plan S ruling S96); false for any other
+// unit.
+func ociTagTarget(repo *config.Repo, lu lockedUnit) (string, bool) {
+	if repo.Format != config.FormatOCI || len(lu.objects) == 0 || len(lu.Keys) == 0 || lu.objects[0].ID != lu.Keys[0].ID {
+		return "", false
+	}
+	if _, tag, _, ok := SplitOCIUnit(lu.Name); !ok || tag == "" {
+		return "", false
+	}
+	image, h, ok := ociManifestOfKey(lu.objects[0].ID.Key)
+	if !ok {
+		return "", false
+	}
+	return OCIDigestUnit(image, h), true
 }
 
 // checkReason checks the text of a hold's or a yank's reason (Plan P final
@@ -94,6 +125,16 @@ func (s *Service) Release(ctx context.Context, c authz.Caller, repo *config.Repo
 	}
 	if held == "" {
 		return fmt.Errorf("%w: %s", ErrNotHeld, lu.Name)
+	}
+	if digestUnit, ok := ociTagTarget(repo, lu); ok {
+		// A tag releases the hold placed by it on the manifest it points to
+		// still; one that moved since leaves its hold where it was placed,
+		// and the manifest it points to now, which another hold may keep,
+		// alone (Plan S ruling S96).
+		if r := lu.objects[0].Meta.Record; r == nil || r.Hold == nil || r.Hold.Unit != lu.Name {
+			return fmt.Errorf("%w: %s now points to %s, which its hold was not placed on: release the manifest it held by its digest (<image>@sha256:<hex>, as the hold answered)",
+				ErrNotHeld, lu.Name, digestUnit)
+		}
 	}
 	detail := map[string]any{"reason": held, "objects": len(lu.objects)}
 	if err := s.d.Audit.Audit(ctx, c, audit.ActionRelease, repo.Name, lu.Name, audit.ResultOK, detail); err != nil {

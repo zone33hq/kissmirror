@@ -150,6 +150,16 @@ func (in *instance) projectFiles(token, project string) map[string]bool {
 	if err != nil {
 		in.t.Fatal(err)
 	}
+	// A 503 is the hosted part of the index being resynced after a start
+	// that followed a kill (index.MarkRunning): the page is asked again,
+	// for up to a minute.
+	for deadline := time.Now().Add(time.Minute); resp.StatusCode == http.StatusServiceUnavailable && time.Now().Before(deadline); {
+		resp.Body.Close()
+		time.Sleep(50 * time.Millisecond)
+		if resp, err = http.DefaultClient.Do(req); err != nil {
+			in.t.Fatal(err)
+		}
+	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		return nil

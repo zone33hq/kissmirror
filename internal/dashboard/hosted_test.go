@@ -1,11 +1,13 @@
 package dashboard
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/jonhicks/kissmirror/internal/auth"
 	"github.com/jonhicks/kissmirror/internal/config"
 )
 
@@ -50,5 +52,51 @@ func TestHostedReposAreNotReplicated(t *testing.T) {
 	}
 	if body := page(secrets["ci"]); strings.Contains(body, "not replicated") {
 		t.Error("a reader of pypi alone is told about the hosted repos")
+	}
+}
+
+// The warning of Plan S ruling S48: while anonymous reads an oci repo of
+// the main listener, a hosted oci repo pushed to through it is named, with
+// the fix, to a viewer that reads it; one that does not read it is not
+// told; the page follows the anonymous group's grants as they change, and
+// a repo with a port of its own is never named.
+func TestTheOpenProbeWarning(t *testing.T) {
+	deps, secrets := authDeps(t)
+	deps.Config.Repos = append(deps.Config.Repos,
+		&config.Repo{Name: "docker", Format: config.FormatOCI, Upstreams: []*config.Upstream{{Name: "docker.io", URL: "https://registry-1.docker.io/"}}},
+		&config.Repo{Name: "apps", Format: config.FormatOCI, Type: config.TypeHosted},
+		&config.Repo{Name: "releases", Format: config.FormatOCI, Type: config.TypeHosted, Listen: "0.0.0.0:8083"},
+	)
+	src := deps.Source.(*fakeSource)
+	for _, name := range []string{"docker", "apps", "releases"} {
+		src.snap.Repos = append(src.snap.Repos, RepoFigures{Repo: name, Configured: true})
+	}
+	page := func(secret string) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		Handler(deps).ServeHTTP(w, request(t, deps, "/", secret))
+		if w.Code != http.StatusOK {
+			t.Fatalf("page: %d", w.Code)
+		}
+		return w.Body.String()
+	}
+	// authDeps closed the instance: the probe asks, nothing to say.
+	if body := page(secrets["ops"]); strings.Contains(body, "oci pushes") {
+		t.Error("a warning on a closed instance")
+	}
+	if err := deps.Authz.Grant(context.Background(), rootCaller, auth.AnonymousGroup, "docker", auth.Read); err != nil {
+		t.Fatal(err)
+	}
+	body := page(secrets["ops"])
+	for _, want := range []string{"oci pushes", "anonymous may read the oci repo docker", "their pushes to apps fail (authentication required)", "give it a port of its own (listen:)"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the admin's page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "releases fail") {
+		t.Error("a repo with a port of its own is named")
+	}
+	if body := page(secrets["ci"]); strings.Contains(body, "oci pushes") {
+		t.Error("a reader of pypi alone is told about apps")
 	}
 }

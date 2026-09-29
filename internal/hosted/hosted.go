@@ -139,6 +139,12 @@ type Index interface {
 	// (Plan R ruling R34).
 	HostedRowsBare(repo, afterKey string, limit int) ([]index.Row, error)
 	HostedPackageSize(repo, prefix string) (rows int, summaryBytes int64, err error)
+	// HostedRowsContaining is HostedRows of a prefix whose summaries hold a
+	// substring: the candidates of the referrers API (Plan S ruling S82).
+	HostedRowsContaining(repo, prefix, needle, afterKey string, limit int) ([]index.Row, error)
+	// HostedNames are the distinct names of a prefix's rows, a page at a
+	// time: the images _catalog lists (Plan S ruling S95).
+	HostedNames(repo, prefix, afterName string, limit int) ([]string, error)
 	// Get is one row, for a unit source's lookup of one unit by its name.
 	Get(repo, upstream, key string) (index.Row, bool, error)
 	PutTombstone(t index.Tombstone) error
@@ -212,6 +218,20 @@ type Store interface {
 	// WalkHosted is Walk over the hosted repos' objects only: what the
 	// hosted resync reads (Plan Q final review I2).
 	WalkHosted(ctx context.Context, fn func(*store.Meta) error) error
+	// WalkHostedSidecars is every sidecar of a repo's hosted keys under a
+	// directory, its object there or not, and stops at one it cannot read:
+	// what a hosted oci repo's blob collection marks from (Plan S ruling
+	// S80).
+	WalkHostedSidecars(ctx context.Context, repo, dir string, fn func(*store.Meta) error) error
+	// WalkHostedObjects is the key and the time of every file of a repo's
+	// hosted keys under a directory, its sidecar there or not, and stops at
+	// a directory it cannot list: the blob collection finds a manifest
+	// whose sidecar is lost by it (Plan S final review I2).
+	WalkHostedObjects(ctx context.Context, repo, dir string, fn func(key string, mod time.Time) error) error
+	// PointerNames are the names of a scope's pointers in records/, at most
+	// limit+1: an image's tags read from the truth (Plan S rulings S81,
+	// S84).
+	PointerNames(ctx context.Context, repo, kind, scope string, limit int) ([]string, error)
 }
 
 // Deps is what the service is built from. Events, Metrics, Logger, Now,
@@ -279,6 +299,9 @@ type Service struct {
 	// than maxPackageTags dist-tags, each logged once (Plan R final review
 	// I1).
 	overTags sync.Map
+	// ociUp are the open blob upload sessions of the hosted oci repos
+	// (oci_upload.go, Plan S ruling S4).
+	ociUp ociUploads
 }
 
 // The results of kissmirror_hosted_uploads_total.
@@ -319,6 +342,7 @@ func New(d Deps) (*Service, error) {
 	s := &Service{d: d, log: d.Logger, now: d.Now, full: map[string]bool{}, targets: map[string]PointerTarget{},
 		cleaning: make(chan struct{}, 1), gens: newGenerations(d.Config), latestOf: map[string]LatestOf{}}
 	s.targets[config.FormatNPM] = s.npmTarget
+	s.targets[config.FormatOCI] = s.ociTarget
 	s.uploads = d.Metrics.Counter("kissmirror_hosted_uploads_total", "Uploads to hosted repos, by result.", "repo", "result")
 	s.retained = d.Metrics.Counter("kissmirror_retention_deleted_units_total",
 		"Units of hosted repos deleted by retention, by repo.", "repo")
@@ -373,6 +397,8 @@ func PackageOf(repo *config.Repo, key string) string {
 			return pkg
 		}
 		return key
+	case config.FormatOCI:
+		return ociPackage(key)
 	default: // raw
 		return key
 	}
@@ -393,6 +419,11 @@ func packagePrefix(repo *config.Repo, pkg string) (string, bool) {
 			return "", false
 		}
 		return pkg + npmSep, true
+	case config.FormatOCI:
+		if !validOCIImage(pkg) {
+			return "", false
+		}
+		return ociManifests + pkg + ociSep, true
 	}
 	return "", false
 }

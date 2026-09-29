@@ -50,6 +50,14 @@ func (e *Engine) ServeStored(w http.ResponseWriter, r *http.Request, id store.ID
 	return e.serveHeld(w, r, id, Hit, ownURL)
 }
 
+// ServeStoredTag is ServeStored for a manifest of a hosted oci repo asked
+// for by tag (Plan S ruling S18): the tag moves, so the answer is no-cache,
+// as a proxy repo's manifest by tag is, and keeps Docker-Content-Digest
+// and its ETag, the digest, for a cache in front to revalidate it.
+func (e *Engine) ServeStoredTag(w http.ResponseWriter, r *http.Request, id store.ID) (Outcome, bool) {
+	return e.serveHeld(w, r, id, Hit, tagURL)
+}
+
 // CommitStaged stores a staged upload under a hosted ID and indexes it, under
 // the object's lock: the commit of hosted spec §6.1, step 6. tmp comes from
 // Store.TempFile and is owned by the call, closed and removed on failure like
@@ -326,4 +334,26 @@ func (e *Engine) objectThere(ctx context.Context, id store.ID) (bool, error) {
 	default:
 		return false, err
 	}
+}
+
+// LinkHosted writes the reference of a hosted OCI repo to a blob the store
+// already holds and indexes it, under the object's lock (Plan S, hosted spec
+// §8.4): a cross-repo mount, which copies no byte. m must carry the record
+// of who mounted it and the blob's size; the store refuses bytes of another
+// size (store.ErrNotFound), and a key that is not the blob's digest
+// (store.ErrConflict). Whether the mount is allowed is the caller's check,
+// made under the package lock; like a publish, it is not a use.
+func (e *Engine) LinkHosted(ctx context.Context, id store.ID, m *store.Meta) error {
+	if !id.Hosted() {
+		return fmt.Errorf("%w: %s", ErrNotHosted, id)
+	}
+	if m.Record == nil {
+		return fmt.Errorf("cache: link %s: a hosted object needs its record", id)
+	}
+	defer e.keys.Lock(id)()
+	if err := e.store.LinkBlob(ctx, id, m); err != nil {
+		return err
+	}
+	e.HostedIndexFailed("upsert", id, e.index.Upsert(index.RowFromMeta(m, time.Time{})))
+	return nil
 }

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sort"
 	"strings"
 	"syscall"
 	"testing"
@@ -684,5 +686,118 @@ func TestAnUnreadableSidecarIsNotAMissingOne(t *testing.T) {
 	must(t, os.Remove(s.metaPath(hostedFile)))
 	if _, err := s.Sidecar(ctx, hostedFile); !errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnreadable) {
 		t.Errorf("no sidecar: %v, want ErrNotFound alone", err)
+	}
+}
+
+// PointerNames lists the pointers of one scope from records/, a deeper
+// scope's directory not counted, at most limit+1 (Plan S rulings S81, S84).
+func TestPointerNames(t *testing.T) {
+	s := newFS(t)
+	for _, key := range []string{PointerKey("tools", RecordTags, "app", "v1"), PointerKey("tools", RecordTags, "app", "v2"),
+		PointerKey("tools", RecordTags, "app/sub", "v3"), PointerKey("tools", RecordTags, "other", "v4")} {
+		must(t, s.PutRecord(ctx, key, []byte(`{}`)))
+	}
+	got, err := s.PointerNames(ctx, "tools", RecordTags, "app", 10)
+	sort.Strings(got)
+	if err != nil || !reflect.DeepEqual(got, []string{"v1", "v2"}) {
+		t.Fatalf("names %q %v", got, err)
+	}
+	if got, err := s.PointerNames(ctx, "tools", RecordTags, "app", 1); err != nil || len(got) != 2 {
+		t.Fatalf("over the limit: %q %v", got, err)
+	}
+	if got, err := s.PointerNames(ctx, "tools", RecordTags, "none", 10); err != nil || len(got) != 0 {
+		t.Fatalf("no scope: %q %v", got, err)
+	}
+	if _, err := s.PointerNames(ctx, "tools", RecordTags, "../x", 10); err == nil {
+		t.Fatal("a scope outside records/")
+	}
+}
+
+// DeleteRecords removes a batch of records and syncs each directory they
+// were in, and each parent up to records/, once, not once per record (Plan
+// S ruling S103): a delete by digest of a manifest with 800 tags took 16 s
+// of directory syncs under the image lock, four per tag. The count of
+// syncs follows the distinct directories, whatever the number of records.
+func TestDeleteRecordsSyncsEachDirectoryOnce(t *testing.T) {
+	s := newFS(t)
+	var keys []string
+	for i := range 200 {
+		keys = append(keys, PointerKey("apps", RecordTags, "library/nginx", fmt.Sprintf("v%d", i)))
+	}
+	keys = append(keys, PointerKey("apps", RecordTags, "library/redis", "v1"), PointerKey("apps", RecordTags, "library/nginx", "absent"))
+	for _, key := range keys[:len(keys)-1] {
+		must(t, s.PutRecord(ctx, key, []byte("{}")))
+	}
+	synced := map[string]int{}
+	s.fault = func(op, path string) error {
+		if op == "sync" {
+			synced[path]++
+		}
+		return nil
+	}
+	n, err := s.DeleteRecords(ctx, keys)
+	if err != nil || n != len(keys) {
+		t.Fatalf("DeleteRecords: %d %v", n, err)
+	}
+	// records/apps/tags/library/{nginx,redis}, library, tags, apps, records.
+	if len(synced) != 6 {
+		t.Fatalf("synced %d directories, want 6: %v", len(synced), synced)
+	}
+	for dir, c := range synced {
+		if c != 1 {
+			t.Errorf("%s synced %d times", dir, c)
+		}
+	}
+	for _, key := range keys {
+		if _, err := s.GetRecord(ctx, key); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: %v", key, err)
+		}
+	}
+	if entries, _ := os.ReadDir(filepath.Join(s.Root(), "records")); len(entries) != 0 {
+		t.Fatalf("the delete left directories: %v", entries)
+	}
+	if n, err := s.DeleteRecords(ctx, nil); n != 0 || err != nil {
+		t.Fatalf("an empty batch: %d %v", n, err)
+	}
+}
+
+// A batch stops at the first record it cannot remove, as a loop of
+// DeleteRecord does (Plan S ruling S103): the records before it are gone,
+// their directories synced, and n says how many; the ones after it stay.
+// A bad key is refused before anything is removed.
+func TestDeleteRecordsStopsAtTheFirstFailure(t *testing.T) {
+	s := newFS(t)
+	a, ab, c := TombstoneKey("tools", "0"), TombstoneKey("tools", "a.json/b"), TombstoneKey("tools", "c")
+	for _, key := range []string{a, ab, c} {
+		must(t, s.PutRecord(ctx, key, []byte("{}")))
+	}
+	var synced []string
+	s.fault = func(op, path string) error {
+		if op == "sync" {
+			synced = append(synced, path)
+		}
+		return nil
+	}
+	// The record of "a" is a directory of other records: a conflict.
+	n, err := s.DeleteRecords(ctx, []string{a, TombstoneKey("tools", "a"), c})
+	if !errors.Is(err, ErrConflict) || n != 1 {
+		t.Fatalf("DeleteRecords: %d %v", n, err)
+	}
+	if _, err := s.GetRecord(ctx, a); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the record before the failure stayed: %v", err)
+	}
+	if !slices.Contains(synced, filepath.Join(s.Root(), "records", "tools", RecordTombstones)) {
+		t.Errorf("the removal before the failure was not synced: %v", synced)
+	}
+	for _, key := range []string{ab, c} {
+		if _, err := s.GetRecord(ctx, key); err != nil {
+			t.Errorf("%s: %v", key, err)
+		}
+	}
+	if n, err := s.DeleteRecords(ctx, []string{c, "tools/../x.json"}); !errors.Is(err, ErrInvalidRecordKey) || n != 0 {
+		t.Fatalf("a bad key: %d %v", n, err)
+	}
+	if _, err := s.GetRecord(ctx, c); err != nil {
+		t.Errorf("a batch with a bad key removed a record: %v", err)
 	}
 }

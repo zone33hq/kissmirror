@@ -27,7 +27,7 @@ func TestHostedGuide(t *testing.T) {
 		ids[s.ID] = s.Body
 		order = append(order, s.ID)
 	}
-	if got := strings.Join(order, ","); got != "hosted.token,hosted.layout,hosted.retention,hosted.pypi,hosted.npm,hosted.backup,hosted.restore" {
+	if got := strings.Join(order, ","); got != "hosted.token,hosted.layout,hosted.retention,hosted.pypi,hosted.npm,hosted.oci,hosted.backup,hosted.restore" {
 		t.Errorf("snippets %s", got)
 	}
 	for id, want := range map[string]string{
@@ -38,13 +38,15 @@ func TestHostedGuide(t *testing.T) {
 		"hosted.pypi":      "kissmirror pypi yank libs demo-pkg 1.2.0 --reason",
 		"hosted.layout":    "match is against\n  # the release key",
 		"hosted.npm":       "kissmirror hold js @corp/lib@1.2.0 --reason",
+		"hosted.oci":       "kissmirror oci delete apps team/app:v1.2.0",
 	} {
 		if !strings.Contains(ids[id], want) {
 			t.Errorf("%s lacks %q:\n%s", id, want, ids[id])
 		}
 	}
 	text := g.Purpose + "\n" + g.Check + "\n" + strings.Join(g.Pitfalls, "\n")
-	for _, want := range []string{"/_metrics", "--repos never opens /_metrics", "http://mirror.example:8080/tools/", "plain HTTP", "restamp", "507"} {
+	for _, want := range []string{"/_metrics", "--repos never opens /_metrics", "http://mirror.example:8080/tools/", "plain HTTP", "restamp", "507",
+		"An oci repo keeps no tombstone", "a day after their upload at the earliest", "a port of the repo's own (listen)", "The dashboard warns"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the guide does not say %q:\n%s", want, text)
 		}
@@ -101,6 +103,18 @@ func TestHostedLayoutLoads(t *testing.T) {
 	if r := cfg.Repo("js"); r == nil || !r.Hosted() || r.Format != config.FormatNPM || len(r.Retention) != 1 ||
 		!r.Retention[0].Match.MatchString("2.0.0-rc.1") || r.Retention[0].Match.MatchString("2.0.0") || r.Retention[0].KeepLast != 5 {
 		t.Errorf("js: %+v", r)
+	}
+	// The oci repos (hosted spec §10's lifecycle layout, Plan S ruling S20):
+	// apps on a port of its own with immutable release tags, whose
+	// untagged manifests go after 30 days; buildcache's after a day.
+	if r := cfg.Repo("apps"); r == nil || !r.Hosted() || r.Format != config.FormatOCI || r.Listen == "" || r.ImmutableTags == nil ||
+		!r.ImmutableTags.MatchString("v1.2.0") || r.ImmutableTags.MatchString("latest") || len(r.Retention) != 3 ||
+		r.Retention[0].UntaggedDays != 30 || !r.Retention[1].Match.MatchString("v1.2.0") || r.Retention[1].KeepDays != 730 {
+		t.Errorf("apps: %+v", r)
+	}
+	if r := cfg.Repo("buildcache"); r == nil || !r.Hosted() || r.Format != config.FormatOCI || len(r.Retention) != 2 ||
+		r.Retention[0].UntaggedDays != 1 || r.Retention[1].KeepDays != 14 || r.Retention[1].KeepIfUsedDays != 7 {
+		t.Errorf("buildcache: %+v", r)
 	}
 	if r := cfg.Repo("tools-snapshots"); r != nil && len(r.Retention) == 2 {
 		if !r.Retention[0].Match.MatchString("nightly/tool-2026-09-27.tar.gz") || r.Retention[0].KeepLast != 10 ||

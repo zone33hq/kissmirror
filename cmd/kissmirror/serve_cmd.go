@@ -20,6 +20,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/admin/authapi"
 	"github.com/jonhicks/kissmirror/internal/admin/hostedapi"
 	"github.com/jonhicks/kissmirror/internal/adminui"
+	"github.com/jonhicks/kissmirror/internal/authz"
 	"github.com/jonhicks/kissmirror/internal/buildinfo"
 	"github.com/jonhicks/kissmirror/internal/cache"
 	"github.com/jonhicks/kissmirror/internal/config"
@@ -378,6 +379,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	warnNPMWithoutServices(cfg, log, events)
 	warnAPTWithoutCompanions(cfg, log, events)
 	warnMavenGroupNames(cfg, log, events)
+	warnOpenProbe(az, log)
 	if hooks.ready != nil {
 		hooks.ready(srv.Addr(), srv.AdminAddr())
 	}
@@ -394,6 +396,9 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	}
 	select {
 	case err := <-served:
+		// The server stopped serving on its own, its handlers not drained:
+		// the next start resyncs the hosted part (Plan S ruling S107).
+		ix.Abandon()
 		return err
 	case sig := <-signals:
 		log.Info("shutting down", "signal", sig.String(), "drain", time.Duration(cfg.ShutdownDrain).String())
@@ -413,6 +418,14 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	}()
 	err = srv.Shutdown(skip, time.Duration(cfg.ShutdownDrain), shutdownGrace)
 	<-served
+	if err != nil {
+		// Handlers cut after the grace go on running (net/http does not
+		// stop them), and a hosted commit one makes once the index is
+		// closed leaves no row and no mark: the stop is not recorded as
+		// clean, and the next start resyncs the hosted part (Plan S ruling
+		// S107, re-review 1 M-new-2). The deferred ix.Close reads this.
+		ix.Abandon()
+	}
 	stopBackground()
 	if errors.Is(err, context.DeadlineExceeded) {
 		// The grace ran out and what was still in flight was cut: that is the
@@ -493,6 +506,18 @@ func warnMavenGroupNames(cfg *config.Config, log *slog.Logger, events *metrics.E
 	for _, w := range maven.NameWarnings(cfg) {
 		log.Warn(w.Message, "repo", w.Repo)
 		events.Add(metrics.Event{Level: "warn", Repo: w.Repo, Message: w.Message})
+	}
+}
+
+// warnOpenProbe logs one warning line when the main listener's /v2/ is
+// open to anonymous while hosted oci repos are pushed to through it (Plan S
+// ruling S48): podman, skopeo and buildah never send their login there.
+// The dashboard says the same, live, to whoever reads those repos; no event
+// is recorded, since an event would name the hosted repos to viewers that
+// read none of them.
+func warnOpenProbe(az *authz.Service, log *slog.Logger) {
+	if p, ok := az.OpenProbe(); ok {
+		log.Warn(p.Warning(), "repos", p.Hosted, "open", p.Open)
 	}
 }
 

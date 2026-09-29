@@ -69,25 +69,35 @@ func platformsOf(body []byte) map[string]string {
 		if m.Platform == nil {
 			continue
 		}
-		system := strings.ToLower(m.Platform.OS)
-		arch := strings.ToLower(m.Platform.Architecture)
-		variant := strings.ToLower(m.Platform.Variant)
-		if system == "unknown" || arch == "unknown" ||
-			!platformPartRE.MatchString(system) || !platformPartRE.MatchString(arch) ||
-			(variant != "" && !platformPartRE.MatchString(variant)) {
+		platform := platformString(m.Platform.OS, m.Platform.Architecture, m.Platform.Variant)
+		if platform == "" {
 			continue
 		}
 		hex, err := parseDigest(m.Digest)
 		if err != nil {
 			continue
 		}
-		platform := system + "/" + arch
-		if variant != "" {
-			platform += "/" + variant
-		}
 		out[hex] = platform
 	}
 	return out
+}
+
+// platformString is "<os>/<arch>[/<variant>]", lower-cased, or "" for a
+// platform the store would not accept or that is no platform anyone runs
+// (BuildKit's unknown/unknown attestation manifests). platformsOf and the
+// manifests a hosted repo is pushed read platforms with it.
+func platformString(system, arch, variant string) string {
+	system, arch, variant = strings.ToLower(system), strings.ToLower(arch), strings.ToLower(variant)
+	if system == "unknown" || arch == "unknown" ||
+		!platformPartRE.MatchString(system) || !platformPartRE.MatchString(arch) ||
+		(variant != "" && !platformPartRE.MatchString(variant)) {
+		return ""
+	}
+	platform := system + "/" + arch
+	if variant != "" {
+		platform += "/" + variant
+	}
+	return platform
 }
 
 // lru is a bounded map of strings, least recently used out first. It holds

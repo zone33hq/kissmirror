@@ -133,10 +133,11 @@ func TestRebuildDoesNotJoinTheFillTheIndexStartedItself(t *testing.T) {
 		t.Errorf("the store was walked %d times, want 1", n)
 	}
 	// The guard is released afterwards: the loop must be able to try again a
-	// minute later, which is what a failed rebuild relies on.
-	if !w.RunRebuild(ctx) {
-		t.Error("the guard was not released")
-	}
+	// minute later, which is what a failed rebuild relies on. Fill sets the
+	// index ready inside the guard and releases it on return, so Ready can be
+	// seen a moment before the guard is free: wait for the guard, not only
+	// for Ready (Plan S ruling S104).
+	eventually(t, "the guard to be released", func() bool { return w.RunRebuild(ctx) })
 }
 
 // heldWalkStore counts the walks of the store and holds the first one open

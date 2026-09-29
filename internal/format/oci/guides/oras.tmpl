@@ -1,0 +1,53 @@
+{{define "purpose"}}
+Push files to {{.Repo}} as OCI artifacts with ORAS, attach an SBOM or a report to an image or an artifact, and discover what is attached. {{template "hosted-purpose" .}}
+{{end}}
+
+{{define "oras-flags"}}{{if .Insecure}} --plain-http{{end}}{{end}}
+
+{{define "snippet:oras.login"}}
+{{- template "login-comment" .}}
+printf '%s\n' "$KISSMIRROR_TOKEN" | oras login{{template "oras-flags" .}} --username token --password-stdin {{.PushHost}}
+{{end}}
+
+{{define "snippet:oras.push"}}
+# A file of this directory as an artifact, with an artifact type of your
+# own.
+ARTIFACT="${ARTIFACT:-report}"
+TAG="${TAG:-1.0.0}"
+FILE="${FILE:-report.txt}"
+oras push{{template "oras-flags" .}} --artifact-type application/vnd.example.report "{{.Push}}/$ARTIFACT:$TAG" "$FILE:text/plain"
+{{end}}
+
+{{define "snippet:oras.attach"}}
+# An SBOM attached to it: a manifest whose subject is the artifact, which
+# the referrers API lists.
+ARTIFACT="${ARTIFACT:-report}"
+TAG="${TAG:-1.0.0}"
+SBOM="${SBOM:-sbom.spdx.json}"
+oras attach{{template "oras-flags" .}} --artifact-type application/spdx+json "{{.Push}}/$ARTIFACT:$TAG" "$SBOM:application/spdx+json"
+{{end}}
+
+{{define "snippet:oras.discover"}}
+ARTIFACT="${ARTIFACT:-report}"
+TAG="${TAG:-1.0.0}"
+oras discover{{template "oras-flags" .}} "{{.Push}}/$ARTIFACT:$TAG"
+{{end}}
+
+{{define "snippet:oras.pull"}}
+# The artifact's files, into the directory OUT.
+ARTIFACT="${ARTIFACT:-report}"
+TAG="${TAG:-1.0.0}"
+OUT="${OUT:-.}"
+oras pull{{template "oras-flags" .}} -o "$OUT" "{{.Push}}/$ARTIFACT:$TAG"
+{{end}}
+
+{{define "check"}}
+`oras discover` lists the SBOM under the artifact, and `oras repo tags{{template "oras-flags" .}} {{.Push}}/<artifact>` its tags, with no `sha256-…` tag beside them: {{.Repo}} answers the referrers API, so oras needs no fallback tag. {{template "check-api" .}}
+{{end}}
+
+{{define "pitfalls"}}
+{{if .Insecure}}`--plain-http` is what lets oras speak plain HTTP to {{.PushHost}}, on every command, the login included.{{else}}oras reads the system's certificate authorities: add this instance's CA to them if it uses a private one, or pass `--ca-file`.{{end}}
+`oras manifest delete <artifact>:<tag>` resolves the tag and deletes the manifest by digest, with every tag on it: to remove the tag alone, use `crane delete` of the tag.
+`oras discover --artifact-type <type>` lists the attachments of one type only.
+{{template "hosted-pitfalls" .}}
+{{end}}

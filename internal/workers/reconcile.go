@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/index"
 	"github.com/jonhicks/kissmirror/internal/metrics"
 	"github.com/jonhicks/kissmirror/internal/store"
@@ -80,6 +82,18 @@ type ReconcileReport struct {
 
 	// loss is the counts per repo the events are raised from.
 	loss map[string]*repoLoss
+	// layers is the hosted layers phase 2 found whose reference sidecar is
+	// gone and whose bytes are in the shared tree, by digest (Plan S ruling
+	// S105): phase 3 walks those bytes as a blob no sidecar references, and
+	// must keep them. At most one entry per hosted row of the index.
+	layers map[string]store.ID
+	// marked is the layers the manifest records of the hosted oci repos
+	// name, by digest, each with a repo that names it (Plan S final review
+	// I1), read once per pass when phase 3 first meets a blob no sidecar
+	// references and phase 2 did not find; markRead says it was, markFailed
+	// that it could not be, and every such blob is then kept.
+	marked               map[string]string
+	markRead, markFailed bool
 }
 
 // repoLoss is what one pass found lost in one hosted repo.
@@ -119,7 +133,9 @@ func (r *ReconcileReport) noteMissing(repo string) {
 // The two rules OCI spec §6.4 adds are the store's orphans like any other,
 // so this pass needs nothing of its own for them: a blob that no sidecar
 // references is reported once it is older than the grace period and removed
-// only if nothing referenced it in between (store.FS.RemoveOrphan), and a
+// only if nothing referenced it in between (store.FS.RemoveOrphan), unless
+// it is the bytes of a hosted layer whose row phase 2 found without its
+// reference sidecar, which are kept and reported (Plan S ruling S105), and a
 // reference whose blob is gone loses its row in phase 2, because the store
 // answers "not cached" for it, and its sidecar in phase 3.
 //
@@ -282,6 +298,15 @@ func (w *Workers) checkHostedRow(ctx context.Context, id store.ID, row index.Row
 			w.log.Warn("reconcile could not look at the bytes of a hosted object", "id", id.String(), "err", err)
 			return
 		case there:
+			// A hosted layer's bytes are in the shared tree, which phase
+			// 3 walks as blobs, not as objects without a sidecar: it is
+			// told to keep them (Plan S ruling S105).
+			if hex, ok := store.IsBlobKey(id.Key); ok {
+				if rep.layers == nil {
+					rep.layers = map[string]store.ID{}
+				}
+				rep.layers[hex] = id
+			}
 			return
 		}
 		if w.finishedDelete(ctx, id, row.SHA256, row.PublishedAt, rep) {
@@ -317,6 +342,7 @@ func (w *Workers) removeOrphans(ctx context.Context, rep *ReconcileReport) error
 			w.hostedWithoutSidecar(ctx, o, rep)
 		case o.Hosted:
 			w.keepHostedOrphan(ctx, o, rep)
+		case o.Reason == store.ReasonNoReference && rep.keepLayer(ctx, w, o):
 		default:
 			w.removeOrphan(ctx, o, rep)
 		}
@@ -333,6 +359,73 @@ func (w *Workers) removeOrphans(ctx context.Context, rep *ReconcileReport) error
 	w.log.Warn("reconcile could not examine part of the store", "err", err)
 	w.event("warn", "reconcile could not examine part of the store")
 	return nil
+}
+
+// keepLayer keeps a blob no sidecar references when it is the bytes of a
+// hosted layer whose row phase 2 found without its reference sidecar (Plan
+// S ruling S105, re-review 1 I-new-1): a stored manifest may still name it,
+// so it is reported for repair, as a hosted object without a sidecar is,
+// and never removed here. A layer that lost its row too (an index rebuild,
+// or the hosted resync after a kill, removes the row of a key whose sidecar
+// is gone) is kept and reported the same when the manifest records of a
+// hosted oci repo name it (Plan S final review I1); when they cannot be
+// read, every such blob is kept for the pass, which fails closed. An
+// unreferenced layer no manifest names is the blob collection's to judge.
+func (r *ReconcileReport) keepLayer(ctx context.Context, w *Workers, o store.Orphan) bool {
+	hex, ok := store.IsBlobKey("blobs/sha256/" + filepath.Base(o.Path))
+	if !ok {
+		return false
+	}
+	if id, ok := r.layers[hex]; ok {
+		w.keepWithoutSidecar(store.Orphan{ID: id, Path: o.Path, Reason: o.Reason, ModTime: o.ModTime, Hosted: true}, hex, r)
+		return true
+	}
+	w.readMarked(ctx, r)
+	if r.markFailed {
+		r.Skipped++
+		return true
+	}
+	repo, ok := r.marked[hex]
+	if !ok {
+		return false
+	}
+	id := store.ID{Repo: repo, Upstream: store.HostedUpstream, Key: "blobs/sha256/" + hex}
+	w.keepWithoutSidecar(store.Orphan{ID: id, Path: o.Path, Reason: o.Reason, ModTime: o.ModTime, Hosted: true}, "", r)
+	return true
+}
+
+// readMarked reads, once per pass, the layers the manifest records of the
+// hosted oci repos name (Plan S final review I1). Their files younger than
+// the grace period are not judged: a commit in progress writes a manifest's
+// bytes before its sidecar, and this reads without the collection's lock.
+// A pass whose configuration has a hosted oci repo and no hosted service to
+// read it with fails closed as a read that failed does.
+func (w *Workers) readMarked(ctx context.Context, r *ReconcileReport) {
+	if r.markRead {
+		return
+	}
+	r.markRead = true
+	if w.deps.Hosted == nil {
+		for _, repo := range w.deps.Config.Repos {
+			if repo.Hosted() && repo.Format == config.FormatOCI {
+				r.markFailed = true
+				r.Errors++
+				w.log.Warn("reconcile has no hosted service to read the manifests of a hosted oci repo with; the blobs no sidecar references are kept",
+					"repo", repo.Name)
+				return
+			}
+		}
+		return
+	}
+	marked, err := w.deps.Hosted.OCIMarkedLayers(ctx, store.OrphanGrace)
+	if err != nil {
+		r.markFailed = true
+		r.Errors++
+		w.log.Warn("reconcile could not read the layers the hosted manifests name; the blobs no sidecar references are kept", "err", err)
+		w.event("warn", "reconcile kept the blobs no sidecar references: %v", err)
+		return
+	}
+	r.marked = marked
 }
 
 // removeOrphan removes one orphan file, unless it changed since it was

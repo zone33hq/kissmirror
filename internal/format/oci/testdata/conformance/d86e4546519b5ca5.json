@@ -1,0 +1,27 @@
+{
+	"schemaVersion": 2,
+	"mediaType": "application/vnd.oci.image.manifest.v1+json",
+	"config": {
+		"mediaType": "application/vnd.nhl.peanut.butter.bagel",
+		"digest": "sha256:ee29d2e91da0e5dbf6536f5b369148a83ef59b0ce96e49da65dd6c25eb1fa44f",
+		"size": 33,
+		"newUnspecifiedField": null
+	},
+	"layers": [
+		{
+			"mediaType": "application/vnd.oci.empty.v1+json",
+			"digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+			"size": 2,
+			"newUnspecifiedField": null
+		}
+	],
+	"subject": {
+		"mediaType": "application/vnd.oci.image.manifest.v1+json",
+		"digest": "sha256:9ae7e51f149f68e531dce413442fec57e54233f876bdd0604483c4e9d99cec90",
+		"size": 714,
+		"newUnspecifiedField": null
+	},
+	"annotations": {
+		"org.opencontainers.conformance.test": "test config a"
+	}
+}

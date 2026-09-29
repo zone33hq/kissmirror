@@ -565,3 +565,57 @@ func TestBareHostedRowsAndPackageSize(t *testing.T) {
 		t.Fatal("an empty prefix was counted")
 	}
 }
+
+// HostedRowsContaining reads the rows of a prefix whose summary holds a
+// substring, after a key, in key order (Plan S ruling S82).
+func TestHostedRowsContaining(t *testing.T) {
+	ix := newIndex(t)
+	hosted := store.HostedUpstream
+	put := func(key, summary string) {
+		r := row("oci", hosted, key, "manifest", "app", 1, t0)
+		r.Summary = summary
+		mustUpsert(t, ix, r)
+	}
+	put("manifests/app/-/sha256/a", `{"subject":"x"}`)
+	put("manifests/app/-/sha256/b", `{"subject":"y"}`)
+	put("manifests/app/-/sha256/c", `{"subject":"x","annotations":{"k":"v"}}`)
+	put("manifests/app/-/sha256/d", `{"subject":"x"}`)
+	put("manifests/app2/-/sha256/e", `{"subject":"x"}`)
+	keys := func(rows []Row) string {
+		var out []string
+		for _, r := range rows {
+			out = append(out, r.Key[len(r.Key)-1:]+"="+r.Summary)
+		}
+		return strings.Join(out, " ")
+	}
+	rows, err := ix.HostedRowsContaining("oci", "manifests/app/-/", `"subject":"x"`, "", 2)
+	if err != nil || keys(rows) != `a={"subject":"x"} c={"subject":"x","annotations":{"k":"v"}}` {
+		t.Fatalf("first page %q %v", keys(rows), err)
+	}
+	rows, err = ix.HostedRowsContaining("oci", "manifests/app/-/", `"subject":"x"`, rows[1].Key, 2)
+	if err != nil || keys(rows) != `d={"subject":"x"}` {
+		t.Fatalf("second page %q %v", keys(rows), err)
+	}
+	if _, err := ix.HostedRowsContaining("oci", "", "x", "", 1); err == nil {
+		t.Fatal("an empty prefix was read")
+	}
+}
+
+// HostedNames pages through the distinct names of a repo's hosted rows
+// under a prefix, in byte order (Plan S ruling S95).
+func TestHostedNames(t *testing.T) {
+	ix := newIndex(t)
+	for _, k := range [][2]string{{"manifests/b/-/sha256/1", "b"}, {"manifests/b/-/sha256/2", "b"}, {"manifests/a/x/-/sha256/3", "a/x"},
+		{"manifests/c/-/sha256/4", "c"}, {"blobs/sha256/5", ""}, {"other", "z"}} {
+		mustUpsert(t, ix, row("oci", store.HostedUpstream, k[0], "manifest", k[1], 1, t0))
+	}
+	mustUpsert(t, ix, row("oci", "up", "manifests/y/-/sha256/6", "manifest", "y", 1, t0))
+	names, err := ix.HostedNames("oci", "manifests/", "", 2)
+	if err != nil || strings.Join(names, " ") != "a/x b" {
+		t.Fatalf("first page %q %v", names, err)
+	}
+	names, err = ix.HostedNames("oci", "manifests/", "b", 2)
+	if err != nil || strings.Join(names, " ") != "c" {
+		t.Fatalf("second page %q %v", names, err)
+	}
+}
