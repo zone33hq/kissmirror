@@ -2022,6 +2022,232 @@ rows:
         apt_package_repeats_max: 1
         apt_indexes_min: 1
 
+  # The GPU software stacks (AI spec §4, §9.2). NVIDIA's CUDA and container
+  # toolkit repositories are flat (AI spec §4.1): InRelease and Packages
+  # beside the package files, which apt asks for as <dir>/./<file>. The
+  # fixture's flat layout lists SHA256, as CUDA's does; its flat512 layout
+  # SHA512 only, as the container toolkit's does. One CUDA row per
+  # distribution the guide names; ROCm's is Ubuntu's, suite from
+  # /etc/os-release, switched to kmtest like the other third parties'.
+  #
+  # The CUDA guide takes its key out of cuda-keyring, which it fetches with
+  # curl before the first apt-get update: in a row's first container the
+  # mirror holds no index that lists it yet, so it is proxied (apt spec §4.4
+  # step 4), and the second container's fetch is the one that stores it.
+  # That is the one package file a CUDA row's last run fetches, and the one
+  # fetched twice.
+
+  - id: apt-cuda-ubuntu2404
+    title: "NVIDIA CUDA on Ubuntu 24.04: a flat repository, suite /, the keyring through the mirror"
+    image: buildpack-deps
+    tag: noble-curl
+    digest: sha256:20153d0e51926e10ed2e2c17343edae0080e4537fa6d613f784b6f64d2df0b69
+    format: apt
+    apt_preset: developer.download.nvidia.com
+    repo: cuda
+    guide: cuda
+    snippets: [cuda.sources]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/cuda.sources
+      grep -q '^URIs: .*/cuda/ubuntu2404/\(x86_64\|sbsa\)/$' /etc/apt/sources.list.d/cuda.sources && echo KM-CUDA-DIR
+      grep -qx 'Pin: release l=NVIDIA CUDA' /etc/apt/preferences.d/cuda-repository-pin-600 && echo KM-CUDA-PIN-FILE
+      apt-get update
+      apt-cache policy km-hello
+      apt-cache policy km-hello | grep -q '^ *600 .*/cuda/ubuntu2404/' && echo KM-CUDA-PIN
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "KM-CUDA-DIR", "KM-CUDA-PIN-FILE", "KM-CUDA-PIN"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch", "signature verification failed"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 1
+        apt_package_repeats_max: 2
+        apt_indexes_min: 1
+
+  - id: apt-cuda-ubuntu2204
+    title: "NVIDIA CUDA on Ubuntu 22.04"
+    image: buildpack-deps
+    tag: jammy-curl
+    digest: sha256:0e98221ecabd940096d3e9965919e6886961cfd0234a0f41465feb64ca738e53
+    format: apt
+    apt_preset: developer.download.nvidia.com
+    guide: cuda
+    snippets: [cuda.sources]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/cuda.sources
+      grep -q '^URIs: .*/ubuntu2204/\(x86_64\|sbsa\)/$' /etc/apt/sources.list.d/cuda.sources && echo KM-CUDA-DIR
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "KM-CUDA-DIR"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch", "signature verification failed"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 1
+        apt_package_repeats_max: 2
+        apt_indexes_min: 1
+
+  - id: apt-cuda-debian12
+    title: "NVIDIA CUDA on Debian 12"
+    image: buildpack-deps
+    tag: bookworm-curl
+    digest: sha256:5135e67ffae6dc97b3d17d6d5b2b64bff157327afb8c8c3a19d0bbb44ee1899d
+    format: apt
+    apt_preset: developer.download.nvidia.com
+    guide: cuda
+    snippets: [cuda.sources]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/cuda.sources
+      grep -q '^URIs: .*/debian12/\(x86_64\|sbsa\)/$' /etc/apt/sources.list.d/cuda.sources && echo KM-CUDA-DIR
+      # NVIDIA's cuda-keyring pins its repository on Ubuntu alone.
+      test -e /etc/apt/preferences.d/cuda-repository-pin-600 || echo KM-CUDA-NO-PIN
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "KM-CUDA-DIR", "KM-CUDA-NO-PIN"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch", "signature verification failed"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 1
+        apt_package_repeats_max: 2
+        apt_indexes_min: 1
+
+  - id: apt-cuda-debian13
+    title: "NVIDIA CUDA on Debian 13"
+    image: buildpack-deps
+    tag: trixie-curl
+    digest: sha256:1fc77c1cf7efed94e9a8311321dd7c3c4e7294d1d2ddabb4f63b8ffbebb79ccf
+    format: apt
+    apt_preset: developer.download.nvidia.com
+    guide: cuda
+    snippets: [cuda.sources]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/cuda.sources
+      grep -q '^URIs: .*/debian13/\(x86_64\|sbsa\)/$' /etc/apt/sources.list.d/cuda.sources && echo KM-CUDA-DIR
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "KM-CUDA-DIR"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch", "signature verification failed"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 1
+        apt_package_repeats_max: 2
+        apt_indexes_min: 1
+
+  # A push of a flat repository between two updates (repo ttl 0s): the
+  # consistency rule holds without dists/ (AI spec §4.1).
+  - id: apt-cuda-push
+    title: "a push of NVIDIA's flat CUDA repository between two updates (repo ttl 0s): no Hash Sum mismatch, and the second install gets the new generation"
+    image: buildpack-deps
+    tag: noble-curl
+    digest: sha256:20153d0e51926e10ed2e2c17343edae0080e4537fa6d613f784b6f64d2df0b69
+    format: apt
+    apt_preset: developer.download.nvidia.com
+    apt_ttl: 0s
+    apt_generation: g2
+    guide: cuda
+    snippets: [cuda.sources]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/cuda.sources
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK"]
+      last_stdout_contains: ["KM-APT-OK g2", "data=g2"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch", "signature verification failed"]
+      fixture:
+        apt_packages_min: 2
+        # g2's own package files, and cuda-keyring, stored this time.
+        apt_packages_last: 3
+        apt_package_repeats_max: 2
+        apt_indexes_min: 2
+
+  - id: apt-nvidia-container-toolkit
+    title: "the NVIDIA Container Toolkit on Debian 13: a flat repository whose InRelease lists SHA512 only"
+    image: buildpack-deps
+    tag: trixie-curl
+    digest: sha256:1fc77c1cf7efed94e9a8311321dd7c3c4e7294d1d2ddabb4f63b8ffbebb79ccf
+    format: apt
+    apt_preset: nvidia.github.io
+    repo: nvidia-container-toolkit
+    guide: nvidia-container-toolkit
+    snippets: [nvidia-container-toolkit.sources]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/nvidia-container-toolkit.sources
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch", "signature verification failed"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
+  - id: apt-rocm
+    title: "AMD ROCm on Ubuntu 24.04: <mirror>/rocm/rocm/apt/latest, the key through the mirror"
+    image: buildpack-deps
+    tag: noble-curl
+    digest: sha256:20153d0e51926e10ed2e2c17343edae0080e4537fa6d613f784b6f64d2df0b69
+    format: apt
+    apt_preset: repo.radeon.com
+    repo: rocm
+    guide: rocm
+    snippets: [rocm.sources]
+    runs: 2
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    # ROCm is published for amd64 alone, which the guide's sources file
+    # says; the fixture's archive has both architectures, and the row
+    # installs the host's.
+    script: |
+      sh -e snippets/rocm.sources
+      sed -i -e 's/^Suites: .*/Suites: kmtest/' -e "s/^Architectures: .*/Architectures: $(dpkg --print-architecture)/" /etc/apt/sources.list.d/rocm.sources
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "{{.Mirror}}/rocm/apt/latest kmtest"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_packages_last: 0
+        apt_package_repeats_max: 1
+        apt_indexes_min: 1
+
   # The development releases: nightly, never blocking (`tier: edge`, which
   # only KISSMIRROR_E2E_TIER=edge runs). Their tags move; the digests are
   # bumped with the others.
@@ -4419,6 +4645,82 @@ rows:
       km-hello
     assert:
       stdout_contains: ["KM-APT-OK g1", "data=g1", "{{.Mirror}}/kmtest/hello/ubuntu kmtest"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
+      fixture:
+        apt_packages_min: 2
+        apt_indexes_min: 1
+
+  - id: apt-cuda-token
+    title: "NVIDIA CUDA on Debian 12 with a token: the credentials, then the keyring through the mirror with curl -u"
+    image: buildpack-deps
+    tag: bookworm-curl
+    digest: sha256:5135e67ffae6dc97b3d17d6d5b2b64bff157327afb8c8c3a19d0bbb44ee1899d
+    auth: token
+    format: apt
+    apt_preset: developer.download.nvidia.com
+    guide: cuda
+    snippets: [cuda.sources.token]
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/cuda.sources.token
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch", "signature verification failed"]
+      fixture:
+        apt_packages_min: 2
+        apt_indexes_min: 1
+
+  - id: apt-nvidia-container-toolkit-token
+    title: "the NVIDIA Container Toolkit on Ubuntu 24.04 with a token"
+    image: buildpack-deps
+    tag: noble-curl
+    digest: sha256:20153d0e51926e10ed2e2c17343edae0080e4537fa6d613f784b6f64d2df0b69
+    auth: token
+    format: apt
+    apt_preset: nvidia.github.io
+    guide: nvidia-container-toolkit
+    snippets: [nvidia-container-toolkit.sources.token]
+    env: [DEBIAN_FRONTEND=noninteractive]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/nvidia-container-toolkit.sources.token
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1"]
+      stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch", "signature verification failed"]
+      fixture:
+        apt_packages_min: 2
+        apt_indexes_min: 1
+
+  - id: apt-rocm-token
+    title: "AMD ROCm on Ubuntu 22.04 with a token, a numbered release"
+    image: buildpack-deps
+    tag: jammy-curl
+    digest: sha256:0e98221ecabd940096d3e9965919e6886961cfd0234a0f41465feb64ca738e53
+    auth: token
+    format: apt
+    apt_preset: repo.radeon.com
+    guide: rocm
+    snippets: [rocm.sources.token]
+    env: [DEBIAN_FRONTEND=noninteractive, ROCM_VERSION=7.2.4]
+    setup: |
+      rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    script: |
+      sh -e snippets/rocm.sources.token
+      sed -i -e 's/^Suites: .*/Suites: kmtest/' -e "s/^Architectures: .*/Architectures: $(dpkg --print-architecture)/" /etc/apt/sources.list.d/rocm.sources
+      apt-get update
+      apt-get install -y --no-install-recommends km-hello
+      km-hello
+    assert:
+      stdout_contains: ["KM-APT-OK g1", "data=g1", "{{.Mirror}}/rocm/apt/7.2.4 kmtest"]
       stdout_absent: ["Hash Sum mismatch", "NO_PUBKEY", "Failed to fetch"]
       fixture:
         apt_packages_min: 2

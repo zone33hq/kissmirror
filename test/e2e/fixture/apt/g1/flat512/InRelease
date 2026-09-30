@@ -1,0 +1,22 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Date: Thu, 01 Jan 2026 00:00:00 UTC
+Description: KissMirror offline client matrix, generation g1
+Label: KissMirror flat test repository
+Origin: KissMirror
+MD5Sum:
+ 7c2dea5d2e08f58044660df6ebb2e85c             1812 Packages
+ ab33b0f4f8ba95ffca1252cd9074cd8c              701 Packages.gz
+ a5141262094ba31f0d58380cbd84b07c              768 Packages.xz
+SHA512:
+ 44c62f7d958032825691567ed5fb48e366a9c8a18b681c20970fbacb64fd37f2e8b86b786b80f33e745675357e4b510abe47f58ab3bb7ac5f7f5c0168b24c2f3             1812 Packages
+ cc3d089f8dcdf5b0e39a7c1159d1a58a19ef30d6390941f0b31dd9e786dd1a25c3cdb35ea6983dfa63be2f55bd2e40aa1a27f3ea3bb6e4a2b334f152dd233b3f              701 Packages.gz
+ b04de062edb80acc943c1232a1d2bac6c2a8902609ce657fa4e107745b4d5f9871834967c9aa01da38b850c5fa8ac1e1fb5ed86d9ef51d42c4cff938690cd74e              768 Packages.xz
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYKAB0WIQQNTNSboWFk6fD5+q5huXUqWLw/2gUCaVW5AAAKCRBhuXUqWLw/
+2lnKAP4zXn278gz8U6GPsI84Q7fU3UCM7DObt2W0Ooz1nHyunQD+LDyHtZrxjY0o
+smunQYItk4Pn+tFqyOVQmLYsZQRCEwQ=
+=rDZw
+-----END PGP SIGNATURE-----

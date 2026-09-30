@@ -25,6 +25,14 @@
 #   g<n>/docker/                 Docker's layout: component stable, packages
 #                                under dists/kmtest/pool/stable/<arch>/, no
 #                                Sources
+#   g<n>/flat/                   a flat repository (AI spec §4.1), as NVIDIA's
+#                                CUDA repositories: InRelease, Release,
+#                                Release.gpg and Packages beside the package
+#                                files, which it names ./<file>; SHA256, no
+#                                by-hash; Origin NVIDIA, Label NVIDIA CUDA;
+#                                cuda-keyring holds the test key
+#   g<n>/flat512/                the same, its release files listing SHA512
+#                                only, as NVIDIA's container toolkit's
 #
 # The packages: km-hello (amd64 and arm64) prints
 # "KM-APT-OK <generation> <arch> data=<generation>" and depends on km-data
@@ -206,8 +214,65 @@ release() {
   done
 }
 
-# generation <gen> <version>: g<n>/std and g<n>/docker, indexes listing this
-# generation's packages only.
+# cuda_keyring <out dir>: NVIDIA's cuda-keyring as the CUDA guide reads it,
+# the archive key, binary, at /usr/share/keyrings/cuda-archive-keyring.gpg.
+# It is built with g1's date in both generations, so that its bytes never
+# change under its name.
+cuda_keyring() {
+  local root="$WORK/build/cuda-keyring"
+  rm -rf "$root"
+  mkdir -p "$root/DEBIAN" "$root/usr/share/keyrings"
+  "${GPG[@]}" --export 'KissMirror test archive' >"$root/usr/share/keyrings/cuda-archive-keyring.gpg"
+  {
+    echo "Package: cuda-keyring"
+    echo "Version: 1.1-1"
+    echo "Architecture: all"
+    echo "Maintainer: $MAINT"
+    echo "Section: misc"
+    echo "Priority: optional"
+    echo "Description: KissMirror apt fixture: the test archive key, as cuda-keyring"
+    echo " The key of the KissMirror offline client matrix's archive."
+  } >"$root/DEBIAN/control"
+  chmod -R go-w "$root"
+  find "$root" -exec touch -h -d "@$G1_EPOCH" {} +
+  SOURCE_DATE_EPOCH=$G1_EPOCH dpkg-deb --root-owner-group -Zxz --build "$root" "$1/cuda-keyring_1.1-1_all.deb" >/dev/null
+}
+
+# flat <dir> <algo> <origin> <label> [keyring]: a flat repository of this
+# generation's binary packages, its release files listing <algo> (SHA256 or
+# SHA512) only beside MD5Sum, as NVIDIA's do, under the Origin and Label
+# given (CUDA's say NVIDIA and NVIDIA CUDA, which the CUDA guide's pin
+# matches), with cuda-keyring when asked. apt-ftparchive hashes the index
+# files of the directory, not its package files.
+flat() {
+  local dir=$1 algo=$2 origin=$3 label=$4
+  mkdir -p "$dir"
+  cp "$pool"/*.deb "$dir/"
+  if [ "${5:-}" = keyring ]; then cuda_keyring "$dir"; fi
+  (cd "$dir" && dpkg-scanpackages --multiversion . 2>/dev/null) >"$WORK/Packages"
+  mv "$WORK/Packages" "$dir/Packages"
+  compress "$dir/Packages"
+  local sha256=false sha512=false
+  if [ "$algo" = SHA256 ]; then sha256=true; else sha512=true; fi
+  apt-ftparchive \
+    -o "APT::FTPArchive::Release::Origin=$origin" \
+    -o "APT::FTPArchive::Release::Label=$label" \
+    -o "APT::FTPArchive::Release::Date=$(date -u -R -d "@$SOURCE_DATE_EPOCH" | sed 's/+0000$/UTC/')" \
+    -o "APT::FTPArchive::Release::Description=KissMirror offline client matrix, generation $GEN" \
+    -o APT::FTPArchive::Release::Acquire-By-Hash=no \
+    -o APT::FTPArchive::Release::SHA1=false \
+    -o "APT::FTPArchive::Release::SHA256=$sha256" \
+    -o "APT::FTPArchive::Release::SHA512=$sha512" \
+    release "$dir" >"$WORK/Release"
+  mv "$WORK/Release" "$dir/Release"
+  "${GPG[@]}" --faked-system-time "${SOURCE_DATE_EPOCH}!" --digest-algo SHA512 \
+    --clearsign -o "$dir/InRelease" "$dir/Release"
+  "${GPG[@]}" --faked-system-time "${SOURCE_DATE_EPOCH}!" --digest-algo SHA512 \
+    --armor --detach-sign -o "$dir/Release.gpg" "$dir/Release"
+}
+
+# generation <gen> <version>: g<n>/std, g<n>/docker, g<n>/flat and
+# g<n>/flat512, indexes listing this generation's packages only.
 generation() {
   GEN=$1
   local ver=$2 out="$WORK/out/$1" std docker arch suite
@@ -251,6 +316,10 @@ generation() {
     compress "$docker/dists/kmtest/stable/binary-$arch/Packages"
   done
   release "$docker" kmtest stable
+
+  # The flat layouts: every architecture's binary packages in one directory.
+  flat "$out/flat" SHA256 NVIDIA "NVIDIA CUDA" keyring
+  flat "$out/flat512" SHA512 KissMirror "KissMirror flat test repository"
 }
 
 export SOURCE_DATE_EPOCH=$G1_EPOCH
@@ -261,7 +330,7 @@ generation g2 1.1
 # g2 as a push leaves it: the old package files are still in the pool and the
 # old indexes are still reachable by hash, while the Release files and the
 # indexes by path are g2's.
-(cd "$WORK/out/g1" && find . -path '*/pool/*' -type f -o -path '*/by-hash/*' -type f) | while read -r f; do
+(cd "$WORK/out/g1" && find . -path '*/pool/*' -type f -o -path '*/by-hash/*' -type f -o -path './flat*/*.deb' -type f) | while read -r f; do
   mkdir -p "$(dirname "$WORK/out/g2/$f")"
   cp -n "$WORK/out/g1/$f" "$WORK/out/g2/$f"
 done

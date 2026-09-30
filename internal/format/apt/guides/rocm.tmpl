@@ -1,0 +1,40 @@
+{{define "purpose"}}
+Install AMD's ROCm from repo.radeon.com through {{.Repo}}, the signing key included, on Ubuntu 22.04 or 24.04. Then `apt-get update` and `apt-get install rocm`, as usual.
+{{end}}
+
+{{define "snippet:rocm.sources"}}{{template "sources" .}}{{end}}
+
+{{define "snippet:rocm.sources.token"}}{{template "sources" .WithToken}}{{end}}
+
+{{define "sources"}}
+# As root, on Ubuntu. ROCM_VERSION is the ROCm release to install, as
+# repo.radeon.com names it (7.2.4), or latest.
+{{- if .Tok}}
+{{template "auth" .}}
+{{- end}}
+ROCM_VERSION="${ROCM_VERSION:-latest}"
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL{{template "curl-auth" .}} "{{.Mirror}}/rocm/rocm.gpg.key" -o /etc/apt/keyrings/rocm.asc
+chmod a+r /etc/apt/keyrings/rocm.asc
+cat > /etc/apt/sources.list.d/rocm.sources <<EOF
+Types: deb
+URIs: {{.Mirror}}/rocm/apt/$ROCM_VERSION
+Suites: $(. /etc/os-release; echo $VERSION_CODENAME)
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/rocm.asc
+EOF
+{{end}}
+
+{{define "check"}}
+`apt-cache policy rocm` names {{.Mirror}}/rocm/apt/<version>, and the dashboard at {{.Host}}/ counts the downloads in the {{.Repo}} row.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "pitfall:curl" .}}
+{{template "pitfall:codename" .}}
+ROCm is published for amd64 alone. `latest` moves with each ROCm release; a numbered release does not, and is what a reproducible build names.
+AMD's graphics and amdgpu repositories are on the same host, under {{.Mirror}}/graphics/<version>/ubuntu and {{.Mirror}}/amdgpu/<version>/ubuntu, signed with the same key.
+{{template "pitfall:republished" .}}
+{{template "pitfalls:common" .}}
+{{end}}

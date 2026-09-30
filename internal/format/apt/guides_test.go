@@ -21,6 +21,10 @@ var wantGuideSnippets = map[string][]string{
 	"postgresql": {"postgresql.sources", "postgresql.sources.token"},
 	"nodesource": {"nodesource.sources", "nodesource.sources.token"},
 	"ppa":        {"ppa.sources", "ppa.sources.token"},
+	// AI spec §4, §9.1.
+	"cuda":                     {"cuda.sources", "cuda.sources.token"},
+	"nvidia-container-toolkit": {"nvidia-container-toolkit.sources", "nvidia-container-toolkit.sources.token"},
+	"rocm":                     {"rocm.sources", "rocm.sources.token"},
 }
 
 // tokenSecrets is how many times each "with a token" snippet holds the
@@ -30,6 +34,7 @@ var wantGuideSnippets = map[string][]string{
 var tokenSecrets = map[string]int{
 	"apt.auth": 1, "docker-ce.sources.token": 1, "microsoft.sources.token": 1, "postgresql.sources.token": 1,
 	"nodesource.sources.token": 1, "ppa.sources.token": 1,
+	"cuda.sources.token": 1, "nvidia-container-toolkit.sources.token": 1, "rocm.sources.token": 1,
 }
 
 func aptRepo(name, preset, url string) *config.Repo {
@@ -71,7 +76,7 @@ func TestGuidesCoverTheEnvironments(t *testing.T) {
 		reg.Add(config.FormatAPT, tpl)
 	}
 	envs := reg.Envs(config.FormatAPT)
-	if strings.Join(envs, ",") != "debian,ubuntu,dockerfile,docker-ce,microsoft,postgresql,nodesource,ppa" {
+	if strings.Join(envs, ",") != "debian,ubuntu,dockerfile,docker-ce,microsoft,postgresql,nodesource,ppa,cuda,nvidia-container-toolkit,rocm" {
 		t.Fatalf("environments: %v", envs)
 	}
 }
@@ -243,6 +248,29 @@ func TestThirdPartyGuides(t *testing.T) {
 		{"ppa", "ppa", "ppa.sources", []string{
 			"URIs: " + m + "/ppa/$PPA/ubuntu\n", "https://keyserver.ubuntu.com/pks/lookup", `[ -s "$KEY" ] ||`,
 			"Suites: $(. /etc/os-release; echo $VERSION_CODENAME)\n"}},
+		// The flat repositories (AI spec §4.1): suite "/", no component.
+		{"cuda", "cuda", "cuda.sources", []string{
+			"# ubuntu2204, ubuntu2404, debian12 or debian13,",
+			`DISTRO="${DISTRO:-$(. /etc/os-release; echo "$ID$VERSION_ID" | tr -d .)}"`,
+			`ARCH="${ARCH:-$(uname -m | sed 's/^aarch64$/sbsa/')}"`,
+			`curl -fsSL "` + m + `/cuda/$DISTRO/$ARCH/cuda-keyring_1.1-1_all.deb" -o /tmp/cuda-keyring.deb`,
+			"dpkg-deb --fsys-tarfile /tmp/cuda-keyring.deb | tar -xO ./usr/share/keyrings/cuda-archive-keyring.gpg > /etc/apt/keyrings/cuda-archive-keyring.gpg\n",
+			"URIs: " + m + "/cuda/$DISTRO/$ARCH/\nSuites: /\nSigned-By: /etc/apt/keyrings/cuda-archive-keyring.gpg\nEOF",
+			// NVIDIA's pin, as cuda-keyring installs it on Ubuntu: by the
+			// Release label, which comes through the mirror unchanged, and
+			// Ubuntu's nsight packages by origin, not by host.
+			"case \"$DISTRO\" in\nubuntu*)\n  cat > /etc/apt/preferences.d/cuda-repository-pin-600 <<EOF\n" +
+				"Package: nsight-compute\nPin: release o=Ubuntu\nPin-Priority: -1\n\n" +
+				"Package: nsight-systems\nPin: release o=Ubuntu\nPin-Priority: -1\n\n" +
+				"Package: *\nPin: release l=NVIDIA CUDA\nPin-Priority: 600\nEOF\n  ;;\nesac\n"}},
+		{"nvidia-container-toolkit", "nvidia-container-toolkit", "nvidia-container-toolkit.sources", []string{
+			`curl -fsSL "` + m + `/nvidia-container-toolkit/gpgkey" -o /etc/apt/keyrings/nvidia-container-toolkit.asc`,
+			"URIs: " + m + "/nvidia-container-toolkit/stable/deb/$(dpkg --print-architecture)/\nSuites: /\nSigned-By:"}},
+		{"rocm", "rocm", "rocm.sources", []string{
+			`ROCM_VERSION="${ROCM_VERSION:-latest}"`,
+			`curl -fsSL "` + m + `/rocm/rocm/rocm.gpg.key" -o /etc/apt/keyrings/rocm.asc`,
+			"URIs: " + m + "/rocm/rocm/apt/$ROCM_VERSION\n", "Components: main\nArchitectures: amd64\n",
+			"Suites: $(. /etc/os-release; echo $VERSION_CODENAME)\n"}},
 	} {
 		body := renderAll(t, guides.DataForHost(m, aptRepo(c.repo, "", "http://x/"), ""))[c.env][c.id]
 		for _, want := range c.want {
@@ -369,7 +397,7 @@ func TestThirdPartyPitfalls(t *testing.T) {
 	for _, host := range []string{"http://mirror.example:8080", "https://mirror.example"} {
 		for _, tpl := range Templates() {
 			env := tpl.Env()
-			if !slices.Contains([]string{"docker-ce", "microsoft", "postgresql", "nodesource", "ppa"}, env) {
+			if !slices.Contains([]string{"docker-ce", "microsoft", "postgresql", "nodesource", "ppa", "cuda", "nvidia-container-toolkit", "rocm"}, env) {
 				continue
 			}
 			g, err := tpl.Render(guides.DataForHost(host, aptRepo(env, "", "http://x/"), ""))
@@ -394,6 +422,36 @@ func TestThirdPartyPitfalls(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The CUDA guide says what NVIDIA's apt pin does: it matches the Release
+// label, which the mirror passes on, so it is kept; the sources file
+// cuda-keyring writes is what sends apt around the mirror.
+func TestCUDAPinPitfall(t *testing.T) {
+	g, err := templateFor(t, "cuda").Render(guides.DataForHost("http://mirror.example:8080", aptRepo("cuda", "", "http://x/"), ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := strings.Join(g.Pitfalls, "\n")
+	for _, want := range []string{"cuda-repository-pin-600", "l=NVIDIA CUDA", "o=Ubuntu", "/etc/apt/sources.list.d/cuda-*.list"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("the pitfalls never say %q:\n%s", want, p)
+		}
+	}
+	if strings.Contains(p, "a pin that prefers NVIDIA's packages: installed, it sends apt to NVIDIA directly") {
+		t.Errorf("the pitfalls still say the pin sends apt around the mirror:\n%s", p)
+	}
+}
+
+func templateFor(t *testing.T, env string) guides.Template {
+	t.Helper()
+	for _, tpl := range Templates() {
+		if tpl.Env() == env {
+			return tpl
+		}
+	}
+	t.Fatalf("no guide %s", env)
+	return nil
 }
 
 // Over https, the plain-http pitfall says what serving http as well takes:
@@ -669,7 +727,7 @@ func TestTokenSnippetsSayWhatAptReads(t *testing.T) {
 		if all["ubuntu"]["apt.auth"] != auth {
 			t.Error("the Debian and Ubuntu guides write different auth files")
 		}
-		for _, env := range []string{"docker-ce", "microsoft", "postgresql", "nodesource"} {
+		for _, env := range []string{"docker-ce", "microsoft", "postgresql", "nodesource", "cuda", "nvidia-container-toolkit", "rocm"} {
 			body := all[env][env+".sources.token"]
 			if !strings.Contains(body, "/etc/apt/auth.conf.d/kissmirror.conf") || !strings.Contains(body, `curl -fsSL -u "token:$KISSMIRROR_TOKEN" "`+host+"/debian/") {
 				t.Errorf("%s.sources.token:\n%s", env, body)

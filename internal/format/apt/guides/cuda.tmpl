@@ -1,0 +1,67 @@
+{{define "purpose"}}
+Install NVIDIA's CUDA packages (the toolkit, the drivers, cuDNN, NCCL) from NVIDIA's apt repository through {{.Repo}}, the signing key included, on Ubuntu 22.04, Ubuntu 24.04, Debian 12 or Debian 13. Then `apt-get update` and `apt-get install cuda-toolkit`, as usual.
+{{end}}
+
+{{define "snippet:cuda.sources"}}{{template "sources" .}}{{end}}
+
+{{define "snippet:cuda.sources.token"}}{{template "sources" .WithToken}}{{end}}
+
+{{define "sources"}}
+# As root. DISTRO is the directory of NVIDIA's repository for the system,
+# ubuntu2204, ubuntu2404, debian12 or debian13, and ARCH x86_64, or sbsa
+# for arm64.
+{{- if .Tok}}
+{{template "auth" .}}
+{{- end}}
+# The key is the one NVIDIA's cuda-keyring package carries, taken out of
+# it: installed, the package would also add a sources file that names
+# NVIDIA's host.
+DISTRO="${DISTRO:-$(. /etc/os-release; echo "$ID$VERSION_ID" | tr -d .)}"
+ARCH="${ARCH:-$(uname -m | sed 's/^aarch64$/sbsa/')}"
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL{{template "curl-auth" .}} "{{.Mirror}}/$DISTRO/$ARCH/cuda-keyring_1.1-1_all.deb" -o /tmp/cuda-keyring.deb
+dpkg-deb --fsys-tarfile /tmp/cuda-keyring.deb | tar -xO ./usr/share/keyrings/cuda-archive-keyring.gpg > /etc/apt/keyrings/cuda-archive-keyring.gpg
+rm -f /tmp/cuda-keyring.deb
+chmod a+r /etc/apt/keyrings/cuda-archive-keyring.gpg
+# On Ubuntu, cuda-keyring also installs a pin that prefers the packages of
+# NVIDIA's repository, by its Release label, over the archive's nvidia-*
+# and nsight-* ones: the same pin, with Ubuntu's nsight packages matched by
+# origin, since through the mirror their host is the mirror's.
+case "$DISTRO" in
+ubuntu*)
+  cat > /etc/apt/preferences.d/cuda-repository-pin-600 <<EOF
+Package: nsight-compute
+Pin: release o=Ubuntu
+Pin-Priority: -1
+
+Package: nsight-systems
+Pin: release o=Ubuntu
+Pin-Priority: -1
+
+Package: *
+Pin: release l=NVIDIA CUDA
+Pin-Priority: 600
+EOF
+  ;;
+esac
+cat > /etc/apt/sources.list.d/cuda.sources <<EOF
+Types: deb
+URIs: {{.Mirror}}/$DISTRO/$ARCH/
+Suites: /
+Signed-By: /etc/apt/keyrings/cuda-archive-keyring.gpg
+EOF
+{{end}}
+
+{{define "check"}}
+`apt-cache policy cuda-keyring` names {{.Mirror}}/<distro>/<arch>, and `curl -fsI {{.Mirror}}/ubuntu2404/x86_64/InRelease` answers with an `X-KissMirror-Cache` header. The dashboard at {{.Host}}/ counts the downloads in the {{.Repo}} row.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "pitfall:curl" .}}
+NVIDIA's repository is flat: one directory per distribution and architecture, `Suites: /` and no components. Its InRelease is the anchor all the same, and a package file is verified through the Packages index it names.
+The `cuda-keyring` package NVIDIA documents writes a sources file of its own that names developer.download.nvidia.com: installed, that file sends apt to NVIDIA directly, around the mirror. The snippet takes the key out of the package and writes its own sources file instead; remove `/etc/apt/sources.list.d/cuda-*.list` where the package is installed.
+On Ubuntu the package also installs `/etc/apt/preferences.d/cuda-repository-pin-600`, which the snippet writes too: `Pin: release l=NVIDIA CUDA` at priority 600 matches the label of NVIDIA's Release, which comes through the mirror unchanged, so apt keeps preferring NVIDIA's drivers and libraries over the archive's. NVIDIA's own file blocks Ubuntu's nsight-compute and nsight-systems with `Pin: origin *ubuntu.com*`, which never matches when Ubuntu comes through the mirror, whose host is the origin then; the snippet's `Pin: release o=Ubuntu` does. NVIDIA signs each distribution's repository with its own key (debian13's is not ubuntu2404's): the package of the directory in use holds the right one.
+NVIDIA's repository carries every CUDA release, so `apt-get install cuda-toolkit-12-9` pins one; its Packages index is several megabytes, read once per NVIDIA push by the first package miss after it.
+{{template "pitfall:republished" .}}
+{{template "pitfalls:common" .}}
+{{end}}

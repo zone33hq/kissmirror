@@ -1,0 +1,12 @@
+Date: Fri, 02 Jan 2026 00:00:00 UTC
+Description: KissMirror offline client matrix, generation g2
+Label: KissMirror flat test repository
+Origin: KissMirror
+MD5Sum:
+ 7fdb49b6d7ceedd4e0f4fb7f33c98d51             1812 Packages
+ d9292d5e834626813ea9c584231d990e              698 Packages.gz
+ bab3b3d1fffd661a0b2951576e3da684              772 Packages.xz
+SHA512:
+ c5e896d4212b6a1949c079a0f5edc360a227ccc0bce085134db1beee6ee85c80b2ff244d8a152fac466e0ca18ba82c46c4137c5c9fc002b9f349bf7e0a880bc5             1812 Packages
+ cfd7ba4ce63fec8c25c439113a5c2b3d87689e539fb0b3bdd3cd86dfac553e06a5823207a42deb3fa852f98fc3aacf48805cd4848f18494c5f401d1a05dea79e              698 Packages.gz
+ 966a529e533168854153a132fc4e062590482f0ce4240787b414342b428b1ea170c6dfb7b4395812aa1af1e123f40dc468c24bce21b59c0b8b558f4559f53729              772 Packages.xz

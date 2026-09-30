@@ -36,10 +36,17 @@ import (
 //	pub/repos/apt/                                      PostgreSQL
 //	node_<major>.x/                                     NodeSource (suite nodistro)
 //	<owner>/<name>/ubuntu/                              a Launchpad PPA
+//	compute/cuda/repos/<distro>/<x86_64 or sbsa>/       NVIDIA CUDA, a flat repository
+//	libnvidia-container/stable/deb/<arch>/              NVIDIA container toolkit, flat,
+//	                                                    SHA512 only
+//	rocm/apt/<version or latest>/                       ROCm
 //
-// plus the key files of APTKeyPaths. Every archive has the suite kmtest; the
-// common layout also has nodistro, NodeSource's only suite, over the same
-// pool.
+// plus the key files of APTKeyPaths. Every archive has the suite kmtest; the common layout
+// also has nodistro, NodeSource's only suite, over the same pool. A flat
+// repository (AI spec §4.1) has no suite: its InRelease and Packages sit
+// beside the package files, which it names ./<file>. CUDA's lists
+// cuda-keyring too, which holds the archive's key as NVIDIA's holds
+// theirs: the CUDA guide takes the key from it.
 //
 // Counts are keyed by request path for a GET, whatever its answer, and by
 // HeadKey(path) for a HEAD: "no package file was fetched" is then a count of
@@ -141,6 +148,8 @@ var APTKeyPaths = []string{
 	"keys/microsoft.asc",
 	"pub/repos/apt/ACCC4CF8.asc",
 	"gpgkey/nodesource-repo.gpg.key",
+	"libnvidia-container/gpgkey",
+	"rocm/rocm.gpg.key",
 }
 
 // aptPresetRoots is where each apt preset's URL points, relative to a
@@ -156,6 +165,10 @@ var aptPresetRoots = map[string]string{
 	"apt.postgresql.org":       "pub/repos/apt/",
 	"deb.nodesource.com":       "",
 	"ppa.launchpadcontent.net": "",
+	// NVIDIA's and AMD's (AI spec §4).
+	"developer.download.nvidia.com": "compute/cuda/repos/",
+	"nvidia.github.io":              "libnvidia-container/",
+	"repo.radeon.com":               "",
 }
 
 // APTPresets are the apt presets the fixture stands in for, sorted.
@@ -175,8 +188,10 @@ func (a *APT) UpstreamURL(family, preset string) string {
 }
 
 // aptLayouts are the archive roots served, with the tree each one reads: the
-// common layout (pool/ beside dists/) or Docker's (the pool under
-// dists/<suite>/, component stable).
+// common layout (pool/ beside dists/), Docker's (the pool under
+// dists/<suite>/, component stable), or a flat repository's directory
+// (flat: SHA256, as CUDA's; flat512: SHA512 only, as the container
+// toolkit's).
 var aptLayouts = []struct {
 	re      *regexp.Regexp
 	variant string
@@ -188,13 +203,26 @@ var aptLayouts = []struct {
 	{regexp.MustCompile(`^pub/repos/apt/$`), "std"},
 	{regexp.MustCompile(`^node_[0-9]+\.x/$`), "std"},
 	{regexp.MustCompile(`^[a-z0-9._+-]+/[a-z0-9._+-]+/ubuntu/$`), "std"},
+	{regexp.MustCompile(`^rocm/apt/([0-9][0-9.]*|latest)/$`), "std"},
+	{regexp.MustCompile(`^compute/cuda/repos/(ubuntu[0-9]{4}|debian[0-9]+)/(x86_64|sbsa)/$`), "flat"},
+	{regexp.MustCompile(`^libnvidia-container/stable/deb/(amd64|arm64)/$`), "flat512"},
 }
 
 // aptSplit splits the path under a family into the tree it reads and the path
 // in it: the archive root is everything before the first dists or pool
-// segment, and must be one of aptLayouts.
+// segment, and must be one of aptLayouts; a flat repository's root is the
+// directory the file is in.
 func aptSplit(rest string) (variant, rel string, ok bool) {
 	segs := strings.Split(rest, "/")
+	if !slices.Contains(segs, "dists") && !slices.Contains(segs, "pool") {
+		dir, file := path.Split(rest)
+		for _, l := range aptLayouts {
+			if strings.HasPrefix(l.variant, "flat") && l.re.MatchString(dir) && fs.ValidPath(file) {
+				return l.variant, file, true
+			}
+		}
+		return "", "", false
+	}
 	for i, s := range segs {
 		if s != "dists" && s != "pool" {
 			continue
@@ -382,6 +410,15 @@ func APTClass(p string) string {
 		if i+3 == len(segs) && (base == "InRelease" || base == "Release" || base == "Release.gpg") {
 			return APTClassRelease
 		}
+		return APTClassIndex
+	}
+	// A flat repository's (AI spec §4.1), as the format sorts them.
+	switch {
+	case slices.Contains(segs, "pool"):
+	case base == "InRelease" || base == "Release" || base == "Release.gpg":
+		return APTClassRelease
+	case strings.HasPrefix(base, "Packages") || strings.HasPrefix(base, "Sources"),
+		len(segs) >= 3 && segs[len(segs)-3] == "by-hash":
 		return APTClassIndex
 	}
 	return APTClassOther

@@ -1,0 +1,22 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Date: Fri, 02 Jan 2026 00:00:00 UTC
+Description: KissMirror offline client matrix, generation g2
+Label: NVIDIA CUDA
+Origin: NVIDIA
+MD5Sum:
+ 6c25d8f93b0f3fad5b2a2e39981a45dc             2300 Packages
+ e891f27f0e39ebc0d3adcfe363084039              841 Packages.gz
+ 98b4eba8956ee8ae8ef7ad9495568eff              912 Packages.xz
+SHA256:
+ 91045bc3c527859ad07e0c01fa260c80215b0bff5fa8a704bba24ab26af0b236             2300 Packages
+ b5deeb8176d02722bead7b515f155bc2c9b6542f58203eca29f645dd3accfda7              841 Packages.gz
+ 192084c60e52b235e257515d37d637c2b6787d9cfda114e6b1de621f8fb92d27              912 Packages.xz
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYKAB0WIQQNTNSboWFk6fD5+q5huXUqWLw/2gUCaVcKgAAKCRBhuXUqWLw/
+2oCSAQD7Ct6EssLYLEafruufU9UBdu4G7AL+E72Y2zE6f6exfwD/Y8QO7GVG6ER2
+x06HrHUYyCoMt65UeDKD60GCIuh5DA4=
+=rojK
+-----END PGP SIGNATURE-----

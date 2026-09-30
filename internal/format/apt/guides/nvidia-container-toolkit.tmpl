@@ -1,0 +1,35 @@
+{{define "purpose"}}
+Install the NVIDIA Container Toolkit, which gives containers the GPUs of their host, from NVIDIA's apt repository through {{.Repo}}, the signing key included, on Debian or Ubuntu. Then `apt-get update` and `apt-get install nvidia-container-toolkit`, as usual.
+{{end}}
+
+{{define "snippet:nvidia-container-toolkit.sources"}}{{template "sources" .}}{{end}}
+
+{{define "snippet:nvidia-container-toolkit.sources.token"}}{{template "sources" .WithToken}}{{end}}
+
+{{define "sources"}}
+# As root, on Debian or Ubuntu.
+{{- if .Tok}}
+{{template "auth" .}}
+{{- end}}
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL{{template "curl-auth" .}} "{{.Mirror}}/gpgkey" -o /etc/apt/keyrings/nvidia-container-toolkit.asc
+chmod a+r /etc/apt/keyrings/nvidia-container-toolkit.asc
+cat > /etc/apt/sources.list.d/nvidia-container-toolkit.sources <<EOF
+Types: deb
+URIs: {{.Mirror}}/stable/deb/$(dpkg --print-architecture)/
+Suites: /
+Signed-By: /etc/apt/keyrings/nvidia-container-toolkit.asc
+EOF
+{{end}}
+
+{{define "check"}}
+`apt-cache policy nvidia-container-toolkit` names {{.Mirror}}/stable/deb/<arch>, and the dashboard at {{.Host}}/ counts the downloads in the {{.Repo}} row.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "pitfall:curl" .}}
+NVIDIA's repository is flat: one directory per architecture, `Suites: /` and no components. Its InRelease lists SHA512 hashes only, against which the mirror checks the Packages index as it checks a SHA256 elsewhere.
+NVIDIA serves its key as `gpgkey`, a name without an extension, which the mirror passes through and does not keep: cut off from NVIDIA, the mirror still serves the repository, not the key.
+{{template "pitfall:republished" .}}
+{{template "pitfalls:common" .}}
+{{end}}

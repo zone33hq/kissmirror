@@ -24,13 +24,13 @@ import (
 
 // The apt case of the live suite (apt spec §10, acceptance criterion 3): a
 // real apt-get update, and a real package fetched, through each of the ten
-// apt repos, with the real keys, and no package download redirected to
+// apt repos and the three of the AI spec §4, with the real keys, and no package download redirected to
 // another host (§5.1: the presets have no file_hosts, and this is where a
 // host that starts redirecting shows).
 //
 // The apt repos are catalogue entries that exist only when a configuration
 // lists them, so this case runs the binary with a configuration of its own,
-// the ten repos listed with their presets, on ports of its own. The
+// the repos listed with their presets, on ports of its own. The
 // clients run the guides' own snippets (internal/format/apt/guides),
 // rendered for this instance as a user reads them.
 //
@@ -42,7 +42,8 @@ import (
 // whatever the host is: `apt-get download` of a foreign package needs no
 // emulation.
 
-// aptRepoNames are the ten repos of apt spec §5.1, each with its preset.
+// aptRepoNames are the ten repos of apt spec §5.1 and the three of the AI
+// spec §4, each with its preset.
 var aptRepoNames = []struct{ repo, preset string }{
 	{"debian", "deb.debian.org"},
 	{"debian-security", "deb.debian.org-security"},
@@ -54,6 +55,11 @@ var aptRepoNames = []struct{ repo, preset string }{
 	{"postgresql", "apt.postgresql.org"},
 	{"nodesource", "deb.nodesource.com"},
 	{"ppa", "ppa.launchpadcontent.net"},
+	// The GPU software stacks (AI spec §4): NVIDIA's CUDA and container
+	// toolkit repositories are flat (AI spec §4.1).
+	{"cuda", "developer.download.nvidia.com"},
+	{"nvidia-container-toolkit", "nvidia.github.io"},
+	{"rocm", "repo.radeon.com"},
 }
 
 // aptPPA is the Launchpad PPA of the ppa repo's case: long-lived, busy, and
@@ -104,6 +110,12 @@ func aptCases() []aptCase {
 			repos:  []string{name},
 		}
 	}
+	// gpu is a third party's case in a row's own image, named for it.
+	gpu := func(repo, row, name string) aptCase {
+		c := third(repo, repo, "")
+		c.name, c.row = name, row
+		return c
+	}
 	return []aptCase{
 		{
 			name: "debian", row: "apt-debian13", repo: "debian", env: "debian", snippet: "debian.sources",
@@ -147,6 +159,45 @@ KM_EOF
 		third("postgresql", "postgresql", ""),
 		third("nodesource", "nodesource", ""),
 		third("ppa", "ppa", "", "PPA="+aptPPA),
+		// CUDA once per distribution the guide names, each in the matrix
+		// row's image: the flat directory is the guide's, from
+		// /etc/os-release and the machine's architecture.
+		cudaPinned(gpu("cuda", "apt-cuda-ubuntu2404", "cuda-ubuntu2404")),
+		cudaPinned(gpu("cuda", "apt-cuda-ubuntu2204", "cuda-ubuntu2204")),
+		gpu("cuda", "apt-cuda-debian12", "cuda-debian12"),
+		gpu("cuda", "apt-cuda-debian13", "cuda-debian13"),
+		gpu("nvidia-container-toolkit", "apt-nvidia-container-toolkit", "nvidia-container-toolkit"),
+		gpu("rocm", "apt-rocm", "rocm"),
+	}
+}
+
+// cudaPinned is an Ubuntu CUDA case that also checks the guide's pin: apt
+// gives NVIDIA's own cuda-keyring priority 600, since the label of NVIDIA's
+// Release, which the pin matches, comes through the mirror.
+func cudaPinned(c aptCase) aptCase {
+	c.after = "apt-get update\napt-cache policy cuda-keyring\napt-cache policy cuda-keyring | grep '^ *600 .*/cuda/ubuntu'\n" + c.after
+	return c
+}
+
+// cudaAPTDirs are the directories of NVIDIA's CUDA repository the cuda guide
+// and its note name (AI spec §4).
+var cudaAPTDirs = []string{"ubuntu2204", "ubuntu2404", "debian12", "debian13"}
+
+// checkCUDAKeyrings fetches, through the mirror, the InRelease and the
+// cuda-keyring the guide pins (1.1-1) of every directory it names, on both
+// architectures: a directory NVIDIA drops, or a keyring it renames, fails
+// here for every pair, not only the machine's.
+func (in *instance) checkCUDAKeyrings(t *testing.T) {
+	for _, d := range cudaAPTDirs {
+		for _, a := range []string{"x86_64", "sbsa"} {
+			dir := "http://" + in.addr + "/cuda/" + d + "/" + a + "/"
+			if b := mirrorGet(t, dir+"InRelease"); b != nil && !bytes.Contains(b, []byte("\nLabel: NVIDIA CUDA\n")) {
+				t.Errorf("%sInRelease is not labelled NVIDIA CUDA, which the guide's pin matches", dir)
+			}
+			if b := mirrorGet(t, dir+"cuda-keyring_1.1-1_all.deb"); b != nil && !bytes.HasPrefix(b, []byte("!<arch>\n")) {
+				t.Errorf("%scuda-keyring_1.1-1_all.deb is not a .deb", dir)
+			}
+		}
 	}
 }
 
@@ -186,9 +237,10 @@ func TestLiveAPT(t *testing.T) {
 			}
 		})
 	}
+	t.Run("cuda-keyrings", func(t *testing.T) { in.checkCUDAKeyrings(t) })
 }
 
-// aptConfig writes the configuration of the apt case: the ten built-in
+// aptConfig writes the configuration of the apt case: the built-in
 // repos listed by their bare names, which is how a user turns them on
 // (defaults first-run spec §2.1), so that the catalogue's definitions are
 // what the live suite runs against (apt spec §10), and nothing else.

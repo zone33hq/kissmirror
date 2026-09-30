@@ -75,6 +75,19 @@ var specs = []guideSpec{
 		{id: "ppa.sources", title: "The key and the PPA's .sources file", lang: "bash"},
 		{id: "ppa.sources.token", title: "With a token: the credentials, the key and the PPA's .sources file", lang: "bash"},
 	}},
+	// The GPU software stacks (AI spec §4, §9.1).
+	{env: "cuda", title: "NVIDIA CUDA", snippets: []snippetSpec{
+		{id: "cuda.sources", title: "The key and cuda.sources", lang: "bash"},
+		{id: "cuda.sources.token", title: "With a token: the credentials, the key and cuda.sources", lang: "bash"},
+	}},
+	{env: "nvidia-container-toolkit", title: "NVIDIA Container Toolkit", snippets: []snippetSpec{
+		{id: "nvidia-container-toolkit.sources", title: "The key and nvidia-container-toolkit.sources", lang: "bash"},
+		{id: "nvidia-container-toolkit.sources.token", title: "With a token: the credentials, the key and nvidia-container-toolkit.sources", lang: "bash"},
+	}},
+	{env: "rocm", title: "AMD ROCm", snippets: []snippetSpec{
+		{id: "rocm.sources", title: "The key and rocm.sources", lang: "bash"},
+		{id: "rocm.sources.token", title: "With a token: the credentials, the key and rocm.sources", lang: "bash"},
+	}},
 }
 
 // Templates are the apt guides of §9.1, one per environment.

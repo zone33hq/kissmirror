@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
@@ -44,6 +45,8 @@ var aptLayouts = []aptLayout{
 	{"apt.postgresql.org", "", fixture.APTSuite, fixture.APTComponent, true},
 	{"deb.nodesource.com", "node_22.x/", fixture.APTNodistroSuite, fixture.APTComponent, true},
 	{"ppa.launchpadcontent.net", "deadsnakes/ppa/ubuntu/", fixture.APTSuite, fixture.APTComponent, true},
+	{"repo.radeon.com", "rocm/apt/7.2.4/", fixture.APTSuite, fixture.APTComponent, true},
+	{"repo.radeon.com", "rocm/apt/latest/", fixture.APTSuite, fixture.APTComponent, true},
 }
 
 // root is the archive root as a request path.
@@ -404,6 +407,12 @@ func TestAPTClass(t *testing.T) {
 		"/f/linux/ubuntu/gpg":                                               fixture.APTClassOther,
 		"/f/gpgkey/nodesource-repo.gpg.key":                                 fixture.APTClassOther,
 		"/f/deadsnakes/ppa/ubuntu/dists/kmtest/main/i18n/Translation-en.xz": fixture.APTClassIndex,
+		// A flat repository's (AI spec §4.1).
+		"/f/compute/cuda/repos/ubuntu2404/x86_64/InRelease":              fixture.APTClassRelease,
+		"/f/compute/cuda/repos/ubuntu2404/x86_64/Packages.gz":            fixture.APTClassIndex,
+		"/f/compute/cuda/repos/ubuntu2404/x86_64/km-hello_1.0_amd64.deb": fixture.APTClassPackage,
+		"/f/libnvidia-container/stable/deb/amd64/by-hash/SHA512/00ff":    fixture.APTClassIndex,
+		"/f/libnvidia-container/gpgkey":                                  fixture.APTClassOther,
 	} {
 		if got := fixture.APTClass(p); got != want {
 			t.Errorf("APTClass(%s) = %s, want %s", p, got, want)
@@ -455,8 +464,8 @@ func TestAPTCountsAndExpect(t *testing.T) {
 
 func TestAPTPresetURLs(t *testing.T) {
 	a := fixture.NewAPT(fixture.APTOptions{Families: []string{"fam"}})
-	if n := len(fixture.APTPresets()); n != 10 {
-		t.Errorf("APTPresets has %d presets, want the ten of spec §5.1", n)
+	if n := len(fixture.APTPresets()); n != 13 {
+		t.Errorf("APTPresets has %d presets, want the ten of spec §5.1 and the three of AI spec §4", n)
 	}
 	for _, p := range fixture.APTPresets() {
 		if u := a.UpstreamURL("fam", p); !strings.HasPrefix(u, "/fam/") || !strings.HasSuffix(u, "/") {
@@ -465,5 +474,86 @@ func TestAPTPresetURLs(t *testing.T) {
 	}
 	if got := fixture.APTOutput(fixture.APTGen2, "arm64"); got != "KM-APT-OK g2 arm64 data=g2" {
 		t.Errorf("APTOutput = %q", got)
+	}
+}
+
+// TestAPTFlatChain walks the flat layouts (AI spec §4.1) in both generations
+// the way apt does: InRelease, which lists the Packages index in three
+// compressions under SHA256 (CUDA's) or SHA512 only (the container
+// toolkit's), each index by its path, and each package file it names
+// "./<file>" beside it, all with matching hashes and sizes.
+func TestAPTFlatChain(t *testing.T) {
+	for _, gen := range []string{fixture.APTGen1, fixture.APTGen2} {
+		a := fixture.NewAPT(fixture.APTOptions{Families: []string{"fam"}})
+		if err := a.SetGeneration("fam", gen); err != nil {
+			t.Fatal(err)
+		}
+		h := a.Handler()
+		for _, c := range []struct {
+			preset, sub, algo string
+			files             int
+			// label is the Label and Origin NVIDIA's Release says, which
+			// the CUDA guide's pin matches (l=NVIDIA CUDA).
+			label string
+		}{
+			// km-hello for two architectures and km-data, and CUDA's
+			// cuda-keyring.
+			{"developer.download.nvidia.com", "ubuntu2404/x86_64/", "SHA256", 4, "Label: NVIDIA CUDA\nOrigin: NVIDIA\n"},
+			{"developer.download.nvidia.com", "debian12/sbsa/", "SHA256", 4, "Label: NVIDIA CUDA\nOrigin: NVIDIA\n"},
+			{"developer.download.nvidia.com", "debian13/x86_64/", "SHA256", 4, "Label: NVIDIA CUDA\nOrigin: NVIDIA\n"},
+			{"nvidia.github.io", "stable/deb/arm64/", "SHA512", 3, ""},
+		} {
+			t.Run(gen+"/"+c.preset+"/"+c.sub, func(t *testing.T) {
+				dir := a.UpstreamURL("fam", c.preset) + c.sub
+				in := string(mustGet(t, h, dir+"InRelease"))
+				if !strings.Contains(in, "\n"+c.label) {
+					t.Errorf("InRelease lacks %q:\n%s", c.label, in)
+				}
+				signed, _, _ := strings.Cut(in, "\n-----BEGIN PGP SIGNATURE-----\n")
+				if got := string(mustGet(t, h, dir+"Release")); !strings.HasSuffix(signed+"\n", got) {
+					t.Errorf("Release is not the signed text of InRelease")
+				}
+				if strings.Contains(in, "SHA256:") != (c.algo == "SHA256") || !strings.Contains(in, c.algo+":") {
+					t.Fatalf("InRelease does not list %s alone:\n%s", c.algo, in)
+				}
+				table := map[string]string{}
+				section := ""
+				for _, line := range strings.Split(signed, "\n") {
+					if !strings.HasPrefix(line, " ") {
+						section, _, _ = strings.Cut(line, ":")
+						continue
+					}
+					if f := strings.Fields(line); section == c.algo && len(f) == 3 {
+						table[f[2]] = f[0]
+					}
+				}
+				for _, n := range []string{"Packages", "Packages.gz", "Packages.xz"} {
+					body := mustGet(t, h, dir+n)
+					got := aptSum(body)
+					if c.algo == "SHA512" {
+						s := sha512.Sum512(body)
+						got = hex.EncodeToString(s[:])
+					}
+					if table[n] == "" || table[n] != got {
+						t.Errorf("%s: %s %s, InRelease says %q", n, c.algo, got, table[n])
+					}
+				}
+				files := 0
+				for _, st := range stanzas(mustGet(t, h, dir+"Packages")) {
+					name, ok := strings.CutPrefix(st["Filename"], "./")
+					if !ok {
+						t.Errorf("Filename %q is not ./<file>", st["Filename"])
+						continue
+					}
+					if body := mustGet(t, h, dir+name); aptSum(body) != st["SHA256"] {
+						t.Errorf("%s: sha256 %s, Packages says %s", name, aptSum(body), st["SHA256"])
+					}
+					files++
+				}
+				if files != c.files {
+					t.Errorf("Packages lists %d files, want %d", files, c.files)
+				}
+			})
+		}
 	}
 }
