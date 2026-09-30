@@ -20,7 +20,8 @@ before:
     - go mod download
     # The packages ship `kissmirror init`'s starter configuration as
     # /etc/kissmirror/kissmirror.yaml (§5.1); it is generated, never kept.
-    - sh -c 'go run ./cmd/kissmirror init > packaging/kissmirror.yaml'
+    # Its header names the release, as the packaged binary's version does.
+    - sh -c 'go run -ldflags "-X github.com/zone33hq/kissmirror/internal/buildinfo.Version={{ .Version }}" ./cmd/kissmirror init > packaging/kissmirror.yaml'
 
 builds:
   - id: kissmirror
