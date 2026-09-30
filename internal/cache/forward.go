@@ -23,6 +23,11 @@ type ForwardRequest struct {
 	Upstream *config.Upstream
 	URL      string // the upstream URL, query string included when the caller wants it
 	MaxBody  int64  // the request body cap; 413 beyond
+	// Headers are the answer's headers relayed besides Content-Type and
+	// Content-Encoding, whatever the status: the Hub's X-Error-Code and
+	// X-Error-Message, which huggingface_hub reads its errors from (AI spec
+	// §5.4; the review of Plan U, U-M2). None for npm.
+	Headers []string
 }
 
 // Forward relays a GET or a POST to q.URL through the upstream's client and
@@ -86,7 +91,7 @@ func (e *Engine) Forward(w http.ResponseWriter, r *http.Request, q ForwardReques
 	// Content-Encoding goes with the bytes, as for a pass-through: the client
 	// asked identity through Fetch and Post, but an upstream that encodes
 	// anyway sends bytes the client can only decode with it.
-	for _, k := range []string{"Content-Type", "Content-Encoding"} {
+	for _, k := range append([]string{"Content-Type", "Content-Encoding"}, q.Headers...) {
 		if v := resp.Header.Get(k); v != "" {
 			h.Set(k, v)
 		}

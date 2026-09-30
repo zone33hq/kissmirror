@@ -40,22 +40,28 @@ func setDigest(h http.Header, hex string) {
 }
 
 // under is the URL an object is answered under, which decides what the
-// answer tells the caches in front of the mirror (OCI spec §6.2, §6.3).
-type under bool
+// answer tells the caches in front of the mirror (OCI spec §6.2, §6.3), and
+// what the format asks of the answer (FileRequest.ETag, FileRequest.Mutable).
+type under struct {
+	tag     bool   // a manifest asked for by tag
+	mutable bool   // FileRequest.Mutable: no-cache, pass-throughs included
+	etag    string // FileRequest.ETag: the ETag in place of the sha256, "" for none
+}
 
-const (
+var (
 	// ownURL is the object's own URL: a page, a file, a blob, a manifest
 	// by digest. What it names never changes when the object is immutable.
-	ownURL under = false
+	ownURL = under{}
 	// tagURL is a manifest asked for by tag (manifests/<tag>): the manifest
 	// the tag names today, which may be another one after the next
 	// revalidation.
-	tagURL under = true
+	tagURL = under{tag: true}
 )
 
 // setCaching sets the Cache-Control of an answer from the store or from a
 // fill, and reports whether it set one. An immutable object under its own
-// URL may be kept for a year. A manifest under a tag URL is no-cache: a
+// URL may be kept for a year. A manifest under a tag URL, and a file the
+// format says is under a URL that moves (FileRequest.Mutable), is no-cache: a
 // caching proxy or a CDN in front of the mirror (the guides recommend TLS
 // in front) would otherwise pin the tag for a year while the mirror
 // revalidates it every ttl. It keeps Docker-Content-Digest and its ETag,
@@ -63,7 +69,7 @@ const (
 // is answered 304 while the tag has not moved.
 func setCaching(h http.Header, k store.Kind, at under) bool {
 	switch {
-	case at == tagURL:
+	case at.tag || at.mutable:
 		h.Set("Cache-Control", "no-cache")
 	case immutable(k):
 		h.Set("Cache-Control", immutableCache)
@@ -85,6 +91,9 @@ func (e *Engine) serveObject(w http.ResponseWriter, r *http.Request, id store.ID
 		setDigest(h, m.SHA256)
 	} else {
 		h.Set("ETag", `"`+m.SHA256+`"`)
+	}
+	if at.etag != "" {
+		h.Set("ETag", at.etag) // before ServeContent, which evaluates the conditions against it
 	}
 	h.Set(CacheHeader, string(res))
 	var modified time.Time
@@ -148,6 +157,21 @@ func refuseMethod(w http.ResponseWriter, r *http.Request) (Outcome, bool) {
 	w.Header().Set("Allow", "GET, HEAD")
 	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	return Outcome{Status: http.StatusMethodNotAllowed}, false
+}
+
+// strongETag reports whether s is a quoted strong entity tag (RFC 9110
+// §8.8.3): what FileRequest.ETag must be, since http.ServeContent compares
+// it with the client's conditions as it is written.
+func strongETag(s string) bool {
+	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
+		return false
+	}
+	for i := 1; i < len(s)-1; i++ {
+		if c := s[i]; c == '"' || c < 0x21 || c == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // lastSegment is the file name of a key, what the deny list matches for a

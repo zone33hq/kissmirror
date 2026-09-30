@@ -315,3 +315,28 @@ func TestForwardInventsNoContentType(t *testing.T) {
 		t.Errorf("headers %v", resp.Header)
 	}
 }
+
+// /forward-headers/<upstream>/<path> is /forward/ for a format that names
+// answer headers of its own to relay (the hf format's X-Error-Code and
+// X-Error-Message; the review of Plan U, U-M2).
+func init() {
+	testRoutes["/forward-headers/"] = func(g *rig, w http.ResponseWriter, r *http.Request, rest string) {
+		upName, path, _ := strings.Cut(rest, "/")
+		up := g.upstream(upName)
+		g.eng.Forward(w, r, ForwardRequest{Repo: g.repo, Upstream: up, URL: up.URL + path, MaxBody: forwardMax, Headers: []string{"X-Upstream-Only"}})
+	}
+}
+
+// The headers a format names are relayed with the answer, whatever its
+// status; nothing else is, and a format that names none relays none.
+func TestForwardRelaysTheHeadersAFormatNames(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	forwardRecorder(g.ups["up"], "/api/x", http.StatusNotFound, `{"error":"no"}`)
+	resp, _ := g.send(http.MethodGet, "/forward-headers/up/api/x", nil)
+	if resp.StatusCode != http.StatusNotFound || resp.Header.Get("X-Upstream-Only") != "1" || resp.Header.Get("Set-Cookie") != "" {
+		t.Errorf("named: %d %v", resp.StatusCode, resp.Header)
+	}
+	if resp, _ := g.send(http.MethodGet, "/forward/up/api/x", nil); resp.Header.Get("X-Upstream-Only") != "" {
+		t.Errorf("none named: %v", resp.Header)
+	}
+}
