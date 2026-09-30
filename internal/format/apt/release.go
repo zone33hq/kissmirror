@@ -24,8 +24,9 @@ type releaseFile struct {
 	ValidUntil time.Time
 	// SHA256 maps the path of each index file, relative to dists/<suite>/, to
 	// its hash. It is nil when the file has no SHA256 section, or none that
-	// parses: the suite's index files are then served as other-class objects
-	// (§4.3).
+	// parses: the suite's index files are then resolved through its SHA512
+	// section (table), or served as other-class objects when it has none
+	// either (§4.3).
 	SHA256 map[string]fileHash
 	// SHA512 maps a sha512 to the path it names. apt asks for
 	// by-hash/SHA512/<hex> when a Release lists SHA512 (apt-ftparchive
@@ -33,6 +34,27 @@ type releaseFile struct {
 	// its sha256: this is how the one is found from the other. nil when the
 	// section is absent.
 	SHA512 map[string]string
+
+	// SHA512ByPath is the SHA512 section keyed by path, as SHA256 is: the
+	// table of a release file that has no SHA256 section (table). nil when
+	// the section is absent.
+	SHA512ByPath map[string]fileHash
+}
+
+// table is what the index files are resolved through (§4.3): the SHA256
+// section, or, for a release file that has none, its SHA512 section
+// (NVIDIA's container toolkit repository lists SHA512 only; AI spec §4.1).
+// algo names it as a by-hash directory does, "SHA256" or "SHA512". Both are
+// empty when the file has neither section: its index files are then served
+// as other-class objects.
+func (rf *releaseFile) table() (map[string]fileHash, string) {
+	switch {
+	case rf.SHA256 != nil:
+		return rf.SHA256, "SHA256"
+	case rf.SHA512ByPath != nil:
+		return rf.SHA512ByPath, "SHA512"
+	}
+	return nil, ""
 }
 
 // fileHash is one line of a SHA256 section.
@@ -137,6 +159,7 @@ func parseReleaseFields(lines []string) (*releaseFile, error) {
 			case "sha512":
 				if p, h, ok := hashLine(line, isSHA512Hex); ok {
 					rf.SHA512[h.Hex] = p
+					rf.SHA512ByPath[p] = h
 				}
 			}
 			continue
@@ -162,7 +185,7 @@ func parseReleaseFields(lines []string) (*releaseFile, error) {
 			}
 		case "sha512":
 			if rf.SHA512 == nil {
-				rf.SHA512 = map[string]string{}
+				rf.SHA512, rf.SHA512ByPath = map[string]string{}, map[string]fileHash{}
 			}
 		}
 	}
@@ -173,7 +196,7 @@ func parseReleaseFields(lines []string) (*releaseFile, error) {
 		rf.SHA256 = nil
 	}
 	if len(rf.SHA512) == 0 {
-		rf.SHA512 = nil
+		rf.SHA512, rf.SHA512ByPath = nil, nil
 	}
 	return rf, nil
 }

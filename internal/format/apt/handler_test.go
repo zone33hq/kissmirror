@@ -27,9 +27,11 @@ func TestWritesAreRefused(t *testing.T) {
 	}
 }
 
+// A "." segment is not one of them: it names the directory it is in, and
+// is dropped (TestDotSegmentsAreTheDirectoryTheyAreIn).
 func TestInvalidKeysAreBadRequests(t *testing.T) {
 	g := newRig(t, rigOptions{})
-	for _, p := range []string{"dists//kmtest/InRelease", "pool/main/%01/x.deb", "dists/kmtest/./InRelease", "a//"} {
+	for _, p := range []string{"dists//kmtest/InRelease", "pool/main/%01/x.deb", "dists/kmtest/../InRelease", "a//"} {
 		resp, _ := g.do(http.MethodGet, p)
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("%q: %d, want 400", p, resp.StatusCode)

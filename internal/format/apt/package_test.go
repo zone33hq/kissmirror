@@ -29,6 +29,13 @@ func TestPackageName(t *testing.T) {
 		// (index-class, handed to the package path): the file-name rule too.
 		"dists/kmtest/main/binary-amd64/km-flat_1_amd64.deb": "km-flat",
 		"dists/stable/km-flat_1.0.orig.tar.gz":               "km-flat",
+		// A flat repository without dists/ (AI spec §4.1): its package files
+		// by the file-name rule; its release file and its indexes, by path
+		// or by hash, are no package.
+		"ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb":   "cuda-keyring",
+		"ubuntu2404/x86_64/InRelease":                    "",
+		"stable/deb/amd64/by-hash/SHA512/" + hexA + hexA: "",
+		"stable/deb/amd64/Packages.xz":                   "",
 		// Not packages.
 		"dists/noble/InRelease":                                "",
 		"dists/noble/main/binary-amd64/by-hash/SHA256/" + hexA: "",

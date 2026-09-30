@@ -17,10 +17,13 @@ const (
 	// cached.
 	classListing class = iota
 	// classRelease is <root>dists/<suite>/InRelease, Release or
-	// Release.gpg: a revalidated object (§4.2).
+	// Release.gpg, or the same file in a flat repository's directory (AI
+	// spec §4.1): a revalidated object (§4.2).
 	classRelease
 	// classIndex is any other path under <root>dists/<suite>/ outside its
-	// pool/: an immutable file named by the hash its InRelease gives (§4.3).
+	// pool/, or a Packages or Sources index, or a by-hash name, in a flat
+	// repository's directory: an immutable file named by the hash its
+	// InRelease gives, SHA256 or else SHA512 (§4.3).
 	classIndex
 	// classPackage is a binary or source package file: an immutable file
 	// verified through a held index (§4.4).
@@ -61,7 +64,31 @@ type location struct {
 	// ends in "/". suite is the one segment after "dists", and rel what
 	// follows "dists/<suite>/". All three are empty when the path has no
 	// "dists/<suite>/<rel>" part.
+	//
+	// A flat repository's release and index files (AI spec §4.1) have the
+	// directory they are in as root, no suite, and their name, or their
+	// by-hash name, as rel: suite is "" in a location of the release or
+	// index class only when it is flat.
 	root, suite, rel string
+}
+
+// suiteDir is the directory a suite's release file lists its index files
+// from: <root>dists/<suite>/, or the directory itself for a flat
+// repository (suite ""), whose release file lists them beside it.
+func suiteDir(root, suite string) string {
+	if suite == "" {
+		return root
+	}
+	return root + "dists/" + suite + "/"
+}
+
+// suiteName is how a suite is named in an event: <root>dists/<suite>, or a
+// flat repository's directory, "/" for one at the repo root.
+func suiteName(root, suite string) string {
+	if n := strings.TrimSuffix(suiteDir(root, suite), "/"); n != "" {
+		return n
+	}
+	return "/"
 }
 
 // classify sorts a path into its class, in the order of §4.1: listing,
@@ -87,6 +114,13 @@ type location struct {
 // like the Packages indexes, and verified the same way. A package name there
 // that the release file does not list (a flat repository keeping its .deb
 // files beside its indexes) is handed to the package path by serveIndex.
+//
+// Outside dists/ and any pool, the files a flat repository's release file
+// is or lists (flatRel) are of the release and index classes, with their
+// directory as the root and no suite (AI spec §4.1): <dir>/InRelease is
+// revalidated like a suite's, and <dir>/Packages.xz is the immutable object
+// its hash names. A flat repository's package files are package-class like
+// any other.
 func classify(p string) location {
 	l := location{path: p}
 	if p == "" || strings.HasSuffix(p, "/") {
@@ -121,6 +155,20 @@ func classify(p string) location {
 		}
 		return l
 	}
+	if !slices.Contains(segs, "pool") {
+		if rel, ok := flatRel(segs); ok {
+			l.root = strings.Join(segs[:len(segs)-strings.Count(rel, "/")-1], "/")
+			if l.root != "" {
+				l.root += "/"
+			}
+			l.rel = rel
+			l.class = classIndex
+			if rel == inRelease || rel == release || rel == releaseGPG {
+				l.class = classRelease
+			}
+			return l
+		}
+	}
 	switch {
 	case isPackageFile(name):
 		l.class = classPackage
@@ -130,6 +178,29 @@ func classify(p string) location {
 		l.class = classOther
 	}
 	return l
+}
+
+// flatRel is the part of a path outside dists/ that a flat repository's
+// release file lists or is (AI spec §4.1): InRelease, Release,
+// Release.gpg, a Packages or Sources index in any compression, or a
+// by-hash name <algo>/<hex> under by-hash/. Every other name keeps the
+// class it has in any directory: the keys and READMEs NVIDIA keeps beside
+// its indexes are other-class files, and a Contents index, which a flat
+// release file does not list, is one too.
+func flatRel(segs []string) (string, bool) {
+	n := len(segs)
+	if n >= 3 && segs[n-3] == "by-hash" {
+		return strings.Join(segs[n-3:], "/"), true
+	}
+	name := segs[n-1]
+	switch name {
+	case inRelease, release, releaseGPG:
+		return name, true
+	}
+	if base, _ := splitCompression(name); base == "Packages" || base == "Sources" {
+		return name, true
+	}
+	return "", false
 }
 
 // isPackageFile reports whether a file name is a binary or source package
@@ -175,14 +246,16 @@ func byHash(rel string) (dir, algo, hex string, ok bool) {
 }
 
 // indexKey is the store key of an index file (§4.1, brief §C): the by-hash
-// name of its sha256 in the directory the file is listed in, so that a plain
-// path and its by-hash name are one stored object.
-func indexKey(root, suite, dir, hex string) string {
-	k := root + "dists/" + suite + "/"
+// name of its hash in the directory the file is listed in, so that a plain
+// path and its by-hash name are one stored object. algo is the by-hash
+// directory of the table the hash comes from, "SHA256", or "SHA512" for a
+// release file that lists no SHA256 (releaseFile.table).
+func indexKey(root, suite, dir, algo, hex string) string {
+	k := suiteDir(root, suite)
 	if dir != "" {
 		k += dir + "/"
 	}
-	return k + "by-hash/SHA256/" + hex
+	return k + "by-hash/" + algo + "/" + hex
 }
 
 // dirOf is the directory of a path relative to dists/<suite>/, "" at the
@@ -228,6 +301,10 @@ func isLowerHex(s string) bool {
 // the algorithm named, the hex in lower case (npm spec §4.4). It is the one
 // place that says so (brief §C).
 func engineHash(hex string) string { return "sha256:" + hex }
+
+// tableHash is a hash of a release file's table as the engine's Resolve
+// takes it: algo is the by-hash directory, "SHA256" or "SHA512".
+func tableHash(algo, hex string) string { return strings.ToLower(algo) + ":" + hex }
 
 // Content types, used when the upstream sends none (brief §C).
 const (

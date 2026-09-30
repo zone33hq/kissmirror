@@ -877,10 +877,10 @@ func TestRegistryInReleaseAndReleaseAreOneGeneration(t *testing.T) {
 	if len(sums) != 2 || sums[1] != "g1 InRelease" {
 		t.Errorf("generations %q: g1 was pushed out by g2's Release", sums)
 	}
-	if want, _ := g.byHashName(k, "SHA256", hexA); want != hexA {
+	if _, want, _ := g.byHashName(k, "SHA256", hexA); want != hexA {
 		t.Errorf("a by-hash name of g1 is not resolved")
 	}
-	if _, p := g.byHashName(k, "SHA256", hexA); p != "main/binary-amd64/Packages.xz" {
+	if _, _, p := g.byHashName(k, "SHA256", hexA); p != "main/binary-amd64/Packages.xz" {
 		t.Errorf("g1's table is not held: %q", p)
 	}
 }

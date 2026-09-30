@@ -39,9 +39,13 @@ type heldSuite struct {
 	// release is nil when the file did not parse; err says why.
 	release *releaseFile
 	err     error
+	// table and algo are the release file's table (releaseFile.table), nil
+	// and "" when it has none.
+	table   map[string]fileHash
+	algo    string
 	indexes []indexGroup
-	// paths maps each sha256 of the SHA256 section to its path: what a
-	// by-hash name is labelled with (§4.3).
+	// paths maps each hash of the table to its path: what a by-hash name
+	// is labelled with (§4.3).
 	paths map[string]string
 	seq   uint64 // when it was noted, to find the latest of a suite
 }
@@ -71,7 +75,8 @@ func (g indexGroup) rel(v indexVariant) string {
 // left out.
 func groupIndexes(rf *releaseFile) []indexGroup {
 	byBase := map[string]map[string]string{} // base path → ext → hex
-	for p, h := range rf.SHA256 {
+	table, _ := rf.table()
+	for p, h := range table {
 		base, ext := splitCompression(p)
 		name := lastSegment(base)
 		if name != "Packages" && name != "Sources" {
@@ -192,12 +197,13 @@ func (g *registry) note(k suiteKey, sum string, parse func() (*releaseFile, erro
 	hs.release, hs.err = parse()
 	if hs.release != nil {
 		hs.indexes = groupIndexes(hs.release)
-		hs.paths = make(map[string]string, len(hs.release.SHA256))
-		for p, fh := range hs.release.SHA256 {
+		hs.table, hs.algo = hs.release.table()
+		hs.paths = make(map[string]string, len(hs.table))
+		for p, fh := range hs.table {
 			hs.paths[fh.Hex] = p
 		}
-		if hs.release.SHA256 != nil {
-			hs.gen = tableDigest(hs.release.SHA256)
+		if hs.table != nil {
+			hs.gen = tableDigest(hs.table)
 		}
 	}
 
@@ -270,37 +276,42 @@ func (g *registry) generations(k suiteKey) []*heldSuite {
 }
 
 // byHashName resolves a by-hash name of a suite (§4.3 step 2) through its
-// generations, newest first: the sha256 of the file it names, and the path
-// the release file gives that file, "" when no table lists it. A SHA256
-// name is taken as it is whether or not a table lists it — it can only ever
-// name those bytes, and the upstream keeps the objects of the generations
-// before; a SHA512 name is found only through a table, which maps it to the
-// sha256 of the same generation, under which the file is stored.
-func (g *registry) byHashName(k suiteKey, algo, hx string) (want, path string) {
+// generations, newest first: the by-hash directory and the hash the file is
+// stored under, and the path the release file gives that file, "" when no
+// table lists it. A name of the table's own algorithm is taken as it is
+// whether or not a table lists it — it can only ever name those bytes, and
+// the upstream keeps the objects of the generations before; so is a SHA256
+// name whatever the table. A SHA512 name of a SHA256 table is found only
+// through the table, which maps it to the sha256 of the same generation,
+// under which the file is stored.
+func (g *registry) byHashName(k suiteKey, algo, hx string) (storedAlgo, want, path string) {
 	switch {
 	case algo == "SHA256" && isSHA256Hex(hx):
-		want = hx
 	case algo == "SHA512" && isSHA512Hex(hx):
 	default:
-		return "", ""
+		return "", "", ""
 	}
-	for _, hs := range g.generations(k) {
-		if hs.release == nil || hs.release.SHA256 == nil {
+	gens := g.generations(k)
+	for _, hs := range gens {
+		if hs.table == nil {
 			continue
 		}
-		if algo == "SHA256" {
+		if hs.algo == algo {
 			if p, ok := hs.paths[hx]; ok {
-				return hx, p
+				return algo, hx, p
 			}
 			continue
 		}
-		if p := hs.release.SHA512[hx]; p != "" {
-			if fh, ok := hs.release.SHA256[p]; ok {
-				return fh.Hex, p
+		if p := hs.release.SHA512[hx]; algo == "SHA512" && p != "" {
+			if fh, ok := hs.table[p]; ok {
+				return hs.algo, fh.Hex, p
 			}
 		}
 	}
-	return want, ""
+	if algo == "SHA256" || (len(gens) > 0 && gens[0].algo == algo) {
+		return algo, hx, ""
+	}
+	return "", "", ""
 }
 
 // latest returns the suite's release file noted last, whichever upstream it
@@ -553,8 +564,8 @@ func (h *repoHandler) lookup(ctx context.Context, l location) (m match, found, c
 				complete = false
 				if !errors.Is(err, cache.ErrUnavailable) {
 					h.f.events.add("index\x00"+h.repo.Name+"\x00"+c.v.hex, "warn", h.repo.Name, up.Name,
-						"the index %sdists/%s/%s could not be read for package lookups (%v): the files it lists are proxied, not cached",
-						hs.key.root, hs.key.suite, g.rel(c.v), err)
+						"the index %s could not be read for package lookups (%v): the files it lists are proxied, not cached",
+						suiteDir(hs.key.root, hs.key.suite)+g.rel(c.v), err)
 				}
 				continue
 			}
@@ -600,6 +611,19 @@ func candidates(hs *heldSuite, p, name string) (string, []indexGroup) {
 	if !ok {
 		return "", nil
 	}
+	binary := isBinaryPackage(name)
+	if hs.key.suite == "" {
+		// A flat repository (AI spec §4.1): one Packages index for every
+		// architecture, and one Sources index, each naming its files from
+		// the directory ("./cuda-keyring_1.1-1_all.deb").
+		var out []indexGroup
+		for _, g := range hs.indexes {
+			if binary == (g.kind == packagesIndex) {
+				out = append(out, g)
+			}
+		}
+		return rest, out
+	}
 	after, ok := strings.CutPrefix(rest, "pool/")
 	if !ok {
 		if after, ok = strings.CutPrefix(rest, "dists/"+hs.key.suite+"/pool/"); !ok {
@@ -616,7 +640,7 @@ func candidates(hs *heldSuite, p, name string) (string, []indexGroup) {
 	if len(segs) >= 3 {
 		comps = append(comps, segs[1])
 	}
-	binary, arch := isBinaryPackage(name), packageArch(name)
+	arch := packageArch(name)
 	udeb := strings.HasSuffix(name, ".udeb")
 	var out []indexGroup
 	for _, g := range hs.indexes {
@@ -665,7 +689,7 @@ func candidates(hs *heldSuite, p, name string) (string, []indexGroup) {
 func (h *repoHandler) readable(ctx context.Context, up *config.Upstream, cands []candidate) []candidate {
 	held := func(c candidate, v indexVariant) bool {
 		k := c.hs.key
-		return h.f.deps.Engine.Held(ctx, store.ID{Repo: h.repo.Name, Upstream: up.Name, Key: indexKey(k.root, k.suite, c.g.dir, v.hex)})
+		return h.f.deps.Engine.Held(ctx, store.ID{Repo: h.repo.Name, Upstream: up.Name, Key: indexKey(k.root, k.suite, c.g.dir, c.hs.algo, v.hex)})
 	}
 	rank := func(c *candidate) int {
 		for _, v := range c.g.variants {
@@ -725,10 +749,10 @@ func (h *repoHandler) indexFiles(ctx context.Context, up *config.Upstream, c can
 func (h *repoHandler) readIndex(ctx context.Context, up *config.Upstream, hs *heldSuite, g indexGroup, v indexVariant) (lookupTable, int64, error) {
 	k := hs.key
 	obj, _, err := h.f.deps.Engine.OpenFile(ctx, cache.FileRequest{
-		Repo: h.repo, Upstream: up, Key: indexKey(k.root, k.suite, g.dir, v.hex), Kind: store.KindFile,
+		Repo: h.repo, Upstream: up, Key: indexKey(k.root, k.suite, g.dir, hs.algo, v.hex), Kind: store.KindFile,
 		ContentType: compressionType(v.ext),
 		Resolve: func(context.Context) (string, string, error) {
-			return indexURL(up, hs, g.dir, g.rel(v), v.hex), engineHash(v.hex), nil
+			return indexURL(up, hs, g.dir, g.rel(v), v.hex), tableHash(hs.algo, v.hex), nil
 		},
 	})
 	if err != nil {
@@ -822,7 +846,7 @@ func (b *boundedText) Read(p []byte) (int, error) {
 func indexURL(up *config.Upstream, hs *heldSuite, dir, rel, hex string) string {
 	k := hs.key
 	if hs.release.AcquireByHash {
-		return up.URL + escapePath(indexKey(k.root, k.suite, dir, hex))
+		return up.URL + escapePath(indexKey(k.root, k.suite, dir, hs.algo, hex))
 	}
-	return up.URL + escapePath(k.root+"dists/"+k.suite+"/"+rel)
+	return up.URL + escapePath(suiteDir(k.root, k.suite)+rel)
 }

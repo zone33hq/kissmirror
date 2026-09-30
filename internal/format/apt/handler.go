@@ -90,7 +90,7 @@ func (h *repoHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// be a key answers 400 before any upstream is asked; the one trailing
 	// slash of a listing is not part of the key, and the repo root is the
 	// only empty path.
-	p := strings.TrimPrefix(r.URL.Path, "/")
+	p := withoutDotSegments(strings.TrimPrefix(r.URL.Path, "/"))
 	if key := strings.TrimSuffix(p, "/"); key != "" || p != "" {
 		if err := store.ValidateKey(key); err != nil {
 			h.record(r, cache.Fail(w, http.StatusBadRequest, cache.Result(""), "", "that path cannot name an object here"), start)
@@ -112,9 +112,35 @@ func (h *repoHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// withoutDotSegments drops the "." segments of a path: apt asks for a
+// flat repository's files as its directory's URL and the index's Filename,
+// "./<file>", and for its release files under "<dir>/./" when the sources
+// line's suite is "./" (AI spec §4.1). A "." names the directory it is in,
+// so the path without it is the same file, and one key. ".." is left for
+// store.ValidateKey to refuse.
+func withoutDotSegments(p string) string {
+	if !strings.Contains("/"+p+"/", "/./") {
+		return p
+	}
+	segs := strings.Split(p, "/")
+	out := segs[:0]
+	for i, s := range segs {
+		// A final "." is the directory itself: its trailing slash stays.
+		if s == "." {
+			if i == len(segs)-1 {
+				out = append(out, "")
+			}
+			continue
+		}
+		out = append(out, s)
+	}
+	return strings.Join(out, "/")
+}
+
 // otherRequest describes a revalidated object that is served as it is
-// stored: an other-class file, a listing, and an index file of a suite whose
-// release file gives no SHA256 (§4.3, §4.5). Pins and the deny list match
+// stored: an other-class file, a listing, and an index file of a suite or a
+// flat repository whose release file gives neither SHA256 nor SHA512 (§4.3,
+// §4.5). Pins and the deny list match
 // the path, as raw.
 func (h *repoHandler) otherRequest(l location) cache.LookupRequest {
 	return cache.LookupRequest{
@@ -181,14 +207,14 @@ func (h *repoHandler) note(l location, pg *cache.Page, body []byte) *heldSuite {
 	}
 	k := suiteKey{repo: h.repo.Name, upstream: pg.Upstream.Name, root: l.root, suite: l.suite}
 	hs := h.f.suites.note(k, pg.Meta.SHA256, func() (*releaseFile, error) { return parse(body) })
-	suite := l.root + "dists/" + l.suite
+	suite := suiteName(l.root, l.suite)
 	switch {
 	case hs.release == nil:
 		h.f.events.add("unparsed\x00"+h.repo.Name+"\x00"+suite, "warn", h.repo.Name, pg.Upstream.Name,
 			"the %s of %s does not parse (%v): its index files are served as they come, without the consistency rule", l.rel, suite, hs.err)
-	case hs.release.SHA256 == nil:
+	case hs.table == nil:
 		h.f.events.add("nosha256\x00"+h.repo.Name+"\x00"+suite, "warn", h.repo.Name, pg.Upstream.Name,
-			"the %s of %s has no SHA256 section: its index files are served as they come, without the consistency rule", l.rel, suite)
+			"the %s of %s has neither a SHA256 nor a SHA512 section: its index files are served as they come, without the consistency rule", l.rel, suite)
 	}
 	return hs
 }
@@ -209,7 +235,7 @@ func (h *repoHandler) checkValidUntil(hs *heldSuite) {
 	if until.Sub(now) >= validUntilWarning {
 		return
 	}
-	suite := hs.key.root + "dists/" + hs.key.suite
+	suite := suiteName(hs.key.root, hs.key.suite)
 	verb := "expires"
 	if !until.After(now) {
 		verb = "expired"
@@ -291,29 +317,30 @@ func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l locat
 		return
 	}
 	up := h.upstream(hs.key.upstream)
-	if hs.release == nil || hs.release.SHA256 == nil || up == nil {
+	if hs.table == nil || up == nil {
 		h.serveUntabled(w, r, l)
 		return
 	}
 	ct := contentType(l)
-	var dir, want, url string
-	if d, algo, hx, ok := byHash(l.rel); ok {
+	var dir, algo, want, url string
+	if d, a, hx, ok := byHash(l.rel); ok {
 		// A by-hash name is taken as it is (§4.3 step 2): it names bytes of
 		// this generation or of one before, which the upstream keeps and the
 		// client asked for by their hash. A sha512 name is the file of that
 		// sha512 in the release file of this generation or the one before,
-		// kept under its sha256. The name says nothing of what the file is:
-		// it is labelled by the path the table gives its hash.
+		// kept under its sha256 when the table is SHA256. The name says
+		// nothing of what the file is: it is labelled by the path the table
+		// gives its hash.
 		var named string
-		want, named = h.f.suites.byHashName(hs.key, algo, hx)
+		algo, want, named = h.f.suites.byHashName(hs.key, a, hx)
 		dir, url = d, up.URL+escapePath(l.path)
 		if named != "" {
 			ct = compressionType(named)
 		}
-	} else if fh, ok := hs.release.SHA256[l.rel]; ok {
+	} else if fh, ok := hs.table[l.rel]; ok {
 		// A plain path is resolved through the newest table only: the one
 		// the client asking was most likely served.
-		dir, want = dirOf(l.rel), fh.Hex
+		dir, algo, want = dirOf(l.rel), hs.algo, fh.Hex
 		url = indexURL(up, hs, dir, l.rel, want)
 	} else if isPackageFile(lastSegment(l.path)) {
 		// A package name the table does not list: a flat repository keeping
@@ -335,10 +362,10 @@ func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l locat
 		return
 	}
 	out := h.f.deps.Engine.ServeFile(w, r, cache.FileRequest{
-		Repo: h.repo, Upstream: up, Key: indexKey(l.root, l.suite, dir, want), Kind: store.KindFile,
+		Repo: h.repo, Upstream: up, Key: indexKey(l.root, l.suite, dir, algo, want), Kind: store.KindFile,
 		ContentType: ct,
 		Resolve: func(context.Context) (string, string, error) {
-			return url, engineHash(want), nil
+			return url, tableHash(algo, want), nil
 		},
 	})
 	if out.Status == http.StatusOK {
@@ -346,9 +373,10 @@ func (h *repoHandler) serveIndex(w http.ResponseWriter, r *http.Request, l locat
 	}
 }
 
-// serveUntabled answers a path under dists/<suite>/ of a suite with no table
-// to resolve it through — no release file at all, one that does not parse,
-// or one with no SHA256 section (§4.3): as it comes, like an other-class
+// serveUntabled answers a path under dists/<suite>/, or an index path of a
+// flat repository's directory, with no table to resolve it through: no
+// release file at all, one that does not parse, or one with neither a
+// SHA256 nor a SHA512 section (§4.3): as it comes, like an other-class
 // file. Nor is there a table to tell a file from a directory (main,
 // main/binary-amd64 asked without the slash): a name with no "." is passed
 // through, as classify does outside dists/, so that no listing is stored at
@@ -380,7 +408,7 @@ func (h *repoHandler) heldRelease(ctx context.Context, l location) (*heldSuite, 
 		return hs, nil
 	}
 	for _, name := range []string{inRelease, release} {
-		rl := classify(l.root + "dists/" + l.suite + "/" + name)
+		rl := classify(suiteDir(l.root, l.suite) + name)
 		hs, err := h.readRelease(ctx, rl)
 		if errors.Is(err, cache.ErrNotFound) {
 			continue

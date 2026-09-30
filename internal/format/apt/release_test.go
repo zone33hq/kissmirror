@@ -1,6 +1,7 @@
 package apt
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -196,6 +197,42 @@ func FuzzParseInRelease(f *testing.F) {
 			if rf.SHA256 != nil && len(rf.SHA256) == 0 {
 				t.Fatal("an empty SHA256 table must be nil")
 			}
+			for p, h := range rf.SHA512ByPath {
+				if !isSHA512Hex(h.Hex) || h.Size < 0 || store.ValidateKey(p) != nil || rf.SHA512[h.Hex] == "" {
+					t.Fatalf("SHA512 entry %q %+v", p, h)
+				}
+			}
+			if table, algo := rf.table(); (table == nil) != (algo == "") || (table != nil && len(table) == 0) {
+				t.Fatalf("table %v, algo %q", table, algo)
+			}
 		}
 	})
+}
+
+// The table a suite's index files are resolved through (§4.3) is its SHA256
+// section, or its SHA512 section when it has none (AI spec §4.1: NVIDIA's
+// container toolkit repository lists SHA512 only); a file with neither has
+// none.
+func TestReleaseTable(t *testing.T) {
+	c := strings.Repeat("c", 128)
+	for _, tc := range []struct {
+		name, body, algo string
+		want             map[string]fileHash
+	}{
+		{"SHA256 and SHA512", "SHA256:\n " + hexA + " 3 Packages\nSHA512:\n " + c + " 3 Packages\n", "SHA256",
+			map[string]fileHash{"Packages": {Hex: hexA, Size: 3}}},
+		{"SHA512 only", "SHA512:\n " + c + " 3 Packages\n " + c[:127] + "d 5 Packages.xz\n", "SHA512",
+			map[string]fileHash{"Packages": {Hex: c, Size: 3}, "Packages.xz": {Hex: c[:127] + "d", Size: 5}}},
+		{"MD5Sum only", "MD5Sum:\n " + strings.Repeat("0", 32) + " 3 Packages\n", "", nil},
+		{"an empty SHA512 section", "Suite: a\nSHA512:\n", "", nil},
+	} {
+		rf, err := parseRelease([]byte(tc.body))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		table, algo := rf.table()
+		if algo != tc.algo || !reflect.DeepEqual(table, tc.want) {
+			t.Errorf("%s: %q %+v, want %q %+v", tc.name, algo, table, tc.algo, tc.want)
+		}
+	}
 }

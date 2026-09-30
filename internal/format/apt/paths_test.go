@@ -105,12 +105,17 @@ func TestClassify(t *testing.T) {
 }
 
 func TestIndexKey(t *testing.T) {
-	for _, c := range []struct{ root, suite, dir, want string }{
-		{"", "bookworm", "main/binary-amd64", "dists/bookworm/main/binary-amd64/by-hash/SHA256/" + hexA},
-		{"", "bookworm", "", "dists/bookworm/by-hash/SHA256/" + hexA},
-		{"ubuntu/24.04/prod/", "noble", "main/i18n", "ubuntu/24.04/prod/dists/noble/main/i18n/by-hash/SHA256/" + hexA},
+	for _, c := range []struct{ root, suite, dir, algo, want string }{
+		{"", "bookworm", "main/binary-amd64", "SHA256", "dists/bookworm/main/binary-amd64/by-hash/SHA256/" + hexA},
+		{"", "bookworm", "", "SHA256", "dists/bookworm/by-hash/SHA256/" + hexA},
+		{"ubuntu/24.04/prod/", "noble", "main/i18n", "SHA256", "ubuntu/24.04/prod/dists/noble/main/i18n/by-hash/SHA256/" + hexA},
+		// A release file with no SHA256 section keys its files by sha512; a
+		// flat repository's are under its own directory (AI spec §4.1).
+		{"", "bookworm", "main/binary-amd64", "SHA512", "dists/bookworm/main/binary-amd64/by-hash/SHA512/" + hexA},
+		{"stable/deb/amd64/", "", "", "SHA512", "stable/deb/amd64/by-hash/SHA512/" + hexA},
+		{"", "", "", "SHA256", "by-hash/SHA256/" + hexA},
 	} {
-		if got := indexKey(c.root, c.suite, c.dir, hexA); got != c.want {
+		if got := indexKey(c.root, c.suite, c.dir, c.algo, hexA); got != c.want {
 			t.Errorf("%+v: %s", c, got)
 		}
 	}

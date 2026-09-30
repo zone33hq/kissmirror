@@ -89,7 +89,7 @@ func TestAnIndexThatDoesNotMatchIsRefused(t *testing.T) {
 	if !g.refused(plain) {
 		t.Fatal("bytes the InRelease does not name were served")
 	}
-	if g.held("up", indexKey("", kmSuite, "main/binary-amd64", sum(old[plain]))) || g.held("up", indexKey("", kmSuite, "main/binary-amd64", sum(next[plain]))) {
+	if g.held("up", indexKey("", kmSuite, "main/binary-amd64", "SHA256", sum(old[plain]))) || g.held("up", indexKey("", kmSuite, "main/binary-amd64", "SHA256", sum(next[plain]))) {
 		t.Error("a mismatch stores nothing")
 	}
 	// The engine raises the event (once per failed fill: a client may
