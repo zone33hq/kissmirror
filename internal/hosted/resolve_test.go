@@ -5,8 +5,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/audit"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // resolvedUpload is an npm upload whose key, package, version and tags the

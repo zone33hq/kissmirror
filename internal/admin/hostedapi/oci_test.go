@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/audit"
-	"github.com/jonhicks/kissmirror/internal/hosted"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/hosted"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 func idOf(repo, key string) store.ID {

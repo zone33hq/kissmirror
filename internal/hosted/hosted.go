@@ -19,14 +19,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/audit"
-	"github.com/jonhicks/kissmirror/internal/auth"
-	"github.com/jonhicks/kissmirror/internal/authz"
-	"github.com/jonhicks/kissmirror/internal/cache"
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/index"
-	"github.com/jonhicks/kissmirror/internal/metrics"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/authz"
+	"github.com/zone33hq/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/index"
+	"github.com/zone33hq/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // Errors of the hosted operations. The formats map them to statuses: 409 for

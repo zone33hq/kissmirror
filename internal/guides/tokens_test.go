@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/auth"
 )
 
 // The placeholder stands where the secret goes until there is one: the

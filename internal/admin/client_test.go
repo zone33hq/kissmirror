@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // serve puts the rig's handler behind a real listener, so that the client is

@@ -5,10 +5,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/metrics"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // Reporter is where Filter says what it dropped: *metrics.Events, or the

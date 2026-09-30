@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/admin"
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/format/pypi"
-	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/zone33hq/kissmirror/internal/admin"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/format/pypi"
+	"github.com/zone33hq/kissmirror/internal/guides"
 )
 
 // The PyTorch and NVIDIA case of the live suite (AI spec §4): the catalogue's

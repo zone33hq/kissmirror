@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/config"
 )
 
 // block returns the element that starts with open, up to the first closing

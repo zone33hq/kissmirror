@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/glob"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/glob"
 )
 
 // classes maps a lower-cased file extension to its class (AI spec §8.2).

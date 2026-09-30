@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/metrics"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // The front routes of the OCI tests, shaped like what the oci format asks of

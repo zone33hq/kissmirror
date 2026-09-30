@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/metrics"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // RetryInterval is how long Late waits before trying to open the index again.

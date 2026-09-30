@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/admin"
-	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/admin"
+	"github.com/zone33hq/kissmirror/internal/config"
 )
 
 // The apk case of the live suite (apk spec §9): a real apk update, and a real

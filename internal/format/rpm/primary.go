@@ -9,7 +9,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // pkgEntry is what a table keeps of one package a primary index lists (rpm

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
 )
 
 // The registry fixture is what every oci row of the client matrix pulls. A

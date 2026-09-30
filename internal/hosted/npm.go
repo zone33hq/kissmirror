@@ -7,9 +7,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/index"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/index"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // The hosted side of npm (hosted spec §8.3, Plan R). A tarball of a hosted

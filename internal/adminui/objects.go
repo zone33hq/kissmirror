@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/admin"
-	"github.com/jonhicks/kissmirror/internal/auth"
-	"github.com/jonhicks/kissmirror/internal/dashboard"
+	"github.com/zone33hq/kissmirror/internal/admin"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/dashboard"
 )
 
 // listing is the objects page and the search page (§5): the filters, the

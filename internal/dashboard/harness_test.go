@@ -4,12 +4,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/guides"
-	"github.com/jonhicks/kissmirror/internal/index"
-	"github.com/jonhicks/kissmirror/internal/metrics"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/guides"
+	"github.com/zone33hq/kissmirror/internal/index"
+	"github.com/zone33hq/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // fakeSource is the aggregates worker: it publishes one snapshot and counts

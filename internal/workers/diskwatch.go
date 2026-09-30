@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jonhicks/kissmirror/internal/metrics"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // Disk is what one look at the filesystem saw.

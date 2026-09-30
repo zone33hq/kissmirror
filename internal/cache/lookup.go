@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/store"
-	"github.com/jonhicks/kissmirror/internal/upstream"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/upstream"
 )
 
 // LookupRequest names an object that follows the revalidate rule (spec

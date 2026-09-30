@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/config"
 )
 
 // The Hosted guide (hosted spec §10, Plan P ruling R23): scoped tokens, the

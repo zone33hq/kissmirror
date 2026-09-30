@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/cache"
 )
 
 // TestATarballIsFetchedOnceThenServedFromTheStore is npm spec §4.3 and §4.4:

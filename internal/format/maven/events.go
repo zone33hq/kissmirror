@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/metrics"
 )
 
 // maxSeenEvents bounds the memory of which events were raised. The keys

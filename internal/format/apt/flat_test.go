@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // ---- A flat repository, built in Go ----

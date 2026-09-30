@@ -1,6 +1,6 @@
 [Unit]
 Description=KissMirror, a pull-through cache for package repositories
-Documentation=https://github.com/jonhicks/kissmirror
+Documentation=https://github.com/zone33hq/kissmirror
 # The cache is useless before the network and must not delay it either.
 After=network-online.target
 Wants=network-online.target

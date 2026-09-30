@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/cache"
 )
 
 func docOf(t *testing.T, body string) map[string]any {

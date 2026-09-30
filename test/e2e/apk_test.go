@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
 )
 
 // The apk rows of apk spec §8.2. Each row has a repo of its own, named by

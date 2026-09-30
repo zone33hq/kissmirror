@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/index"
-	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/index"
+	"github.com/zone33hq/kissmirror/internal/metrics"
 )
 
 func TestFlushStatsWritesTheDeltaIntoTheHourOfTheFlush(t *testing.T) {

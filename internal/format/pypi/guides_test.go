@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/guides"
 )
 
 // wantSnippets is the fixed vocabulary of spec §11.7: the client matrix runs

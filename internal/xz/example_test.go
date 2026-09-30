@@ -18,7 +18,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/jonhicks/kissmirror/internal/xz"
+	"github.com/zone33hq/kissmirror/internal/xz"
 )
 
 func ExampleNewReader() {

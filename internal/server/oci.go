@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jonhicks/kissmirror/internal/auth"
-	"github.com/jonhicks/kissmirror/internal/format"
-	"github.com/jonhicks/kissmirror/internal/format/oci"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/format"
+	"github.com/zone33hq/kissmirror/internal/format/oci"
 )
 
 // The routing of OCI spec §4: /v2/ to the oci repos, path aliases, and the

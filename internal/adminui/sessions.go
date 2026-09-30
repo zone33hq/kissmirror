@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/auth"
 )
 
 // The bounds of §6: a session ends after its idle limit (session_hours) or

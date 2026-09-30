@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/jonhicks/kissmirror/internal/admin/hostedapi"
+	"github.com/zone33hq/kissmirror/internal/admin/hostedapi"
 )
 
 // The commands of hosted pypi repos (hosted spec §8.2, Plan Q rulings Q13,

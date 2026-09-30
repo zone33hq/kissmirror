@@ -3,7 +3,7 @@ package cache
 import (
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/config"
 )
 
 func names(ups []*config.Upstream) string {

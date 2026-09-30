@@ -10,9 +10,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/store"
-	"github.com/jonhicks/kissmirror/internal/upstream"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/upstream"
 )
 
 // AcceptManifests is the fixed Accept list of spec §6.3.

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
-	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/config"
 )
 
 // maxServiceBody caps an audit request's body (npm spec §4.5): the package

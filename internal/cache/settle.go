@@ -3,7 +3,7 @@ package cache
 import (
 	"context"
 
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // Settle waits for the download of an object in progress, if there is one,

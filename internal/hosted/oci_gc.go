@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/index"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/index"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // The blob collection of a hosted oci repo (Plan S ruling S6). A layer's

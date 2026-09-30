@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
 )
 
 // The crash legs of AI spec §6.4, against the fixture Hub of the e2e suite:

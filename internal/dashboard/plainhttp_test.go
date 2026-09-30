@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/metrics"
 )
 
 // The plain-HTTP warning of step-3 spec §4 is an operator's finding: the

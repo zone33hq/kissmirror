@@ -20,7 +20,7 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/jonhicks/kissmirror/internal/xz"
+	"github.com/zone33hq/kissmirror/internal/xz"
 )
 
 type testFile struct {

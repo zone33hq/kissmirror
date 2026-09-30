@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/audit"
 )
 
 // The plan and the report of a hosted oci repo say whether the pass

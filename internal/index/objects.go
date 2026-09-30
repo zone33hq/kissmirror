@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // Row is one cached object as the index sees it. Times have second

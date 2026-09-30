@@ -29,8 +29,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/index"
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/internal/index"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
 )
 
 // cached is what the suite fills before it does anything violent: the three

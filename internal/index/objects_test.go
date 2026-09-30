@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 var t0 = time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)

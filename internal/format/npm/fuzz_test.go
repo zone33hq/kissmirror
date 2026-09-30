@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/format"
+	"github.com/zone33hq/kissmirror/internal/format"
 )
 
 // fuzzDecode reads JSON the way the invariant compares it: numbers as

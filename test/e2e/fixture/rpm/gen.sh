@@ -122,7 +122,7 @@ Version:   1.0
 Release:   %{rel}
 Summary:   KissMirror rpm fixture: prints KM-RPM-OK and its generation
 License:   MIT
-URL:       https://github.com/jonhicks/kissmirror
+URL:       https://github.com/zone33hq/kissmirror
 Requires:  km-data
 
 %description
@@ -148,7 +148,7 @@ Version:   1.0
 Release:   1
 Summary:   KissMirror rpm fixture: the data km-hello reads
 License:   MIT
-URL:       https://github.com/jonhicks/kissmirror
+URL:       https://github.com/zone33hq/kissmirror
 BuildArch: noarch
 
 %description
@@ -271,7 +271,7 @@ Version:   9
 Release:   11.kissmirror
 Summary:   KissMirror rpm fixture: EPEL 9's repository files, signed by the test key
 License:   GPL-2.0-only
-URL:       https://github.com/jonhicks/kissmirror
+URL:       https://github.com/zone33hq/kissmirror
 BuildArch: noarch
 
 %description

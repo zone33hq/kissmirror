@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/store"
-	"github.com/jonhicks/kissmirror/internal/upstream"
+	"github.com/zone33hq/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/upstream"
 )
 
 // copyBuffer is the size of the buffers that move a download to the

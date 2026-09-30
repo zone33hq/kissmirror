@@ -8,9 +8,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/jonhicks/kissmirror/internal/auth"
-	"github.com/jonhicks/kissmirror/internal/authz"
-	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/authz"
+	"github.com/zone33hq/kissmirror/internal/guides"
 )
 
 // Tokens (auth spec §4.3, §7.2): every user creates, lists and revokes their

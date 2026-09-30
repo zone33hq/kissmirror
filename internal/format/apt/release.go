@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // releaseFile is what the format reads from a suite's InRelease or Release

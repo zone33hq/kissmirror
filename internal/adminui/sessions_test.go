@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/auth"
 )
 
 // clock is a fake clock the tests move by hand: sessions and the limiter are

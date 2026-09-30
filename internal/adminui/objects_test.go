@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/admin"
+	"github.com/zone33hq/kissmirror/internal/admin"
 )
 
 func TestObjectsListsARepo(t *testing.T) {

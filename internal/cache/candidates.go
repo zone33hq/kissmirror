@@ -4,8 +4,8 @@
 package cache
 
 import (
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/glob"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/glob"
 )
 
 // Denied reports whether one of the names matches the repo's deny list

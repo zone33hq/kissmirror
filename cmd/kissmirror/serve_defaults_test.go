@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/config"
 )
 
 // With no configuration file, serve is the demo set, pypi and docker, and

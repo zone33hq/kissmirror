@@ -21,7 +21,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
 )
 
 // The apk fixture is what every apk row believes: an index that names bytes

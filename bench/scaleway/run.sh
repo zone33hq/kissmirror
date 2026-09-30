@@ -258,7 +258,7 @@ version() { (cd "$ROOT" && git describe --tags --always --dirty 2>/dev/null || e
 cmd_build() {
   log "cross-compiling kissmirror and loadgen for linux/amd64"
   (cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build \
-    -ldflags "-X github.com/jonhicks/kissmirror/internal/buildinfo.Version=$(version)" \
+    -ldflags "-X github.com/zone33hq/kissmirror/internal/buildinfo.Version=$(version)" \
     -o "$OUT/kissmirror-linux-amd64" ./cmd/kissmirror)
   (cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o "$OUT/loadgen-linux-amd64" ./test/bench/loadgen)
   build_host_loadgen

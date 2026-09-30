@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jonhicks/kissmirror/internal/semver"
+	"github.com/zone33hq/kissmirror/internal/semver"
 )
 
 // maxTag is the longest dist-tag name (Plan R ruling R9), in bytes: a tag

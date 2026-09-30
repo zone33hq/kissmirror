@@ -3,7 +3,7 @@ package apt
 import (
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/format"
+	"github.com/zone33hq/kissmirror/internal/format"
 )
 
 // TestPackageName runs §7 over pool, Docker and flat keys, and over keys

@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/auth"
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
-	"github.com/jonhicks/kissmirror/test/oldbin"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/test/oldbin"
 )
 
 // upgradeEnv makes the open instance an upgraded one (auth spec acceptance

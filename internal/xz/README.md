@@ -38,7 +38,7 @@ Differences from upstream, all of them:
    comment headings. No other file changed under gofmt.
 
 3. The tests (example_test.go, reader_test.go) import
-   github.com/jonhicks/kissmirror/internal/xz instead of github.com/xi2/xz.
+   github.com/zone33hq/kissmirror/internal/xz instead of github.com/xi2/xz.
    They and testdata/ are kept as upstream has them: they run offline in
    about two seconds.
 

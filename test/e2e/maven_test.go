@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
 )
 
 // The maven rows of maven spec §8.2. The guides route Maven's and Gradle's

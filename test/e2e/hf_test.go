@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
 )
 
 // The hf rows of AI spec §9.2. The fixture Hub (fixture.StartHub) serves one

@@ -22,7 +22,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
 )
 
 // The maven fixture is what every maven row believes: a checksum file that

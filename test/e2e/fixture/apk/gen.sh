@@ -128,7 +128,7 @@ EOF
     else
       echo "pkgdesc = KissMirror apk fixture: the data km-hello reads"
     fi
-    echo "url = https://github.com/jonhicks/kissmirror"
+    echo "url = https://github.com/zone33hq/kissmirror"
     echo "builddate = $SOURCE_DATE_EPOCH"
     echo "packager = KissMirror test repository <nobody@invalid>"
     echo "size = $size"

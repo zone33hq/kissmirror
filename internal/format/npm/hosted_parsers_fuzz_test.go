@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/semver"
+	"github.com/zone33hq/kissmirror/internal/semver"
 )
 
 // The fuzz targets of the hosted parsers (Plan R ruling R20). Each checks,

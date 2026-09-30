@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/audit"
-	"github.com/jonhicks/kissmirror/internal/auth"
-	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/metrics"
 )
 
 // The housekeeping of the auth step (auth spec §4.3, §8.4): the tokens'

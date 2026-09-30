@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/audit"
-	"github.com/jonhicks/kissmirror/internal/auth"
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
-	"github.com/jonhicks/kissmirror/test/oldbin"
+	"github.com/zone33hq/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/test/oldbin"
 )
 
 // An upgrade to the auth step (auth spec §5.5, acceptance criterion 1): the

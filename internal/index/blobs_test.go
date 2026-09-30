@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // hexOf is a fake digest made of one repeated byte, which sorts the way the

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/audit"
-	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/auth"
 )
 
 // Tokens (spec §4.3): every user creates, lists and revokes their own; an

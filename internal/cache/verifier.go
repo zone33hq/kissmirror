@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // Verifier checks a fill's bytes where no single hash of the body can (apk

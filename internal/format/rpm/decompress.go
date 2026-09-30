@@ -11,7 +11,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/jonhicks/kissmirror/internal/xz"
+	"github.com/zone33hq/kissmirror/internal/xz"
 )
 
 // The bounds of a compressed index (rpm spec §4.4 step 3).

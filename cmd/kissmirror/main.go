@@ -7,7 +7,7 @@ import (
 	"os"
 	"sort"
 
-	"github.com/jonhicks/kissmirror/internal/buildinfo"
+	"github.com/zone33hq/kissmirror/internal/buildinfo"
 )
 
 // command is one sub-command. run returns the process exit code.

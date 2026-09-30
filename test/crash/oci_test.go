@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/store"
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
 )
 
 // The two crash legs of OCI spec §11 (acceptance criterion 8), against the

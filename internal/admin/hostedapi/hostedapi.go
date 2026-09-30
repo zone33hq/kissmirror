@@ -28,15 +28,15 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jonhicks/kissmirror/internal/admin"
-	"github.com/jonhicks/kissmirror/internal/audit"
-	"github.com/jonhicks/kissmirror/internal/authz"
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/format/oci"
-	"github.com/jonhicks/kissmirror/internal/format/pypi"
-	"github.com/jonhicks/kissmirror/internal/hosted"
-	"github.com/jonhicks/kissmirror/internal/semver"
-	"github.com/jonhicks/kissmirror/internal/workers"
+	"github.com/zone33hq/kissmirror/internal/admin"
+	"github.com/zone33hq/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/authz"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/format/oci"
+	"github.com/zone33hq/kissmirror/internal/format/pypi"
+	"github.com/zone33hq/kissmirror/internal/hosted"
+	"github.com/zone33hq/kissmirror/internal/semver"
+	"github.com/zone33hq/kissmirror/internal/workers"
 )
 
 // Paths of the endpoints, which the CLI names too. Every one is a POST with

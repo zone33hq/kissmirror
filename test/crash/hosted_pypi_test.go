@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/audit"
 )
 
 // The crash tests of hosted spec §12.1 for a hosted pypi repo (§8.2): a kill

@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/cache"
 )
 
 // readerFromRecorder is a ResponseWriter with a ReadFrom that records the

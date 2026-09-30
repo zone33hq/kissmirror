@@ -3,19 +3,19 @@ package main
 import (
 	"runtime"
 
-	"github.com/jonhicks/kissmirror/internal/buildinfo"
-	"github.com/jonhicks/kissmirror/internal/format"
-	"github.com/jonhicks/kissmirror/internal/format/apk"
-	"github.com/jonhicks/kissmirror/internal/format/apt"
-	"github.com/jonhicks/kissmirror/internal/format/hf"
-	"github.com/jonhicks/kissmirror/internal/format/maven"
-	"github.com/jonhicks/kissmirror/internal/format/npm"
-	"github.com/jonhicks/kissmirror/internal/format/oci"
-	"github.com/jonhicks/kissmirror/internal/format/pypi"
-	"github.com/jonhicks/kissmirror/internal/format/raw"
-	"github.com/jonhicks/kissmirror/internal/format/rpm"
-	"github.com/jonhicks/kissmirror/internal/guides"
-	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/buildinfo"
+	"github.com/zone33hq/kissmirror/internal/format"
+	"github.com/zone33hq/kissmirror/internal/format/apk"
+	"github.com/zone33hq/kissmirror/internal/format/apt"
+	"github.com/zone33hq/kissmirror/internal/format/hf"
+	"github.com/zone33hq/kissmirror/internal/format/maven"
+	"github.com/zone33hq/kissmirror/internal/format/npm"
+	"github.com/zone33hq/kissmirror/internal/format/oci"
+	"github.com/zone33hq/kissmirror/internal/format/pypi"
+	"github.com/zone33hq/kissmirror/internal/format/raw"
+	"github.com/zone33hq/kissmirror/internal/format/rpm"
+	"github.com/zone33hq/kissmirror/internal/guides"
+	"github.com/zone33hq/kissmirror/internal/metrics"
 )
 
 // newFormats builds one handler per repository format, keyed by the name the

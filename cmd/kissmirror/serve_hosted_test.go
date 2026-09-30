@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/audit"
 )
 
 // serve builds the hosted service and gives it to the formats: a hosted raw

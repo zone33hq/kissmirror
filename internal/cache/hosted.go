@@ -8,8 +8,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/index"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/index"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // The primitives of hosted repos (hosted spec §6, Plan P ruling R15). The
