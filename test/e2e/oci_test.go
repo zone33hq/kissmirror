@@ -73,6 +73,8 @@ func (in *instance) countsFor(r *Row) snapshotter {
 		return in.rpm
 	case "maven":
 		return in.maven
+	case "hf":
+		return hubFamily{in.hub, r.Family}
 	}
 	return in.fixtureFor(r)
 }

@@ -82,6 +82,11 @@ type Row struct {
 	// "arm64"): a client published for one architecture only. Elsewhere the
 	// harness skips it and says why, rather than the row being deleted.
 	Arch string `yaml:"arch"`
+	// Manual, when set, says why the row cannot run here and how it is run
+	// by hand: a client that needs a GPU (vLLM, AI spec §9.2). The harness
+	// skips it with that text; its snippets still count as run by a row,
+	// since a person runs them before a release.
+	Manual string `yaml:"manual"`
 
 	Format   string `yaml:"format"` // "pypi", "raw", "oci", "npm" or "apt"
 	GuideEnv string `yaml:"guide"`  // the guide environment
@@ -179,7 +184,7 @@ type Row struct {
 	// and that the public fixture is never asked for a pinned name.
 	StopInternal bool `yaml:"stop_internal"`
 
-	Runs   int     `yaml:"runs"` // how many times the script runs; default 1
+	Runs   int     `yaml:"runs"` // how many times the script runs; default 1; $KM_E2E_RUN numbers them from 1
 	Setup  string  `yaml:"setup"`
 	Script string  `yaml:"script"`
 	Bases  []*Base `yaml:"bases"` // images a snippet names itself (FROM, a CI image)
@@ -352,6 +357,11 @@ type Fixture struct {
 	// fixture: maven_artifacts_min, maven_artifacts_last,
 	// maven_artifact_repeats_max and maven_metadata_min.
 	fixture.MavenExpect `yaml:",inline"`
+
+	// The hf rows' keys, counted over the row's family on the fixture Hub
+	// (hf_test.go): hf_files_first_min, hf_requests_last,
+	// hf_file_repeats_max and hf_refused.
+	HFExpect `yaml:",inline"`
 }
 
 func loadMatrix(path string) (*Matrix, error) {
@@ -437,6 +447,9 @@ func (r *Row) normalise() error {
 	if r.Tier == "quick" && r.Edge {
 		return fmt.Errorf("the edge column cannot be quick")
 	}
+	if r.Tier == "quick" && r.Manual != "" {
+		return fmt.Errorf("a manual row cannot be quick")
+	}
 	if r.Lockfile && r.Format != "npm" {
 		return fmt.Errorf("lockfile is for npm rows")
 	}
@@ -479,6 +492,12 @@ func (r *Row) normalise() error {
 	}
 	if r.Format == "maven" {
 		return r.normaliseMaven()
+	}
+	if r.Format != "hf" && len(r.Assert.Fixture.HFExpect.Refused) > 0 {
+		return fmt.Errorf("hf_refused is for hf rows")
+	}
+	if r.Format == "hf" {
+		return r.normaliseHF()
 	}
 	if r.Format == "raw" && r.Repo != "" && r.Registry == "" && len(r.SnippetRepos) == 0 && r.MoveTag == nil {
 		return nil // a row of a hosted raw repo names it (hosted_test.go)

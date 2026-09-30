@@ -76,6 +76,9 @@ type instance struct {
 	maven     *fixture.Maven
 	mavenRows []*Row
 
+	// hub is the fixture Hub of the hf rows, one family per row.
+	hub *fixture.Hub
+
 	cfg    *config.Config
 	reg    *guides.Registry
 	repo   map[string]*config.Repo // by format name, for pypi and raw
@@ -177,6 +180,7 @@ func start(t *testing.T, m *Matrix) *instance {
 	in.maven = fixture.StartMaven(t, fixture.MavenOptions{
 		Families: mavenFamilies(in.mavenRows), Username: mavenUser, Password: mavenPassword,
 	})
+	in.hub = fixture.StartHub(t, fixture.HubOptions{Families: hfFamilies(m), Token: hfToken})
 	in.reg = newGuides()
 	in.launch(t, os.Getenv(upgradeEnv) == "1")
 
@@ -187,6 +191,7 @@ func start(t *testing.T, m *Matrix) *instance {
 		registries: in.registries, apt: in.apt, aptRows: in.aptRows, apk: in.apk, apkRows: in.apkRows, reg: in.reg,
 		rpm: in.rpm, rpmRows: in.rpmRows,
 		maven: in.maven, mavenRows: in.mavenRows,
+		hub:  in.hub,
 		repo: map[string]*config.Repo{}, byName: map[string]*config.Repo{},
 	}
 	in.closed.launch(t, false)
@@ -221,6 +226,8 @@ func (in *instance) launch(t *testing.T, upgrade bool) {
 			return npmToken, true
 		case mavenPasswordEnv:
 			return mavenPassword, true
+		case hfTokenEnv:
+			return hfToken, true
 		}
 		return os.LookupEnv(name)
 	}})
@@ -241,7 +248,9 @@ func (in *instance) launch(t *testing.T, upgrade bool) {
 		// without the apk, rpm, maven and hosted repos, which this build then
 		// adds to the upgraded data directory.
 		oldPath := filepath.Join(dir, "kissmirror-format2.yaml")
-		old := strings.TrimSuffix(strings.TrimSuffix(in.configFile(in.data), in.hostedConfig()), in.apkConfig()+in.rpmConfig()+in.mavenConfig())
+		// Nor does it know hf repos, which come last.
+		old := strings.TrimSuffix(in.configFile(in.data), in.hfConfig())
+		old = strings.TrimSuffix(strings.TrimSuffix(old, in.hostedConfig()), in.apkConfig()+in.rpmConfig()+in.mavenConfig())
 		if err := os.WriteFile(oldPath, []byte(old), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -351,7 +360,7 @@ repos:
           password_env: %s
 `, data, in.internal.SimpleURL(), internalUser, passwordEnv, in.public.SimpleURL(), in.public.RawURL(),
 		in.registries["1"].URL(), in.registries["2"].URL(), registryUser, registryEnv) + in.npmRepoConfig() + in.aptConfig() +
-		in.apkConfig() + in.rpmConfig() + in.mavenConfig() + in.hostedConfig()
+		in.apkConfig() + in.rpmConfig() + in.mavenConfig() + in.hostedConfig() + in.hfConfig()
 }
 
 // serve runs the real binary and waits for its health endpoint. The port is
@@ -367,6 +376,7 @@ func (in *instance) serve(t *testing.T, cfgPath string) {
 	cmd := exec.CommandContext(ctx, bin, "serve", "--config", cfgPath, "--allow-case-insensitive-fs")
 	cmd.Env = append(os.Environ(), passwordEnv+"="+internalPassword, registryEnv+"="+registryPassword, npmTokenEnv+"="+npmToken)
 	cmd.Env = append(cmd.Env, mavenPasswordEnv+"="+mavenPassword)
+	cmd.Env = append(cmd.Env, hfTokenEnv+"="+hfToken)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
