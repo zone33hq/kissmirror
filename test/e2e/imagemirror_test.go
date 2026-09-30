@@ -48,6 +48,21 @@ func mirrorRef(host, ref string) string {
 	return host + "/" + prefix + rest
 }
 
+// baseMirrorRef is a snippet's base image as named through the mirror at host
+// by the digest the matrix records, or "" when there is no digest or no repo
+// for its registry: pinned, the mirror cannot substitute a base image any
+// more than a row's own (CI spec §3.4).
+func baseMirrorRef(host string, b *Base) string {
+	if b.Digest == "" {
+		return ""
+	}
+	name, _, _ := strings.Cut(b.Ref, "@")
+	if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
+		name = name[:i]
+	}
+	return mirrorRef(host, name+"@"+b.Digest)
+}
+
 // mirrored holds, for each reference pull fetched through the mirror, the
 // name it was fetched as. A reference the mirror did not serve was pulled
 // directly and is not in it: the mirror speeds CI up and must not be what
