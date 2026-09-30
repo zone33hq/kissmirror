@@ -69,6 +69,7 @@ type Hub struct {
 	mu      sync.Mutex
 	counts  map[string]Counts // family -> counts
 	mode    BodyMode
+	refMode BodyMode // the answers to a ref's info (SetRefBodyMode)
 	release chan struct{}
 	begun   chan string
 
@@ -247,14 +248,32 @@ func (h *Hub) SetBodyMode(m BodyMode) {
 	}
 }
 
-// Begun delivers the CDN path of every slow body once its first half is out.
+// SetRefBodyMode changes how the info of a branch or a tag (GET
+// .../revision/<rev> with rev no full commit sha) is sent from now on: the
+// crash suite holds a ref's revalidation in the middle of its answer. A
+// commit's info is never held.
+func (h *Hub) SetRefBodyMode(m BodyMode) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.refMode = m
+	if m == BodySlow {
+		select {
+		case <-h.release:
+			h.release = make(chan struct{})
+		default:
+		}
+	}
+}
+
+// Begun delivers the path of every slow body, a CDN path or a ref's API
+// path, once its first half is out.
 func (h *Hub) Begun() <-chan string { return h.begun }
 
 // Release lets every held body finish and sends whole bodies from then on.
 func (h *Hub) Release() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.mode = BodyWhole
+	h.mode, h.refMode = BodyWhole, BodyWhole
 	select {
 	case <-h.release:
 	default:
@@ -496,6 +515,15 @@ func (h *Hub) serveInfo(w http.ResponseWriter, r *http.Request, repo *HFRepo, re
 		}
 		b.WriteString("}")
 		doc = b.Bytes()
+	}
+	h.mu.Lock()
+	mode, release := h.refMode, h.release
+	h.mu.Unlock()
+	if mode != BodyWhole && r.Method == http.MethodGet && !fullSHA.MatchString(rev) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("ETag", expressETag(doc))
+		h.hold(w, r, r.URL.EscapedPath(), doc, mode, release)
+		return
 	}
 	writeJSON(w, r, doc)
 }
@@ -1121,8 +1149,15 @@ func (h *Hub) serveCDN(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(body))
 		return
 	}
+	h.hold(w, r, p, body, mode, release)
+}
+
+// hold sends the first half of a body and then, in BodySlow, reports p on
+// Begun and holds the rest until release is closed; in BodyCut it drops the
+// connection instead.
+func (h *Hub) hold(w http.ResponseWriter, r *http.Request, p string, body []byte, mode BodyMode, release chan struct{}) {
 	half := len(body) / 2
-	hdr.Set("Content-Length", strconv.Itoa(len(body)))
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(http.StatusOK)
 	w.Write(body[:half])
 	if f, ok := w.(http.Flusher); ok {

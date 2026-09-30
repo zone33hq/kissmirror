@@ -668,6 +668,38 @@ func TestHubSlowCDNBody(t *testing.T) {
 	}
 }
 
+// TestHubSlowRefBody holds the info of a branch halfway, which the crash
+// suite kills a ref's revalidation in the middle of. A commit's info, asked
+// by its full sha, is not held.
+func TestHubSlowRefBody(t *testing.T) {
+	h, n := startHub(t)
+	repo := h.Model(n.GPT2)
+	sha := h.Ref(repo, "main")
+	h.SetRefBodyMode(fixture.BodySlow)
+	resp, body := hubDo(t, "GET", h.URL()+"/api/models/"+n.GPT2+"/revision/"+sha+"?blobs=true")
+	if resp.StatusCode != 200 || !strings.Contains(string(body), sha) {
+		t.Fatalf("a commit's info while refs are held: %d %s", resp.StatusCode, body)
+	}
+	done := make(chan []byte)
+	go func() {
+		r, err := http.Get(h.URL() + "/api/models/" + n.GPT2 + "/revision/main?expand%5B%5D=sha&expand%5B%5D=gated")
+		if err != nil {
+			done <- nil
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		done <- b
+	}()
+	if got := <-h.Begun(); got != "/api/models/"+n.GPT2+"/revision/main" {
+		t.Errorf("Begun %q", got)
+	}
+	h.Release()
+	if b := <-done; !strings.Contains(string(b), `"sha":"`+sha+`"`) {
+		t.Errorf("the released ref is %s", b)
+	}
+}
+
 // TestHubCommitsAndDiscussions are what transformers asks before it loads a
 // pickle-only model, looking for a safetensors conversion.
 func TestHubCommitsAndDiscussions(t *testing.T) {
