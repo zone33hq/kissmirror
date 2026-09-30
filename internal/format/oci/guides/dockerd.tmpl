@@ -51,5 +51,6 @@ With a token, dockerd sends its login only when `/v2/` asks for it, and this ins
 dockerd reads `daemon.json` when it starts: run `sudo systemctl restart docker` after a change.
 An image index is served as the registry sent it. Docker Engine 20.10 and later read one; an older client fails here exactly as it would against {{.Registry}}.
 The mirror never holds an image as a whole, only what was pulled: a platform or a layer nobody asked for yet is fetched from {{.Registry}} on first use, so this instance must keep reaching it.
+`ollama pull` does not work through an oci repo, even one whose upstream is registry.ollama.ai: the Ollama client needs the registry to redirect each download to another host, which KissMirror does not do yet, and the pull stops with `Error: http: no Location header in response`. Download the model's GGUF file through an hf repo instead, as the hf guide "Use a model with Ollama" shows.
 {{if .PortHost}}With its own port, {{.PortHost}}, this repo serves clients that pulled from a Nexus connector port with no change on their side: point the Nexus host name at this instance in DNS, and nothing else.{{end}}
 {{end}}

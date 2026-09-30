@@ -585,3 +585,21 @@ func TestOpenProbePitfalls(t *testing.T) {
 		}
 	}
 }
+
+// ollama pull does not work through an oci repo, even one whose upstream is
+// registry.ollama.ai: the Docker Engine guide says so and names the hf
+// guide that works instead (AI spec §14.5).
+func TestOllamaPullPitfall(t *testing.T) {
+	for _, repo := range []*config.Repo{dockerRepo(), privateRepo()} {
+		g, err := mirrorGuides()[0].Render(data("https://mirror.example", repo))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Join(g.Pitfalls, "\n")
+		for _, want := range []string{"registry.ollama.ai", "`ollama pull`", "no Location header in response", "Use a model with Ollama"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: dockerd pitfalls lack %q:\n%s", repo.Name, want, text)
+			}
+		}
+	}
+}
