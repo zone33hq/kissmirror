@@ -1,0 +1,76 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Dependency updates (CI spec \u00a73.3): Go modules, the GitHub Actions pinned by commit, and the client matrix's image digests.",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "schedule": [
+    "before 6am on monday"
+  ],
+  "customManagers": [
+    {
+      "description": "A matrix row's image, tag and digest (test/e2e/matrix.yaml).",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^test/e2e/matrix\\.yaml$/"
+      ],
+      "matchStrings": [
+        "image: (?<depName>[^\\s#]+)\\n\\s+tag: \"?(?<currentValue>[^\"\\s#]+)\"?[^\\n]*\\n\\s+digest: (?<currentDigest>sha256:[a-f0-9]{64})",
+        "ref: (?<depName>[^\\s:#]+):(?<currentValue>[^\\s#]+)[^\\n]*\\n\\s+digest: (?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "description": "A matrix base named without a tag, which is latest (test/e2e/matrix.yaml).",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^test/e2e/matrix\\.yaml$/"
+      ],
+      "matchStrings": [
+        "ref: (?<depName>[^\\s:#]+)\\s*(?:#[^\\n]*)?\\n\\s+digest: (?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "currentValueTemplate": "latest",
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "A row's tag is the client version it tests, chosen by the client support policy (step-1 spec \u00a713.1): only its digest moves.",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchUpdateTypes": [
+        "major",
+        "minor",
+        "patch"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "The matrix's digests, in one weekly pull request.",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchUpdateTypes": [
+        "digest"
+      ],
+      "groupName": "client matrix image digests"
+    },
+    {
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "GitHub Actions"
+    },
+    {
+      "matchManagers": [
+        "gomod"
+      ],
+      "groupName": "Go modules"
+    }
+  ],
+  "postUpdateOptions": [
+    "gomodTidy"
+  ]
+}
