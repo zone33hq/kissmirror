@@ -19,6 +19,11 @@ type CatalogueEntry struct {
 	Format string
 	// Note is the one line that says when to use the repo.
 	Note string
+	// Extra marks a specialist entry (the GPU and AI stacks): a format
+	// selection of `init` leaves it out, and a user adds it by name
+	// (defaults spec §11.2). Like Note, it describes the entry and is no
+	// setting of a listed repo.
+	Extra bool
 	// Upstreams are resolved as a listed repo would get them: presets
 	// expanded, URLs ending in "/".
 	Upstreams []*Upstream
@@ -33,12 +38,14 @@ type rawDefaults struct {
 	Catalogue map[string]*rawCatalogueEntry `yaml:"catalogue"`
 }
 
-// rawCatalogueEntry is a repo definition with its note. The note lives here
-// and not on rawRepo, so that a note: under the user's repos: stays an
-// unknown key: it describes a built-in repo, it is not a setting of one.
+// rawCatalogueEntry is a repo definition with its note and its extra mark.
+// They live here and not on rawRepo, so that a note: or an extra: under the
+// user's repos: stays an unknown key: they describe a built-in repo, they
+// are not settings of one.
 type rawCatalogueEntry struct {
 	rawRepo `yaml:",inline"`
 	Note    string `yaml:"note"`
+	Extra   bool   `yaml:"extra"`
 }
 
 // embedded is what the embedded defaults say once parsed: the catalogue,
@@ -97,13 +104,21 @@ func parseCatalogue(defaults []byte) (embedded, error) {
 		if err != nil {
 			return out, err
 		}
-		out.entries = append(out.entries, CatalogueEntry{Name: name, Format: repo.Format, Note: e.Note, Upstreams: repo.Upstreams})
+		out.entries = append(out.entries, CatalogueEntry{Name: name, Format: repo.Format, Note: e.Note, Extra: e.Extra, Upstreams: repo.Upstreams})
 		if !slices.Contains(out.formats, repo.Format) {
 			out.formats = append(out.formats, repo.Format)
 		}
 	}
 	if len(out.entries) == 0 {
 		return out, errors.New("no catalogue: key")
+	}
+	// A format whose entries were all extra would select none of them, and
+	// `init` would write a repos: with every line commented out, which
+	// loads as the demo set (spec §2.1, §11.2).
+	for _, f := range out.formats {
+		if !slices.ContainsFunc(out.entries, func(e CatalogueEntry) bool { return e.Format == f && !e.Extra }) {
+			return out, fmt.Errorf("catalogue: every entry of the format %s is extra; a format selection would select none", f)
+		}
 	}
 	out.demo = mapKeys(mapGet(root, "repos"))
 	return out, nil
@@ -148,6 +163,7 @@ func expandCatalogue(repos, cat *yaml.Node) ([]string, error) {
 			continue
 		}
 		mapDelete(entry, "note")
+		mapDelete(entry, "extra")
 		if f, g := mapGet(value, "format"), mapGet(entry, "format"); f != nil && !isNull(f) && f.Value != "" && g != nil && f.Value != g.Value {
 			return nil, fmt.Errorf("repos.%s: format %s differs from the built-in repo %s (%s); give your own repo another name", name, f.Value, name, g.Value)
 		}

@@ -292,6 +292,9 @@ presets:
 # line `kissmirror presets`, `kissmirror init` and the dashboard print; it is
 # not a repo setting. Names are frozen once released, because they appear in
 # client URLs and in users' files. A configuration file cannot define this key.
+# extra: true marks a specialist entry (the GPU and AI stacks): `init
+# --formats <format>` leaves it out and a user adds it by name (defaults spec
+# §11.2). Like note, it is not a repo setting.
 catalogue:
   pypi:
     format: pypi
@@ -303,26 +306,31 @@ catalogue:
   pytorch-cpu:
     format: pypi
     note: PyTorch CPU wheels; every torch release; torch's --index-url is <mirror>/pytorch-cpu/simple/
+    extra: true
     upstreams:
       - preset: download.pytorch.org-cpu
   pytorch-cu126:
     format: pypi
     note: PyTorch wheels for CUDA 12.6; torch 2.6 and later; torch's --index-url is <mirror>/pytorch-cu126/simple/
+    extra: true
     upstreams:
       - preset: download.pytorch.org-cu126
   pytorch-cu130:
     format: pypi
     note: PyTorch wheels for CUDA 13.0; torch 2.9 and later; torch's --index-url is <mirror>/pytorch-cu130/simple/
+    extra: true
     upstreams:
       - preset: download.pytorch.org-cu130
   pytorch-cu132:
     format: pypi
     note: PyTorch wheels for CUDA 13.2; torch 2.12 and later; torch's --index-url is <mirror>/pytorch-cu132/simple/
+    extra: true
     upstreams:
       - preset: download.pytorch.org-cu132
   nvidia-pypi:
     format: pypi
     note: NVIDIA's Python index (pypi.nvidia.com), for the nvidia-* packages it publishes
+    extra: true
     upstreams:
       - preset: pypi.nvidia.com
   docker:
@@ -363,6 +371,7 @@ catalogue:
   nvcr:
     format: oci
     note: NVIDIA's NGC catalogue (nvcr.io); private images need the upstream's auth
+    extra: true
     upstreams:
       - preset: nvcr.io
   npm:
@@ -428,16 +437,19 @@ catalogue:
   cuda:
     format: apt
     note: NVIDIA CUDA, a flat repository; point apt at /cuda/<ubuntu2204, ubuntu2404, debian12 or debian13>/<x86_64 or sbsa>/, suite /
+    extra: true
     upstreams:
       - preset: developer.download.nvidia.com
   nvidia-container-toolkit:
     format: apt
     note: NVIDIA Container Toolkit, a flat repository; point apt at /nvidia-container-toolkit/stable/deb/<arch>/, suite /
+    extra: true
     upstreams:
       - preset: nvidia.github.io
   rocm:
     format: apt
     note: AMD ROCm; point apt at /rocm/rocm/apt/<version>, suite <codename>
+    extra: true
     upstreams:
       - preset: repo.radeon.com
   # apk repositories (apk spec §5.1): one repo per upstream, since signed
@@ -529,16 +541,19 @@ catalogue:
   cuda-rpm:
     format: rpm
     note: NVIDIA CUDA for RPM systems; point dnf at /cuda-rpm/<rhel9, rhel10 or amzn2023>/<x86_64 or sbsa>/
+    extra: true
     upstreams:
       - preset: developer.download.nvidia.com-rpm
   nvidia-container-toolkit-rpm:
     format: rpm
     note: NVIDIA Container Toolkit for RPM systems; point dnf at /nvidia-container-toolkit-rpm/stable/rpm/$basearch/
+    extra: true
     upstreams:
       - preset: nvidia.github.io-rpm
   rocm-rpm:
     format: rpm
     note: AMD ROCm for RPM systems; point dnf at /rocm-rpm/rocm/el<major>/<version>/main/
+    extra: true
     upstreams:
       - preset: repo.radeon.com-rpm
   # Maven repositories (maven spec §5.1): one repo per upstream, since

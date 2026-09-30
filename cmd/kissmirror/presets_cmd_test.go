@@ -16,11 +16,23 @@ func TestPresets(t *testing.T) {
 		t.Fatalf("code %d, stderr %q", code, errs)
 	}
 	golden(t, "presets.golden", out)
-	// One row per catalogue entry, each with its egress hosts.
+	// One row per catalogue entry, each with its egress hosts; an extra
+	// entry's name carries the mark the last line explains (spec §11.2).
 	for _, e := range config.Catalogue() {
-		if !strings.Contains(out, e.Name) || !strings.Contains(out, strings.Join(e.EgressHosts(), " ")) {
-			t.Errorf("%s: missing or without its hosts:\n%s", e.Name, out)
+		name := " " + e.Name + " "
+		if e.Extra {
+			name = " " + e.Name + " *"
 		}
+		if !strings.Contains(out, name) || !strings.Contains(out, strings.Join(e.EgressHosts(), " ")) {
+			t.Errorf("%s: missing, unmarked or without its hosts:\n%s", e.Name, out)
+		}
+	}
+	if !strings.HasSuffix(out, "\n"+presetsExtraLine+"\n") {
+		t.Errorf("no line explaining the mark:\n%s", out)
+	}
+	// A selection without an extra entry has no mark to explain.
+	if _, out, _ := runCLI("presets", "--format", "npm"); strings.Contains(out, presetsExtraLine) {
+		t.Errorf("--format npm:\n%s", out)
 	}
 }
 
@@ -37,7 +49,8 @@ func TestPresetsFormat(t *testing.T) {
 			pypi++
 		}
 	}
-	if len(lines) != 1+pypi || !strings.HasPrefix(lines[0], "FORMAT") || !strings.HasPrefix(lines[1], "pypi    pypi ") {
+	// The rows, then the line explaining the mark of the extra entries.
+	if len(lines) != 2+pypi || lines[len(lines)-1] != presetsExtraLine || !strings.HasPrefix(lines[0], "FORMAT") || !strings.HasPrefix(lines[1], "pypi    pypi ") {
 		t.Errorf("--format pypi:\n%s", out)
 	}
 	code, out, errs := runCLI("presets", "--format", "npn")
@@ -59,7 +72,7 @@ func TestPresetsConfig(t *testing.T) {
 	for _, l := range strings.Split(out, "\n")[1:] {
 		f := strings.Fields(l)
 		switch {
-		case len(f) == 0:
+		case len(f) == 0 || l == presetsExtraLine:
 		case f[0] == "yes" || f[0] == "off":
 			on[f[2]] = f[0]
 		default:

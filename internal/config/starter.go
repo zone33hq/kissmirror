@@ -15,20 +15,25 @@ import (
 type StarterSelection struct {
 	Names []string // catalogue names, in catalogue order
 	All   bool     // the list held `all`, which carries a warning
+	// LeftOut is the extra entries of the formats named that no item
+	// selected, in catalogue order: what init tells the user exists.
+	LeftOut []string
+	items   []string // the items, trimmed, for the example of ExtrasNote
 }
 
 // SelectStarter reads the items of `init --formats`: a format selects every
-// catalogue entry of that format, a catalogue name selects that entry, and
-// all selects every entry. nil, no --formats at all, is the demo set that an
-// instance without a configuration file serves. An empty list, an empty item
-// or an unknown one is refused with the names that are valid.
+// catalogue entry of that format but the extra ones, a catalogue name
+// selects that entry, extra or not, and all selects every entry (spec §4,
+// §11.2). nil, no --formats at all, is the demo set that an instance without
+// a configuration file serves. An empty list, an empty item or an unknown
+// one is refused with the names that are valid.
 func SelectStarter(items []string) (StarterSelection, error) {
 	cat := Catalogue()
 	if items == nil {
 		return StarterSelection{Names: slices.Clone(parsed().demo)}, nil
 	}
 	var sel StarterSelection
-	chosen := map[string]bool{}
+	chosen, formats := map[string]bool{}, map[string]bool{}
 	if len(items) == 0 {
 		return sel, starterError("the list is empty", cat)
 	}
@@ -40,9 +45,17 @@ func SelectStarter(items []string) (StarterSelection, error) {
 		if item == "all" {
 			sel.All = true
 		}
+		sel.items = append(sel.items, item)
 		found := false
 		for _, e := range cat {
-			if item == "all" || item == e.Format || item == e.Name {
+			switch {
+			case item == e.Format:
+				// A format known by its extra entries alone is still found.
+				found, formats[e.Format] = true, true
+				if !e.Extra {
+					chosen[e.Name] = true
+				}
+			case item == "all" || item == e.Name:
 				chosen[e.Name] = true
 				found = true
 			}
@@ -52,11 +65,26 @@ func SelectStarter(items []string) (StarterSelection, error) {
 		}
 	}
 	for _, e := range cat {
-		if chosen[e.Name] {
+		switch {
+		case chosen[e.Name]:
 			sel.Names = append(sel.Names, e.Name)
+		case e.Extra && formats[e.Format]:
+			sel.LeftOut = append(sel.LeftOut, e.Name)
 		}
 	}
 	return sel, nil
+}
+
+// ExtrasNote is what init says on stderr when a format selection left extra
+// entries out, with the command line that would add the first: a user who
+// asked for apt learns that cuda exists. It is empty when nothing was left
+// out.
+func (s StarterSelection) ExtrasNote() string {
+	if len(s.LeftOut) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("extra repos are selected by name only, left out: %s (for example --formats %s)",
+		strings.Join(s.LeftOut, ", "), strings.Join(append(slices.Clone(s.items), s.LeftOut[0]), ","))
 }
 
 // starterError names what is valid: the formats and the repos in catalogue
@@ -80,7 +108,9 @@ func StarterAllWarning() string {
 // header names and version the binary's. Every catalogue entry is written,
 // grouped by format in catalogue order, the selected ones as "  <name>:" and
 // the others commented out, each with its note in one aligned column; so the
-// file shows what else exists, and enabling one is removing a "#".
+// file shows what else exists, and enabling one is removing a "#". A
+// format's extra entries follow its other ones under a heading of their own,
+// which says that the format does not select them (spec §11.2).
 func RenderStarter(sel StarterSelection, command, version string) []byte {
 	cat := Catalogue()
 	var b bytes.Buffer
@@ -108,8 +138,16 @@ func RenderStarter(sel StarterSelection, command, version string) []byte {
 	}
 	for _, f := range CatalogueFormats() {
 		b.WriteString("  # " + f + "\n")
-		for _, e := range cat {
-			if e.Format == f {
+		for _, extra := range []bool{false, true} {
+			heading := extra
+			for _, e := range cat {
+				if e.Format != f || e.Extra != extra {
+					continue
+				}
+				if heading {
+					fmt.Fprintf(&b, "  # %s, extra: selected by name, not by --formats %s\n", f, f)
+					heading = false
+				}
 				fmt.Fprintf(&b, "%-*s  # %s\n", width, line(e), e.Note)
 			}
 		}

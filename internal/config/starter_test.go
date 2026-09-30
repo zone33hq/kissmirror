@@ -32,7 +32,10 @@ func TestEveryStarterLoads(t *testing.T) {
 	cat := Catalogue()
 	want := map[string][]string{"all": nil}
 	for _, e := range cat {
-		want[e.Format] = append(want[e.Format], e.Name)
+		// A format selects its entries but the extra ones (spec §11.2).
+		if !e.Extra {
+			want[e.Format] = append(want[e.Format], e.Name)
+		}
 		want["all"] = append(want["all"], e.Name)
 	}
 	// A name that is also a format (pypi) selects the format.
@@ -44,6 +47,9 @@ func TestEveryStarterLoads(t *testing.T) {
 	// Mixed items, in any order, repeats counted once.
 	// pypi is a format there: every pypi entry, then ghcr.
 	want["ghcr,pypi,ghcr"] = append(slices.Clone(want[FormatPyPI]), "ghcr")
+	// A format and an extra entry of it named beside it.
+	want["apt,cuda"] = []string{"debian", "debian-security", "ubuntu", "ubuntu-security", "ubuntu-ports",
+		"docker-ce", "microsoft", "postgresql", "nodesource", "ppa", "cuda"}
 	for item, names := range want {
 		t.Run(item, func(t *testing.T) {
 			sel, err := SelectStarter(strings.Split(item, ","))
@@ -176,5 +182,55 @@ func TestSelectStarterErrors(t *testing.T) {
 				t.Errorf("%q: %q lacks %q", items, err, want)
 			}
 		}
+	}
+}
+
+// A format selection leaves its extra entries out and says which (spec
+// §11.2): in the file, under a heading of their own after the format's other
+// entries; in the selection, for init to print on stderr. Naming an extra
+// entry selects it; all selects every entry and leaves nothing out.
+func TestStarterExtras(t *testing.T) {
+	cases := []struct {
+		items   []string
+		leftOut []string
+	}{
+		{[]string{"apt"}, []string{"cuda", "nvidia-container-toolkit", "rocm"}},
+		{[]string{"apt", "cuda"}, []string{"nvidia-container-toolkit", "rocm"}},
+		{[]string{"cuda"}, nil},
+		{[]string{"npm"}, nil},
+		{[]string{"apt", "all"}, nil},
+		{nil, nil},
+	}
+	for _, c := range cases {
+		sel, err := SelectStarter(c.items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(sel.LeftOut, c.leftOut) {
+			t.Errorf("%q: left out %v, want %v", c.items, sel.LeftOut, c.leftOut)
+		}
+	}
+	sel, _ := SelectStarter([]string{"apt"})
+	if got, want := sel.ExtrasNote(), "extra repos are selected by name only, left out: cuda, nvidia-container-toolkit, rocm (for example --formats apt,cuda)"; got != want {
+		t.Errorf("note %q, want %q", got, want)
+	}
+	if sel, _ := SelectStarter([]string{"npm"}); sel.ExtrasNote() != "" {
+		t.Errorf("a note with nothing left out: %q", sel.ExtrasNote())
+	}
+	out := string(RenderStarter(sel, "kissmirror init --formats apt", "dev"))
+	for _, want := range []string{
+		"\n  ppa:", "\n  # apt, extra: selected by name, not by --formats apt\n  # cuda:",
+		"\n  # rpm, extra: selected by name, not by --formats rpm\n  # cuda-rpm:",
+		"\n  # pypi, extra: selected by name, not by --formats pypi\n  # pytorch-cpu:",
+		"\n  # oci, extra: selected by name, not by --formats oci\n  # nvcr:",
+		"\n  debian:",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the starter lacks %q:\n%s", want, out)
+		}
+	}
+	// A format with no extra entry gets no heading.
+	if strings.Contains(out, "npm, extra") || strings.Contains(out, "maven, extra") {
+		t.Errorf("a heading without extra entries:\n%s", out)
 	}
 }

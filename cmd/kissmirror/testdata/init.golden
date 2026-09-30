@@ -6,6 +6,7 @@ data: /var/lib/kissmirror
 repos:
   # pypi
   pypi:                            # the Python Package Index
+  # pypi, extra: selected by name, not by --formats pypi
   # pytorch-cpu:                   # PyTorch CPU wheels; every torch release; torch's --index-url is <mirror>/pytorch-cpu/simple/
   # pytorch-cu126:                 # PyTorch wheels for CUDA 12.6; torch 2.6 and later; torch's --index-url is <mirror>/pytorch-cu126/simple/
   # pytorch-cu130:                 # PyTorch wheels for CUDA 13.0; torch 2.9 and later; torch's --index-url is <mirror>/pytorch-cu130/simple/
@@ -19,6 +20,7 @@ repos:
   # mcr:                           # Microsoft Container Registry
   # k8s:                           # Kubernetes images (registry.k8s.io)
   # ecr-public:                    # Amazon ECR Public Gallery
+  # oci, extra: selected by name, not by --formats oci
   # nvcr:                          # NVIDIA's NGC catalogue (nvcr.io); private images need the upstream's auth
   # npm
   # npm:                           # the public npm registry
@@ -33,6 +35,7 @@ repos:
   # postgresql:                    # PostgreSQL (PGDG), suites <codename>-pgdg
   # nodesource:                    # NodeSource; point apt at /nodesource/node_<major>.x, suite nodistro
   # ppa:                           # any Launchpad PPA; point apt at /ppa/<owner>/<name>/ubuntu
+  # apt, extra: selected by name, not by --formats apt
   # cuda:                          # NVIDIA CUDA, a flat repository; point apt at /cuda/<ubuntu2204, ubuntu2404, debian12 or debian13>/<x86_64 or sbsa>/, suite /
   # nvidia-container-toolkit:      # NVIDIA Container Toolkit, a flat repository; point apt at /nvidia-container-toolkit/stable/deb/<arch>/, suite /
   # rocm:                          # AMD ROCm; point apt at /rocm/rocm/apt/<version>, suite <codename>
@@ -54,6 +57,7 @@ repos:
   # postgresql-rpm:                # PostgreSQL (PGDG) for RPM systems; point dnf at /postgresql-rpm/<major>/redhat/rhel-$releasever-$basearch/
   # nodesource-rpm:                # NodeSource for RPM systems; point dnf at /nodesource-rpm/pub_<major>.x/nodistro/nodejs/$basearch/
   # hashicorp:                     # HashiCorp's RPM repository; point dnf at /hashicorp/RHEL/$releasever/$basearch/stable/
+  # rpm, extra: selected by name, not by --formats rpm
   # cuda-rpm:                      # NVIDIA CUDA for RPM systems; point dnf at /cuda-rpm/<rhel9, rhel10 or amzn2023>/<x86_64 or sbsa>/
   # nvidia-container-toolkit-rpm:  # NVIDIA Container Toolkit for RPM systems; point dnf at /nvidia-container-toolkit-rpm/stable/rpm/$basearch/
   # rocm-rpm:                      # AMD ROCm for RPM systems; point dnf at /rocm-rpm/rocm/el<major>/<version>/main/

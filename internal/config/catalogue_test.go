@@ -382,3 +382,41 @@ func TestAIPythonIndexes(t *testing.T) {
 		t.Errorf("nvidia-pypi egress hosts: %v", got)
 	}
 }
+
+// The GPU and AI entries are extra (defaults spec §11.2): a user adds them by
+// name, and a format selection leaves them out, so that `init --formats apt`
+// does not open paths to NVIDIA, AMD or PyTorch for a site that asked for
+// Debian and Ubuntu. The list is pinned here, so marking an entry is a
+// reviewed change.
+func TestExtraEntries(t *testing.T) {
+	var got []string
+	for _, e := range Catalogue() {
+		if e.Extra {
+			got = append(got, e.Name)
+		}
+	}
+	want := []string{"pytorch-cpu", "pytorch-cu126", "pytorch-cu130", "pytorch-cu132", "nvidia-pypi", "nvcr",
+		"cuda", "nvidia-container-toolkit", "rocm", "cuda-rpm", "nvidia-container-toolkit-rpm", "rocm-rpm"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("extra entries %v, want %v", got, want)
+	}
+}
+
+// extra: describes a catalogue entry, like note:; under the user's repos: it
+// is an unknown key, and a listed extra entry loads without it.
+func TestExtraIsNotARepoKey(t *testing.T) {
+	_, err := loadString(t, "data: /d\nrepos: { cuda: { extra: false } }\n", nil)
+	if err == nil || !strings.Contains(err.Error(), "extra") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// Every format keeps at least one entry a format selection takes: otherwise
+// `init --formats <f>` would write a repos: with every line commented out,
+// which loads as the demo set (spec §2.1).
+func TestEveryFormatHasAnEntryThatIsNotExtra(t *testing.T) {
+	defaults := strings.Replace(string(defaultsYAML), "catalogue:\n", "catalogue:\n  mine:\n    format: raw\n    note: x\n    extra: true\n    upstreams: [ { name: a, url: \"https://a.example/\" } ]\n", 1)
+	if _, err := parseCatalogue([]byte(defaults)); err == nil || !strings.Contains(err.Error(), "catalogue: every entry of the format raw is extra") {
+		t.Fatalf("got %v", err)
+	}
+}

@@ -70,3 +70,33 @@ func TestInitErrors(t *testing.T) {
 		}
 	}
 }
+
+// A format selection says on stderr which extra repos it left out, so that a
+// user who asked for apt learns that cuda exists (defaults spec §11.2); the
+// file still loads with the selection alone. Naming the extra repo selects it.
+func TestInitExtras(t *testing.T) {
+	code, out, errs := runCLI("init", "--formats", "apt")
+	if code != 0 || errs != "kissmirror: extra repos are selected by name only, left out: cuda, nvidia-container-toolkit, rocm (for example --formats apt,cuda)\n" {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	if !strings.Contains(out, "\n  # cuda:") || !strings.Contains(out, "\n  debian:") {
+		t.Errorf("the selection:\n%s", out)
+	}
+	code, out, errs = runCLI("init", "--formats", "cuda")
+	if code != 0 || errs != "" || !strings.Contains(out, "\n  cuda:") {
+		t.Errorf("by name: code %d, stderr %q:\n%s", code, errs, out)
+	}
+}
+
+// init -h names the extra repos, so that the help is where a user finds them.
+func TestInitHelpNamesTheExtras(t *testing.T) {
+	_, _, errs := runCLI("init", "-h")
+	for _, e := range config.Catalogue() {
+		if e.Extra && !strings.Contains(errs, e.Name) {
+			t.Errorf("init -h does not name %s:\n%s", e.Name, errs)
+		}
+	}
+	if !strings.Contains(errs, "a format leaves out its extra repos") {
+		t.Errorf("init -h:\n%s", errs)
+	}
+}

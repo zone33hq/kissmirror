@@ -65,9 +65,16 @@ func runPresets(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// presetsExtraLine explains the mark after the name of an extra entry
+// (defaults spec §11.2). It is written below the table whenever a row
+// carries the mark.
+const presetsExtraLine = "* extra: `kissmirror init --formats <format>` leaves it out; name it to add it (--formats cuda, or cuda: under repos:)"
+
 // writePresets writes the table, grouped by format in catalogue order. An
 // entry with several upstreams takes one line per upstream, the entry's own
-// cells on the first. on, when not nil, fills a first column ON.
+// cells on the first. on, when not nil, fills a first column ON. An extra
+// entry's name is followed by " *", which a last line explains; the mark is
+// a cell of its own word, so the name can still be copied alone.
 func writePresets(w io.Writer, entries []config.CatalogueEntry, on func(string) string) {
 	var b bytes.Buffer
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
@@ -86,6 +93,7 @@ func writePresets(w io.Writer, entries []config.CatalogueEntry, on func(string) 
 			formats = append(formats, e.Format)
 		}
 	}
+	extra := false
 	for _, f := range formats {
 		for _, e := range entries {
 			if e.Format != f {
@@ -95,10 +103,15 @@ func writePresets(w io.Writer, entries []config.CatalogueEntry, on func(string) 
 			if on != nil {
 				state = on(e.Name)
 			}
+			name := e.Name
+			if e.Extra {
+				name += " *"
+				extra = true
+			}
 			for i, u := range e.Upstreams {
 				hosts := strings.Join(u.EgressHosts(), " ")
 				if i == 0 {
-					row(state, e.Format, e.Name, u.URL, hosts, e.Note)
+					row(state, e.Format, name, u.URL, hosts, e.Note)
 				} else {
 					row("", "", "", u.URL, hosts, "")
 				}
@@ -106,6 +119,9 @@ func writePresets(w io.Writer, entries []config.CatalogueEntry, on func(string) 
 		}
 	}
 	tw.Flush()
+	if extra {
+		b.WriteString(presetsExtraLine + "\n")
+	}
 	// tabwriter pads every cell but the last of a line, and a line whose
 	// last cells are empty would end in spaces.
 	for _, line := range strings.SplitAfter(b.String(), "\n") {

@@ -15,14 +15,25 @@ func init() {
 }
 
 // runInit prints a starter configuration on stdout (defaults first-run spec
-// §4): every built-in repo on its own line, the selected ones enabled. It
+// §4): every built-in repo on its own line, the selected ones enabled. When a
+// format item leaves extra repos out, stderr names them (spec §11.2). It
 // never writes a file, so it can never overwrite one, and it fits scripts,
 // Dockerfiles and configuration management alike.
 func runInit(args []string, stdout, stderr io.Writer) int {
 	const usage = "Usage: kissmirror init [--formats list]"
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	list := fs.String("formats", "", "comma-separated formats, built-in repo names or all; without it, the demo set")
+	// The help names the extra repos, since a format item never selects
+	// them: this is where a user finds that cuda or pytorch-cpu exist
+	// (defaults spec §11.2).
+	var extras []string
+	for _, e := range config.Catalogue() {
+		if e.Extra {
+			extras = append(extras, e.Name)
+		}
+	}
+	list := fs.String("formats", "", "comma-separated formats, built-in repo names or all; without it, the demo set.\n"+
+		"a format leaves out its extra repos, which are selected by name: "+strings.Join(extras, ", "))
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -55,6 +66,9 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	}
 	if sel.All {
 		fmt.Fprintln(stderr, "kissmirror:", config.StarterAllWarning())
+	}
+	if note := sel.ExtrasNote(); note != "" {
+		fmt.Fprintln(stderr, "kissmirror:", note)
 	}
 	if _, err := stdout.Write(config.RenderStarter(sel, command, buildinfo.Version)); err != nil {
 		fmt.Fprintln(stderr, "kissmirror:", err)
