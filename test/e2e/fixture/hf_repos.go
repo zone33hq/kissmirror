@@ -43,6 +43,10 @@ type HFNames struct {
 	Script string
 	// Many is a dataset of more files than a tree page holds.
 	Many string
+	// GGUF holds a tiny llama as one GGUF file, HFGGUFFile, which Ollama
+	// imports with ollama create (AI spec §14.5); GGUFFile is that file's
+	// name, for a row's script.
+	GGUF, GGUFFile string
 	// LegacyModel is the one-segment id of GPT2: the Hub serves it in place
 	// on resolve and redirects it on the API. LegacyDataset is Parquet's,
 	// redirected everywhere.
@@ -55,6 +59,7 @@ func HFFamily(family string) HFNames {
 		GPT2: family + "/tiny-gpt2", GPT2Copy: family + "/tiny-gpt2-copy", Pickle: family + "/tiny-pickle",
 		RemoteCode: family + "/tiny-remote-code", Gated: family + "/tiny-gated",
 		Parquet: family + "/tiny-parquet", Script: family + "/tiny-script", Many: family + "/tiny-many",
+		GGUF: family + "/tiny-gguf", GGUFFile: HFGGUFFile,
 		LegacyModel: family + "-gpt2", LegacyDataset: family + "-parquet",
 	}
 }
@@ -396,6 +401,15 @@ func buildHFFamily(family string) []*HFRepo {
 		many = append(many, newHFFile(fmt.Sprintf("data/%04d.txt", i), []byte(fmt.Sprintf("%s line %d\n", family, i)), false))
 	}
 	add(HFDataset, n.Many, "", nil, newHFCommit(n.Many, "Initial commit", day(10), many))
+
+	// The GGUF model: one LFS file, as the GGUF repositories of the Hub hold
+	// their quantisations, and no config.json.
+	add(HFModel, n.GGUF, "", map[string]any{"library_name": "gguf", "gguf": map[string]any{"architecture": "llama"}},
+		newHFCommit(n.GGUF, "Initial commit", day(11), []*HFFile{
+			newHFFile(".gitattributes", append(gitattributes(n.GGUF), "*.gguf filter=lfs diff=lfs merge=lfs -text\n"...), false),
+			newHFFile("README.md", readme(n.GGUF, "A tiny llama in GGUF, for Ollama and llama.cpp."), false),
+			newHFFile(HFGGUFFile, ggufModel(family), true),
+		}))
 	return repos
 }
 

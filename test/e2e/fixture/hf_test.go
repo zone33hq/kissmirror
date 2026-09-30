@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -714,5 +715,102 @@ func TestHubCommitsAndDiscussions(t *testing.T) {
 	resp, body = hubDo(t, "GET", h.URL()+"/api/models/"+n.Pickle+"/discussions?p=0")
 	if resp.StatusCode != 200 || !strings.Contains(string(body), `"discussions":[]`) {
 		t.Errorf("discussions: %d %s", resp.StatusCode, body)
+	}
+}
+
+// TestHubGGUFIsAGGUF reads the GGUF model's file the way llama.cpp's and
+// Ollama's loaders start reading one (GGUF v3): the header, every key, every
+// tensor's shape and offset, and the data aligned and in bounds. Ollama's
+// create and show read no more than this; its run loads the tensors, which
+// the ollama-gguf row does.
+func TestHubGGUFIsAGGUF(t *testing.T) {
+	h, n := fixture.NewHub(fixture.HubOptions{Families: []string{"demo"}}), fixture.HFFamily("demo")
+	repo := h.Model(n.GGUF)
+	if repo == nil {
+		t.Fatalf("no model %s", n.GGUF)
+	}
+	f := repo.Commit(h.Ref(repo, "main")).File(fixture.HFGGUFFile)
+	if f == nil || !f.LFS {
+		t.Fatalf("%s: no LFS file %s", n.GGUF, fixture.HFGGUFFile)
+	}
+	b := f.Bytes
+	r := bytes.NewReader(b)
+	u32 := func() uint32 { var v uint32; binary.Read(r, binary.LittleEndian, &v); return v }
+	u64 := func() uint64 { var v uint64; binary.Read(r, binary.LittleEndian, &v); return v }
+	str := func() string { s := make([]byte, u64()); io.ReadFull(r, s); return string(s) }
+	var value func(typ uint32) any
+	value = func(typ uint32) any {
+		switch typ {
+		case 4, 5, 6: // uint32, int32, float32
+			return u32()
+		case 7: // bool
+			c, _ := r.ReadByte()
+			return c != 0
+		case 8:
+			return str()
+		case 9:
+			et, n := u32(), u64()
+			out := make([]any, n)
+			for i := range out {
+				out[i] = value(et)
+			}
+			return out
+		}
+		t.Fatalf("value type %d", typ)
+		return nil
+	}
+	if magic := u32(); magic != 0x46554747 || u32() != 3 {
+		t.Fatalf("not a GGUF v3: %x", b[:8])
+	}
+	tensors, kvs := u64(), u64()
+	kv := map[string]any{}
+	for range kvs {
+		k := str()
+		kv[k] = value(u32())
+	}
+	if kv["general.architecture"] != "llama" || kv["tokenizer.ggml.model"] != "llama" {
+		t.Errorf("architecture %v, tokenizer %v", kv["general.architecture"], kv["tokenizer.ggml.model"])
+	}
+	for _, k := range []string{"llama.context_length", "llama.embedding_length", "llama.block_count", "llama.feed_forward_length",
+		"llama.attention.head_count", "llama.attention.head_count_kv", "llama.attention.layer_norm_rms_epsilon",
+		"tokenizer.ggml.scores", "tokenizer.ggml.token_type", "tokenizer.ggml.eos_token_id"} {
+		if kv[k] == nil {
+			t.Errorf("no %s", k)
+		}
+	}
+	toks, _ := kv["tokenizer.ggml.tokens"].([]any)
+	if len(toks) < 259 || toks[3] != "<0x00>" || !slices.Contains(toks, any("▁ok")) {
+		t.Errorf("%d tokens", len(toks))
+	}
+	type info struct {
+		dims []uint64
+		off  uint64
+	}
+	infos := map[string]info{}
+	for range tensors {
+		name := str()
+		dims := make([]uint64, u32())
+		for i := range dims {
+			dims[i] = u64()
+		}
+		if typ := u32(); typ != 0 {
+			t.Errorf("%s: type %d, want F32", name, typ)
+		}
+		infos[name] = info{dims, u64()}
+	}
+	data := (len(b) - r.Len() + 31) / 32 * 32
+	for name, in := range infos {
+		n := uint64(4)
+		for _, d := range in.dims {
+			n *= d
+		}
+		if in.off%32 != 0 || uint64(data)+in.off+n > uint64(len(b)) {
+			t.Errorf("%s: %v at %d, %d bytes of data", name, in.dims, in.off, len(b)-data)
+		}
+	}
+	for _, want := range []string{"token_embd.weight", "output_norm.weight", "output.weight", "blk.0.attn_q.weight", "blk.0.ffn_down.weight"} {
+		if _, ok := infos[want]; !ok {
+			t.Errorf("no tensor %s", want)
+		}
 	}
 }
