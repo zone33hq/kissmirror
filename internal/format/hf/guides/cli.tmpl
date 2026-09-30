@@ -1,0 +1,19 @@
+{{define "purpose"}}
+Download a model or a dataset with the hf CLI of huggingface_hub, through {{.Repo}}.
+{{end}}
+
+{{define "snippet:hf.cli"}}
+# MODEL is any model id; add --repo-type dataset for a dataset.
+{{- template "env" .}}
+hf download "${MODEL:-{{.Model}}}"{{template "excludes" .}}
+{{end}}
+
+{{define "check"}}
+A second `hf download` of the same model into another cache (`HF_HOME=$(mktemp -d)`) reaches no upstream: the dashboard at {{.Host}}/ counts only hits for it in the {{.Repo}} row.
+{{end}}
+
+{{define "pitfalls"}}
+`hf upload`, `hf repos create` and every other write stop at the mirror: it is read-only (405).
+`hf download` of a repo without --exclude stops at the first file the mirror refuses.
+{{template "pitfalls:common" .}}
+{{end}}

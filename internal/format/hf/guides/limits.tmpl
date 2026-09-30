@@ -1,0 +1,50 @@
+{{define "purpose"}}
+What {{.Repo}} lets in and what it does not serve: gated models, refused file classes and their exceptions, all in kissmirror.yaml, and the limits to plan for.
+{{end}}
+
+{{define "snippet:repos.hf.yaml"}}
+# kissmirror.yaml: what enters from the Hub is decided in git. A change is a
+# restart, as any repository change is.
+repos:
+  {{.Repo}}:
+    format: hf
+    upstreams:
+      - preset: huggingface.co
+        # A Hub token, sent only to huggingface.co: gated repos need it, and
+        # it raises the Hub's budget of 500 API requests per 5 minutes that
+        # anonymous requests share.
+        auth: { token_file: /etc/kissmirror/hf-token }
+    # Gated repos whose licence the organisation has accepted, for everyone
+    # who can read this repo.
+    gated:
+      - meta-llama/Llama-3.1-8B
+      - google/gemma-3-*
+    # The file classes refused: pickle (*.bin, *.pt, ...), keras (*.h5,
+    # *.keras), remote_code (*.py). [] turns the policy off.
+    refuse: [pickle, remote_code]
+    # Exceptions, each with the reason a review reads.
+    allow:
+      - { repo: some-org/legacy-model, classes: [pickle], reason: "SEC-1234, reviewed 2026-09" }
+{{end}}
+
+{{define "check"}}
+A file of a refused class answers 403 with `X-Error-Code: PolicyRefused` and a message naming the class and the allow entry to add: `curl -sI {{.Endpoint}}/<id>/resolve/main/pytorch_model.bin`. The dashboard's metrics count them in kissmirror_hf_refused_total, per repo and class.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "pitfall:gated" .}}
+{{template "pitfall:policy" .}}
+deny, gated and allow match a dataset under its datasets/ prefix, as the Hub names it: deny: [some-org/*] does not deny datasets/some-org/..., and a list that means both says some-org/* and datasets/some-org/*.
+{{- if .Allow}}
+Exceptions: {{range $i, $a := .Allow}}{{if $i}}; {{end}}{{$a.Repo}} may fetch {{$a.Classes}} ({{$a.Reason}}){{end}}.
+{{- end}}
+A class is decided by the file name: a .bin that is no pickle is refused until allowed, and a pickle under another name passes. Content inspection belongs to the firewall.
+Through this mirror, "does not appear to have a file named pytorch_model.bin" can mean that the file was refused: curl -sI {{.Endpoint}}/<id>/resolve/main/<file> shows the reason in X-Error-Message.
+Disk: a file is stored once in this repo, whatever the number of commits, forks and Hub repos that carry it, but a large model is tens of GB. Size the data directory for the models in use, and let min_free and max_size keep the rest; with too little room left, files are proxied, not kept.
+The Hub was also seen redirecting files to {{range $i, $h := .EgressSeen}}{{if $i}}, {{end}}{{$h}}{{end}} (as seen on 2026-09-28): an egress firewall at the mirror allows them too, or the fills of the files served there fail.
+Not served: Spaces, search and listing APIs, git over HTTP (git clone), uploads, the Parquet conversion API (/api/datasets/<id>/parquet; the refs/convert/parquet revision is served), Xet transfers, and the dataset viewer.
+Egress from the mirror: {{range $i, $h := .Egress}}{{if $i}} and {{end}}{{$h}}{{end}} (the Hub redirects large files to its CDN).
+Egress from the clients, outside HF_ENDPOINT, which a site with no route out sees refused (huggingface_hub 1.33 and 2.0, datasets 5.0.1): the hf CLI asks pypi.org once a day for a newer huggingface_hub, which HF_HUB_DISABLE_UPDATE_CHECK=1 turns off; datasets counts a download with a HEAD to s3.amazonaws.com, which HF_UPDATE_DOWNLOAD_COUNTS=0 turns off; datasets asks the dataset viewer at {{if .ViewerHost}}{{.ViewerHost}}{{else}}datasets-server.<this mirror's host name>{{end}} for a dataset's infos, and no setting turns it off: that name answers nothing, and datasets goes on with the dataset's own files. Each fails without harm, and in the flows the client matrix runs no other request leaves for another host.
+transformers reports a refused file as a missing one: a pickle-only model as "does not appear to have a file named pytorch_model.bin", a model's remote code as "We couldn't connect to" HF_ENDPOINT. The reason is in the mirror's 403, in its X-Error-Message header and its body, and in its log (hf: file refused, with the repo, the file and the class).
+Without auth on its upstream, the mirror asks the Hub anonymously, within the Hub's budget of 500 API requests per 5 minutes per address: a busy site spends it quickly, and a Hub token raises it.
+{{end}}

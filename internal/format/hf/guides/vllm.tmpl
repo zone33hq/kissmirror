@@ -1,0 +1,24 @@
+{{define "purpose"}}
+Serve a model with vLLM's OpenAI-compatible server, its weights fetched through {{.Repo}}.
+{{end}}
+
+{{define "snippet:vllm.docker"}}
+# The model's weights come through the mirror the first time and from the
+# mounted cache after. MODEL is any model id vLLM can serve.
+docker run --rm --gpus all -p 8000:8000 \
+  -v "$HOME/.cache/huggingface:/root/.cache/huggingface" \
+  -e HF_ENDPOINT={{.Endpoint}} \
+  -e HF_HUB_DISABLE_XET=1 \
+  vllm/vllm-openai:v0.30.0 --model "${MODEL:-Qwen/Qwen2.5-0.5B-Instruct}"
+{{end}}
+
+{{define "check"}}
+`curl -s localhost:8000/v1/models` names the model once it is loaded; the dashboard at {{.Host}}/ counts its files in the {{.Repo}} row.
+{{end}}
+
+{{define "pitfalls"}}
+Inside the container, localhost is the container: HF_ENDPOINT must name the mirror by a host the container reaches.
+vLLM loads safetensors weights; a model whose weights are only pickle files is refused by this repo's policy unless an allow entry lifts it.
+The snippet names vllm/vllm-openai:v0.30.0, the release of 2026-09-22, and is not run by the client matrix, which has no GPU: pin the release you tested, never latest.
+{{template "pitfalls:common" .}}
+{{end}}

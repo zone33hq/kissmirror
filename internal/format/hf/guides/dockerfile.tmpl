@@ -1,0 +1,25 @@
+{{define "purpose"}}
+Bake a model into an image at build time, fetched through {{.Repo}}, without the mirror's name in the repository.
+{{end}}
+
+{{define "snippet:dockerfile.hf"}}
+# Build through KissMirror:
+#   docker build --build-arg HF_ENDPOINT={{.Endpoint}} .
+FROM python:3.12-slim
+ARG HF_ENDPOINT={{.Endpoint}}
+ARG HF_HUB_DISABLE_XET=1
+ARG MODEL={{.Model}}
+RUN pip install --no-cache-dir "huggingface_hub>=1.0"
+# Build arguments are in the environment of RUN: hf reads HF_ENDPOINT there.
+RUN hf download "$MODEL" --local-dir /models/model{{template "excludes" .}}
+{{end}}
+
+{{define "check"}}
+Build twice with `--no-cache`: the dashboard at {{.Host}}/ counts misses for the first build and hits for the second in the {{.Repo}} row.
+{{end}}
+
+{{define "pitfalls"}}
+Never pass a token as an ARG: the image's history keeps its value. A KissMirror token goes in a BuildKit secret (`RUN --mount=type=secret,id=hf_token,env=HF_TOKEN hf download ...`).
+pip in the image fetches from PyPI unless it is pointed at a pypi repo of this instance too (the pypi guides).
+{{template "pitfalls:common" .}}
+{{end}}
