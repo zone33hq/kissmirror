@@ -402,6 +402,32 @@ func TestABasicAuthRefusalIsAnUpstreamFailure(t *testing.T) {
 	}
 }
 
+// A Bearer challenge whose realm is no http(s) URL is no challenge to
+// answer (the upstream client's rule since the hf format, AI spec §5.4):
+// the realm is never asked, and the 401, which still carries a Bearer
+// challenge, is read like a registry's refusal of the image, a 404 that is
+// remembered and moves to the next candidate, where it used to be an
+// upstream failure (the review of Plan U, U-M5; OCI spec §7.1 as amended).
+// No registry known to the mirror answers so, and docker could not use such
+// a realm either.
+func TestAnOddRealmIsReadAsNotFound(t *testing.T) {
+	g := newRigOf(t, repoSpec{name: "docker", ups: []upstreamSpec{{name: "first"}, {name: "second"}}})
+	g.ups["first"].handle(manifestPath("myco/app", "latest"), func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="x"`)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	})
+	g.ups["second"].serveManifest("myco/app", "latest", ociIndex, nginxIndex)
+	if _, err := g.resolveTag("docker", "myco/app", "latest"); err != nil {
+		t.Fatalf("got %v, want the second registry's tag", err)
+	}
+	if n := g.ups["first"].totalHits(); n != 1 {
+		t.Errorf("the first registry was asked %d times, want once: no realm, no retry", n)
+	}
+	if _, ok := g.eng.negative.Get("docker", "first", "myco/app:latest"); !ok {
+		t.Error("the 401 is remembered as a not found")
+	}
+}
+
 // A body that does not match the Docker-Content-Digest the upstream sent is
 // an upstream failure, and so is a digest that is not sha256: nothing is
 // stored (the brief's ruling on spec §6.1: sha256 only).

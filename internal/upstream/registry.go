@@ -50,7 +50,11 @@ type challenge struct {
 }
 
 // parseChallenge returns the first Bearer challenge of the WWW-Authenticate
-// headers. A challenge without a realm is none: there is nowhere to ask.
+// headers. A challenge without a realm is none: there is nowhere to ask. Nor
+// is one whose realm is no http URL: the Hugging Face Hub challenges every
+// anonymous request it refuses with Bearer realm="Authentication required",
+// a sentence and not a token service, and its 401 is its answer (AI spec
+// §5.4, survey U8).
 func parseChallenge(h http.Header) (challenge, bool) {
 	for _, v := range h.Values("WWW-Authenticate") {
 		scheme, rest, _ := strings.Cut(strings.TrimSpace(v), " ")
@@ -59,6 +63,9 @@ func parseChallenge(h http.Header) (challenge, bool) {
 		}
 		params := authParams(rest)
 		if params["realm"] == "" {
+			continue
+		}
+		if u, err := url.Parse(params["realm"]); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			continue
 		}
 		return challenge{realm: params["realm"], service: params["service"], scope: params["scope"]}, true

@@ -991,6 +991,9 @@ func TestParseChallenge(t *testing.T) {
 			challenge{realm: "https://r.example/t", scope: `x "quoted"`}, true},
 		{[]string{`Basic realm="nexus"`}, challenge{}, false},
 		{[]string{`Bearer service="no realm"`}, challenge{}, false},
+		// The Hugging Face Hub's answer to an anonymous request it refuses.
+		{[]string{`Bearer realm="Authentication required", charset="UTF-8"`}, challenge{}, false},
+		{[]string{`Bearer realm="/token"`}, challenge{}, false},
 		{nil, challenge{}, false},
 	} {
 		got, ok := parseChallenge(http.Header{"Www-Authenticate": tc.header})
