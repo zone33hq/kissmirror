@@ -540,7 +540,7 @@ catalogue:
       - preset: rpm.releases.hashicorp.com
   cuda-rpm:
     format: rpm
-    note: NVIDIA CUDA for RPM systems; point dnf at /cuda-rpm/<rhel9, rhel10 or amzn2023>/<x86_64 or sbsa>/
+    note: NVIDIA CUDA for RPM systems; point dnf at /cuda-rpm/<rhel8, rhel9, rhel10 or amzn2023>/<x86_64 or sbsa>/
     extra: true
     upstreams:
       - preset: developer.download.nvidia.com-rpm

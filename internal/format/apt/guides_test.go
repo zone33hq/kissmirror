@@ -1,6 +1,9 @@
 package apt
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -253,8 +256,10 @@ func TestThirdPartyGuides(t *testing.T) {
 			"# ubuntu2204, ubuntu2404, debian12 or debian13,",
 			`DISTRO="${DISTRO:-$(. /etc/os-release; echo "$ID$VERSION_ID" | tr -d .)}"`,
 			`ARCH="${ARCH:-$(uname -m | sed 's/^aarch64$/sbsa/')}"`,
-			`curl -fsSL "` + m + `/cuda/$DISTRO/$ARCH/cuda-keyring_1.1-1_all.deb" -o /tmp/cuda-keyring.deb`,
-			"dpkg-deb --fsys-tarfile /tmp/cuda-keyring.deb | tar -xO ./usr/share/keyrings/cuda-archive-keyring.gpg > /etc/apt/keyrings/cuda-archive-keyring.gpg\n",
+			`DEB="$(mktemp)"`,
+			`curl -fsSL "` + m + `/cuda/$DISTRO/$ARCH/cuda-keyring_1.1-1_all.deb" -o "$DEB"`,
+			`dpkg-deb --fsys-tarfile "$DEB" | tar -xO ./usr/share/keyrings/cuda-archive-keyring.gpg > /etc/apt/keyrings/cuda-archive-keyring.gpg` + "\nrm -f \"$DEB\"\n" +
+				`[ -s /etc/apt/keyrings/cuda-archive-keyring.gpg ] ||`,
 			"URIs: " + m + "/cuda/$DISTRO/$ARCH/\nSuites: /\nSigned-By: /etc/apt/keyrings/cuda-archive-keyring.gpg\nEOF",
 			// NVIDIA's pin, as cuda-keyring installs it on Ubuntu: by the
 			// Release label, which comes through the mirror unchanged, and
@@ -440,6 +445,52 @@ func TestCUDAPinPitfall(t *testing.T) {
 	}
 	if strings.Contains(p, "a pin that prefers NVIDIA's packages: installed, it sends apt to NVIDIA directly") {
 		t.Errorf("the pitfalls still say the pin sends apt around the mirror:\n%s", p)
+	}
+}
+
+// The CUDA guide's keyring package is apt's trust root, so it goes to a
+// private temporary file, never to a fixed path in /tmp that another user
+// could have planted, and the snippet stops when nothing came out of it.
+func TestCUDAGuideKeyringIsPrivateAndNonEmpty(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	for _, tok := range []string{"", "tok"} {
+		body := renderAll(t, guides.DataForHost("http://m:8080", aptRepo("cuda", "", "http://x/"), tok))["cuda"]["cuda.sources"]
+		if tok != "" {
+			body = renderAll(t, guides.DataForHost("http://m:8080", aptRepo("cuda", "", "http://x/"), tok))["cuda"]["cuda.sources.token"]
+		}
+		if strings.Contains(body, "/tmp/") {
+			t.Errorf("token %q: the snippet names a fixed /tmp path:\n%s", tok, body)
+		}
+		for key, wantOK := range map[string]bool{"": false, "KEY": true} {
+			root, tmp, bin := t.TempDir(), t.TempDir(), t.TempDir()
+			for _, d := range []string{"preferences.d", "sources.list.d"} {
+				if err := os.MkdirAll(filepath.Join(root, "etc/apt", d), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, script := range map[string]string{
+				"curl": "exit 0", "dpkg-deb": "exit 0", "tar": "cat >/dev/null; printf '" + key + "'"} {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b := regexp.MustCompile(`(^|[ "'>])/etc/`).ReplaceAllString(body, "${1}"+root+"/etc/")
+			cmd := exec.Command(sh, "-ec", b)
+			cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "TMPDIR=" + tmp, "DISTRO=ubuntu2404", "ARCH=x86_64"}
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != wantOK {
+				t.Errorf("token %q key %q: the snippet's success is %v, want %v:\n%s", tok, key, err == nil, wantOK, out)
+			}
+			if _, err := os.Stat(root + "/etc/apt/sources.list.d/cuda.sources"); (err == nil) != wantOK {
+				t.Errorf("token %q key %q: cuda.sources written is %v, want %v", tok, key, err == nil, wantOK)
+			}
+			if left, _ := os.ReadDir(tmp); len(left) != 0 {
+				t.Errorf("token %q key %q: the keyring package was left in TMPDIR", tok, key)
+			}
+		}
 	}
 }
 

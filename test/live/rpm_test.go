@@ -253,6 +253,7 @@ func (in *instance) checkCUDAKeys(t *testing.T) {
 			for _, l := range strings.Split(string(get(dir+"cuda-"+d+".repo")), "\n") {
 				if v, ok := strings.CutPrefix(strings.TrimSpace(l), "gpgkey="); ok {
 					key = v[strings.LastIndexByte(v, '/')+1:]
+					break
 				}
 			}
 			if key == "" {

@@ -15,13 +15,16 @@ Install NVIDIA's CUDA packages (the toolkit, the drivers, cuDNN, NCCL) from NVID
 {{- end}}
 # The key is the one NVIDIA's cuda-keyring package carries, taken out of
 # it: installed, the package would also add a sources file that names
-# NVIDIA's host.
+# NVIDIA's host. The package goes to a private temporary file, not a fixed
+# path another user could plant: its key is apt's trust root.
 DISTRO="${DISTRO:-$(. /etc/os-release; echo "$ID$VERSION_ID" | tr -d .)}"
 ARCH="${ARCH:-$(uname -m | sed 's/^aarch64$/sbsa/')}"
 install -m 0755 -d /etc/apt/keyrings
-curl -fsSL{{template "curl-auth" .}} "{{.Mirror}}/$DISTRO/$ARCH/cuda-keyring_1.1-1_all.deb" -o /tmp/cuda-keyring.deb
-dpkg-deb --fsys-tarfile /tmp/cuda-keyring.deb | tar -xO ./usr/share/keyrings/cuda-archive-keyring.gpg > /etc/apt/keyrings/cuda-archive-keyring.gpg
-rm -f /tmp/cuda-keyring.deb
+DEB="$(mktemp)"
+curl -fsSL{{template "curl-auth" .}} "{{.Mirror}}/$DISTRO/$ARCH/cuda-keyring_1.1-1_all.deb" -o "$DEB"
+dpkg-deb --fsys-tarfile "$DEB" | tar -xO ./usr/share/keyrings/cuda-archive-keyring.gpg > /etc/apt/keyrings/cuda-archive-keyring.gpg
+rm -f "$DEB"
+[ -s /etc/apt/keyrings/cuda-archive-keyring.gpg ] || { echo "no signing key in the cuda-keyring package of {{.Mirror}}/$DISTRO/$ARCH" >&2; false; }
 chmod a+r /etc/apt/keyrings/cuda-archive-keyring.gpg
 # On Ubuntu, cuda-keyring also installs a pin that prefers the packages of
 # NVIDIA's repository, by its Release label, over the archive's nvidia-*

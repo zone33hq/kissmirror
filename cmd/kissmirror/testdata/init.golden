@@ -58,7 +58,7 @@ repos:
   # nodesource-rpm:                # NodeSource for RPM systems; point dnf at /nodesource-rpm/pub_<major>.x/nodistro/nodejs/$basearch/
   # hashicorp:                     # HashiCorp's RPM repository; point dnf at /hashicorp/RHEL/$releasever/$basearch/stable/
   # rpm, extra: selected by name, not by --formats rpm
-  # cuda-rpm:                      # NVIDIA CUDA for RPM systems; point dnf at /cuda-rpm/<rhel9, rhel10 or amzn2023>/<x86_64 or sbsa>/
+  # cuda-rpm:                      # NVIDIA CUDA for RPM systems; point dnf at /cuda-rpm/<rhel8, rhel9, rhel10 or amzn2023>/<x86_64 or sbsa>/
   # nvidia-container-toolkit-rpm:  # NVIDIA Container Toolkit for RPM systems; point dnf at /nvidia-container-toolkit-rpm/stable/rpm/$basearch/
   # rocm-rpm:                      # AMD ROCm for RPM systems; point dnf at /rocm-rpm/rocm/el<major>/<version>/main/
   # maven

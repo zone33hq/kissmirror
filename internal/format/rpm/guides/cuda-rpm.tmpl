@@ -22,7 +22,7 @@ Add NVIDIA's CUDA repository through this instance once {{.Name}} is listed unde
 DISTRO="${DISTRO:-rhel$(rpm -E %rhel)}"
 ARCH="${ARCH:-$(uname -m | sed 's/^aarch64$/sbsa/')}"
 KEY=$(curl -fsS "{{.URL}}/$DISTRO/$ARCH/cuda-$DISTRO.repo" | sed -n '/^gpgkey=/{s|^gpgkey=[[:space:]]*||;s|[[:space:]].*||;s|.*/||;s|[^A-Za-z0-9._-]||g;p;q;}')
-[ -n "$KEY" ] || { echo "no signing key named by {{.URL}}/$DISTRO/$ARCH/cuda-$DISTRO.repo" >&2; exit 1; }
+[ -n "$KEY" ] || { echo "no signing key named by {{.URL}}/$DISTRO/$ARCH/cuda-$DISTRO.repo" >&2; false; }
 cat > /etc/yum.repos.d/cuda.repo <<EOF
 [cuda-$DISTRO-$ARCH]
 name=cuda-$DISTRO-$ARCH
