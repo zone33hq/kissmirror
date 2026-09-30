@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jonhicks/kissmirror/internal/upstream"
 )
@@ -25,14 +26,18 @@ const maxDepth = 64
 
 var errJSON = errors.New("hf: the upstream's answer is not the JSON expected")
 
-// stripXet returns doc without any xetHash member, at any depth. A document
-// that has none is returned as it is, byte for byte; one that has some is
-// read once as a stream of tokens, each written back compactly, so that
-// the numbers, strings and member order of everything kept are the Hub's.
-// The key is matched decoded: "xetHash" is xetHash too. The input is
-// bounded by its caller (a page is at most upstream.MaxPage), and so is the
-// output, which is never larger.
+// stripXet returns doc without any xetHash member, at any depth. The Hub
+// always sends valid UTF-8. A document that has none is returned as it is,
+// byte for byte; one that has some is read once as a stream of tokens, each
+// written back compactly, so that the numbers, strings and member order of
+// everything kept are the Hub's. The key is matched decoded: "xetHash" is
+// xetHash too. The input is bounded by its caller (a page is at most
+// upstream.MaxPage), and the output is at most twice the input (from escaping
+// U+2028/U+2029 in re-encoded strings).
 func stripXet(doc []byte) ([]byte, error) {
+	if !utf8.Valid(doc) {
+		return nil, errJSON
+	}
 	if !bytes.Contains(doc, []byte("xet")) && !bytes.Contains(doc, []byte(`\u`)) {
 		if !json.Valid(doc) {
 			return nil, errJSON

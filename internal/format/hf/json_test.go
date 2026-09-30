@@ -216,19 +216,30 @@ func TestInfoParsedOncePerFlight(t *testing.T) {
 		done.Add(2 * callers)
 		for i := range 2 * callers {
 			k := i % 2
-			go func() {
+			go func(k int) {
 				defer done.Done()
 				started.Done()
 				in, err := c.load(infoID{key: string(rune('a' + k))}, func() (*info, bool, error) {
 					reads[k].Add(1)
 					started.Wait()
-					time.Sleep(50 * time.Millisecond) // the others reach load meanwhile
+					// All callers have entered load. Wait deterministically for
+					// both flights to arrive (entries for 'a' and 'b'), by polling.
+					for i := 0; i < 500; i++ {
+						c.mu.Lock()
+						_, hasA := c.flights[infoID{key: "a"}]
+						_, hasB := c.flights[infoID{key: "b"}]
+						c.mu.Unlock()
+						if hasA && hasB {
+							break
+						}
+						time.Sleep(500 * time.Microsecond)
+					}
 					return &info{id: "o/m", weight: infoBytes/2 + 1}, true, nil
 				})
 				if err != nil || in.id != "o/m" {
 					t.Errorf("load: %v %v", in, err)
 				}
-			}()
+			}(k)
 		}
 		done.Wait()
 		for k := range 2 {
@@ -277,6 +288,34 @@ func TestInfoWeightBoundsItsHeap(t *testing.T) {
 	runtime.KeepAlive(doc)
 }
 
+// stripXet rejects invalid UTF-8 (the Hub always sends valid UTF-8; the
+// fast path checks and the slow path re-encodes), and its output is at most
+// twice the input (U+2028/U+2029 become 6-byte escape sequences).
+func TestStripXetInvalidUTF8(t *testing.T) {
+	// Invalid UTF-8 is refused on the fast path.
+	bad := []byte{0xFF}
+	if _, err := stripXet(bad); !errors.Is(err, errJSON) {
+		t.Errorf("fast path: invalid UTF-8 accepted")
+	}
+	// Invalid UTF-8 is refused on the slow path (contains "xet" but invalid).
+	bad2 := []byte(`{"xet":1} ` + string([]byte{0xFF}))
+	if _, err := stripXet(bad2); !errors.Is(err, errJSON) {
+		t.Errorf("slow path: invalid UTF-8 accepted")
+	}
+	// A document full of U+2028 with an xetHash member expands (each U+2028
+	// becomes  , 6 bytes) but stays within 2x: 1000 bytes → 6000 bytes
+	// for the escaping, plus overhead.
+	u2028 := strings.Repeat(" ", 100)
+	in := `{"xetHash":"x","d":"` + u2028 + `"}`
+	out, err := stripXet([]byte(in))
+	if err != nil {
+		t.Fatalf("valid UTF-8 rejected: %v", err)
+	}
+	if len(out) > 2*len(in) {
+		t.Errorf("output %d bytes, want ≤ 2×input %d", len(out), len(in))
+	}
+}
+
 // A parse that panics does not leave its flight open (the re-review of Plan
 // U, R-M1): the request that ran it panics on, which the server's recoverer
 // answers as it does any handler's panic, and every request that waited for
@@ -301,7 +340,22 @@ func TestAPanickingParseReleasesItsFlight(t *testing.T) {
 		_, err := c.load(id, func() (*info, bool, error) { return nil, false, errors.New("the waiter ran its own parse") })
 		waited <- err
 	}()
-	time.Sleep(20 * time.Millisecond) // the waiter reaches the flight
+	// Wait deterministically for the waiter to reach the flight. The waiter
+	// calls load(), which acquires the lock and finds the flight. The parse is
+	// still blocked at <-release, so the waiter receives the flight's done
+	// channel. Poll until the owner's flight is there.
+	for i := 0; i < 1000; i++ {
+		c.mu.Lock()
+		_, ok := c.flights[id]
+		c.mu.Unlock()
+		if ok {
+			// Flight is ready. Give the waiter one more cycle to find it and
+			// reach <-fl.done.
+			time.Sleep(100 * time.Microsecond)
+			break
+		}
+		time.Sleep(50 * time.Microsecond)
+	}
 	close(release)
 	select {
 	case v := <-owner:
