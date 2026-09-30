@@ -27,14 +27,24 @@ runs:
         HUB_USER: ${{ inputs.dockerhub-username }}
         HUB_TOKEN: ${{ inputs.dockerhub-token }}
       run: |
+        # A mirror or a token that does not log in falls through to the next
+        # source: a demo instance that is down never fails a pull request (§3.4).
+        mirror= why="no mirror is configured"
         if [ -n "$MIRROR" ] && [ -n "$MIRROR_TOKEN" ]; then
           # KissMirror ignores a Basic username; the guides write "token".
-          echo "$MIRROR_TOKEN" | docker login "$MIRROR" --username token --password-stdin
+          if echo "$MIRROR_TOKEN" | docker login "$MIRROR" --username token --password-stdin >/dev/null 2>&1; then
+            mirror=ok
+          else
+            why="the mirror's login failed"
+            echo "::warning::The mirror $MIRROR is configured but unreachable, or its token is refused; falling back."
+          fi
+        fi
+        if [ -n "$mirror" ]; then
           echo "KISSMIRROR_E2E_IMAGE_MIRROR=$MIRROR" >> "$GITHUB_ENV"
           echo "The rows' images come through $MIRROR."
-        elif [ -n "$HUB_TOKEN" ]; then
-          echo "$HUB_TOKEN" | docker login --username "$HUB_USER" --password-stdin
+        elif [ -n "$HUB_USER" ] && [ -n "$HUB_TOKEN" ] &&
+          echo "$HUB_TOKEN" | docker login --username "$HUB_USER" --password-stdin >/dev/null 2>&1; then
           echo "The rows' images come from their registries, logged in to Docker Hub."
         else
-          echo "The rows' images come from their registries, anonymously."
+          echo "::warning::The rows' images come from their registries, anonymously: $why."
         fi

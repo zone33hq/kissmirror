@@ -150,6 +150,7 @@ jobs:
     needs: [gate, publish]
     runs-on: ${{ matrix.runner }}
     permissions:
+      attestations: read
       contents: read
       issues: write
       packages: read
