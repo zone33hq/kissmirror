@@ -319,6 +319,8 @@ func TestGuidesOllama(t *testing.T) {
 	for _, want := range []string{
 		"`ollama pull` through KissMirror is not supported yet (the Ollama client needs the registry to redirect downloads to another host); download the GGUF through this repo instead.",
 		"GGUF is no refused class",
+		"The snippet writes ./models and a Modelfile in the current directory, and overwrites a Modelfile there: run it in an empty directory.",
+		"Large models are published as split GGUFs (`*-00001-of-0000N.gguf`); ollama create needs a single-file quantisation, so pick one.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("ollama pitfalls lack %q:\n%s", want, text)

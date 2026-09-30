@@ -512,7 +512,7 @@ func warnMavenGroupNames(cfg *config.Config, log *slog.Logger, events *metrics.E
 }
 
 // ollamaPullWarning is the start-up warning of AI spec §14.5.
-const ollamaPullWarning = "an oci repo has registry.ollama.ai as an upstream, but `ollama pull` through KissMirror is not supported yet: the Ollama client needs the registry to redirect downloads to another host. Download the model's GGUF file through an hf repo instead (the hf guide Use a model with Ollama)"
+const ollamaPullWarning = "an oci repo has registry.ollama.ai as an upstream, but `ollama pull` through KissMirror is not supported yet: the Ollama client needs the registry to redirect downloads to another host. Download the model's GGUF file through an hf repo instead (the hf guide \"Use a model with Ollama\")"
 
 // ollamaRegistry is the host of Ollama's registry, which the Ollama client
 // pulls from.

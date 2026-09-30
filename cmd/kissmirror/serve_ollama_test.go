@@ -49,7 +49,7 @@ func TestWarnOllamaUpstream(t *testing.T) {
 				t.Fatalf("%d lines: %s", len(lines), text)
 			}
 			repos := `"repos":["` + strings.ReplaceAll(tc.want, ",", `","`) + `"]`
-			for _, want := range []string{`"level":"WARN"`, ollamaPullWarning, repos} {
+			for _, want := range []string{`"level":"WARN"`, strings.ReplaceAll(ollamaPullWarning, `"`, `\"`), repos} {
 				if !strings.Contains(text, want) {
 					t.Errorf("the line lacks %s: %s", want, text)
 				}

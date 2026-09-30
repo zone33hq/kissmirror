@@ -7499,8 +7499,8 @@ rows:
   # image, against the family's tiny llama on the fixture Hub, whose weights
   # answer "ok" to any prompt: ollama show reads the file's metadata and
   # ollama run loads its tensors on the CPU. The second run, in a fresh
-  # container, reaches no upstream. The image is about 3.8 GB on amd64
-  # (2.8 GB on arm64): it carries the GPU runtimes the row does not use.
+  # container, reaches no upstream. The image is about 3.8 GB to download on amd64
+  # (2.8 GB on arm64), more unpacked: it carries the GPU runtimes the row does not use.
   - id: hf-ollama
     title: "Ollama 0.34.4: a GGUF file downloaded with hf download through the mirror, imported with ollama create, shown and run, cold then warm"
     image: ollama/ollama

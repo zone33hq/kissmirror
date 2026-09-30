@@ -722,7 +722,7 @@ func TestHubCommitsAndDiscussions(t *testing.T) {
 // Ollama's loaders start reading one (GGUF v3): the header, every key, every
 // tensor's shape and offset, and the data aligned and in bounds. Ollama's
 // create and show read no more than this; its run loads the tensors, which
-// the ollama-gguf row does.
+// the hf-ollama row does.
 func TestHubGGUFIsAGGUF(t *testing.T) {
 	h, n := fixture.NewHub(fixture.HubOptions{Families: []string{"demo"}}), fixture.HFFamily("demo")
 	repo := h.Model(n.GGUF)
