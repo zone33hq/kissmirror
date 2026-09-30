@@ -179,6 +179,7 @@ func (c *infoCache) load(id infoID, read func() (in *info, keep bool, err error)
 		return el.Value.(*infoItem).in, nil
 	}
 	if fl, ok := c.flights[id]; ok {
+		fl.waiters++
 		c.mu.Unlock()
 		<-fl.done
 		return fl.in, fl.err
@@ -213,9 +214,11 @@ func (c *infoCache) release(id infoID, fl *parseFlight) {
 }
 
 // parseFlight is one parse of an info, shared by the callers that asked
-// for it while it ran.
+// for it while it ran. Tests read waiters to detect when all concurrent
+// callers have joined the flight.
 type parseFlight struct {
-	done chan struct{}
-	in   *info
-	err  error
+	done    chan struct{}
+	in      *info
+	err     error
+	waiters int // incremented when a caller joins, read by tests
 }

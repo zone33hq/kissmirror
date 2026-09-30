@@ -222,17 +222,21 @@ func TestInfoParsedOncePerFlight(t *testing.T) {
 				in, err := c.load(infoID{key: string(rune('a' + k))}, func() (*info, bool, error) {
 					reads[k].Add(1)
 					started.Wait()
-					// All callers have entered load. Wait deterministically for
-					// both flights to arrive (entries for 'a' and 'b'), by polling.
-					for i := 0; i < 500; i++ {
+					// All 2*callers callers have entered load. Wait deterministically for
+					// both flights to have all their waiters joined, by polling.
+					for i := 0; i < 10000; i++ {
 						c.mu.Lock()
-						_, hasA := c.flights[infoID{key: "a"}]
-						_, hasB := c.flights[infoID{key: "b"}]
-						c.mu.Unlock()
+						flA, hasA := c.flights[infoID{key: "a"}]
+						flB, hasB := c.flights[infoID{key: "b"}]
+						waitersOK := false
 						if hasA && hasB {
+							waitersOK = flA.waiters == callers && flB.waiters == callers
+						}
+						c.mu.Unlock()
+						if hasA && hasB && waitersOK {
 							break
 						}
-						time.Sleep(500 * time.Microsecond)
+						runtime.Gosched()
 					}
 					return &info{id: "o/m", weight: infoBytes/2 + 1}, true, nil
 				})
@@ -314,6 +318,9 @@ func TestStripXetInvalidUTF8(t *testing.T) {
 	if len(out) > 2*len(in) {
 		t.Errorf("output %d bytes, want ≤ 2×input %d", len(out), len(in))
 	}
+	if strings.Contains(string(out), "xetHash") {
+		t.Errorf("xetHash member remains in output: %s", out)
+	}
 }
 
 // A parse that panics does not leave its flight open (the re-review of Plan
@@ -340,21 +347,21 @@ func TestAPanickingParseReleasesItsFlight(t *testing.T) {
 		_, err := c.load(id, func() (*info, bool, error) { return nil, false, errors.New("the waiter ran its own parse") })
 		waited <- err
 	}()
-	// Wait deterministically for the waiter to reach the flight. The waiter
-	// calls load(), which acquires the lock and finds the flight. The parse is
-	// still blocked at <-release, so the waiter receives the flight's done
-	// channel. Poll until the owner's flight is there.
-	for i := 0; i < 1000; i++ {
+	// Wait deterministically for the waiter to join the flight. The owner's
+	// flight is created immediately; the waiter then calls load() and joins
+	// it, incrementing its waiters count from 0 to 1. Poll until waiters==1.
+	for i := 0; i < 10000; i++ {
 		c.mu.Lock()
-		_, ok := c.flights[id]
+		fl, ok := c.flights[id]
+		hasWaiter := ok && fl.waiters == 1
 		c.mu.Unlock()
-		if ok {
-			// Flight is ready. Give the waiter one more cycle to find it and
-			// reach <-fl.done.
-			time.Sleep(100 * time.Microsecond)
+		if hasWaiter {
 			break
 		}
-		time.Sleep(50 * time.Microsecond)
+		if i == 9999 {
+			t.Fatal("waiter did not join the flight within 10000 iterations")
+		}
+		runtime.Gosched()
 	}
 	close(release)
 	select {
