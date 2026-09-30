@@ -108,9 +108,26 @@ func dockerEnv(t *testing.T, tag string, stdin string, env []string, args ...str
 }
 
 // pull fetches an image and fails the row if it cannot: a pull failure is not
-// a client failure, and saying so saves a long hunt.
+// a client failure, and saying so saves a long hunt. With an image mirror
+// (imageMirrorEnv), the image is fetched through it first: a tag is then given
+// its original name back, so that a Dockerfile's FROM finds it locally, and a
+// digest is run by its mirror name (runRef). An image the mirror does not
+// serve is pulled directly, and the log says so.
 func pull(t *testing.T, tag, ref string) {
 	t.Helper()
+	if m := mirrorRef(os.Getenv(imageMirrorEnv), ref); m != "" {
+		out, code := docker(t, tag, "", "pull", "--quiet", m)
+		if code == 0 {
+			if !strings.Contains(ref, "@") {
+				if out, code := docker(t, tag, "", "tag", m, ref); code != 0 {
+					t.Fatalf("docker tag %s %s failed (%d):\n%s", m, ref, code, out)
+				}
+			}
+			mirrored.Store(ref, m)
+			return
+		}
+		t.Logf("[%s] the image mirror did not serve %s (%d), pulling %s directly:\n%s", tag, m, code, ref, out)
+	}
 	if out, code := docker(t, tag, "", "pull", "--quiet", ref); code != 0 {
 		t.Fatalf("docker pull %s failed (%d):\n%s", ref, code, out)
 	}
@@ -169,7 +186,7 @@ func (in *instance) runArgs(r *Row) []string {
 		args = append(args, "-e", writeTokenEnv)
 	}
 	args = append(args, "-e", runEnv)
-	args = append(args, "--entrypoint", r.Entrypoint, r.Ref(), "-s")
+	args = append(args, "--entrypoint", r.Entrypoint, runRef(r.Ref()), "-s")
 	return args
 }
 
