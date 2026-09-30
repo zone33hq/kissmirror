@@ -160,6 +160,9 @@ func FuzzStripXet(f *testing.F) {
 		if err != nil {
 			return
 		}
+		if len(out) > 2*len(doc) { // the bound stripXet states (review of Task 5)
+			t.Fatalf("%q: len(out)=%d > 2*len(doc)=%d", doc, len(out), 2*len(doc))
+		}
 		var got any
 		dec := json.NewDecoder(bytes.NewReader(out))
 		dec.UseNumber()
@@ -218,6 +221,41 @@ func FuzzParseInfo(f *testing.F) {
 			if !validPath(d) {
 				t.Fatalf("dir %q", d)
 			}
+		}
+	})
+}
+
+// FuzzRequestInputs checks what a client sends besides the path: a
+// paths-info body (U9), a tree query (U11) and a Link the upstream sends.
+// What is accepted is what the Hub reads, and nothing else.
+func FuzzRequestInputs(f *testing.F) {
+	f.Add("application/x-www-form-urlencoded", "paths=a&paths=b/c&expand=true", "recursive=true&expand=false&limit=5&cursor=abc", `<https://h/x?cursor=ab%3D>; rel="next"`)
+	f.Add("application/json", `{"paths":["a","a"],"expand":true}`, "cursor=%00", `<x>; rel="prev"`)
+	f.Fuzz(func(t *testing.T, ct, body, query, link string) {
+		if paths, _, ok := readPathsInfo(ct, []byte(body)); ok {
+			if len(paths) == 0 || !slices.IsSorted(paths) || len(slices.Compact(slices.Clone(paths))) != len(paths) {
+				t.Fatalf("paths %q", paths)
+			}
+			for _, p := range paths {
+				if !validPath(p) {
+					t.Fatalf("path %q", p)
+				}
+			}
+		}
+		if v, err := url.ParseQuery(query); err == nil {
+			if q, ok := treeQuery(v); ok {
+				for k := range q {
+					if k != "recursive" && k != "expand" && k != "limit" && k != "cursor" {
+						t.Fatalf("query key %q", k)
+					}
+				}
+				if c := q.Get("cursor"); c != "" && !validCursor(c) {
+					t.Fatalf("cursor %q", c)
+				}
+			}
+		}
+		if c, err := nextCursor(link); err == nil && c != "" && !validCursor(c) {
+			t.Fatalf("cursor %q of %q", c, link)
 		}
 	})
 }
