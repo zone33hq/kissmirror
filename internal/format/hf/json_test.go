@@ -223,18 +223,31 @@ func TestInfoParsedOncePerFlight(t *testing.T) {
 					reads[k].Add(1)
 					started.Wait()
 					// All 2*callers callers have entered load. Wait deterministically for
-					// both flights to have all their waiters joined, by polling.
-					for i := 0; i < 10000; i++ {
+					// our own flight to have all its waiters joined. The owner isn't counted,
+					// so expect callers-1 waiters. Poll with a 5 second deadline.
+					deadline := time.Now().Add(5 * time.Second)
+					ourID := infoID{key: string(rune('a' + k))}
+					for {
 						c.mu.Lock()
-						flA, hasA := c.flights[infoID{key: "a"}]
-						flB, hasB := c.flights[infoID{key: "b"}]
-						waitersOK := false
-						if hasA && hasB {
-							waitersOK = flA.waiters == callers && flB.waiters == callers
-						}
+						fl, ok := c.flights[ourID]
+						waitersOK := ok && fl.waiters == callers-1
 						c.mu.Unlock()
-						if hasA && hasB && waitersOK {
+						if waitersOK {
 							break
+						}
+						if time.Now().After(deadline) {
+							t.Errorf("flight %c did not reach expected waiters %d within 5s: exists=%v, waiters=%d",
+								rune('a'+k), callers-1, ok, func() int {
+									if ok {
+										c.mu.Lock()
+										defer c.mu.Unlock()
+										if fl, ok := c.flights[ourID]; ok {
+											return fl.waiters
+										}
+									}
+									return -1
+								}())
+							return &info{id: "o/m", weight: infoBytes/2 + 1}, true, nil
 						}
 						runtime.Gosched()
 					}
@@ -349,8 +362,9 @@ func TestAPanickingParseReleasesItsFlight(t *testing.T) {
 	}()
 	// Wait deterministically for the waiter to join the flight. The owner's
 	// flight is created immediately; the waiter then calls load() and joins
-	// it, incrementing its waiters count from 0 to 1. Poll until waiters==1.
-	for i := 0; i < 10000; i++ {
+	// it, incrementing its waiters count from 0 to 1. Poll with a 5 second deadline.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
 		c.mu.Lock()
 		fl, ok := c.flights[id]
 		hasWaiter := ok && fl.waiters == 1
@@ -358,8 +372,18 @@ func TestAPanickingParseReleasesItsFlight(t *testing.T) {
 		if hasWaiter {
 			break
 		}
-		if i == 9999 {
-			t.Fatal("waiter did not join the flight within 10000 iterations")
+		if time.Now().After(deadline) {
+			t.Fatalf("waiter did not join the flight within 5s: flight exists=%v, waiters=%d",
+				ok, func() int {
+					if ok {
+						c.mu.Lock()
+						defer c.mu.Unlock()
+						if fl, ok := c.flights[id]; ok {
+							return fl.waiters
+						}
+					}
+					return -1
+				}())
 		}
 		runtime.Gosched()
 	}
