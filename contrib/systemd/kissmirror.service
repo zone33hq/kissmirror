@@ -7,9 +7,12 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Create the user and the data directory before the first start:
+# The .deb and .rpm packages install this file, the binary in /usr/bin and the
+# configuration in /etc/kissmirror (CI spec §5). Installed by hand from an
+# archive, put the binary in /usr/bin too, write the configuration with
+# `kissmirror init > /etc/kissmirror/kissmirror.yaml`, and create the user
+# before the first start (systemd creates the data directory, StateDirectory):
 #   useradd --system --home-dir /var/lib/kissmirror --shell /usr/sbin/nologin kissmirror
-#   install -d -o kissmirror -g kissmirror -m 0750 /var/lib/kissmirror
 #
 # Back up /var/lib/kissmirror/auth/ and /var/lib/kissmirror/audit/: the users,
 # service accounts, groups and tokens, and the audit log (auth spec §5.4).
@@ -37,22 +40,23 @@ Type=simple
 # an audit file) that serve cannot write.
 User=kissmirror
 Group=kissmirror
-# No --config: the built-in defaults serve the demo set, /pypi/ from pypi.org
-# and /v2/ from Docker Hub, and a unit that names a file which does not exist
-# fails at start (`kissmirror init` prints a starter). To configure the
-# instance, write /etc/kissmirror/kissmirror.yaml and add the flag with a
-# drop-in, which survives an upgrade of this file:
+# The configuration is /etc/kissmirror/kissmirror.yaml, which the packages ship
+# (the output of `kissmirror init`) and keep across upgrades once edited; a
+# unit that names a file which does not exist fails at start. --data pins the
+# data directory to the one this unit lets the service write (StateDirectory,
+# ReadWritePaths): it overrides `data` in the file. To change the command line,
+# use a drop-in, which survives an upgrade of this file:
 #
 #   systemctl edit kissmirror
 #   [Service]
 #   ExecStart=
-#   ExecStart=/usr/local/bin/kissmirror serve --config /etc/kissmirror/kissmirror.yaml --data /var/lib/kissmirror
+#   ExecStart=/usr/bin/kissmirror serve --config /etc/kissmirror/staging.yaml --data /var/lib/kissmirror
 #
 # On a shared filesystem — /var/lib on a volume the mirror is a minor tenant of
 # — set `cleanup.max_size` in that file: without it only the free-space rule
 # applies, and a disk that something else filled makes cleanup delete the whole
 # cache to no effect (spec §10, rule 3).
-ExecStart=/usr/local/bin/kissmirror serve --data /var/lib/kissmirror
+ExecStart=/usr/bin/kissmirror serve --config /etc/kissmirror/kissmirror.yaml --data /var/lib/kissmirror
 # No ExecReload: `serve` handles SIGINT and SIGTERM only (spec §11.1), and
 # SIGHUP's default action kills a Go process — `systemctl reload` would be a
 # crash followed by Restart=on-failure. A configuration change is a restart.

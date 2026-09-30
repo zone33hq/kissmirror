@@ -60,6 +60,41 @@ archives:
         strip_parent: true
         info: *committime
 
+nfpms:
+  - id: packages
+    ids: [kissmirror]
+    package_name: kissmirror
+    vendor: Zone33 Technologies SASU
+    homepage: https://github.com/zone33hq/kissmirror
+    maintainer: Zone33 Technologies <jonathan@zone33.fr>
+    description: A pull-through cache and artifact repository for PyPI, npm, OCI, apt, RPM, apk, Maven and raw, in one binary.
+    license: Apache-2.0
+    formats: [deb, rpm]
+    bindir: /usr/bin
+    file_name_template: "{{ .ConventionalFileName }}"
+    mtime: "{{ .CommitDate }}"
+    contents:
+      - src: contrib/systemd/kissmirror.service
+        dst: /usr/lib/systemd/system/kissmirror.service
+        file_info:
+          mode: 0644
+      - src: packaging/kissmirror.yaml
+        dst: /etc/kissmirror/kissmirror.yaml
+        type: config|noreplace
+        file_info:
+          mode: 0644
+    # The preinstall script creates the account with groupadd and useradd.
+    overrides:
+      deb:
+        dependencies: [passwd]
+      rpm:
+        dependencies: [shadow-utils]
+    scripts:
+      preinstall: packaging/scripts/preinstall.sh
+      postinstall: packaging/scripts/postinstall.sh
+      preremove: packaging/scripts/preremove.sh
+      postremove: packaging/scripts/postremove.sh
+
 checksum:
   name_template: checksums.txt
   algorithm: sha256
@@ -67,6 +102,8 @@ checksum:
 sboms:
   - id: archive-sboms
     artifacts: archive
+  - id: package-sboms
+    artifacts: package
 
 dockers_v2:
   # X.Y.Z always; X.Y and X on a stable release (X only when it is the highest

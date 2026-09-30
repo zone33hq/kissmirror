@@ -3,7 +3,7 @@ export CGO_ENABLED = 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -X github.com/zone33hq/kissmirror/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build test vet fuzz fuzz-list tidy release-snapshot edge-image e2e e2e-quick e2e-edge e2e-upgrade e2e-live demo e2e-demo crash bench loadgen \
+.PHONY: build test vet fuzz fuzz-list tidy release-snapshot package-test edge-image e2e e2e-quick e2e-edge e2e-upgrade e2e-live demo e2e-demo crash bench loadgen \
 	bench-cloud bench-cloud-up bench-cloud-down
 
 build:
@@ -53,6 +53,22 @@ GORELEASER_VERSION = v2.18.2
 GORELEASER ?= $(GO) run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION)
 release-snapshot:
 	KISSMIRROR_VERSION=$$(packaging/version.sh) $(GORELEASER) release --snapshot --clean
+
+# The package tests (CI spec §5.4): packaging/test.sh in each supported
+# distribution's image, against the packages in dist/ for this machine's
+# architecture. Run release-snapshot first.
+PACKAGE_IMAGES = debian:12 ubuntu:24.04 rockylinux:9 amazonlinux:2023
+package-test:
+	@arch=$$($(GO) env GOARCH); rpmarch=$$([ $$arch = amd64 ] && echo x86_64 || echo aarch64); \
+	for img in $(PACKAGE_IMAGES); do \
+		case $$img in \
+		debian:* | ubuntu:*) pkg=$$(ls dist/kissmirror_*_$$arch.deb) ;; \
+		*) pkg=$$(ls dist/kissmirror-*.$$rpmarch.rpm) ;; \
+		esac; \
+		echo "== $$img $$pkg"; \
+		docker run --rm --platform linux/$$arch -v $(CURDIR)/dist:/dist:ro \
+			-v $(CURDIR)/packaging/test.sh:/test.sh:ro $$img sh /test.sh /$$pkg || exit 1; \
+	done
 
 # The edge image (CI spec §4.5): this commit's binaries, built by GoReleaser,
 # in one multi-arch image tagged edge and sha-<short commit>. EDGE_PUSH=1
