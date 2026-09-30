@@ -118,7 +118,7 @@ $ kissmirror init --formats pypi,npm > kissmirror.yaml
 ```
 
 - **Stdout only.** `init` never writes a file, so it can never overwrite one, and it works in scripts, Dockerfiles and configuration management.
-- **`--formats`** is a comma-separated list. Each item is a format name, which selects every catalogue entry of that format; a catalogue repo name, which selects that entry; or `all`, which selects every entry. Items may be mixed (`oci,npm` or `docker,ghcr`). An unknown item, or an empty list, is an error on stderr that lists the valid format and repo names, with exit code 2 and nothing on stdout.
+- **`--formats`** is a comma-separated list. Each item is a format name, which selects every catalogue entry of that format except the extra ones (§11.2); a catalogue repo name, which selects that entry; or `all`, which selects every entry. Items may be mixed (`oci,npm` or `docker,ghcr`). An unknown item, or an empty list, is an error on stderr that lists the valid format and repo names, with exit code 2 and nothing on stdout.
 - **Without `--formats`,** the selection is the demo set, `pypi` and `docker`.
 
 The output, for `--formats pypi,npm`:
@@ -131,13 +131,26 @@ listen: ":8080"
 data: /var/lib/kissmirror
 repos:
   # pypi
-  pypi:                  # the Python Package Index
-  # oci
-  # docker:              # Docker Hub; the default repo for bare /v2/ paths
-  # ghcr:                # GitHub Container Registry
+  pypi:                            # the Python Package Index
+  # pypi, extra: selected by name, not by --formats pypi
+  # pytorch-cpu:                   # PyTorch CPU wheels; every torch release; torch's --index-url is <mirror>/pytorch-cpu/simple/
   # …
+  # nvidia-pypi:                   # NVIDIA's Python index (pypi.nvidia.com), for the nvidia-* packages it publishes
+  # oci
+  # docker:                        # Docker Hub; the default repo for bare /v2/ paths
+  # ghcr:                          # GitHub Container Registry
+  # …
+  # oci, extra: selected by name, not by --formats oci
+  # nvcr:                          # NVIDIA's NGC catalogue (nvcr.io); private images need the upstream's auth
   # npm
-  npm:                   # the public npm registry
+  npm:                             # the public npm registry
+  # …
+```
+
+and, on stderr:
+
+```
+kissmirror: extra repos are selected by name only, left out: pytorch-cpu, pytorch-cu126, pytorch-cu130, pytorch-cu132, nvidia-pypi (for example --formats pypi,npm,pytorch-cpu)
 ```
 
 - **Every catalogue entry appears,** in catalogue order under a comment naming its format, with its note as a trailing comment. The selected ones are written as `  <name>:`, the others as `  # <name>:`.
@@ -241,3 +254,14 @@ The drafting of Plan I and its review settled what this spec left open. Where th
 - **`/_status` gives `last_used: null`** while the last uses are unknown, as the page's "unknown" says.
 - **Upgrade note:** `builtin_repos` is gone; a file with its own `repos:` serves those repos only; `kissmirror presets` and the start-up line show what is on. An own repo whose name a later release adds to the catalogue keeps its own upstreams (it is labelled `builtin` in the start-up line if its format matches); one with another format fails with `format … differs from the built-in repo`.
 - **Open (follow-up):** the `blob_hosts` of the quay, mcr, k8s and ecr-public presets are empty, so `kissmirror presets` lists only their registry hosts although their blobs are served from other hosts; they are to be verified live and filled. The Dockerfile guide's check text still promises hits when nothing is rewritten.
+
+### 11.2 Amendments during the drafting of Plan T (2026-09-29)
+
+The AI spec's plan 1 adds twelve catalogue entries for GPU and AI stacks. Under §4 as written, `init --formats apt` (or `rpm`, `pypi`, `oci`) would select them, and so open paths to NVIDIA, AMD and PyTorch for a site that asked for Debian and Ubuntu. They are selected by name instead.
+
+- **§2.2, `extra:`.** A catalogue entry may carry `extra: true`, a specialist entry that a user adds by name. Like `note:`, it describes the entry, it is not a repo setting: a user's `extra:` under `repos:` is an unknown key, and a listed extra entry is a repo like any other. `pytorch-cpu`, `pytorch-cu126`, `pytorch-cu130`, `pytorch-cu132`, `nvidia-pypi`, `nvcr`, `cuda`, `nvidia-container-toolkit`, `rocm`, `cuda-rpm`, `nvidia-container-toolkit-rpm` and `rocm-rpm` are extra; the demo set is not. Every format keeps at least one entry that is not extra, which the embedded defaults are checked for: a format made of extra entries alone would select nothing, and a `repos:` with every line commented out loads as the demo set (§2.1).
+- **§3.** An extra entry's name is followed by ` *` in the REPO column (a word of its own, so the name copies alone), and the table ends with one line explaining it: ``* extra: `kissmirror init --formats <format>` leaves it out; name it to add it (--formats cuda, or cuda: under repos:)``. The line is written only when a row carries the mark, so `--format npm` has none.
+- **§4, `--formats`.** A format item selects every catalogue entry of that format **except the extra ones**. A catalogue repo name selects that entry, extra or not, and `all` still selects every entry (its warning counts them all). When a format item leaves extra entries out and no other item names them, `init` says so on stderr, after the `all` warning if any, without changing the exit code: `kissmirror: extra repos are selected by name only, left out: cuda, nvidia-container-toolkit, rocm (for example --formats apt,cuda)`. `init -h` names the extra repos.
+- **§4, the file.** Within its format, the extra entries follow the others under a heading of their own, `  # <format>, extra: selected by name, not by --formats <format>`; a format with no extra entry has no such heading. The note column is unchanged. The "output always loads" test takes the rule into account: a format case expects the format's entries that are not extra, a name case the entry alone.
+- **§5.3.** Unchanged: the dashboard's list of built-in repos not listed already gives each one by name, with the line to add.
+- **§10, acceptance 4** reads: for every format (its entries that are not extra), every catalogue name and `all`, `init` prints a file that `serve` loads with exactly that selection.

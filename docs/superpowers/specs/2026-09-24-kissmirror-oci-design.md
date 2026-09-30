@@ -318,3 +318,8 @@ The code of Plan E was drafted, reviewed with a live probe and fixed before this
 - §6.2, §6.3 (2026-09-25, after the final review): a manifest answered under a tag URL is `Cache-Control: no-cache`; under its digest URL it stays immutable.
 - §7.1 (2026-09-25): a token realm that refuses the scope (403, or 401 with no credentials sent) means not found, like the registry's own refusal; a realm 401 to sent credentials, a realm 5xx or a transport failure stay upstream errors.
 - Step-1 spec §4.1 (2026-09-25): the data directory marker is `{"format": 2}`; a format-1 directory is upgraded at open (the marker rewritten), a newer marker is refused. A step-1 binary therefore refuses a step-2 directory instead of reconciling its blob references away; a rollback to step 1 needs the marker put back by hand, after which step 1's reconcile removes the references and the blobs tree is left untouched.
+
+## 16. Amendments of 2026-09-29 (AI spec, Plans T and U)
+
+- **§6.3, Accept (Plan T).** A manifest request forwards every `Accept` line joined with `, ` (the hosted OCI plan's ruling S18), bounded at 8 KiB: a longer value is replaced by the four manifest types the mirror sends for a tag. nvcr.io answers a manifest by digest 404 unless `Accept` lists its type, and dockerd sends one line per type.
+- **§7.1, challenges (Plan U).** A `WWW-Authenticate: Bearer` whose realm is not an absolute http(s) URL is no challenge (the Hugging Face Hub answers every anonymous refusal with `realm="Authentication required"`). A registry that sends such a realm with a 401 has that 401 read as not found: negatively cached, the next candidate asked, the breaker not told. It was a 502. No known registry does this.

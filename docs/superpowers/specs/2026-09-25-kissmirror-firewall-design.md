@@ -470,3 +470,8 @@ The `firewall` package exposes one function that gives, for a subject and a repo
 - Trivy matches `pkg:rpm` and `pkg:apk` purls with a `distro` qualifier as it does `pkg:deb`; the first plan checks it on fixtures, and a distro it cannot match is `unavailable`.
 - The `Last-Modified` of a POM on Maven Central, Google's repository and the Gradle plugin portal is the version's publication time; the first plan checks it on known versions, and Maven has no cooldown if it is not.
 - The ICAP driver and `scan_content` belong to the second plan (content).
+
+## 17. Amendments of 2026-09-29 (AI spec)
+
+- The `hf` format (AI spec §5 to §10) is `unavailable` in the first version of the firewall. Its own policy (`gated`, `refuse`, `allow`, AI spec §8) decides by repo id and file name before any byte is served, and needs no scanner.
+- Deferred: scanning pickle files (modelscan or picklescan behind the files call of §16.1), which would refine the name rule of AI spec §8.2 without changing it.

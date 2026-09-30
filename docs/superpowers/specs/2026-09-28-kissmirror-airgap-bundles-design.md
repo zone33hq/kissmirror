@@ -450,3 +450,8 @@ Plans 1 to 3 run in parallel with the firewall's plans. Plan 4 follows the firew
 - Revocations number in the thousands, not the millions; the set is held in memory.
 - The data directory marker moves by one, for `journal/`, `wanted/` and `bundles/`; an upgrade creates them empty.
 - The firewall's first plan exposes the function of firewall spec §16.4, which gives the verdict of a subject as `blocking` mode would; plan 4 depends on it and on nothing else of the firewall.
+
+## 16. Amendments of 2026-09-29 (AI spec)
+
+- **§3, §7.3.** The Hugging Face format (`hf`, AI spec §5 to §10) is a ninth proxy format. Its row of §7.3: a recorded blob brings the commit's `info` (which lists every file with its hashes), the tree pages recorded for that commit, and the refs (`refs/{models,datasets}/<id>/-/<rev>`) that resolved to it at recording; refs are the mutable companions, revalidated at sealing.
+- **§8.5.** `hf` is among the formats without a held-only filter: a file the inner side does not hold answers `EntryNotFound` and lands on the wanted journal. `paths-info` is relayed, not stored, so it answers 502 inside until a later step derives it from the held info (AI spec §14.2).
