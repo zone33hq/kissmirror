@@ -529,7 +529,7 @@ type fill struct {
 type flight struct {
 	done   chan struct{}
 	status int
-	header http.Header // the answer's headers, for a status the lookup does not act on
+	header http.Header // the answer's headers, whatever the status
 	page   *Page       // for a 200
 	err    error
 }

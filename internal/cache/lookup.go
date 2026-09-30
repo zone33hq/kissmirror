@@ -40,6 +40,8 @@ type LookupRequest struct {
 	// on it, as imageStatus does for a registry (tag.go): the Hub answers an
 	// anonymous request for a repo that does not exist with a 401 that
 	// carries no error code, which the hf format reads as a 404 (survey U8).
+	// A remap must never produce 200: the body of an error would be committed
+	// as the page.
 	Status func(status int, h http.Header) int
 	// Transform, when set, rewrites a 200 before it is committed: what it
 	// returns is what is stored and served, under the ETag, Last-Modified and

@@ -84,6 +84,34 @@ func TestTreePage(t *testing.T) {
 	if c, err := nextCursor(`<https://x/a?cursor=abc>; rel="prev", <https://x/a?cursor=def>; rel="next"`); err != nil || c != "def" {
 		t.Errorf("two links: %q %v", c, err)
 	}
+	// Every spelling of the next relation is read, and one that cannot be
+	// read fails instead of ending the listing (the final review of Plan U).
+	for _, l := range []string{
+		`<https://x/a?cursor=def>; rel=next`,
+		`<https://x/a?cursor=def>; REL="NEXT"`,
+		`<https://x/a?cursor=def>;rel=Next`,
+		`  <https://x/a?cursor=def> ; title="p"; rel="next" ; type="x"`,
+		`<https://x/a?cursor=def>; rel="next last"`,
+		`<https://x/a?cursor=abc>; rel="prev", <https://x/a?cursor=def>; rel=next`,
+	} {
+		if c, err := nextCursor(l); err != nil || c != "def" {
+			t.Errorf("%s: %q %v", l, c, err)
+		}
+	}
+	for _, l := range []string{
+		`<https://x/a?limit=2>; rel=next`,
+		`<https://x/a?cursor=%3Cbad%3E>; REL=NEXT`,
+		`<%zz>; rel=next`,
+		`https://x/a?cursor=def; rel=next`,
+		`<https://x/a?cursor=abc>; rel="prev", <https://x/a>; rel="Next"`,
+	} {
+		if c, err := nextCursor(l); !errors.Is(err, errJSON) {
+			t.Errorf("%s: %q %v, want errJSON", l, c, err)
+		}
+	}
+	if c, err := nextCursor(`<https://x/a?cursor=abc>; rel="prev"`); err != nil || c != "" {
+		t.Errorf("only prev: %q %v", c, err)
+	}
 }
 
 func TestReadRef(t *testing.T) {

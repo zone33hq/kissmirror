@@ -208,6 +208,9 @@ func TestHead(t *testing.T) {
 			t.Errorf("LFS %s: %q, want %q", k, lfs.Header.Get(k), v)
 		}
 	}
+	if lfs.Header.Get("X-KissMirror-Cache") == "" {
+		t.Errorf("a HEAD answer carries no X-KissMirror-Cache")
+	}
 	regular := g.head("/hf/org/tiny/resolve/" + sha + "/config.json")
 	if regular.StatusCode != 200 || regular.Header.Get("ETag") != `"`+gitSHA1(configV2)+`"` || regular.Header.Get("X-Linked-Etag") != "" ||
 		regular.Header.Get("Content-Length") != fmt.Sprint(len(configV2)) {

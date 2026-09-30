@@ -217,15 +217,25 @@ func readTreePage(b []byte) (treePage, error) {
 }
 
 // nextCursor is the cursor of the rel="next" URL of a Link header, "" when
-// there is no next page. A next link whose cursor cannot be read is an
-// upstream failure: a listing cut short would look complete.
+// there is no next page. A next link whose target or cursor cannot be read is
+// an upstream failure: a listing cut short would look complete, and the page
+// is stored for good. The rel parameter is matched as RFC 8288 has it: its
+// name and its values are case-insensitive, its value may be quoted or not,
+// and it may list several relations (the final review of Plan U).
 func nextCursor(link string) (string, error) {
 	for _, part := range splitLinks(link) {
-		start, end := strings.IndexByte(part, '<'), strings.IndexByte(part, '>')
-		if start < 0 || end < start || !strings.Contains(strings.ReplaceAll(part[end+1:], " ", ""), `rel="next"`) {
+		start, end := strings.IndexByte(part, '<'), strings.LastIndexByte(part, '>')
+		params := part
+		if start >= 0 && end > start {
+			params = part[end+1:]
+		}
+		if !relIsNext(params) {
 			continue
 		}
-		u, err := url.Parse(part[start+1 : end])
+		if start < 0 || end < start {
+			return "", fmt.Errorf("%w: the next link has no target", errJSON)
+		}
+		u, err := url.Parse(strings.TrimSpace(part[start+1 : end]))
 		if err != nil {
 			return "", fmt.Errorf("%w: the next link does not read", errJSON)
 		}
@@ -236,6 +246,23 @@ func nextCursor(link string) (string, error) {
 		return c, nil
 	}
 	return "", nil
+}
+
+// relIsNext says whether the parameters of a link carry a rel that names
+// "next", whatever its case, quoting or company.
+func relIsNext(params string) bool {
+	for _, p := range strings.Split(params, ";") {
+		name, val, ok := strings.Cut(p, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(name), "rel") {
+			continue
+		}
+		for _, r := range strings.Fields(strings.Trim(strings.TrimSpace(val), `"`)) {
+			if strings.EqualFold(r, "next") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // splitLinks splits a Link header into its links. A URL of the Hub's holds
