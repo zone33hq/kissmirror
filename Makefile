@@ -3,7 +3,7 @@ export CGO_ENABLED = 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -X github.com/zone33hq/kissmirror/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-edge e2e-upgrade e2e-live demo e2e-demo crash bench loadgen \
+.PHONY: build test vet fuzz fuzz-list tidy e2e e2e-quick e2e-edge e2e-upgrade e2e-live demo e2e-demo crash bench loadgen \
 	bench-cloud bench-cloud-up bench-cloud-down
 
 build:
@@ -21,39 +21,26 @@ vet:
 	$(GO) vet -tags bench ./test/...
 	gofmt -l . | tee /dev/stderr | test -z "$$(cat)"
 
-# Runs every fuzz target for 20 seconds each. Add new targets to FUZZ_TARGETS.
-FUZZ_TARGETS = ./internal/glob:FuzzMatch ./internal/config:FuzzMerge ./internal/store:FuzzValidateKey \
-	./internal/format/pypi:FuzzNormalize ./internal/format/pypi:FuzzParseJSON \
-	./internal/format/pypi:FuzzParseHTML ./internal/format/pypi:FuzzNegotiate \
-	./internal/format/npm:FuzzRewrite ./internal/format/npm:FuzzName ./internal/format/npm:FuzzStripLegacy \
-	./internal/format/apt:FuzzParseInRelease ./internal/format/apt:FuzzParseIndex \
-	./internal/auth:FuzzParseToken ./internal/auth:FuzzValidGrantRepo ./internal/authz:FuzzParseAuthorization
-FUZZ_TARGETS += ./internal/format/apk:FuzzAPKIndex ./internal/format/apk:FuzzAPKVerify
-FUZZ_TARGETS += ./internal/format/rpm:FuzzRPMRepomd ./internal/format/rpm:FuzzRPMPrimary
-FUZZ_TARGETS += ./internal/format/maven:FuzzMavenPath ./internal/format/maven:FuzzMavenChecksum
-FUZZ_TARGETS += ./internal/config:FuzzRetentionRules
-FUZZ_TARGETS += ./internal/format/raw:FuzzHostedRequest
-FUZZ_TARGETS += ./internal/format/pypi:FuzzUploadForm
-FUZZ_TARGETS += ./internal/format/pypi:FuzzDistFilename
-FUZZ_TARGETS += ./internal/format/pypi:FuzzPEP440
-FUZZ_TARGETS += ./internal/format/pypi:FuzzWheelMetadata
-FUZZ_TARGETS += ./internal/format/pypi:FuzzHostedPyPIUpload
-FUZZ_TARGETS += ./internal/format/npm:FuzzPublishBody
-FUZZ_TARGETS += ./internal/format/npm:FuzzPackageTar
-FUZZ_TARGETS += ./internal/format/npm:FuzzSemver
-FUZZ_TARGETS += ./internal/format/npm:FuzzMetaPut
-FUZZ_TARGETS += ./internal/format/npm:FuzzHostedNPMRequest
-FUZZ_TARGETS += ./internal/format/oci:FuzzOCIManifest
-FUZZ_TARGETS += ./internal/format/oci:FuzzContentRange
-FUZZ_TARGETS += ./internal/format/oci:FuzzHostedOCIRoute
-FUZZ_TARGETS += ./internal/format/oci:FuzzHostedOCIRequest
-FUZZ_TARGETS += ./internal/format/apt:FuzzFlatPaths
-FUZZ_TARGETS += ./internal/format/hf:FuzzParseRoute ./internal/format/hf:FuzzKeysNoPrefix
-FUZZ_TARGETS += ./internal/format/hf:FuzzStripXet ./internal/format/hf:FuzzParseInfo ./internal/format/hf:FuzzRequestInputs
+# Every fuzz target under cmd/ and internal/, as ./<package>:<Fuzz function>.
+# The list is derived, not kept by hand: a target nobody added to a list never
+# ran (CI spec §3.1), and test/repo checks the derivation against go/parser.
+FUZZ_TARGETS = $(shell grep -rE --include='*_test.go' '^func Fuzz[A-Za-z0-9_]*' cmd internal \
+	| sed -E 's|^(.*)/[^/]*:func (Fuzz[A-Za-z0-9_]*).*|./\1:\2|' | sort -u)
+# FUZZTIME is how long each target runs. FUZZ_SHARD=n/m runs the targets whose
+# position in the list, counted from 1, is n modulo m: CI splits the run into
+# parallel jobs with it.
+FUZZTIME ?= 20s
+FUZZ_SHARD ?= 1/1
+
+fuzz-list:
+	@printf '%s\n' $(FUZZ_TARGETS)
+
 fuzz:
-	@for t in $(FUZZ_TARGETS); do \
+	@n=$(firstword $(subst /, ,$(FUZZ_SHARD))); m=$(lastword $(subst /, ,$(FUZZ_SHARD))); i=0; \
+	for t in $(FUZZ_TARGETS); do \
+		i=$$((i + 1)); [ $$(( (i - 1) % m + 1 )) -eq $$n ] || continue; \
 		pkg=$${t%%:*}; name=$${t##*:}; \
-		$(GO) test $$pkg -run '^$$' -fuzz "^$$name$$" -fuzztime 20s || exit 1; \
+		$(GO) test $$pkg -run '^$$' -fuzz "^$$name$$" -fuzztime $(FUZZTIME) || exit 1; \
 	done
 
 tidy:
