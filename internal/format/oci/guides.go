@@ -300,6 +300,7 @@ var examples = map[string]string{
 	"mcr.microsoft.com": "dotnet/runtime-deps:8.0",
 	"registry.k8s.io":   "pause:3.10",
 	"public.ecr.aws":    "docker/library/alpine:3.20",
+	"nvcr.io":           "nvidia/distroless/go:v4.1.4",
 }
 
 func newView(d guides.Data) (view, error) {

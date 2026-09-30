@@ -195,11 +195,17 @@ func (h *repoHandler) unresolved(w http.ResponseWriter, r *http.Request, info ca
 // their platform when they are asked for (§8).
 func (h *repoHandler) serveManifest(w http.ResponseWriter, r *http.Request, req request, up *config.Upstream, hex string, tl tagLookup) {
 	platform, _ := h.f.platforms.get(hex)
+	// Every Accept line: skopeo sends one media type a line, six of them,
+	// and nvcr.io answers 404 to the first alone (Plan S ruling S18). A list
+	// longer than maxAccept is replaced by the four manifest types: the
+	// digest fixes the bytes whatever the list says.
+	accept := strings.Join(r.Header.Values("Accept"), ", ")
+	if len(accept) > maxAccept {
+		accept = cache.AcceptManifests
+	}
 	q := cache.ManifestRequest{
 		Repo: h.repo, Upstream: up, Name: req.name, Hex: hex, Platform: platform,
-		// Every Accept line: skopeo sends one media type a line, six of
-		// them (Plan S ruling S18).
-		Accept:  strings.Join(r.Header.Values("Accept"), ", "),
+		Accept:  accept,
 		URL:     up.URL + "v2/" + nameFor(up, req.raw) + "/manifests/sha256:" + hex,
 		Result:  tl.result,
 		Started: tl.started,
@@ -417,3 +423,9 @@ func (h *repoHandler) badRequest(w http.ResponseWriter, r *http.Request, msg str
 func (h *repoHandler) record(r *http.Request, out cache.Outcome, start time.Time) {
 	h.f.eng.Record(r, h.repo.Name, out, time.Since(start))
 }
+
+// maxAccept bounds the Accept forwarded upstream: every real client's list
+// is a few hundred bytes, and a fill's request is shared by every client
+// that joins it, so one client must not make it carry a header the upstream
+// refuses.
+const maxAccept = 8 << 10

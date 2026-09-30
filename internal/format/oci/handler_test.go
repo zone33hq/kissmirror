@@ -216,6 +216,38 @@ func TestManifestByDigestForwardsAccept(t *testing.T) {
 	}
 }
 
+// The joined Accept is bounded: past maxAccept, a client's list is replaced
+// by the four manifest types, so that no client makes a fill carry a header
+// the upstream refuses (431) to every client that joins it.
+func TestManifestAcceptIsBounded(t *testing.T) {
+	g := newRig(t, ociRepo("docker", hubUpstream()))
+	send := func(lines []string) string {
+		req := httptest.NewRequest(http.MethodGet, "/v2/nginx/manifests/sha256:"+hexA, nil)
+		for _, l := range lines {
+			req.Header.Add("Accept", l)
+		}
+		rec := httptest.NewRecorder()
+		g.h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d", rec.Code)
+		}
+		return g.eng.lastManifest(t).Accept
+	}
+	line := "application/vnd.example." + strings.Repeat("x", 64-len("application/vnd.example.")-len("+json")) + "+json"
+	var many []string
+	for range 200 {
+		many = append(many, line)
+	}
+	if got := send(many); got != cache.AcceptManifests {
+		t.Errorf("200 lines of 64 bytes forwarded %d bytes, want the four manifest types", len(got))
+	}
+	// Up to the bound, the list is the client's.
+	fit := many[:maxAccept/(len(line)+2)]
+	if got := send(fit); got != strings.Join(fit, ", ") || len(got) > maxAccept {
+		t.Errorf("%d lines forwarded %d bytes, not the client's list", len(fit), len(got))
+	}
+}
+
 // A tag is resolved first, then served as the manifest it names, from the
 // upstream that resolved it and with the client's Accept (OCI spec §6.3).
 func TestTag(t *testing.T) {
@@ -486,7 +518,9 @@ func TestTagsListLinkStaysInTheMirror(t *testing.T) {
 }
 
 // skopeo sends its Accept as one header line per media type, six of them
-// (Plan S ruling S18, survey §6): every line is forwarded, not the first.
+// (Plan S ruling S18, survey §6), and so does dockerd; nvcr.io answers a
+// manifest by digest 404 unless the list it reads holds the manifest's own
+// type (checked on 2026-09-28): every line is forwarded, not the first.
 func TestManifestForwardsEveryAcceptLine(t *testing.T) {
 	g := newRig(t, ociRepo("docker", hubUpstream()))
 	req := httptest.NewRequest(http.MethodGet, "/v2/nginx/manifests/sha256:"+hexA, nil)
