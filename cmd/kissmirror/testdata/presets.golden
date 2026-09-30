@@ -37,3 +37,4 @@ rpm     hashicorp        https://rpm.releases.hashicorp.com/                  rp
 maven   maven-central    https://repo1.maven.org/maven2/                      repo1.maven.org                                                        Maven Central; the name Nexus uses
 maven   google           https://dl.google.com/dl/android/maven2/             dl.google.com                                                          Google's Maven repository (Android, androidx)
 maven   gradle-plugins   https://plugins.gradle.org/m2/                       plugins.gradle.org plugins-artifacts.gradle.org repo.maven.apache.org  the Gradle Plugin Portal; for pluginManagement
+hf      huggingface      https://huggingface.co/                              huggingface.co                                                         Hugging Face Hub models and datasets

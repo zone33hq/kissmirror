@@ -50,6 +50,10 @@ var defaultTTL = map[string]TTL{
 	// beside the repository; artifacts and their checksum files are
 	// immutable (maven spec §5.2). The 10 minutes of npm's documents.
 	FormatMaven: {D: 10 * time.Minute},
+	// hf revalidates its refs (a branch or a tag of a Hub repo); the info of
+	// a commit, its tree pages and its files are immutable (AI spec §6.1,
+	// §8.1).
+	FormatHF: {D: 10 * time.Minute},
 }
 
 // resolve validates the decoded file and builds the Config.
@@ -285,8 +289,11 @@ func resolveProxyAuth(proxy string, ra *rawAuth, getenv func(string) (string, bo
 
 func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Repo, error) {
 	where := "repos." + name
-	if !slices.Contains([]string{FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, FormatMaven}, rr.Format) {
-		return nil, fmt.Errorf("%s: format must be %q, %q, %q, %q, %q, %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, FormatMaven, rr.Format)
+	if !slices.Contains([]string{FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, FormatMaven, FormatHF}, rr.Format) {
+		return nil, fmt.Errorf("%s: format must be %q, %q, %q, %q, %q, %q, %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, FormatMaven, FormatHF, rr.Format)
+	}
+	if err := checkHFKeys(where, rr); err != nil {
+		return nil, err
 	}
 	// A hosted repo (or a type this version refuses) is resolved on its own
 	// path: none of what follows applies to it (hosted spec §4).
@@ -324,6 +331,11 @@ func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]ra
 		return nil, err
 	}
 	repo := &Repo{Name: name, Format: rr.Format, UnusedDays: unusedDays, Deny: rr.Deny, Aliases: rr.Aliases, Listen: rr.Listen}
+	if rr.Format == FormatHF {
+		if err := resolveHF(where, rr, repo); err != nil {
+			return nil, err
+		}
+	}
 	seen := map[string]bool{}
 	for i := range rr.Upstreams {
 		u, err := resolveUpstream(fmt.Sprintf("%s.upstreams[%d]", where, i), &rr.Upstreams[i], rr.Format, presets, getenv)

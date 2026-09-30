@@ -49,3 +49,5 @@ repos:
   # maven-central:    # Maven Central; the name Nexus uses
   # google:           # Google's Maven repository (Android, androidx)
   # gradle-plugins:   # the Gradle Plugin Portal; for pluginManagement
+  # hf
+  # huggingface:      # Hugging Face Hub models and datasets

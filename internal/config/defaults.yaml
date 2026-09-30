@@ -210,6 +210,15 @@ presets:
     url: https://plugins.gradle.org/m2/
     ttl: 10m
     file_hosts: [plugins-artifacts.gradle.org, repo.maven.apache.org]
+  # The Hugging Face Hub (AI spec §8.1). ttl is the freshness of a ref (a
+  # branch or a tag); the info of a commit and its files are immutable. There
+  # is no file_hosts: every request starts on huggingface.co, which redirects
+  # the files of large models to its CDN (us.aws.cdn.hf.co on 2026-09-28), a
+  # host an egress firewall must allow too.
+  huggingface.co:
+    format: hf
+    url: https://huggingface.co/
+    ttl: 10m
 
 # The built-in repo catalogue (defaults first-run spec §2.2): the tested
 # definition of each built-in repo. A catalogue entry exists on an instance
@@ -422,6 +431,14 @@ catalogue:
     note: the Gradle Plugin Portal; for pluginManagement
     upstreams:
       - preset: plugins.gradle.org
+  # The Hugging Face Hub (AI spec §8.1): models and datasets, read only. It
+  # refuses the pickle and remote_code file classes unless the repo says
+  # otherwise (§8.2).
+  huggingface:
+    format: hf
+    note: Hugging Face Hub models and datasets
+    upstreams:
+      - preset: huggingface.co
 
 # The repos of an instance with no configuration file, or with a file that
 # has no repos: of its own: a working demo. A user's repos: replaces this map

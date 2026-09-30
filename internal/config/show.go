@@ -57,6 +57,12 @@ func (c *Config) Show(w io.Writer) error {
 		if err := value.Encode(r); err != nil {
 			return err
 		}
+		// refuse is an hf repo's key, written for it always, [] included: a
+		// reload would otherwise give the default classes back (AI spec
+		// §8.2). No other repo may carry it.
+		if r.Format != FormatHF {
+			mapDelete(&value, "refuse")
+		}
 		// A hosted repo shows its type and its own fields, and never the
 		// upstreams and unused_days it cannot have: a reload of Show's
 		// output would refuse them (hosted spec §4).
