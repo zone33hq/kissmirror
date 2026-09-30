@@ -76,7 +76,7 @@ func (e *Engine) page(ctx context.Context, q LookupRequest, up *config.Upstream,
 	}
 	for round := 0; round < 3; round++ {
 		held := e.heldMeta(ctx, id)
-		if held != nil && e.pageFresh(up, held, revalidate) {
+		if held != nil && e.pageFresh(q, up, held, revalidate) {
 			return e.heldPage(id, up, held, Hit, false), served, nil
 		}
 		if held == nil && e.negativeFresh(q, up) {
@@ -96,7 +96,16 @@ func (e *Engine) page(ctx context.Context, q LookupRequest, up *config.Upstream,
 			if held != nil {
 				return e.heldPage(id, up, held, Stale, true), served, nil
 			}
-			return nil, e.lastKnown(q, up), nil
+			if v := e.lastKnown(q, up); v != stop {
+				return nil, v, nil
+			}
+			// Nothing held and nothing known: the lookup stops with what
+			// failed, which the caller returns as it is.
+			cause := fl.err
+			if cause == nil {
+				cause = &UpstreamStatusError{Upstream: up.Name, Key: q.Key, Status: fl.status, Header: fl.header}
+			}
+			return nil, stop, upstreamFailed(cause)
 		case fl.status == http.StatusOK:
 			return fl.page.copy(), served, nil
 		case fl.status == http.StatusNotModified:
@@ -118,7 +127,11 @@ func (e *Engine) page(ctx context.Context, q LookupRequest, up *config.Upstream,
 }
 
 // pageFresh reports whether the copy can answer without asking the upstream.
-func (e *Engine) pageFresh(up *config.Upstream, m *store.Meta, revalidate bool) bool {
+// The copy of an immutable document always can.
+func (e *Engine) pageFresh(q LookupRequest, up *config.Upstream, m *store.Meta, revalidate bool) bool {
+	if q.Immutable {
+		return true
+	}
 	if !up.TTL.Fresh(m.CheckedAt, e.now()) {
 		return false
 	}
