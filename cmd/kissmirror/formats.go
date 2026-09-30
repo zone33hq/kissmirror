@@ -7,6 +7,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/format"
 	"github.com/jonhicks/kissmirror/internal/format/apk"
 	"github.com/jonhicks/kissmirror/internal/format/apt"
+	"github.com/jonhicks/kissmirror/internal/format/hf"
 	"github.com/jonhicks/kissmirror/internal/format/maven"
 	"github.com/jonhicks/kissmirror/internal/format/npm"
 	"github.com/jonhicks/kissmirror/internal/format/oci"
@@ -33,6 +34,7 @@ func newFormats(deps format.Deps) map[string]format.Format {
 		apk.New(deps),
 		rpm.New(deps),
 		maven.New(deps),
+		hf.New(deps),
 	} {
 		out[f.Name()] = f
 	}

@@ -210,7 +210,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	}
 
 	formats := newFormats(format.Deps{Engine: eng, Index: ix, Logger: log, Events: events, Now: time.Now, Trusted: cfg.TrustsProxy, Config: cfg,
-		Hosted: hostedSvc})
+		Hosted: hostedSvc, Registry: reg})
 	guideReg := newGuides(formats)
 
 	background, stopBackground := context.WithCancel(context.Background())

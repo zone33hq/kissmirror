@@ -47,6 +47,8 @@ FUZZ_TARGETS += ./internal/format/oci:FuzzOCIManifest
 FUZZ_TARGETS += ./internal/format/oci:FuzzContentRange
 FUZZ_TARGETS += ./internal/format/oci:FuzzHostedOCIRoute
 FUZZ_TARGETS += ./internal/format/oci:FuzzHostedOCIRequest
+FUZZ_TARGETS += ./internal/format/hf:FuzzParseRoute ./internal/format/hf:FuzzKeysNoPrefix
+FUZZ_TARGETS += ./internal/format/hf:FuzzStripXet ./internal/format/hf:FuzzParseInfo ./internal/format/hf:FuzzRequestInputs
 fuzz:
 	@for t in $(FUZZ_TARGETS); do \
 		pkg=$${t%%:*}; name=$${t##*:}; \
