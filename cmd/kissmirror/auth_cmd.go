@@ -21,11 +21,11 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/admin"
-	"github.com/jonhicks/kissmirror/internal/admin/authapi"
-	"github.com/jonhicks/kissmirror/internal/audit"
-	"github.com/jonhicks/kissmirror/internal/auth"
-	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/zone33hq/kissmirror/internal/admin"
+	"github.com/zone33hq/kissmirror/internal/admin/authapi"
+	"github.com/zone33hq/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/authz"
 )
 
 // The commands of auth spec §7.3: users, service accounts, groups, tokens,

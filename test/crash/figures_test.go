@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/zone33hq/kissmirror/internal/index"
 )
 
 // TestFiguresAgree is the figures test of spec §13.1 and acceptance criterion

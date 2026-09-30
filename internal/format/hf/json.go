@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/jonhicks/kissmirror/internal/upstream"
+	"github.com/zone33hq/kissmirror/internal/upstream"
 )
 
 // xetKey is the member every JSON answer loses (AI spec §5.3, survey U24):

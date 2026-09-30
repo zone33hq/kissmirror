@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // wantCode checks that err is an *Error with code and status.

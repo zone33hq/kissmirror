@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/upstream"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/upstream"
 )
 
 // maxForwardAnswer is the largest answer Forward relays, the cap of a page

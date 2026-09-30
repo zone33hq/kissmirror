@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
 )
 
 // The upstream of the crash suite is the offline e2e fixture (its raw tree:

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
 )
 
 // The apt rows of apt spec §9.3. Each row has a repo of its own, named by

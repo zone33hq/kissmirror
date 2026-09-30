@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/config"
 )
 
 // The hosted npm repos of hosted spec §8.3 (Plan R), on both instances:

@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/admin"
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/internal/admin"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
 )
 
 // The oci rows of OCI spec §10. What a client made KissMirror ask the fixture

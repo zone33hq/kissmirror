@@ -9,9 +9,9 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/format"
+	"github.com/zone33hq/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/format"
 )
 
 // cutWriter accepts limit bytes of body, then fails every write with err:

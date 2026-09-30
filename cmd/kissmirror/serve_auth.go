@@ -11,14 +11,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/adminui"
-	"github.com/jonhicks/kissmirror/internal/audit"
-	"github.com/jonhicks/kissmirror/internal/auth"
-	"github.com/jonhicks/kissmirror/internal/authz"
-	"github.com/jonhicks/kissmirror/internal/buildinfo"
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/dashboard"
-	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/adminui"
+	"github.com/zone33hq/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/authz"
+	"github.com/zone33hq/kissmirror/internal/buildinfo"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/dashboard"
+	"github.com/zone33hq/kissmirror/internal/metrics"
 )
 
 // auditErrorEvery bounds the events of an audit log that cannot be written:

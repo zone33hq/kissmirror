@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/config"
 )
 
 // maxPageMaxAge caps what a page may be cached for by the client (spec §8.3).

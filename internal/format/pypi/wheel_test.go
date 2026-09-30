@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // zipEntry is one file of a test wheel.

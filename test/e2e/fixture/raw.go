@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	rawfmt "github.com/jonhicks/kissmirror/internal/format/raw"
+	rawfmt "github.com/zone33hq/kissmirror/internal/format/raw"
 )
 
 // RawExamplePath is the path every raw guide downloads. It is the format

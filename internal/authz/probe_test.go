@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/auth"
-	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/config"
 )
 
 // The open probe of Plan S ruling S48: a main listener whose anonymous

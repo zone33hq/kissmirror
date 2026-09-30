@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/config"
 )
 
 // fakeTemplate is a guide written by hand: the guides package cannot import a

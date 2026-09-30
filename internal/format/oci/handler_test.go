@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/format"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/format"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 var hexA = strings.Repeat("a1", 32)

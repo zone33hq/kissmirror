@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/hosted"
-	"github.com/jonhicks/kissmirror/internal/index"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/hosted"
+	"github.com/zone33hq/kissmirror/internal/index"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // row is an index row of a hosted version as Publish writes it.

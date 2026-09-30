@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // An index is a revalidated object (apk spec §4.2): fresh for the ttl,

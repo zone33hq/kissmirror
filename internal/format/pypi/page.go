@@ -7,9 +7,9 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // upstreamHeader is what every page request carries upstream (spec §8.3).

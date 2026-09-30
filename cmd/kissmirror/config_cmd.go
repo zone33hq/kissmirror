@@ -6,8 +6,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/format/maven"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/format/maven"
 )
 
 func init() {

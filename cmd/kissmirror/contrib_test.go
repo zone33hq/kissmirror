@@ -218,9 +218,10 @@ func TestSystemdUnitOutlastsTheShutdown(t *testing.T) {
 // `serve` handles SIGINT and SIGTERM and nothing else; SIGHUP's default action
 // terminates a Go process, so an ExecReload built on it would make
 // `systemctl reload kissmirror` a crash followed by Restart=on-failure. And the
-// unit must start on a machine where nobody wrote a configuration file: the
-// built-in defaults are the product's first run.
-func TestSystemdUnitHasNoReloadAndStartsWithoutAConfigFile(t *testing.T) {
+// unit runs the packaged layout (CI spec §5.2): the binary in /usr/bin, the
+// configuration the packages ship, and the data directory its sandbox allows;
+// installed by hand, `kissmirror init` writes that configuration.
+func TestSystemdUnitHasNoReloadAndRunsThePackagedLayout(t *testing.T) {
 	b, err := os.ReadFile("../../contrib/systemd/kissmirror.service")
 	if err != nil {
 		t.Fatal(err)
@@ -235,17 +236,12 @@ func TestSystemdUnitHasNoReloadAndStartsWithoutAConfigFile(t *testing.T) {
 			execStart = append(execStart, line)
 		}
 	}
-	if len(execStart) != 1 {
-		t.Fatalf("the unit has %d ExecStart lines: %v", len(execStart), execStart)
+	const want = "ExecStart=/usr/bin/kissmirror serve --config /etc/kissmirror/kissmirror.yaml --data /var/lib/kissmirror"
+	if len(execStart) != 1 || execStart[0] != want {
+		t.Fatalf("the unit's ExecStart lines are %q, want only %q", execStart, want)
 	}
-	if strings.Contains(execStart[0], "--config") {
-		t.Errorf("%q names a configuration file that a fresh install does not have; "+
-			"the unit runs on the defaults and a drop-in adds --config", execStart[0])
-	}
-	// And the comment says where such a file goes, so the operator is not left
-	// to guess after this change.
-	if !strings.Contains(string(b), "/etc/kissmirror/kissmirror.yaml") {
-		t.Error("the unit says nothing about where a configuration file goes")
+	if !strings.Contains(string(b), "kissmirror init > /etc/kissmirror/kissmirror.yaml") {
+		t.Error("the unit does not say how an install by hand writes its configuration")
 	}
 }
 

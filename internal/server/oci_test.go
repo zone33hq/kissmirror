@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/format"
-	"github.com/jonhicks/kissmirror/internal/format/oci"
-	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/format"
+	"github.com/zone33hq/kissmirror/internal/format/oci"
+	"github.com/zone33hq/kissmirror/internal/metrics"
 )
 
 // withOCI adds two oci repos, docker (the default) and ghcr, and lets the

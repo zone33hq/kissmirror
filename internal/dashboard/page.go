@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/guides"
 )
 
 //go:embed page.tmpl

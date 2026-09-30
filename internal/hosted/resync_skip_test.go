@@ -10,9 +10,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/index"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/index"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // syncBuffer is a log sink the resync can write to while a test reads it.

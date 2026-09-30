@@ -4,7 +4,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/jonhicks/kissmirror/internal/upstream"
+	"github.com/zone33hq/kissmirror/internal/upstream"
 )
 
 // Headers of the client's request that a pass-through forwards, and headers

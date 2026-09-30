@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/format"
-	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/format"
+	"github.com/zone33hq/kissmirror/internal/guides"
 )
 
 // wantSnippets is the fixed vocabulary of npm spec §9.1: the client matrix

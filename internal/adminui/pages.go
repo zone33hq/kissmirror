@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/dashboard"
-	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/zone33hq/kissmirror/internal/dashboard"
+	"github.com/zone33hq/kissmirror/internal/guides"
 )
 
 // blobsPage is the shared blob tree (OCI spec §9), paged by digest with the

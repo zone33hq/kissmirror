@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/audit"
-	"github.com/jonhicks/kissmirror/internal/guides"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/guides"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // The operations of hosted repos (hosted spec §9.3 to §9.5, §11, Plan P

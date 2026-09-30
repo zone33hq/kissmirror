@@ -3,7 +3,7 @@ package npm
 import (
 	"errors"
 
-	"github.com/jonhicks/kissmirror/internal/semver"
+	"github.com/zone33hq/kissmirror/internal/semver"
 )
 
 // CheckPublishVersion is the rule for the version of a publish (Plan R

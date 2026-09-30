@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/audit"
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // A hold is audited first and written into the sidecar and the row; the

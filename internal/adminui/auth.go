@@ -3,8 +3,8 @@ package adminui
 import (
 	"context"
 
-	"github.com/jonhicks/kissmirror/internal/auth"
-	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/authz"
 )
 
 // Authenticator checks a sign-in. It is the seam step 3 left for users

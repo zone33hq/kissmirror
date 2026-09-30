@@ -108,9 +108,26 @@ func dockerEnv(t *testing.T, tag string, stdin string, env []string, args ...str
 }
 
 // pull fetches an image and fails the row if it cannot: a pull failure is not
-// a client failure, and saying so saves a long hunt.
+// a client failure, and saying so saves a long hunt. With an image mirror
+// (imageMirrorEnv), the image is fetched through it first: a tag is then given
+// its original name back, so that a Dockerfile's FROM finds it locally, and a
+// digest is run by its mirror name (runRef). An image the mirror does not
+// serve is pulled directly, and the log says so.
 func pull(t *testing.T, tag, ref string) {
 	t.Helper()
+	if m := mirrorRef(os.Getenv(imageMirrorEnv), ref); m != "" {
+		out, code := docker(t, tag, "", "pull", "--quiet", m)
+		if code == 0 {
+			if !strings.Contains(ref, "@") {
+				if out, code := docker(t, tag, "", "tag", m, ref); code != 0 {
+					t.Fatalf("docker tag %s %s failed (%d):\n%s", m, ref, code, out)
+				}
+			}
+			mirrored.Store(ref, m)
+			return
+		}
+		t.Logf("[%s] the image mirror did not serve %s (%d), pulling %s directly:\n%s", tag, m, code, ref, out)
+	}
 	if out, code := docker(t, tag, "", "pull", "--quiet", ref); code != 0 {
 		t.Fatalf("docker pull %s failed (%d):\n%s", ref, code, out)
 	}
@@ -119,12 +136,17 @@ func pull(t *testing.T, tag, ref string) {
 // checkBases makes sure the images a snippet names in its own text still
 // exist, and says so when the digest the matrix recorded has moved: spec
 // §13.1 has a bot bump those, and a silent drift is what it must not be.
+// Through an image mirror a base is pulled by that digest and tagged under
+// its name for FROM, so the mirror cannot substitute it (CI spec §3.4).
 func checkBases(t *testing.T, r *Row, bodies []string) {
 	t.Helper()
 	joined := strings.Join(bodies, "\n")
 	for _, b := range r.Bases {
 		if !strings.Contains(joined, b.Ref) {
 			t.Errorf("the snippet no longer names %s, which the matrix pins; update matrix.yaml or the guide", b.Ref)
+			continue
+		}
+		if pullPinnedBase(t, r.ID, b) {
 			continue
 		}
 		pull(t, r.ID, b.Ref)
@@ -137,6 +159,27 @@ func checkBases(t *testing.T, r *Row, bodies []string) {
 			t.Logf("note: %s now resolves to %s, the matrix records %s", b.Ref, digest, b.Digest)
 		}
 	}
+}
+
+// pullPinnedBase pulls base b through the image mirror by its recorded digest
+// and tags it as b.Ref, reporting whether it did. The drift note of
+// checkBases cannot fire then: the digest is what was asked for. A mirror
+// that does not serve it leaves the base to pull, by tag.
+func pullPinnedBase(t *testing.T, tag string, b *Base) bool {
+	t.Helper()
+	m := baseMirrorRef(os.Getenv(imageMirrorEnv), b)
+	if m == "" {
+		return false
+	}
+	if out, code := docker(t, tag, "", "pull", "--quiet", m); code != 0 {
+		t.Logf("[%s] the image mirror did not serve %s (%d), pulling %s by its tag:\n%s", tag, m, code, b.Ref, out)
+		return false
+	}
+	if out, code := docker(t, tag, "", "tag", m, b.Ref); code != 0 {
+		t.Fatalf("docker tag %s %s failed (%d):\n%s", m, b.Ref, code, out)
+	}
+	t.Logf("[%s] %s is pinned: pulled as %s", tag, b.Ref, m)
+	return true
 }
 
 // runEnv is the variable a row's script reads its run's number from, 1 for
@@ -169,7 +212,7 @@ func (in *instance) runArgs(r *Row) []string {
 		args = append(args, "-e", writeTokenEnv)
 	}
 	args = append(args, "-e", runEnv)
-	args = append(args, "--entrypoint", r.Entrypoint, r.Ref(), "-s")
+	args = append(args, "--entrypoint", r.Entrypoint, runRef(r.Ref()), "-s")
 	return args
 }
 

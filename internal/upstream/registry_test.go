@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/config"
 )
 
 // tokenServer is the realm of a registry (OCI spec §7.1): it hands out the

@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jonhicks/kissmirror/internal/hosted"
+	"github.com/zone33hq/kissmirror/internal/hosted"
 )
 
 // MaxFilename is the longest distribution file name ParseDistFilename

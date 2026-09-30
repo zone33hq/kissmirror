@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/admin"
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/format/apt"
-	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/zone33hq/kissmirror/internal/admin"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/format/apt"
+	"github.com/zone33hq/kissmirror/internal/guides"
 )
 
 // The apt case of the live suite (apt spec §10, acceptance criterion 3): a

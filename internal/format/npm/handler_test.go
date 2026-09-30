@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/cache"
 )
 
 // TestWriteEndpointsAreReadOnly is npm spec §4: publish, unpublish, login,

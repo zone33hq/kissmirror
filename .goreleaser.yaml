@@ -1,0 +1,143 @@
+# The release (CI spec §4 and §5), run by .github/workflows/release.yml on a
+# tag and, in snapshot mode, by ci.yml for the edge image and by
+# `make release-snapshot` on a laptop. GoReleaser is pinned in the workflows and
+# the Makefile (GORELEASER_VERSION); this file follows that version's schema.
+#
+# Environment it reads, set by the release workflow's gate (release-gate.sh):
+#   KISSMIRROR_LATEST      true when this release is the highest so far: moves
+#                          `latest` and marks the GitHub release as latest
+#   KISSMIRROR_MOVE_MAJOR  true when it is the highest of its major: moves `X`
+#   KISSMIRROR_VERSION     a snapshot's version (packaging/version.sh)
+#
+# Signing and attestations are steps of the workflows, not of this file: they
+# run only once the repository is public (§6, §7.1). The edge image is built by
+# `make edge-image` from binaries this file builds (§4.5).
+version: 2
+project_name: kissmirror
+
+before:
+  hooks:
+    - go mod download
+    # The packages ship `kissmirror init`'s starter configuration as
+    # /etc/kissmirror/kissmirror.yaml (§5.1); it is generated, never kept.
+    # Its header names the release, as the packaged binary's version does.
+    - sh -c 'go run -ldflags "-X github.com/zone33hq/kissmirror/internal/buildinfo.Version={{ .Version }}" ./cmd/kissmirror init > packaging/kissmirror.yaml'
+
+builds:
+  - id: kissmirror
+    main: ./cmd/kissmirror
+    binary: kissmirror
+    env:
+      - CGO_ENABLED=0
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X github.com/zone33hq/kissmirror/internal/buildinfo.Version={{ .Version }}
+    # The files' times are the commit's, so that a rebuild of the tag gives
+    # the same archive bytes (§4.2).
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: archives
+    ids: [kissmirror]
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    # Every entry carries the commit's time, the binary included, so that the
+    # archive does not depend on when the files were checked out (§4.2).
+    builds_info:
+      mtime: "{{ .CommitDate }}"
+    files:
+      - src: LICENSE
+        info: &committime
+          mtime: "{{ .CommitDate }}"
+      - src: NOTICE
+        info: *committime
+      - src: README.md
+        info: *committime
+      - src: CHANGELOG.md
+        info: *committime
+      - src: contrib/systemd/kissmirror.service
+        strip_parent: true
+        info: *committime
+
+nfpms:
+  - id: packages
+    ids: [kissmirror]
+    package_name: kissmirror
+    vendor: Zone33 Technologies SASU
+    homepage: https://github.com/zone33hq/kissmirror
+    maintainer: Zone33 Technologies <jonathan@zone33.fr>
+    description: A pull-through cache and artifact repository for PyPI, npm, OCI, apt, RPM, apk, Maven and raw, in one binary.
+    license: Apache-2.0
+    formats: [deb, rpm]
+    bindir: /usr/bin
+    file_name_template: "{{ .ConventionalFileName }}"
+    mtime: "{{ .CommitDate }}"
+    contents:
+      - src: contrib/systemd/kissmirror.service
+        dst: /usr/lib/systemd/system/kissmirror.service
+        file_info:
+          mode: 0644
+      - src: packaging/kissmirror.yaml
+        dst: /etc/kissmirror/kissmirror.yaml
+        type: config|noreplace
+        file_info:
+          mode: 0644
+    # The preinstall script creates the account with groupadd and useradd.
+    overrides:
+      deb:
+        dependencies: [passwd]
+      rpm:
+        dependencies: [shadow-utils]
+    scripts:
+      preinstall: packaging/scripts/preinstall.sh
+      postinstall: packaging/scripts/postinstall.sh
+      preremove: packaging/scripts/preremove.sh
+      postremove: packaging/scripts/postremove.sh
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+sboms:
+  - id: archive-sboms
+    artifacts: archive
+  - id: package-sboms
+    artifacts: package
+
+dockers_v2:
+  # X.Y.Z always; X.Y and X on a stable release (X only when it is the highest
+  # of its major); latest only when it is the highest so far. An -rc gets
+  # X.Y.Z-rc.N alone (§4.3). An empty tag is skipped. The labels are in the
+  # Dockerfile, from these build arguments.
+  - id: release
+    ids: [kissmirror]
+    dockerfile: contrib/docker/Dockerfile.release
+    images: [ghcr.io/zone33hq/kissmirror]
+    platforms: [linux/amd64, linux/arm64]
+    tags:
+      - "{{ .Version }}"
+      - '{{ if not .Prerelease }}{{ .Major }}.{{ .Minor }}{{ end }}'
+      - '{{ if and (not .Prerelease) (eq (envOrDefault "KISSMIRROR_MOVE_MAJOR" "false") "true") }}{{ .Major }}{{ end }}'
+      - '{{ if and (not .Prerelease) (eq (envOrDefault "KISSMIRROR_LATEST" "false") "true") }}latest{{ end }}'
+    build_args:
+      VERSION: "{{ .Version }}"
+      REVISION: "{{ .FullCommit }}"
+      CREATED: "{{ .CommitDate }}"
+    sbom: true
+
+snapshot:
+  version_template: '{{ envOrDefault "KISSMIRROR_VERSION" "0.0.0-snapshot" }}'
+
+changelog:
+  # The notes are CHANGELOG.md's section for the version, passed with
+  # --release-notes by the release workflow (§4.4).
+  disable: true
+
+release:
+  github:
+    owner: zone33hq
+    name: kissmirror
+  prerelease: auto
+  make_latest: '{{ envOrDefault "KISSMIRROR_LATEST" "false" }}'

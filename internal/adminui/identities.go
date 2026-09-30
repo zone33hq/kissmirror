@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/auth"
-	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/authz"
 )
 
 // The identity pages of auth spec §7.2: users, service accounts and groups,

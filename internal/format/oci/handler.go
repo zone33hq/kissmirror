@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/format"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/format"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // apiVersionHeader is what a client reads on the /v2/ probe to know it

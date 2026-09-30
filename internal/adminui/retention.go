@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/admin/hostedapi"
-	"github.com/jonhicks/kissmirror/internal/authz"
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/dashboard"
-	"github.com/jonhicks/kissmirror/internal/hosted"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/admin/hostedapi"
+	"github.com/zone33hq/kissmirror/internal/authz"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/dashboard"
+	"github.com/zone33hq/kissmirror/internal/hosted"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // The retention pages (hosted spec §9.4, §9.5): the hosted repos with what

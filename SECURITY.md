@@ -40,6 +40,36 @@ Out of scope, though still worth telling us about:
   bad packages is the firewall's job, not the verifier's.
 - Reports from automated scanners with no demonstrated impact.
 
+## Verifying a release
+
+Every release is signed without a stored key: the signature's identity is the
+release workflow of this repository, vouched for by GitHub, and recorded in
+Sigstore's public transparency log. Provenance attestations say which workflow
+run built each file. With [cosign](https://docs.sigstore.dev/cosign/) and the
+[GitHub CLI](https://cli.github.com/):
+
+```sh
+ID='^https://github.com/zone33hq/kissmirror/.github/workflows/release.yml@refs/tags/v'
+ISSUER=https://token.actions.githubusercontent.com
+
+# the image
+cosign verify ghcr.io/zone33hq/kissmirror:0.1.0 \
+  --certificate-identity-regexp "$ID" --certificate-oidc-issuer "$ISSUER"
+gh attestation verify oci://ghcr.io/zone33hq/kissmirror:0.1.0 --repo zone33hq/kissmirror
+
+# an archive or a package, next to checksums.txt and checksums.txt.sigstore.json
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+  --certificate-identity-regexp "$ID" --certificate-oidc-issuer "$ISSUER"
+sha256sum --ignore-missing -c checksums.txt
+gh attestation verify kissmirror_0.1.0_linux_amd64.tar.gz --repo zone33hq/kissmirror
+```
+
+The release workflow runs these same commands against every release it
+publishes. The `edge` images are signed by the `ci.yml` workflow instead, so a
+policy that names `release.yml` accepts releases only. Each image also carries
+its SBOM as an attestation, and each archive and package has an SPDX SBOM next
+to it on the release page.
+
 ## For operators
 
 - **The admin listener has no authentication.** It acts as root over users,

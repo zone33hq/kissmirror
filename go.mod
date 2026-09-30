@@ -1,4 +1,4 @@
-module github.com/jonhicks/kissmirror
+module github.com/zone33hq/kissmirror
 
 go 1.26
 

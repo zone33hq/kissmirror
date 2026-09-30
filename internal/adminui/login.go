@@ -5,12 +5,12 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jonhicks/kissmirror/internal/auth"
-	"github.com/jonhicks/kissmirror/internal/authz"
-	"github.com/jonhicks/kissmirror/internal/dashboard"
-	"github.com/jonhicks/kissmirror/internal/guides"
-	"github.com/jonhicks/kissmirror/internal/limiter"
-	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/authz"
+	"github.com/zone33hq/kissmirror/internal/dashboard"
+	"github.com/zone33hq/kissmirror/internal/guides"
+	"github.com/zone33hq/kissmirror/internal/limiter"
+	"github.com/zone33hq/kissmirror/internal/metrics"
 )
 
 // loginPage is the sign-in form (auth spec §7.1). Refused is the one line a

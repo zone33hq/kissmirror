@@ -16,7 +16,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // The bounds of reading a wheel's METADATA (Plan Q ruling Q10). The wheel is

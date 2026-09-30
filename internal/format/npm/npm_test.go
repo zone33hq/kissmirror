@@ -3,8 +3,8 @@ package npm
 import (
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/format"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/format"
 )
 
 func TestNameIsTheConfigurationsFormat(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/cache"
 )
 
 // rootTTL is how long the listing of a repo is kept (plan decision 6). The

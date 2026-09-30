@@ -9,11 +9,11 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/jonhicks/kissmirror/internal/audit"
-	"github.com/jonhicks/kissmirror/internal/authz"
-	"github.com/jonhicks/kissmirror/internal/cache"
-	"github.com/jonhicks/kissmirror/internal/hosted"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/authz"
+	"github.com/zone33hq/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/hosted"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // A hosted npm repo's publish (hosted spec §8.3, Plan R rulings R1 to R5,

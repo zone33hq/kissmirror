@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/format"
+	"github.com/zone33hq/kissmirror/internal/format"
 )
 
 // PackageName cuts a file name before -<version>-r<n>.apk (apk spec §6);

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/format/pypi"
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/internal/format/pypi"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
 )
 
 // The fixture is what every row of the client matrix believes; a broken

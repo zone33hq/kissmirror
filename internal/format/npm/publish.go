@@ -15,7 +15,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/jonhicks/kissmirror/internal/upstream"
+	"github.com/zone33hq/kissmirror/internal/upstream"
 )
 
 // The bounds of a PUT /<name> body (Plan R ruling R15, survey §5). The body

@@ -14,9 +14,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/admin"
-	"github.com/jonhicks/kissmirror/internal/admin/hostedapi"
-	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/admin"
+	"github.com/zone33hq/kissmirror/internal/admin/hostedapi"
+	"github.com/zone33hq/kissmirror/internal/config"
 )
 
 // The `kissmirror admin` commands of spec §11.2. They are a client of the

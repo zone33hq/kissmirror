@@ -1,6 +1,6 @@
 package authz
 
-import "github.com/jonhicks/kissmirror/internal/auth"
+import "github.com/zone33hq/kissmirror/internal/auth"
 
 // AccessReport is what the Access page, `kissmirror access` and the MCP
 // access tool show (spec §7.2, §9.2): a principal's or a token's effective

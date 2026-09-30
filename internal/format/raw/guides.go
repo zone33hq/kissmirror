@@ -7,8 +7,8 @@ import (
 	"strings"
 	"text/template"
 
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/guides"
 )
 
 // ExamplePath is the path every raw guide downloads. The offline client

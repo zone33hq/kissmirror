@@ -334,6 +334,28 @@ func TestMirrorRef(t *testing.T) {
 	}
 }
 
+func TestBaseMirrorRefPinsTheDigest(t *testing.T) {
+	const host, digest = "demo.example.org", "sha256:8d9d"
+	for _, c := range []struct {
+		host string
+		base Base
+		want string
+	}{
+		{"", Base{Ref: "python:3.13-slim", Digest: digest}, ""},
+		{host, Base{Ref: "python:3.13-slim"}, ""},
+		{host, Base{Ref: "python:3.13-slim", Digest: digest}, host + "/library/python@" + digest},
+		{host, Base{Ref: "curlimages/curl:8.10.1", Digest: digest}, host + "/curlimages/curl@" + digest},
+		{host, Base{Ref: "ghcr.io/astral-sh/uv:0.8", Digest: digest}, host + "/ghcr/astral-sh/uv@" + digest},
+		{host, Base{Ref: "ghcr.io/astral-sh/uv", Digest: digest}, host + "/ghcr/astral-sh/uv@" + digest},
+		{host, Base{Ref: "mcr.microsoft.com/dotnet/sdk:9.0", Digest: digest}, ""},
+		{host, Base{Ref: "localhost:5000/app:1", Digest: digest}, ""},
+	} {
+		if got := baseMirrorRef(c.host, &c.base); got != c.want {
+			t.Errorf("baseMirrorRef(%q, %+v) = %q, want %q", c.host, c.base, got, c.want)
+		}
+	}
+}
+
 func TestRunRefFollowsWhatWasPulled(t *testing.T) {
 	const ref = "python@sha256:8d9d"
 	if got := runRef(ref); got != ref {
@@ -405,6 +427,21 @@ func mirrorRef(host, ref string) string {
 		}
 	}
 	return host + "/" + prefix + rest
+}
+
+// baseMirrorRef is a snippet's base image as named through the mirror at host
+// by the digest the matrix records, or "" when there is no digest or no repo
+// for its registry: pinned, the mirror cannot substitute a base image any
+// more than a row's own (CI spec §3.4).
+func baseMirrorRef(host string, b *Base) string {
+	if b.Digest == "" {
+		return ""
+	}
+	name, _, _ := strings.Cut(b.Ref, "@")
+	if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
+		name = name[:i]
+	}
+	return mirrorRef(host, name+"@"+b.Digest)
 }
 
 // mirrored holds, for each reference pull fetched through the mirror, the
@@ -625,7 +662,8 @@ before:
     - go mod download
     # The packages ship `kissmirror init`'s starter configuration as
     # /etc/kissmirror/kissmirror.yaml (§5.1); it is generated, never kept.
-    - sh -c 'go run ./cmd/kissmirror init > packaging/kissmirror.yaml'
+    # Its header names the release, as the packaged binary's version does.
+    - sh -c 'go run -ldflags "-X github.com/zone33hq/kissmirror/internal/buildinfo.Version={{ .Version }}" ./cmd/kissmirror init > packaging/kissmirror.yaml'
 
 builds:
   - id: kissmirror
@@ -1578,16 +1616,26 @@ runs:
         HUB_USER: ${{ inputs.dockerhub-username }}
         HUB_TOKEN: ${{ inputs.dockerhub-token }}
       run: |
+        # A mirror or a token that does not log in falls through to the next
+        # source: a demo instance that is down never fails a pull request (§3.4).
+        mirror= why="no mirror is configured"
         if [ -n "$MIRROR" ] && [ -n "$MIRROR_TOKEN" ]; then
           # KissMirror ignores a Basic username; the guides write "token".
-          echo "$MIRROR_TOKEN" | docker login "$MIRROR" --username token --password-stdin
+          if echo "$MIRROR_TOKEN" | docker login "$MIRROR" --username token --password-stdin >/dev/null 2>&1; then
+            mirror=ok
+          else
+            why="the mirror's login failed"
+            echo "::warning::The mirror $MIRROR is configured but unreachable, or its token is refused; falling back."
+          fi
+        fi
+        if [ -n "$mirror" ]; then
           echo "KISSMIRROR_E2E_IMAGE_MIRROR=$MIRROR" >> "$GITHUB_ENV"
           echo "The rows' images come through $MIRROR."
-        elif [ -n "$HUB_TOKEN" ]; then
-          echo "$HUB_TOKEN" | docker login --username "$HUB_USER" --password-stdin
+        elif [ -n "$HUB_USER" ] && [ -n "$HUB_TOKEN" ] &&
+          echo "$HUB_TOKEN" | docker login --username "$HUB_USER" --password-stdin >/dev/null 2>&1; then
           echo "The rows' images come from their registries, logged in to Docker Hub."
         else
-          echo "The rows' images come from their registries, anonymously."
+          echo "::warning::The rows' images come from their registries, anonymously: $why."
         fi
 ```
 
@@ -1735,6 +1783,10 @@ jobs:
         uses: anchore/sbom-action/download-syft@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
         with:
           syft-version: ${{ env.SYFT_VERSION }}
+      # The builder the release's publish job has: the image build and its
+      # SBOM attestation need buildx, which a runner's default driver lacks.
+      - if: steps.touched.outputs.run
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - if: steps.touched.outputs.run
         uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
         with:
@@ -1804,7 +1856,7 @@ jobs:
         if: ${{ !github.event.repository.private }}
         env:
           DIGEST: ${{ steps.image.outputs.digest }}
-        run: cosign sign --yes "ghcr.io/zone33hq/kissmirror@$DIGEST"
+        run: cosign sign --yes --recursive "ghcr.io/zone33hq/kissmirror@$DIGEST"
       - if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -1990,9 +2042,12 @@ jobs:
       latest: ${{ steps.gate.outputs.latest }}
       move_major: ${{ steps.gate.outputs.move_major }}
     steps:
+      # The gate's own `git fetch` of main and release/* (release-gate.sh) needs
+      # the token while the repository is private; this job's token is
+      # contents: read only, so the checkout must keep it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
+          persist-credentials: true
           fetch-depth: 0
       - id: gate
         env:
@@ -2106,8 +2161,10 @@ jobs:
     needs: [gate, publish]
     runs-on: ${{ matrix.runner }}
     permissions:
+      attestations: read
       contents: read
       issues: write
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -2299,8 +2356,8 @@ the design is `docs/superpowers/specs/2026-09-28-kissmirror-ci-release-design.md
 5. The `release` workflow's gate checks the tag, the branch, the green `ci`
    run and the changelog section; the full client matrix runs; then the
    `publish` job waits for your approval of the `release` environment.
-6. Approve. The `verify` job then checks the published release on amd64 and
-   arm64 as a user would. If it fails, it opens an issue "release vX.Y.Z is
+6. Approve. The `verify` job then checks the published release on amd64, and
+   on arm64 once the repository is public, as a user would. If it fails, it opens an issue "release vX.Y.Z is
    broken": do not announce the release; fix, and release the next patch.
 
 A tag refused by the gate publishes nothing. Delete it (`git push origin
@@ -2311,7 +2368,9 @@ A tag refused by the gate publishes nothing. Delete it (`git push origin
 Tag `vX.Y.Z-rc.N` on a green commit while the changes are still under
 `## [Unreleased]`: that section becomes the notes. An -rc is a GitHub
 prerelease and its image gets the `X.Y.Z-rc.N` tag alone; `latest`, `X.Y` and
-`X` do not move. The final release is then cut as above.
+`X` do not move. The final release is then cut as above. While the repository
+is private, a free organisation's environments have no required reviewers, so
+`publish` runs without waiting for an approval.
 
 ## A patch of an older minor (LTS)
 
@@ -2332,7 +2391,7 @@ only if it is the highest version released. Add the same changelog section to
 
 Run the benchmark on the reference hardware (`make bench-cloud`), commit its
 record under `bench/results/`, and link it from the release's changelog
-section (step-1 spec §13.1, amended by the CI spec §10).
+section (CI spec §4.6 and §10).
 ````
 
 - [ ] **Step 4: `SECURITY.md`**
@@ -2394,3 +2453,27 @@ Not tasks of this plan (they need the repository and its settings), in this orde
 3. Create the `release` environment with the maintainer as required reviewer; tag `v0.1.0-rc.1` to exercise the release path while private (unsigned).
 4. At launch: spec §7.2.
 5. The step-1 spec's §13.1 "Benchmark" line and its §13.3, which the CI spec amends (§10), exist only in an uncommitted edit of `docs/superpowers/specs/2026-09-18-kissmirror-core-raw-pypi-design.md` in the main checkout (2026-09-28). When that edit is committed, apply the amendment to its Benchmark line: "run in CI on every release" becomes "run by hand on the reference hardware (`make bench-cloud`) before each minor release; the record is committed to `bench/results/` and linked from the release notes (CI spec §4.6)". This plan does not touch that file.
+
+## Executed
+
+Executed subagent-driven on 2026-09-30 in the worktree `launch`, on main b85737a (Plans T and U merged) after the README step (f4ff335: `README.md`, `VISION.md` moved to `docs/VISION.md`, `cmd/kissmirror/readme_test.go`), which the Global Constraints require. Eight tasks, each transcribed with `plantool check` and reviewed (Tasks 1 to 6 and 8 by Sonnet, Task 7 by Opus), then a whole-branch review by Opus, one fix wave, and one scoped re-review.
+
+Rulings made during execution:
+- Commit trailers name the model that wrote each commit, not the "Claude Opus 5.5" the blocks show.
+- goreleaser, syft, shellcheck and actionlint were installed under `~/.local/kissmirror-tools` from their GitHub releases for the local checks.
+- The counts the plan states from 2026-09-28 grew with Plans T and U and are accepted: 46 fuzz targets (shards 12/12/11/11), 243 matrix digests, 452 files in the rename.
+- **Task 7 fix round** (0936334), against the release.yml block, the spec's §7.1 being the authority ("release.yml, testable with an -rc tag, unsigned" while private): the `verify` job gains `packages: read`, without which it cannot pull a private ghcr image; the `gate` job's checkout keeps `persist-credentials: true`, without which `release-gate.sh`'s `git fetch` of main and release/* has no credentials while the repository is private.
+
+Final review (Opus, base b85737a): ready with fixes; no Critical.
+- **I-1** (edc6cf8): the image-source action's `docker login` failed the step under `bash -eo pipefail` when the demo instance was down or its token refused, which failed every same-repository pull request, the release matrix and every nightly, against spec §3.4; each login is now a condition that falls through to Docker Hub (only when both its username and token are set) or to anonymous pulls with a `::warning::` saying why. Also: `cosign sign --recursive` on the edge image (spec §6.1); `attestations: read` on `verify`; `docker/setup-buildx-action` on `release-dry-run`, which runs `dockers_v2` with `sbom: true` and had been proven only on Docker Desktop.
+- **I-2** (b6add22): a snippet's base image went through the mirror by tag, unpinned, against §3.4's integrity claim; `checkBases` now pulls a base with a recorded digest as `<mirror>/<name>@<digest>` (`baseMirrorRef`, unit-tested) and tags it under its name, falling back to the tag pull and saying so; the drift note is skipped when the base was pinned. No quick-tier row has bases: the path ran end to end in the targeted `docker-python` check against a local KissMirror, and runs in the full matrix.
+- **I-3** (902d876): the CI spec records the twelve rulings, the Task 7 fix round and this wave, section by section, with a dated §12; its status line says the branch executed it.
+- **M-1** (e259de0): the `init` hook of `.goreleaser.yaml` passes the version ldflag, so the packaged `/etc/kissmirror/kissmirror.yaml` no longer says "(kissmirror dev)".
+- **M-4, M-5, M-6** (32327e8): `RELEASING.md` says verify runs on arm64 once public and that a private `-rc` publishes without an approval pause; `AGENTS.md` and `CONTRIBUTING.md` carry the changelog rule the gate depends on.
+- The fix wave ran `make vet`, `make test`, `make scripts-test`, `make shellcheck`, `make actionlint`, `goreleaser check`, `make e2e-quick` with and without `KISSMIRROR_E2E_IMAGE_MIRROR`, and `make crash`: all green.
+
+Deferred minors, not blocking: no `timeout-minutes` on the jobs (values wait for a first real run); the push concurrency group can drop a pending intermediate run, which the gate then refuses safely; a signing failure after GoReleaser has published opens no issue; the two verify legs can each open a "broken" issue; the nightly report searches for a "gate" issue; the anonymous warning's reason ignores a failed Docker Hub login; `postinstall.sh` prints the first-install message on deb `abort-*`; `postremove.sh` prints the data reminder on purge only; `CHANGELOG.md`'s Unreleased entry claims signing a private `-rc` does not have; renovate's `ref:` regex would misparse a registry with a port (no such row); a `Fuzz` function in a build-tagged `_test.go` would pass `test/repo` yet fail `make fuzz`; spec §4.1 still says "jobs 3 and 4" for what are steps of `publish`; one `RELEASING.md` line is unwrapped; the commit 32327e8 subject has no scope.
+
+Watch on the first GitHub run: `release-dry-run` with the buildx builder and `sbom: true` on a hosted runner; the full matrix's disk and time on a hosted runner before tagging `v0.1.0-rc.1`; `gh attestation verify` once public.
+
+Re-sync: the blocks of the files the fix round and the fix wave changed were replaced with the branch's content, so that the plan's blocks are the merged code again: Task 3 `test/e2e/imagemirror_test.go` and `imagemirror_ref_test.go`; Task 4 `.goreleaser.yaml` (the full block, as before); Task 7 `.github/actions/image-source/action.yml`, `.github/workflows/ci.yml` and `release.yml`; Task 8 `RELEASING.md`. Task 3's `docker_test.go` prose block keeps `pull` as written; `pullPinnedBase` and the `checkBases` hook are on the branch only. `AGENTS.md`, `CONTRIBUTING.md` and the spec are not blocks of this plan.

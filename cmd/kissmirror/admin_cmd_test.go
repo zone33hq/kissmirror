@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/index"
+	"github.com/zone33hq/kissmirror/internal/index"
 )
 
 // adminRun runs `kissmirror admin …` against a running instance.

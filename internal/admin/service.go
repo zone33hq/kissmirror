@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/glob"
-	"github.com/jonhicks/kissmirror/internal/index"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/glob"
+	"github.com/zone33hq/kissmirror/internal/index"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // Service is the one implementation of the admin operations that both the

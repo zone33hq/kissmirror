@@ -9,12 +9,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jonhicks/kissmirror/internal/audit"
-	"github.com/jonhicks/kissmirror/internal/auth"
-	"github.com/jonhicks/kissmirror/internal/authz"
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/format/oci"
-	"github.com/jonhicks/kissmirror/internal/limiter"
+	"github.com/zone33hq/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/authz"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/format/oci"
+	"github.com/zone33hq/kissmirror/internal/limiter"
 )
 
 // Authentication of every request (auth spec §6). The front door asks authz

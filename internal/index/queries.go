@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/glob"
+	"github.com/zone33hq/kissmirror/internal/glob"
 )
 
 // sqlLimit turns "no limit" into what SQLite understands.

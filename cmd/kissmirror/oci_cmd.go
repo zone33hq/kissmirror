@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/jonhicks/kissmirror/internal/admin/hostedapi"
+	"github.com/zone33hq/kissmirror/internal/admin/hostedapi"
 )
 
 // The command of hosted oci repos (Plan S rulings S12, S14, S27): `oci

@@ -3,7 +3,7 @@ package maven
 import (
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/config"
 )
 
 // A names entry in the groupId:artifactId form on a maven upstream is

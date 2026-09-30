@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // BlobRequest names a layer or config blob of an image (OCI spec §6.1).

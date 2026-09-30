@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/auth"
-	"github.com/jonhicks/kissmirror/internal/authz"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/authz"
 )
 
 // What a viewer may see (auth spec §6.5): the repos it can read, the events

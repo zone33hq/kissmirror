@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/xz"
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/internal/xz"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
 )
 
 // The rpm fixture is what every rpm row believes: a repomd.xml that names

@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/auth"
-	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/config"
 )
 
 // The admin listener of spec §11.1. It is a second http.Server on a second

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/format"
+	"github.com/zone33hq/kissmirror/internal/format"
 )
 
 // PackageName cuts a file name before <version>-<release>.<arch>.rpm (rpm

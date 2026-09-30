@@ -13,10 +13,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/hosted"
-	"github.com/jonhicks/kissmirror/internal/index"
-	"github.com/jonhicks/kissmirror/internal/semver"
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/hosted"
+	"github.com/zone33hq/kissmirror/internal/index"
+	"github.com/zone33hq/kissmirror/internal/semver"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // The packuments of a hosted npm repo (hosted spec §8.3, Plan R rulings R5,

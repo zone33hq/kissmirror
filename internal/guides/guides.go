@@ -14,7 +14,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/config"
 )
 
 // Data is what a guide is rendered with: the instance as the client sees it,

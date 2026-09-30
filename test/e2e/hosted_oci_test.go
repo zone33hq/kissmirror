@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/config"
 )
 
 // The hosted oci repos of hosted spec §8.4 (Plan S), on both instances,

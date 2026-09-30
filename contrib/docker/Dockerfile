@@ -31,7 +31,7 @@ ARG VERSION=dev
 # SQLite driver is modernc's, pure Go, so nothing is lost.
 ENV CGO_ENABLED=0
 RUN go build -trimpath \
-      -ldflags "-s -w -X github.com/jonhicks/kissmirror/internal/buildinfo.Version=${VERSION}" \
+      -ldflags "-s -w -X github.com/zone33hq/kissmirror/internal/buildinfo.Version=${VERSION}" \
       -o /kissmirror ./cmd/kissmirror
 
 # The mount point, owned by the runtime user. Docker seeds a fresh named volume

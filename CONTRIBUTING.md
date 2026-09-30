@@ -32,6 +32,9 @@ your copyright. There is no contributor licence agreement, no form and no bot
   HTML, no JavaScript build step, one static binary. A pull request that adds
   a framework or a dependency is a discussion, not a patch.
 - **Smaller is faster.** One reviewable change beats five bundled ones.
+- **Say what users will notice.** A change they will see adds a line under
+  `## [Unreleased]` in `CHANGELOG.md`, written for them: the release is refused
+  without its section.
 
 ## Build and test
 

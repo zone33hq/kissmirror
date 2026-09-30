@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // /answered/<upstream>/<name>?sha256=<hex>&etag=<quoted>&mutable=1 is an

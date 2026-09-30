@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/cache"
 )
 
 // A checksum file that cannot be kept on a nearly full disk is not "no

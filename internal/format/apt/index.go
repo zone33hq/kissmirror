@@ -11,8 +11,8 @@ import (
 	"path"
 	"strings"
 
-	"github.com/jonhicks/kissmirror/internal/store"
-	"github.com/jonhicks/kissmirror/internal/xz"
+	"github.com/zone33hq/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/xz"
 )
 
 // indexKind says which index a file is, and so which fields name its files.

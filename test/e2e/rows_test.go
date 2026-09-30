@@ -9,9 +9,9 @@ import (
 	"testing"
 	"text/template"
 
-	"github.com/jonhicks/kissmirror/internal/config"
-	"github.com/jonhicks/kissmirror/internal/guides"
-	"github.com/jonhicks/kissmirror/test/e2e/fixture"
+	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/guides"
+	"github.com/zone33hq/kissmirror/test/e2e/fixture"
 )
 
 // workDir is where a row's snippets, its requirements files and its downloads

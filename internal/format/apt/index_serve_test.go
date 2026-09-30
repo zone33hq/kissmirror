@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/cache"
+	"github.com/zone33hq/kissmirror/internal/cache"
 )
 
 // §2, §4.3: the upstream moves to a new InRelease between a client's

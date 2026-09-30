@@ -4,8 +4,8 @@ import (
 	"context"
 	"slices"
 
-	"github.com/jonhicks/kissmirror/internal/audit"
-	"github.com/jonhicks/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/auth"
 )
 
 // Users (spec §4.1, §7.2). Every method checks the caller's right, validates,

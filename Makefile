@@ -1,9 +1,9 @@
 GO ?= go
 export CGO_ENABLED = 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS = -X github.com/jonhicks/kissmirror/internal/buildinfo.Version=$(VERSION)
+LDFLAGS = -X github.com/zone33hq/kissmirror/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build test vet fuzz tidy e2e e2e-quick e2e-edge e2e-upgrade e2e-live demo e2e-demo crash bench loadgen \
+.PHONY: build test vet fuzz fuzz-list tidy release-snapshot package-test edge-image scripts-test shellcheck actionlint e2e e2e-quick e2e-edge e2e-upgrade e2e-live demo e2e-demo crash bench loadgen \
 	bench-cloud bench-cloud-up bench-cloud-down
 
 build:
@@ -21,43 +21,85 @@ vet:
 	$(GO) vet -tags bench ./test/...
 	gofmt -l . | tee /dev/stderr | test -z "$$(cat)"
 
-# Runs every fuzz target for 20 seconds each. Add new targets to FUZZ_TARGETS.
-FUZZ_TARGETS = ./internal/glob:FuzzMatch ./internal/config:FuzzMerge ./internal/store:FuzzValidateKey \
-	./internal/format/pypi:FuzzNormalize ./internal/format/pypi:FuzzParseJSON \
-	./internal/format/pypi:FuzzParseHTML ./internal/format/pypi:FuzzNegotiate \
-	./internal/format/npm:FuzzRewrite ./internal/format/npm:FuzzName ./internal/format/npm:FuzzStripLegacy \
-	./internal/format/apt:FuzzParseInRelease ./internal/format/apt:FuzzParseIndex \
-	./internal/auth:FuzzParseToken ./internal/auth:FuzzValidGrantRepo ./internal/authz:FuzzParseAuthorization
-FUZZ_TARGETS += ./internal/format/apk:FuzzAPKIndex ./internal/format/apk:FuzzAPKVerify
-FUZZ_TARGETS += ./internal/format/rpm:FuzzRPMRepomd ./internal/format/rpm:FuzzRPMPrimary
-FUZZ_TARGETS += ./internal/format/maven:FuzzMavenPath ./internal/format/maven:FuzzMavenChecksum
-FUZZ_TARGETS += ./internal/config:FuzzRetentionRules
-FUZZ_TARGETS += ./internal/format/raw:FuzzHostedRequest
-FUZZ_TARGETS += ./internal/format/pypi:FuzzUploadForm
-FUZZ_TARGETS += ./internal/format/pypi:FuzzDistFilename
-FUZZ_TARGETS += ./internal/format/pypi:FuzzPEP440
-FUZZ_TARGETS += ./internal/format/pypi:FuzzWheelMetadata
-FUZZ_TARGETS += ./internal/format/pypi:FuzzHostedPyPIUpload
-FUZZ_TARGETS += ./internal/format/npm:FuzzPublishBody
-FUZZ_TARGETS += ./internal/format/npm:FuzzPackageTar
-FUZZ_TARGETS += ./internal/format/npm:FuzzSemver
-FUZZ_TARGETS += ./internal/format/npm:FuzzMetaPut
-FUZZ_TARGETS += ./internal/format/npm:FuzzHostedNPMRequest
-FUZZ_TARGETS += ./internal/format/oci:FuzzOCIManifest
-FUZZ_TARGETS += ./internal/format/oci:FuzzContentRange
-FUZZ_TARGETS += ./internal/format/oci:FuzzHostedOCIRoute
-FUZZ_TARGETS += ./internal/format/oci:FuzzHostedOCIRequest
-FUZZ_TARGETS += ./internal/format/apt:FuzzFlatPaths
-FUZZ_TARGETS += ./internal/format/hf:FuzzParseRoute ./internal/format/hf:FuzzKeysNoPrefix
-FUZZ_TARGETS += ./internal/format/hf:FuzzStripXet ./internal/format/hf:FuzzParseInfo ./internal/format/hf:FuzzRequestInputs
+# Every fuzz target under cmd/ and internal/, as ./<package>:<Fuzz function>.
+# The list is derived, not kept by hand: a target nobody added to a list never
+# ran (CI spec §3.1), and test/repo checks the derivation against go/parser.
+FUZZ_TARGETS = $(shell grep -rE --include='*_test.go' '^func Fuzz[A-Za-z0-9_]*' cmd internal \
+	| sed -E 's|^(.*)/[^/]*:func (Fuzz[A-Za-z0-9_]*).*|./\1:\2|' | sort -u)
+# FUZZTIME is how long each target runs. FUZZ_SHARD=n/m runs the targets whose
+# position in the list, counted from 1, is n modulo m: CI splits the run into
+# parallel jobs with it.
+FUZZTIME ?= 20s
+FUZZ_SHARD ?= 1/1
+
+fuzz-list:
+	@printf '%s\n' $(FUZZ_TARGETS)
+
 fuzz:
-	@for t in $(FUZZ_TARGETS); do \
+	@n=$(firstword $(subst /, ,$(FUZZ_SHARD))); m=$(lastword $(subst /, ,$(FUZZ_SHARD))); i=0; \
+	for t in $(FUZZ_TARGETS); do \
+		i=$$((i + 1)); [ $$(( (i - 1) % m + 1 )) -eq $$n ] || continue; \
 		pkg=$${t%%:*}; name=$${t##*:}; \
-		$(GO) test $$pkg -run '^$$' -fuzz "^$$name$$" -fuzztime 20s || exit 1; \
+		$(GO) test $$pkg -run '^$$' -fuzz "^$$name$$" -fuzztime $(FUZZTIME) || exit 1; \
 	done
 
 tidy:
 	$(GO) mod tidy
+
+# A whole release built locally and published nowhere (CI spec §4): archives,
+# packages, SBOMs and one image per platform, in dist/. The workflows pin the
+# same GoReleaser version; syft must be on PATH for the SBOMs.
+GORELEASER_VERSION = v2.18.2
+GORELEASER ?= $(GO) run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION)
+release-snapshot:
+	KISSMIRROR_VERSION=$$(packaging/version.sh) $(GORELEASER) release --snapshot --clean
+
+# The package tests (CI spec §5.4): packaging/test.sh in each supported
+# distribution's image, against the packages in dist/ for this machine's
+# architecture. Run release-snapshot first.
+PACKAGE_IMAGES = debian:12 ubuntu:24.04 rockylinux:9 amazonlinux:2023
+package-test:
+	@arch=$$($(GO) env GOARCH); rpmarch=$$([ $$arch = amd64 ] && echo x86_64 || echo aarch64); \
+	for img in $(PACKAGE_IMAGES); do \
+		case $$img in \
+		debian:* | ubuntu:*) pkg=$$(ls dist/kissmirror_*_$$arch.deb) ;; \
+		*) pkg=$$(ls dist/kissmirror-*.$$rpmarch.rpm) ;; \
+		esac; \
+		echo "== $$img $$pkg"; \
+		docker run --rm --platform linux/$$arch -v $(CURDIR)/dist:/dist:ro \
+			-v $(CURDIR)/packaging/test.sh:/test.sh:ro $$img sh /test.sh /$$pkg || exit 1; \
+	done
+
+# The edge image (CI spec §4.5): this commit's binaries, built by GoReleaser,
+# in one multi-arch image tagged edge and sha-<short commit>. EDGE_PUSH=1
+# pushes it, with BuildKit's SBOM and provenance; without it the image is only
+# built, which checks that it builds. Needs a buildx builder that can build
+# both platforms (setup-buildx-action's does).
+EDGE_IMAGE ?= ghcr.io/zone33hq/kissmirror
+edge-image:
+	KISSMIRROR_VERSION=$$(packaging/version.sh) $(GORELEASER) build --snapshot --clean
+	rm -rf dist/edge && mkdir -p dist/edge/linux/amd64 dist/edge/linux/arm64
+	cp dist/kissmirror_linux_amd64*/kissmirror dist/edge/linux/amd64/
+	cp dist/kissmirror_linux_arm64*/kissmirror dist/edge/linux/arm64/
+	docker buildx build --platform linux/amd64,linux/arm64 -f contrib/docker/Dockerfile.release \
+		--build-arg VERSION=$$(packaging/version.sh) --build-arg REVISION=$$(git rev-parse HEAD) \
+		--build-arg CREATED=$$(git show -s --format=%cI HEAD) \
+		$(if $(EDGE_PUSH),--push --sbom=true --provenance=mode=max,--output type=cacheonly) \
+		--metadata-file dist/edge-metadata.json \
+		-t $(EDGE_IMAGE):edge -t $(EDGE_IMAGE):sha-$$(git rev-parse --short HEAD) dist/edge
+
+# The tests of the release workflow's shell functions.
+scripts-test:
+	sh .github/scripts/release-lib_test.sh
+
+# The release and packaging scripts; the runners have shellcheck.
+shellcheck:
+	shellcheck -x -s sh .github/scripts/*.sh packaging/*.sh packaging/scripts/*.sh
+
+# The workflows, checked by actionlint at the version CI pins.
+ACTIONLINT_VERSION = v1.7.12
+actionlint:
+	$(GO) run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)
 
 # The offline client matrix (spec §13.1). e2e runs every row of
 # test/e2e/matrix.yaml, e2e-quick the subset every pull request runs (the rows

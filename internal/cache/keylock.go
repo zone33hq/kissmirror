@@ -3,7 +3,7 @@ package cache
 import (
 	"sync"
 
-	"github.com/jonhicks/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/store"
 )
 
 // keyLocks serializes the operations that change one object: commit,

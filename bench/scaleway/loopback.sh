@@ -107,7 +107,7 @@ cmd_run() {
   for s in $SCENARIOS; do scenario_env "$s" > /dev/null; done # refuse a bad list before building
   log "cross-compiling kissmirror and loadgen for linux/amd64"
   (cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build \
-    -ldflags "-X github.com/jonhicks/kissmirror/internal/buildinfo.Version=$(version)" \
+    -ldflags "-X github.com/zone33hq/kissmirror/internal/buildinfo.Version=$(version)" \
     -o "$OUT/kissmirror-linux-amd64" ./cmd/kissmirror)
   (cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o "$OUT/loadgen-linux-amd64" ./test/bench/loadgen)
   log "waiting for cloud-init on $LOOPBACK_IP"

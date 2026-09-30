@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/guides"
+	"github.com/zone33hq/kissmirror/internal/guides"
 )
 
 // X-Forwarded-For is believed only from a peer the operator named. The tests

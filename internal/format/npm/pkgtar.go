@@ -13,7 +13,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/jonhicks/kissmirror/internal/semver"
+	"github.com/zone33hq/kissmirror/internal/semver"
 )
 
 // The bounds of reading a published tarball (Plan R ruling R16, survey

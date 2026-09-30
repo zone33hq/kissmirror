@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/hosted"
+	"github.com/zone33hq/kissmirror/internal/hosted"
 )
 
 // Ruling R8 through the whole stack: the server's own ResponseWriter wrappers

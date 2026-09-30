@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jonhicks/kissmirror/internal/buildinfo"
-	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/buildinfo"
+	"github.com/zone33hq/kissmirror/internal/metrics"
 )
 
 // What the OCI distribution API adds to the client of step 1 (OCI spec §7):

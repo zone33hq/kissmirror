@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jonhicks/kissmirror/internal/hosted"
+	"github.com/zone33hq/kissmirror/internal/hosted"
 )
 
 // A new tag past an image's bound is 400 DENIED, in words the client

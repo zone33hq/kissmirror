@@ -3,8 +3,8 @@ package workers
 import (
 	"fmt"
 
-	"github.com/jonhicks/kissmirror/internal/index"
-	"github.com/jonhicks/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/index"
+	"github.com/zone33hq/kissmirror/internal/metrics"
 )
 
 // FlushStats adds what each repo counted since the last flush to the row of
