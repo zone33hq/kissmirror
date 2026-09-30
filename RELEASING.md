@@ -27,8 +27,8 @@ the design is `docs/superpowers/specs/2026-09-28-kissmirror-ci-release-design.md
 5. The `release` workflow's gate checks the tag, the branch, the green `ci`
    run and the changelog section; the full client matrix runs; then the
    `publish` job waits for your approval of the `release` environment.
-6. Approve. The `verify` job then checks the published release on amd64 and
-   arm64 as a user would. If it fails, it opens an issue "release vX.Y.Z is
+6. Approve. The `verify` job then checks the published release on amd64, and
+   on arm64 once the repository is public, as a user would. If it fails, it opens an issue "release vX.Y.Z is
    broken": do not announce the release; fix, and release the next patch.
 
 A tag refused by the gate publishes nothing. Delete it (`git push origin
@@ -39,7 +39,9 @@ A tag refused by the gate publishes nothing. Delete it (`git push origin
 Tag `vX.Y.Z-rc.N` on a green commit while the changes are still under
 `## [Unreleased]`: that section becomes the notes. An -rc is a GitHub
 prerelease and its image gets the `X.Y.Z-rc.N` tag alone; `latest`, `X.Y` and
-`X` do not move. The final release is then cut as above.
+`X` do not move. The final release is then cut as above. While the repository
+is private, a free organisation's environments have no required reviewers, so
+`publish` runs without waiting for an approval.
 
 ## A patch of an older minor (LTS)
 
@@ -60,4 +62,4 @@ only if it is the highest version released. Add the same changelog section to
 
 Run the benchmark on the reference hardware (`make bench-cloud`), commit its
 record under `bench/results/`, and link it from the release's changelog
-section (step-1 spec §13.1, amended by the CI spec §10).
+section (CI spec §4.6 and §10).

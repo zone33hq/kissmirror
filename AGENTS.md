@@ -28,6 +28,8 @@ YAML file. Humans: [CONTRIBUTING.md](./CONTRIBUTING.md) is the full version.
 - A change to a format's behaviour gets a row in `test/e2e/matrix.yaml` that
   runs the real client. A guide snippet (`internal/format/<format>/guides/*.tmpl`)
   is only correct once a matrix row runs it verbatim.
+- A change users will notice adds its line under `## [Unreleased]` in
+  `CHANGELOG.md`, written for users (CI spec §4.4); a plan does it as it ends.
 - Comments say why, and cite the spec section when there is one. Match the
   surrounding code's density and naming.
 - Before handing back: `make vet` and `make test`; `make e2e-quick` when a
