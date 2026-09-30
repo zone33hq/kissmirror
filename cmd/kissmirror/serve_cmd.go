@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -379,6 +380,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	warnNPMWithoutServices(cfg, log, events)
 	warnAPTWithoutCompanions(cfg, log, events)
 	warnMavenGroupNames(cfg, log, events)
+	warnOllamaUpstream(cfg, log)
 	warnOpenProbe(az, log)
 	if hooks.ready != nil {
 		hooks.ready(srv.Addr(), srv.AdminAddr())
@@ -506,6 +508,39 @@ func warnMavenGroupNames(cfg *config.Config, log *slog.Logger, events *metrics.E
 	for _, w := range maven.NameWarnings(cfg) {
 		log.Warn(w.Message, "repo", w.Repo)
 		events.Add(metrics.Event{Level: "warn", Repo: w.Repo, Message: w.Message})
+	}
+}
+
+// ollamaPullWarning is the start-up warning of AI spec §14.5.
+const ollamaPullWarning = "an oci repo has registry.ollama.ai as an upstream, but `ollama pull` through KissMirror is not supported yet: the Ollama client needs the registry to redirect downloads to another host. Download the model's GGUF file through an hf repo instead (the hf guide Use a model with Ollama)"
+
+// ollamaRegistry is the host of Ollama's registry, which the Ollama client
+// pulls from.
+const ollamaRegistry = "registry.ollama.ai"
+
+// warnOllamaUpstream logs one warning line, naming every oci repo with an
+// upstream at registry.ollama.ai (AI spec §14.5). The registry side of such
+// a repo answers, but the Ollama client wants each blob GET redirected to
+// another host, which the mirror does not do yet (§12): the operator learns
+// it at start rather than from a user's failed pull. It is a warning and
+// not a refusal, because the configuration is valid and will work once the
+// mirror has that second host. No event is recorded: the line is about
+// Ollama's client, not about the repos' health.
+func warnOllamaUpstream(cfg *config.Config, log *slog.Logger) {
+	var repos []string
+	for _, repo := range cfg.Repos {
+		if repo.Format != config.FormatOCI {
+			continue
+		}
+		if slices.ContainsFunc(repo.Upstreams, func(u *config.Upstream) bool {
+			p, err := url.Parse(u.URL)
+			return err == nil && strings.EqualFold(p.Hostname(), ollamaRegistry)
+		}) {
+			repos = append(repos, repo.Name)
+		}
+	}
+	if len(repos) > 0 {
+		log.Warn(ollamaPullWarning, "repos", repos)
 	}
 }
 
