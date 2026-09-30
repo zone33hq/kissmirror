@@ -3,7 +3,7 @@ export CGO_ENABLED = 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -X github.com/zone33hq/kissmirror/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build test vet fuzz fuzz-list tidy release-snapshot package-test edge-image scripts-test shellcheck e2e e2e-quick e2e-edge e2e-upgrade e2e-live demo e2e-demo crash bench loadgen \
+.PHONY: build test vet fuzz fuzz-list tidy release-snapshot package-test edge-image scripts-test shellcheck actionlint e2e e2e-quick e2e-edge e2e-upgrade e2e-live demo e2e-demo crash bench loadgen \
 	bench-cloud bench-cloud-up bench-cloud-down
 
 build:
@@ -95,6 +95,11 @@ scripts-test:
 # The release and packaging scripts; the runners have shellcheck.
 shellcheck:
 	shellcheck -x -s sh .github/scripts/*.sh packaging/*.sh packaging/scripts/*.sh
+
+# The workflows, checked by actionlint at the version CI pins.
+ACTIONLINT_VERSION = v1.7.12
+actionlint:
+	$(GO) run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)
 
 # The offline client matrix (spec §13.1). e2e runs every row of
 # test/e2e/matrix.yaml, e2e-quick the subset every pull request runs (the rows

@@ -1,0 +1,130 @@
+# The nightly run (CI spec §3.2): the full client matrix, the upgrade matrix,
+# the development distributions, the live suites and long fuzzing. None blocks
+# anything; a failure opens an issue labelled nightly and a success closes it.
+# While the repository is private, only a manual run does anything: the
+# organisation's free minutes would not last a month of nights (§7.1).
+name: nightly
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # A scheduled run's event does not say whether the repository is private.
+  gate:
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          private=$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$private" = false ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # One job per suite, so that each failing suite gets its own issue: the
+  # report sees a job's result, not a matrix leg's. The steps are shared.
+  e2e:
+    needs: gate
+    if: needs.gate.outputs.run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TARGET: e2e
+      KISSMIRROR_E2E_REQUIRE: "1"
+    steps: &suite
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: ./.github/actions/image-source
+        with:
+          mirror: ${{ vars.KISSMIRROR_CI_MIRROR }}
+          mirror-token: ${{ secrets.KISSMIRROR_CI_TOKEN }}
+          dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
+      - run: make "$TARGET"
+
+  e2e-upgrade:
+    needs: gate
+    if: needs.gate.outputs.run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TARGET: e2e-upgrade
+      KISSMIRROR_E2E_REQUIRE: "1"
+    steps: *suite
+
+  e2e-edge:
+    needs: gate
+    if: needs.gate.outputs.run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TARGET: e2e-edge
+      KISSMIRROR_E2E_REQUIRE: "1"
+    steps: *suite
+
+  e2e-live:
+    needs: gate
+    if: needs.gate.outputs.run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      TARGET: e2e-live
+      KISSMIRROR_E2E_REQUIRE: "1"
+    steps: *suite
+
+  e2e-demo:
+    needs: gate
+    if: needs.gate.outputs.run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    env:
+      TARGET: e2e-demo
+      KISSMIRROR_E2E_REQUIRE: "1"
+    steps: *suite
+
+  fuzz:
+    needs: gate
+    if: needs.gate.outputs.run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: make fuzz FUZZTIME=2m FUZZ_SHARD=${{ matrix.shard }}/4
+
+  report:
+    needs: [gate, e2e, e2e-upgrade, e2e-edge, e2e-live, e2e-demo, fuzz]
+    if: ${{ !cancelled() && needs.gate.outputs.run }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: .github/scripts/nightly-report.sh

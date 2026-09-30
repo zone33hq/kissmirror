@@ -1,0 +1,40 @@
+name: Image source
+description: >
+  Where the client matrix pulls its rows' images from (CI spec §3.4): the demo
+  instance with its token, else Docker Hub with a read-only token, else
+  anonymously (pull requests from forks receive no secrets).
+inputs:
+  mirror:
+    description: The demo instance's host (repository variable KISSMIRROR_CI_MIRROR).
+    default: ""
+  mirror-token:
+    description: The github-ci service account's read-only token.
+    default: ""
+  dockerhub-username:
+    description: The Docker Hub account of the read-only token.
+    default: ""
+  dockerhub-token:
+    description: A read-only Docker Hub token.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Log in to the image source
+      shell: bash
+      env:
+        MIRROR: ${{ inputs.mirror }}
+        MIRROR_TOKEN: ${{ inputs.mirror-token }}
+        HUB_USER: ${{ inputs.dockerhub-username }}
+        HUB_TOKEN: ${{ inputs.dockerhub-token }}
+      run: |
+        if [ -n "$MIRROR" ] && [ -n "$MIRROR_TOKEN" ]; then
+          # KissMirror ignores a Basic username; the guides write "token".
+          echo "$MIRROR_TOKEN" | docker login "$MIRROR" --username token --password-stdin
+          echo "KISSMIRROR_E2E_IMAGE_MIRROR=$MIRROR" >> "$GITHUB_ENV"
+          echo "The rows' images come through $MIRROR."
+        elif [ -n "$HUB_TOKEN" ]; then
+          echo "$HUB_TOKEN" | docker login --username "$HUB_USER" --password-stdin
+          echo "The rows' images come from their registries, logged in to Docker Hub."
+        else
+          echo "The rows' images come from their registries, anonymously."
+        fi
