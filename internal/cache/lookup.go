@@ -22,6 +22,36 @@ type LookupRequest struct {
 	URL         func(*config.Upstream) string // where an upstream keeps the object
 	ContentType string                        // used when the upstream sends none
 
+	// Negative is the name the negative cache remembers a "not found" under,
+	// Name when empty: a revision of a repo that does not exist says nothing
+	// about the repo's other revisions, whose deny and pin name is the same
+	// (AI spec §6.1, survey U3). It is what FileRequest's private negative is
+	// for a file.
+	Negative string
+	// The three fields below are honoured by Page and PageFrom, the lookups
+	// of a document, and ignored by ServeRevalidated and ServePassthrough.
+	//
+	// Immutable says that a held copy never changes upstream: it is always
+	// fresh, past the ttl and under a forced revalidation alike, and the
+	// upstream is never asked about it again (the info of a commit, a tree
+	// page under a commit; AI spec §6.1).
+	Immutable bool
+	// Status, when set, remaps the upstream's status before the lookup acts
+	// on it, as imageStatus does for a registry (tag.go): the Hub answers an
+	// anonymous request for a repo that does not exist with a 401 that
+	// carries no error code, which the hf format reads as a 404 (survey U8).
+	// A remap must never produce 200: the body of an error would be committed
+	// as the page.
+	Status func(status int, h http.Header) int
+	// Transform, when set, rewrites a 200 before it is committed: what it
+	// returns is what is stored and served, under the ETag, Last-Modified and
+	// Content-Type of the header it returns (the upstream's, as a rule, so
+	// that the copy is revalidated like any other). A tree page keeps the
+	// next page's cursor, which the upstream sends only in Link, this way
+	// (survey U11). An error, a nil page or a status other than 200 is an
+	// upstream failure: nothing is stored and the last known answer wins.
+	Transform func(*upstream.PageResponse) (*upstream.PageResponse, error)
+
 	// fetch, when set, replaces the page request of a flight (flyPage): a tag
 	// is revalidated by a HEAD, not by a conditional GET, and its fill
 	// commits a manifest before the tag object (tag.go, OCI spec §6.3). What
@@ -33,6 +63,14 @@ type LookupRequest struct {
 
 func (q LookupRequest) id(up *config.Upstream) store.ID {
 	return store.ID{Repo: q.Repo.Name, Upstream: up.Name, Key: q.Key}
+}
+
+// negativeName is the name of the object in the negative cache.
+func (q LookupRequest) negativeName() string {
+	if q.Negative != "" {
+		return q.Negative
+	}
+	return q.Name
 }
 
 // verdict is how the lookup of one candidate ended (spec §6.3).
@@ -47,7 +85,7 @@ const (
 // negativeFresh reports whether the upstream said "not found" recently
 // enough to be believed without asking again.
 func (e *Engine) negativeFresh(q LookupRequest, up *config.Upstream) bool {
-	at, ok := e.negative.Get(q.Repo.Name, up.Name, q.Name)
+	at, ok := e.negative.Get(q.Repo.Name, up.Name, q.negativeName())
 	if ok && e.now().Sub(at) < time.Duration(up.NotFoundTTL) {
 		e.m.negativeHits.Inc(q.Repo.Name)
 		return true
@@ -59,7 +97,7 @@ func (e *Engine) negativeFresh(q LookupRequest, up *config.Upstream) bool {
 // last known answer wins. "Not found", even long ago, moves on; no answer
 // at all stops the lookup.
 func (e *Engine) lastKnown(q LookupRequest, up *config.Upstream) verdict {
-	if _, ok := e.negative.Get(q.Repo.Name, up.Name, q.Name); ok {
+	if _, ok := e.negative.Get(q.Repo.Name, up.Name, q.negativeName()); ok {
 		return next
 	}
 	return stop
@@ -154,7 +192,7 @@ func (e *Engine) revalidated(w http.ResponseWriter, r *http.Request, q LookupReq
 		}
 
 		src := source{
-			client: c, url: q.URL(up), name: q.Name, held: held,
+			client: c, url: q.URL(up), name: q.negativeName(), held: held,
 			meta: store.Meta{Kind: q.Kind, Name: q.Package, ContentType: q.ContentType},
 		}
 		f, err := e.startFill(id, src)
@@ -203,11 +241,11 @@ func (e *Engine) proxied(w http.ResponseWriter, r *http.Request, q LookupRequest
 	switch {
 	case out.Result != "":
 		if status < 400 {
-			e.negative.Forget(q.Repo.Name, up.Name, q.Name)
+			e.negative.Forget(q.Repo.Name, up.Name, q.negativeName())
 		}
 		return out, served
 	case status == http.StatusNotFound || status == http.StatusGone:
-		e.notFound(id, q.Name, held != nil)
+		e.notFound(id, q.negativeName(), held != nil)
 		return Outcome{}, next
 	}
 	if held != nil {

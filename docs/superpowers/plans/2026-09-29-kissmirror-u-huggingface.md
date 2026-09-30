@@ -573,6 +573,8 @@ type LookupRequest struct {
 	// on it, as imageStatus does for a registry (tag.go): the Hub answers an
 	// anonymous request for a repo that does not exist with a 401 that
 	// carries no error code, which the hf format reads as a 404 (survey U8).
+	// A remap must never produce 200: the body of an error would be committed
+	// as the page.
 	Status func(status int, h http.Header) int
 	// Transform, when set, rewrites a 200 before it is committed: what it
 	// returns is what is stored and served, under the ETag, Last-Modified and
@@ -1700,7 +1702,7 @@ type fill struct {
 type flight struct {
 	done   chan struct{}
 	status int
-	header http.Header // the answer's headers, for a status the lookup does not act on
+	header http.Header // the answer's headers, whatever the status
 	page   *Page       // for a 200
 	err    error
 }
@@ -1990,6 +1992,7 @@ package cache
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -2109,6 +2112,18 @@ func TestETagOfAPassThrough(t *testing.T) {
 	resp, _, _ = g.do(http.MethodHead, path, "If-None-Match", gitETag)
 	if resp.Header.Get("ETag") != gitETag || up.lastRequest().Header.Get("If-None-Match") != "" {
 		t.Errorf("HEAD: %v, upstream If-None-Match %q", resp.Header, up.lastRequest().Header.Get("If-None-Match"))
+	}
+	// If-Modified-Since must also be stripped so that an upstream 304 on a
+	// date never carries the format's ETag: the client would keep a stale
+	// file under the new validator (Plan U Task 2 review I1).
+	up.handle("/files/dated.json", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, strings.Repeat("cache ", 50))
+	})
+	body2 := strings.Repeat("cache ", 50)
+	path2 := "/answered/up/dated.json?sha256=" + sum(body2) + "&etag=" + urlQuery(gitETag)
+	resp, _ = g.mustGet(path2, "Range", "bytes=0-5", "If-Modified-Since", "Wed, 21 Oct 2015 07:28:00 GMT")
+	if resp.Header.Get("ETag") != gitETag || up.lastRequest().Header.Get("If-Modified-Since") != "" {
+		t.Errorf("If-Modified-Since: %v, upstream If-Modified-Since %q", resp.Header, up.lastRequest().Header.Get("If-Modified-Since"))
 	}
 	// An answer that is not the file carries no ETag at all.
 	up.handle("/files/refused.json", func(w http.ResponseWriter, r *http.Request) {
@@ -3240,9 +3255,12 @@ func (e *Engine) relay(w http.ResponseWriter, r *http.Request, src source, at un
 		// The client's conditions name the answer's ETag, not the upstream's
 		// (the Hub's CDN names a file by its Xet hash): none of them reaches
 		// the upstream, and a Range is kept only when its If-Range names the
-		// ETag, which is what the upstream's bytes are. An If-None-Match is
-		// then answered in full, which is correct and rare on a miss.
+		// ETag, which is what the upstream's bytes are. If-None-Match,
+		// If-Modified-Since and If-Range are all deleted: an upstream 304 on a
+		// date never carries the format's ETag, or the client would keep a
+		// stale file under the new validator.
 		header.Del("If-None-Match")
+		header.Del("If-Modified-Since")
 		header.Del("If-Range")
 		if ir := r.Header.Get("If-Range"); ir != "" && ir != at.etag {
 			header.Del("Range")
@@ -9894,6 +9912,34 @@ func TestTreePage(t *testing.T) {
 	if c, err := nextCursor(`<https://x/a?cursor=abc>; rel="prev", <https://x/a?cursor=def>; rel="next"`); err != nil || c != "def" {
 		t.Errorf("two links: %q %v", c, err)
 	}
+	// Every spelling of the next relation is read, and one that cannot be
+	// read fails instead of ending the listing (the final review of Plan U).
+	for _, l := range []string{
+		`<https://x/a?cursor=def>; rel=next`,
+		`<https://x/a?cursor=def>; REL="NEXT"`,
+		`<https://x/a?cursor=def>;rel=Next`,
+		`  <https://x/a?cursor=def> ; title="p"; rel="next" ; type="x"`,
+		`<https://x/a?cursor=def>; rel="next last"`,
+		`<https://x/a?cursor=abc>; rel="prev", <https://x/a?cursor=def>; rel=next`,
+	} {
+		if c, err := nextCursor(l); err != nil || c != "def" {
+			t.Errorf("%s: %q %v", l, c, err)
+		}
+	}
+	for _, l := range []string{
+		`<https://x/a?limit=2>; rel=next`,
+		`<https://x/a?cursor=%3Cbad%3E>; REL=NEXT`,
+		`<%zz>; rel=next`,
+		`https://x/a?cursor=def; rel=next`,
+		`<https://x/a?cursor=abc>; rel="prev", <https://x/a>; rel="Next"`,
+	} {
+		if c, err := nextCursor(l); !errors.Is(err, errJSON) {
+			t.Errorf("%s: %q %v, want errJSON", l, c, err)
+		}
+	}
+	if c, err := nextCursor(`<https://x/a?cursor=abc>; rel="prev"`); err != nil || c != "" {
+		t.Errorf("only prev: %q %v", c, err)
+	}
 }
 
 func TestReadRef(t *testing.T) {
@@ -10026,19 +10072,47 @@ func TestInfoParsedOncePerFlight(t *testing.T) {
 		done.Add(2 * callers)
 		for i := range 2 * callers {
 			k := i % 2
-			go func() {
+			go func(k int) {
 				defer done.Done()
 				started.Done()
 				in, err := c.load(infoID{key: string(rune('a' + k))}, func() (*info, bool, error) {
 					reads[k].Add(1)
 					started.Wait()
-					time.Sleep(50 * time.Millisecond) // the others reach load meanwhile
+					// All 2*callers callers have entered load. Wait deterministically for
+					// our own flight to have all its waiters joined. The owner isn't counted,
+					// so expect callers-1 waiters. Poll with a 5 second deadline.
+					deadline := time.Now().Add(5 * time.Second)
+					ourID := infoID{key: string(rune('a' + k))}
+					for {
+						c.mu.Lock()
+						fl, ok := c.flights[ourID]
+						waitersOK := ok && fl.waiters == callers-1
+						c.mu.Unlock()
+						if waitersOK {
+							break
+						}
+						if time.Now().After(deadline) {
+							t.Errorf("flight %c did not reach expected waiters %d within 5s: exists=%v, waiters=%d",
+								rune('a'+k), callers-1, ok, func() int {
+									if ok {
+										c.mu.Lock()
+										defer c.mu.Unlock()
+										if fl, ok := c.flights[ourID]; ok {
+											return fl.waiters
+										}
+									}
+									return -1
+								}())
+							return &info{id: "o/m", weight: infoBytes/2 + 1}, true, nil
+						}
+						runtime.Gosched()
+					}
 					return &info{id: "o/m", weight: infoBytes/2 + 1}, true, nil
 				})
 				if err != nil || in.id != "o/m" {
 					t.Errorf("load: %v %v", in, err)
 				}
-			}()
+			}(k)
 		}
 		done.Wait()
 		for k := range 2 {
@@ -10087,6 +10161,37 @@ func TestInfoWeightBoundsItsHeap(t *testing.T) {
 	runtime.KeepAlive(doc)
 }
 
+// stripXet rejects invalid UTF-8 (the Hub always sends valid UTF-8; the
+// fast path checks and the slow path re-encodes), and its output is at most
+// twice the input (U+2028/U+2029 become 6-byte escape sequences).
+func TestStripXetInvalidUTF8(t *testing.T) {
+	// Invalid UTF-8 is refused on the fast path.
+	bad := []byte{0xFF}
+	if _, err := stripXet(bad); !errors.Is(err, errJSON) {
+		t.Errorf("fast path: invalid UTF-8 accepted")
+	}
+	// Invalid UTF-8 is refused on the slow path (contains "xet" but invalid).
+	bad2 := []byte(`{"xet":1} ` + string([]byte{0xFF}))
+	if _, err := stripXet(bad2); !errors.Is(err, errJSON) {
+		t.Errorf("slow path: invalid UTF-8 accepted")
+	}
+	// A document full of U+2028 with an xetHash member expands (each U+2028
+	// becomes  , 6 bytes) but stays within 2x: 1000 bytes → 6000 bytes
+	// for the escaping, plus overhead.
+	u2028 := strings.Repeat(" ", 100)
+	in := `{"xetHash":"x","d":"` + u2028 + `"}`
+	out, err := stripXet([]byte(in))
+	if err != nil {
+		t.Fatalf("valid UTF-8 rejected: %v", err)
+	}
+	if len(out) > 2*len(in) {
+		t.Errorf("output %d bytes, want ≤ 2×input %d", len(out), len(in))
+	}
+	if strings.Contains(string(out), "xetHash") {
+		t.Errorf("xetHash member remains in output: %s", out)
+	}
+}
+
 // A parse that panics does not leave its flight open (the re-review of Plan
 // U, R-M1): the request that ran it panics on, which the server's recoverer
 // answers as it does any handler's panic, and every request that waited for
@@ -10111,7 +10216,33 @@ func TestAPanickingParseReleasesItsFlight(t *testing.T) {
 		_, err := c.load(id, func() (*info, bool, error) { return nil, false, errors.New("the waiter ran its own parse") })
 		waited <- err
 	}()
-	time.Sleep(20 * time.Millisecond) // the waiter reaches the flight
+	// Wait deterministically for the waiter to join the flight. The owner's
+	// flight is created immediately; the waiter then calls load() and joins
+	// it, incrementing its waiters count from 0 to 1. Poll with a 5 second deadline.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c.mu.Lock()
+		fl, ok := c.flights[id]
+		hasWaiter := ok && fl.waiters == 1
+		c.mu.Unlock()
+		if hasWaiter {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("waiter did not join the flight within 5s: flight exists=%v, waiters=%d",
+				ok, func() int {
+					if ok {
+						c.mu.Lock()
+						defer c.mu.Unlock()
+						if fl, ok := c.flights[id]; ok {
+							return fl.waiters
+						}
+					}
+					return -1
+				}())
+		}
+		runtime.Gosched()
+	}
 	close(release)
 	select {
 	case v := <-owner:
@@ -11062,6 +11193,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jonhicks/kissmirror/internal/upstream"
 )
@@ -11078,14 +11210,18 @@ const maxDepth = 64
 
 var errJSON = errors.New("hf: the upstream's answer is not the JSON expected")
 
-// stripXet returns doc without any xetHash member, at any depth. A document
-// that has none is returned as it is, byte for byte; one that has some is
-// read once as a stream of tokens, each written back compactly, so that
-// the numbers, strings and member order of everything kept are the Hub's.
-// The key is matched decoded: "xetHash" is xetHash too. The input is
-// bounded by its caller (a page is at most upstream.MaxPage), and so is the
-// output, which is never larger.
+// stripXet returns doc without any xetHash member, at any depth. The Hub
+// always sends valid UTF-8. A document that has none is returned as it is,
+// byte for byte; one that has some is read once as a stream of tokens, each
+// written back compactly, so that the numbers, strings and member order of
+// everything kept are the Hub's. The key is matched decoded: "xetHash" is
+// xetHash too. The input is bounded by its caller (a page is at most
+// upstream.MaxPage), and the output is at most twice the input (from escaping
+// U+2028/U+2029 in re-encoded strings).
 func stripXet(doc []byte) ([]byte, error) {
+	if !utf8.Valid(doc) {
+		return nil, errJSON
+	}
 	if !bytes.Contains(doc, []byte("xet")) && !bytes.Contains(doc, []byte(`\u`)) {
 		if !json.Valid(doc) {
 			return nil, errJSON
@@ -11265,15 +11401,25 @@ func readTreePage(b []byte) (treePage, error) {
 }
 
 // nextCursor is the cursor of the rel="next" URL of a Link header, "" when
-// there is no next page. A next link whose cursor cannot be read is an
-// upstream failure: a listing cut short would look complete.
+// there is no next page. A next link whose target or cursor cannot be read is
+// an upstream failure: a listing cut short would look complete, and the page
+// is stored for good. The rel parameter is matched as RFC 8288 has it: its
+// name and its values are case-insensitive, its value may be quoted or not,
+// and it may list several relations (the final review of Plan U).
 func nextCursor(link string) (string, error) {
 	for _, part := range splitLinks(link) {
-		start, end := strings.IndexByte(part, '<'), strings.IndexByte(part, '>')
-		if start < 0 || end < start || !strings.Contains(strings.ReplaceAll(part[end+1:], " ", ""), `rel="next"`) {
+		start, end := strings.IndexByte(part, '<'), strings.LastIndexByte(part, '>')
+		params := part
+		if start >= 0 && end > start {
+			params = part[end+1:]
+		}
+		if !relIsNext(params) {
 			continue
 		}
-		u, err := url.Parse(part[start+1 : end])
+		if start < 0 || end < start {
+			return "", fmt.Errorf("%w: the next link has no target", errJSON)
+		}
+		u, err := url.Parse(strings.TrimSpace(part[start+1 : end]))
 		if err != nil {
 			return "", fmt.Errorf("%w: the next link does not read", errJSON)
 		}
@@ -11284,6 +11430,23 @@ func nextCursor(link string) (string, error) {
 		return c, nil
 	}
 	return "", nil
+}
+
+// relIsNext says whether the parameters of a link carry a rel that names
+// "next", whatever its case, quoting or company.
+func relIsNext(params string) bool {
+	for _, p := range strings.Split(params, ";") {
+		name, val, ok := strings.Cut(p, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(name), "rel") {
+			continue
+		}
+		for _, r := range strings.Fields(strings.Trim(strings.TrimSpace(val), `"`)) {
+			if strings.EqualFold(r, "next") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // splitLinks splits a Link header into its links. A URL of the Hub's holds
@@ -11813,6 +11976,7 @@ func (c *infoCache) load(id infoID, read func() (in *info, keep bool, err error)
 		return el.Value.(*infoItem).in, nil
 	}
 	if fl, ok := c.flights[id]; ok {
+		fl.waiters++
 		c.mu.Unlock()
 		<-fl.done
 		return fl.in, fl.err
@@ -11847,11 +12011,13 @@ func (c *infoCache) release(id infoID, fl *parseFlight) {
 }
 
 // parseFlight is one parse of an info, shared by the callers that asked
-// for it while it ran.
+// for it while it ran. Tests read waiters to detect when all concurrent
+// callers have joined the flight.
 type parseFlight struct {
-	done chan struct{}
-	in   *info
-	err  error
+	done    chan struct{}
+	in      *info
+	err     error
+	waiters int // incremented when a caller joins, read by tests
 }
 ```
 
@@ -13779,6 +13945,9 @@ func TestHead(t *testing.T) {
 			t.Errorf("LFS %s: %q, want %q", k, lfs.Header.Get(k), v)
 		}
 	}
+	if lfs.Header.Get("X-KissMirror-Cache") == "" {
+		t.Errorf("a HEAD answer carries no X-KissMirror-Cache")
+	}
 	regular := g.head("/hf/org/tiny/resolve/" + sha + "/config.json")
 	if regular.StatusCode != 200 || regular.Header.Get("ETag") != `"`+gitSHA1(configV2)+`"` || regular.Header.Get("X-Linked-Etag") != "" ||
 		regular.Header.Get("Content-Length") != fmt.Sprint(len(configV2)) {
@@ -14866,6 +15035,9 @@ func FuzzStripXet(f *testing.F) {
 		out, err := stripXet(doc)
 		if err != nil {
 			return
+		}
+		if len(out) > 2*len(doc) { // the bound stripXet states (review of Task 5)
+			t.Fatalf("%q: len(out)=%d > 2*len(doc)=%d", doc, len(out), 2*len(doc))
 		}
 		var got any
 		dec := json.NewDecoder(bytes.NewReader(out))
@@ -37811,3 +37983,17 @@ The survey's rulings as accepted, and the amendments of the fix waves, each with
 - **`Forward` relays whatever headers a format names**: a future format could name `Set-Cookie`, and nothing in the engine refuses it.
 - **`vllm.docker`** is not run by the matrix (a GPU): a person runs it before a release.
 - Hosted hf repos, Spaces and the Parquet API are later steps.
+
+## Executed
+
+Executed subagent-driven on 2026-09-30, in parallel with Plan T. Each task had a spec review and a code review; the blocks above are the merged code (re-synced from the branch after the review fixes below).
+
+- **Task 1**: two engine doc comments corrected in `engine.go` and `lookup.go` (the header comment and the `LookupRequest.Status` doc).
+- **Task 2**: a relayed passthrough drops `If-Modified-Since` when the format supplies an ETag, so the two validators never disagree (`passthrough.go`, `filefields_test.go`).
+- **Task 5**: `stripXet` refuses invalid UTF-8 and states its true bound; the info flight tests wait on a waiter count with a failing deadline instead of sleeping (`json.go`, `json_test.go`, `info.go`).
+- **Task 7**: `FuzzStripXet` asserts the bound; `handler_test.go` follows the Task 5 change.
+- **Final review**: the next link of a listing is parsed whatever its spelling and fails closed; `TestHead` asserts `X-KissMirror-Cache`; the two engine doc comments above.
+- **Ruling**: the guide's check prose is covered by the handler tests, so no matrix row was added for it.
+- **Deferred minors**, condensed: Task 1 (shutdown cancel could read as 499; page-path cause tested in Task 2; `Status` must not be remapped to 200); Task 2 (`out.Err` paths untested; `Mutable` no-cache on any relayed status; `Forward` trusts the format's header list); Task 3 (breaker and event not asserted for an odd realm; a few `parseChallenge` cases missing); Task 4 (`Repo.Refuse` has no `omitempty`; `Gated` and `Allow` alias slices); Task 5 (`name.go` hard-codes 250; `Goexit` in the info read leaves waiters with nil; ref revisions are case-sensitive on a case-insensitive dev store; the heap test reads process-wide `HeapAlloc`; `appendString` allocates an encoder per string; `rel="next"` matched case-sensitively; the parse-once test does not guarantee both flights are in flight); Task 6 (`vllm.tmpl` uses `--model`); Task 7 (recorded outcome can differ from the answer when `onWrite` replaces it; `forward` drops `Content-Encoding`; lookup moves on only for `ErrNotFound`; no tests for HEAD or `paths-info` on an unlisted gated repo; `fillLater` uses `context.Background()`); Task 8 (refusal text says "may read" for writes; no test that non-hf repos get no `X-Error-Message`); Task 9 (fixture `serveAPI` panics on exactly `/api`; live client anonymity is incidental; `Hub.Stop` sets its servers without a lock); Task 10 (`hf-token` has no warm run; `KM_E2E_RUN` reaches every row's container); Task 11 (`serveAPI` panic carried over; crash `getHF` returns status 0 on a transport error).
+- **Commit messages** were reworded after execution; the branch before the rewording is `backup-plan-u-before-reword`.
+- **Merging after Plan T**: expect conflicts in `Makefile`, `catalogue_test.go`, `starter_test.go`, `init_cmd_test.go`, `init.golden` and `presets.golden`. Take Plan T's versions, add `hf`, and regenerate the goldens.

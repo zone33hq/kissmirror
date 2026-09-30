@@ -35,13 +35,14 @@ var (
 // HTTP/1.1 whose answer carries no length cannot tell, and nothing here can
 // change that — the upstream's framing is the client's only evidence.
 func (e *Engine) passthrough(w http.ResponseWriter, r *http.Request, c *upstream.Client, rawurl string) (Outcome, int) {
-	return e.relay(w, r, source{client: c, url: rawurl})
+	return e.relay(w, r, source{client: c, url: rawurl}, ownURL)
 }
 
 // relay is passthrough for the upstream request a source describes: the GET
 // or the HEAD of a blob goes through FetchBlob, whose redirects are the
-// registry's (OCI spec §7.2).
-func (e *Engine) relay(w http.ResponseWriter, r *http.Request, src source) (Outcome, int) {
+// registry's (OCI spec §7.2). at carries what the format asks of the answer:
+// its ETag in place of the upstream's, and no-cache (FileRequest).
+func (e *Engine) relay(w http.ResponseWriter, r *http.Request, src source, at under) (Outcome, int) {
 	c := src.client
 	// The source's own headers (the Accept a manifest is asked with) are the
 	// default; what the client sent wins.
@@ -52,6 +53,21 @@ func (e *Engine) relay(w http.ResponseWriter, r *http.Request, src source) (Outc
 	for _, k := range forwardedHeaders {
 		if v := r.Header.Get(k); v != "" {
 			header.Set(k, v)
+		}
+	}
+	if at.etag != "" {
+		// The client's conditions name the answer's ETag, not the upstream's
+		// (the Hub's CDN names a file by its Xet hash): none of them reaches
+		// the upstream, and a Range is kept only when its If-Range names the
+		// ETag, which is what the upstream's bytes are. If-None-Match,
+		// If-Modified-Since and If-Range are all deleted: an upstream 304 on a
+		// date never carries the format's ETag, or the client would keep a
+		// stale file under the new validator.
+		header.Del("If-None-Match")
+		header.Del("If-Modified-Since")
+		header.Del("If-Range")
+		if ir := r.Header.Get("If-Range"); ir != "" && ir != at.etag {
+			header.Del("Range")
 		}
 	}
 	resp, err := src.fetch(r.Context(), r.Method, header)
@@ -69,6 +85,19 @@ func (e *Engine) relay(w http.ResponseWriter, r *http.Request, src source) (Outc
 		if v := resp.Header.Get(k); v != "" {
 			h.Set(k, v)
 		}
+	}
+	if at.etag != "" {
+		// The file, whole or in part, carries the format's ETag; anything
+		// else the upstream says carries none, since its own is foreign.
+		switch resp.StatusCode {
+		case http.StatusOK, http.StatusPartialContent, http.StatusNotModified:
+			h.Set("ETag", at.etag)
+		default:
+			h.Del("ETag")
+		}
+	}
+	if at.mutable {
+		h.Set("Cache-Control", "no-cache")
 	}
 	h.Set(CacheHeader, string(Passthrough))
 	cw := &countingWriter{ResponseWriter: w}

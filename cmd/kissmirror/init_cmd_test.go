@@ -59,7 +59,7 @@ func TestInitErrors(t *testing.T) {
 		{"init", "--formats", "npn"}, {"init", "--formats", ""}, {"init", "--formats=pypi,"},
 	} {
 		code, out, errs := runCLI(args...)
-		if code != 2 || out != "" || !strings.Contains(errs, "formats: pypi, oci, npm, apt, apk, rpm, maven;") ||
+		if code != 2 || out != "" || !strings.Contains(errs, "formats: pypi, oci, npm, apt, apk, rpm, maven, hf;") ||
 			!strings.Contains(errs, "repos: "+strings.Join(names, ", ")+";") {
 			t.Errorf("%q: code %d, stdout %q, stderr %q", args, code, out, errs)
 		}

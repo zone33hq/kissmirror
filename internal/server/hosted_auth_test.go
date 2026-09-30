@@ -231,3 +231,34 @@ func TestNPMRefusalsSayWhyInJSON(t *testing.T) {
 		t.Errorf("an npm repo's 403: %d %q %q", resp.StatusCode, resp.Header.Get("Content-Type"), body)
 	}
 }
+
+// A refusal on an hf repo says why where huggingface_hub reads it, in
+// X-Error-Message (AI spec §5.4, survey U19): the 401 of a request without
+// credentials, the 401 of a token that is not valid, the 403 of a token
+// without the right. The status is unchanged.
+func TestHFRefusalsSayWhy(t *testing.T) {
+	g := newRig(t, func(o *rigOptions) {
+		o.Auth = true
+		o.Configure = func(c *config.Config) { c.Repos[0].Format = config.FormatHF }
+	})
+	g.closeAnonymous()
+	g.setStub(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("reached " + r.Method)) })
+	other := g.tokenWith("other", false, map[string]auth.Level{"tools": auth.Read}, false)
+	for _, c := range []struct {
+		header []string
+		status int
+		msg    string
+	}{
+		{nil, http.StatusUnauthorized, "authentication required: set HF_TOKEN to a KissMirror token that may read repo stubs"},
+		{[]string{"Authorization", "Bearer km_notatoken"}, http.StatusUnauthorized, "the token sent is not valid for this KissMirror instance: HF_TOKEN must be a KissMirror token"},
+		{[]string{"Authorization", "Bearer " + other}, http.StatusForbidden, "other may not read repo stubs"},
+	} {
+		resp, _, err := g.try(http.MethodGet, "/stubs/org/m/resolve/main/config.json", c.header...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != c.status || resp.Header.Get("X-Error-Message") != c.msg {
+			t.Errorf("%v: %d %q", c.header, resp.StatusCode, resp.Header.Get("X-Error-Message"))
+		}
+	}
+}

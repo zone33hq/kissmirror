@@ -7200,3 +7200,294 @@ rows:
     assert:
       stdout_contains: [KM-OUT-OF-SCOPE-403, KM-OK]
       stdout_absent: [KM-ACCEPTED]
+
+  # ---------------------------------------------------------------- hf (AI spec §9.2)
+  #
+  # The Hugging Face rows, against the fixture Hub (fixture.StartHub): each
+  # row's family is the org of its repositories there (fixture.HFFamily), and
+  # {{.HF.GPT2}}, {{.HF.Pickle}}, {{.HF.RemoteCode}}, {{.HF.Gated}},
+  # {{.HF.Parquet}}, {{.HF.LegacyModel}} and {{.HF.LegacyDataset}} name them;
+  # {{.Mirror}} is the row's repo as HF_ENDPOINT names it. The snippets'
+  # MODEL and DATASET variables are how a row points them at the fixture.
+  # Two huggingface_hub majors (survey U26): transformers 5.17 and datasets
+  # 5.0.1 require huggingface_hub below 2.0, so the hf CLI and
+  # hf_hub_download run on 2.0.0 and the libraries on 1.33.0, all with
+  # hf_xet installed. The clients are installed from the real PyPI (and torch
+  # from the PyTorch CPU index) when the row starts: no row is quick. The
+  # harness asserts on every hf row that the Hub's Xet routes were never
+  # asked (hf_test.go).
+  #
+  # python:3.12-slim was taken on 2026-09-29; it is also the image the
+  # Dockerfile snippet names.
+
+  # The hf CLI of huggingface_hub 2.0.0, cold then warm: the second run, in a
+  # fresh container with an empty client cache, reaches no upstream (AI spec
+  # §9.2, acceptance §10). The Python guide's hf_hub_download and
+  # snapshot_download on the same major, then the shell guide's environment
+  # and the legacy one-segment ids of a model and of a dataset, which the Hub
+  # answers in place or redirects and the mirror follows. The warm run alone
+  # (KM_E2E_RUN=2) also downloads a case variant of the model's id, which no
+  # run asked before: its ref is keyed by the id lowercased, the canonical
+  # id's own key, so the warm run asks the Hub nothing for it either, on a
+  # file system that ignores case or not (AI spec §6.1, survey U12; the
+  # re-review of Plan U, R-M4).
+  - id: hf-cli
+    title: "huggingface_hub 2.0.0 with hf_xet 1.6.0 — hf download cold then warm, hf_hub_download, legacy ids"
+    image: python
+    tag: 3.12-slim
+    digest: sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+    tier: full
+    network: "huggingface_hub and hf_xet are installed from the real PyPI before the guide is applied"
+    format: hf
+    guide: cli
+    snippets: [hf.cli, shell/hf.env, python/hf.python]
+    runs: 2
+    setup: |
+      pip install --no-cache-dir -q --disable-pip-version-check --root-user-action=ignore huggingface_hub==2.0.0 hf_xet==1.6.0
+    script: |
+      MODEL={{.HF.GPT2}} sh snippets/hf.cli
+      test -s "$(ls -d /root/.cache/huggingface/hub/models--{{.Family}}--tiny-gpt2/snapshots/*)/model.safetensors" && echo KM-CLI-OK
+      MODEL={{.HF.GPT2}} python snippets/hf.python
+      . snippets/hf.env
+      hf download {{.HF.LegacyModel}} config.json && echo KM-LEGACY-OK
+      hf download --repo-type dataset {{.HF.LegacyDataset}} README.md && echo KM-LEGACY-DATASET-OK
+      if [ "$KM_E2E_RUN" = 2 ]; then hf download "$(echo {{.HF.GPT2}} | tr a-z A-Z)" config.json && echo KM-CASE-OK; fi
+    assert:
+      stdout_contains: [KM-CLI-OK, "snapshots/", KM-LEGACY-OK, KM-LEGACY-DATASET-OK]
+      last_stdout_contains: [KM-CASE-OK]
+      stdout_absent: [Traceback]
+      fixture:
+        hf_files_first_min: 5
+        hf_requests_last: 0
+        hf_file_repeats_max: 1
+
+  # The same client against the closed instance (auth spec §12.1): the shell
+  # guide's HF_TOKEN line, uncommented as its comment says, carries the
+  # matrix's KissMirror token, which huggingface_hub sends as a Bearer
+  # credential. The mirror sends the Hub its own token instead (AI spec
+  # §8.3): assertCredentialsKept checks that the client's reached no
+  # fixture, the Hub included. Without the token the client prints the
+  # mirror's reason (auth spec §6.2, survey U19).
+  - id: hf-token
+    title: "huggingface_hub 2.0.0 — hf download with a KissMirror token in HF_TOKEN, against the closed instance"
+    image: python
+    tag: 3.12-slim
+    digest: sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+    tier: full
+    network: "huggingface_hub and hf_xet are installed from the real PyPI before the guide is applied"
+    auth: token
+    format: hf
+    guide: shell
+    snippets: [hf.env, cli/hf.cli]
+    setup: |
+      pip install --no-cache-dir -q --disable-pip-version-check --root-user-action=ignore huggingface_hub==2.0.0 hf_xet==1.6.0
+    script: |
+      sed -i 's/^# export HF_TOKEN=/export HF_TOKEN=/' snippets/hf.env
+      . snippets/hf.env
+      test -n "$HF_TOKEN" && echo KM-TOKEN-SET
+      MODEL={{.HF.GPT2}} sh snippets/hf.cli
+      test -s "$(ls -d /root/.cache/huggingface/hub/models--{{.Family}}--tiny-gpt2/snapshots/*)/model.safetensors" && echo KM-CLI-OK
+      env -u HF_TOKEN hf download {{.HF.GPT2}} config.json --cache-dir /tmp/anon > anon.out 2>&1 || echo KM-ANONYMOUS-REFUSED
+      tail -n 3 anon.out
+    assert:
+      stdout_contains: [KM-TOKEN-SET, KM-CLI-OK, KM-ANONYMOUS-REFUSED, "set HF_TOKEN to a KissMirror token that may read repo huggingface"]
+      fixture:
+        hf_files_first_min: 5
+        hf_file_repeats_max: 1
+
+  # transformers 5.17 on huggingface_hub 1.33.0, with hf_xet installed and
+  # HF_HUB_DISABLE_XET=0 overriding the snippet's setdefault: the mirror
+  # alone keeps Xet out, and the Hub's Xet routes stay at zero (AI spec
+  # §9.2). The Python guide's snippet loads the tiny GPT-2 with torch, then
+  # its legacy id and a case variant of its id. Then what the huggingface
+  # repo refuses (§8.1, §8.2): a pickle-only model, which transformers
+  # reports as "does not appear to have a file named..." (survey U23: the
+  # reason is in the 403's X-Error-Message and the mirror's log, which the
+  # row prints and the harness reads); a model whose code is in the
+  # repository, loaded with trust_remote_code, which transformers reports as
+  # a failure to connect (the reason, again, in the 403 the row prints); an
+  # unlisted gated model, whose GatedRepo the mirror answers although its
+  # upstream token reads it, and whose message transformers prints.
+  - id: hf-transformers
+    title: "transformers 5.17.0 on huggingface_hub 1.33.0 with hf_xet 1.6.0 — a model, a legacy id, a case variant; pickle, remote code and an unlisted gated model refused"
+    image: python
+    tag: 3.12-slim
+    digest: sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+    tier: full
+    network: "torch is installed from the PyTorch CPU index, and transformers, huggingface_hub and hf_xet from the real PyPI, before the guide is applied"
+    format: hf
+    guide: python
+    snippets: [transformers.python]
+    env: ["HF_HUB_DISABLE_XET=0"]
+    setup: |
+      pip install --no-cache-dir -q --disable-pip-version-check --root-user-action=ignore --index-url https://download.pytorch.org/whl/cpu torch==2.14.0
+      pip install --no-cache-dir -q --disable-pip-version-check --root-user-action=ignore transformers==5.17.0 huggingface_hub==1.33.0 hf_xet==1.6.0
+      cat > status.py <<'KM_PY'
+      # What the mirror answers for a file: the status, X-Error-Code and
+      # X-Error-Message, which transformers does not print (survey U23).
+      import sys, urllib.request, urllib.error
+      req = urllib.request.Request(sys.argv[1], method="HEAD")
+      try:
+          r = urllib.request.urlopen(req)
+          print("KM-STATUS", r.status)
+      except urllib.error.HTTPError as e:
+          print("KM-STATUS", e.code, e.headers.get("X-Error-Code"), e.headers.get("X-Error-Message"))
+      KM_PY
+      cat > remote.py <<'KM_PY'
+      import os, sys
+      os.environ.setdefault("HF_ENDPOINT", sys.argv[1])
+      from transformers import AutoModel
+      try:
+          AutoModel.from_pretrained(sys.argv[2], trust_remote_code=True)
+          print("KM-REMOTE-LOADED")
+      except Exception as e:
+          print("KM-REMOTE-REFUSED", type(e).__name__, " | ".join(str(e).splitlines()))
+      KM_PY
+    script: |
+      MODEL={{.HF.GPT2}} python snippets/transformers.python
+      MODEL={{.HF.LegacyModel}} python snippets/transformers.python
+      MODEL="$(echo {{.HF.GPT2}} | tr a-z A-Z)" python snippets/transformers.python
+      if MODEL={{.HF.Pickle}} python snippets/transformers.python > pickle.out 2>&1; then echo KM-PICKLE-LOADED; fi
+      tail -n 3 pickle.out
+      python status.py {{.Mirror}}/{{.HF.Pickle}}/resolve/main/pytorch_model.bin
+      python remote.py {{.Mirror}} {{.HF.RemoteCode}}
+      python status.py {{.Mirror}}/{{.HF.RemoteCode}}/resolve/main/configuration_tiny.py
+      if MODEL={{.HF.Gated}} python snippets/transformers.python > gated.out 2>&1; then echo KM-GATED-LOADED; fi
+      grep -E '^[A-Za-z_.]+(Error|Exception)' gated.out
+      tail -n 3 gated.out
+    assert:
+      stdout_contains:
+        - "loaded {{.HF.GPT2}}"
+        - "loaded {{.HF.LegacyModel}}"
+        - "loaded HF-TRANSFORMERS/TINY-GPT2"
+        - "{{.HF.Pickle}} does not appear to have a file named pytorch_model.bin"
+        - "KM-STATUS 403 PolicyRefused pytorch_model.bin is refused by this mirror: it is of class pickle"
+        - "KM-REMOTE-REFUSED"
+        - "KM-STATUS 403 PolicyRefused configuration_tiny.py is refused by this mirror: it is of class remote_code"
+        - "huggingface_hub.errors.GatedRepoError: 403 Client Error."
+        - "Cannot access gated repo for url {{.Mirror}}/{{.HF.Gated}}/resolve/main/"
+        - "Access to model {{.HF.Gated}} is restricted: its licence has not been accepted for this mirror"
+      stdout_absent: [KM-PICKLE-LOADED, KM-REMOTE-LOADED, KM-GATED-LOADED]
+      fixture:
+        hf_files_first_min: 4
+        hf_file_repeats_max: 1
+        hf_refused:
+          - "{{.HF.Pickle}} pytorch_model.bin pickle"
+          - "{{.HF.RemoteCode}} configuration_tiny.py remote_code"
+
+  # The limits guide's exceptions, on huggingface-policy (hf_test.go): the
+  # family's gated model is listed under gated: and the upstream sends the
+  # Hub token, so it downloads (AI spec §8.1); the pickle-only model has an
+  # allow: entry, so transformers loads its pytorch_model.bin with torch
+  # (§8.2). The limits guide's configuration is read for the lines that
+  # say so.
+  - id: hf-policy
+    title: "transformers 5.17.0 on huggingface_hub 1.33.0 — a listed gated model and an allowed pickle through huggingface-policy"
+    image: python
+    tag: 3.12-slim
+    digest: sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+    tier: full
+    network: "torch is installed from the PyTorch CPU index, and transformers, huggingface_hub and hf_xet from the real PyPI, before the guide is applied"
+    format: hf
+    repo: huggingface-policy
+    guide: python
+    snippets: [transformers.python, limits/repos.hf.yaml]
+    env: ["HF_HUB_DISABLE_XET=0"]
+    setup: |
+      pip install --no-cache-dir -q --disable-pip-version-check --root-user-action=ignore --index-url https://download.pytorch.org/whl/cpu torch==2.14.0
+      pip install --no-cache-dir -q --disable-pip-version-check --root-user-action=ignore transformers==5.17.0 huggingface_hub==1.33.0 hf_xet==1.6.0
+    script: |
+      grep -F "gated:" snippets/repos.hf.yaml && grep -F "classes: [pickle]" snippets/repos.hf.yaml && echo KM-POLICY-DOCUMENTED
+      MODEL={{.HF.Gated}} python snippets/transformers.python
+      MODEL={{.HF.Pickle}} python snippets/transformers.python
+    assert:
+      stdout_contains: [KM-POLICY-DOCUMENTED, "loaded {{.HF.Gated}}", "loaded {{.HF.Pickle}}"]
+      stdout_absent: [Traceback]
+      fixture:
+        hf_files_first_min: 4
+        hf_file_repeats_max: 1
+
+  # datasets 5.0.1 on huggingface_hub 1.33.0 with hf_xet: the Python guide's
+  # snippet loads the Parquet dataset from main, from refs/convert/parquet
+  # and streaming. The second run, in a fresh container, reaches no upstream
+  # (AI spec §9.2): the files main and the conversion share are one blob
+  # (§6.1), fetched once. A legacy dataset id is hf-cli's: datasets 5
+  # refuses one itself ("Repository id must be 'namespace/name'"), before
+  # any request.
+  - id: hf-datasets
+    title: "datasets 5.0.1 on huggingface_hub 1.33.0 with hf_xet 1.6.0 — main, refs/convert/parquet and streaming, cold then warm"
+    image: python
+    tag: 3.12-slim
+    digest: sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+    tier: full
+    network: "datasets, huggingface_hub and hf_xet are installed from the real PyPI before the guide is applied"
+    format: hf
+    guide: python
+    snippets: [datasets.python]
+    env: ["HF_HUB_DISABLE_XET=0"]
+    runs: 2
+    setup: |
+      pip install --no-cache-dir -q --disable-pip-version-check --root-user-action=ignore datasets==5.0.1 huggingface_hub==1.33.0 hf_xet==1.6.0
+    script: |
+      DATASET={{.HF.Parquet}} python snippets/datasets.python
+      echo KM-DATASETS-OK
+    assert:
+      stdout_contains: ["num_rows: 8", "num_rows: 4", "'text': '{{.Family}} train row 0'", KM-DATASETS-OK]
+      stdout_absent: [Traceback]
+      fixture:
+        hf_files_first_min: 2
+        hf_requests_last: 0
+        hf_file_repeats_max: 1
+
+  # The Dockerfile guide: a model baked into an image at build time, through
+  # the build argument the snippet documents (the mirror's name is in no
+  # file of the repository). MODEL is the row's own argument, the fixture's
+  # model.
+  - id: hf-dockerfile
+    title: "docker build — the Dockerfile guide bakes a model into an image with hf download"
+    kind: build
+    image: python
+    tag: 3.12-slim
+    digest: sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+    tier: full
+    network: "the snippet installs huggingface_hub from the real PyPI"
+    format: hf
+    guide: dockerfile
+    snippets: [dockerfile.hf]
+    bases:
+      - ref: python:3.12-slim # 2026-09-29
+        digest: sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+    build:
+      dockerfile: dockerfile.hf
+      args:
+        HF_ENDPOINT: "{{.Mirror}}"
+      own_args:
+        MODEL: "{{.HF.GPT2}}"
+      run_after: |
+        test -s /models/model/model.safetensors && test -s /models/model/config.json && echo KM-BAKED
+    assert:
+      stdout_contains: [KM-BAKED]
+      fixture:
+        hf_files_first_min: 3
+        hf_file_repeats_max: 1
+
+  # vLLM's container against the mirror (AI spec §9.2): a manual row. Its
+  # snippet runs `docker run --gpus all vllm/vllm-openai`, an image of
+  # several GB that needs an NVIDIA GPU, which no CI runner has. Before a
+  # release, on a GPU host: start an instance with the huggingface repo,
+  # render the snippet with `kissmirror client-config hf --env vllm`, run it
+  # twice with an empty ~/.cache/huggingface, and check that
+  # `curl -s localhost:8000/v1/models` names the model and that the
+  # dashboard counts only hits for the second start. The tag is the one the
+  # snippet names (v0.30.0, an index of linux/amd64 and linux/arm64).
+  - id: hf-vllm
+    title: "vLLM's OpenAI-compatible server — its weights through the mirror (manual: needs a GPU)"
+    image: vllm/vllm-openai
+    tag: v0.30.0
+    digest: sha256:8a69ffad015f138d7170c4ddc429e230a3bc1c1719f67e14324749df200a4b90
+    tier: full
+    manual: "vllm/vllm-openai needs an NVIDIA GPU and docker on the host; run the vllm guide by hand on a GPU host before a release (matrix.yaml says how)"
+    network: "the model is the guide's default, from the real Hub through the mirror"
+    format: hf
+    guide: vllm
+    snippets: [vllm.docker]

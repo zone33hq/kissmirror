@@ -34,6 +34,20 @@ type FileRequest struct {
 	// the fill feeds every byte to, in order, in place of the hash check. A
 	// request sets Resolve or ResolveVerifier, never both.
 	ResolveVerifier func(ctx context.Context) (url string, v Verifier, err error)
+	// ETag, when set, is the answer's ETag in place of the sha256 the store
+	// names the bytes by: a quoted strong entity tag, on a hit, a fill and a
+	// pass-through alike. http.ServeContent evaluates If-None-Match and
+	// If-Range against it, and a pass-through evaluates If-Range itself and
+	// sends the upstream no condition of the client's, whose validators are
+	// the upstream's own. The Hub names a regular file by its git blob sha1
+	// (AI spec §5.3, survey U5).
+	ETag string
+	// Mutable answers the file no-cache instead of immutable, on a hit, a
+	// fill and a pass-through: the file under a URL that names a branch may
+	// be another one after the next revalidation (the tagURL rule, OCI spec
+	// §6.3; survey U5). OpenFile ignores both fields, which describe an
+	// answer.
+	Mutable bool
 
 	// Set by ServeBlob and ServeManifest, which are ServeFile for an object
 	// named by its digest (OCI spec §12: "a FileRequest whose Resolve returns
@@ -44,6 +58,14 @@ type FileRequest struct {
 	narrow   bool        // asked in narrower terms than the object's: a 404 is not remembered
 	platform string      // Meta.Platform of a manifest
 	at       under       // tagURL for a manifest asked for by tag: answered no-cache, not immutable
+}
+
+// answerAt is the URL the file is answered under, with what the format asks
+// of the answer.
+func (q FileRequest) answerAt() under {
+	at := q.at
+	at.mutable, at.etag = q.Mutable, q.ETag
+	return at
 }
 
 // ServeFile answers a GET or a HEAD for an immutable file: from the store,
@@ -81,6 +103,11 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 		e.log.Error("file request", "id", id.String(), "err", errTwoResolves)
 		return Fail(w, http.StatusInternalServerError, Failed, id.Upstream, "the format sets both Resolve and ResolveVerifier")
 	}
+	if q.ETag != "" && !strongETag(q.ETag) {
+		e.log.Error("file request", "id", id.String(), "err", "the ETag is not a quoted strong entity tag", "etag", q.ETag)
+		return Fail(w, http.StatusInternalServerError, Failed, id.Upstream, "the format gives an ETag that is not quoted")
+	}
+	at := q.answerAt()
 	var rawurl string
 	var want expected
 	var verifier Verifier
@@ -90,7 +117,7 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 	for round := 0; round < 3; round++ {
 		obj, m, err := e.store.Open(r.Context(), id)
 		if err == nil {
-			return e.serveObject(w, r, id, obj, m, Hit, q.at)
+			return e.serveObject(w, r, id, obj, m, Hit, at)
 		}
 		if !errors.Is(err, store.ErrNotFound) {
 			e.log.Error("store", "id", id.String(), "err", err)
@@ -135,7 +162,7 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 					ContentType: q.ContentType, FetchedAt: now, CheckedAt: now,
 				}
 				if e.linkBlob(r.Context(), id, m) {
-					if out, ok := e.serveHeld(w, r, id, Hit, q.at); ok {
+					if out, ok := e.serveHeld(w, r, id, Hit, at); ok {
 						return out
 					}
 					continue
@@ -157,7 +184,7 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 			blob: q.blob, header: q.header,
 		}
 		if e.mustPassThrough(r) || e.cannotStore(id) {
-			out, status := e.relay(w, r, src)
+			out, status := e.relay(w, r, src, at)
 			return e.afterPassthrough(w, out, status, id.Upstream)
 		}
 		f, err := e.startFill(id, src)
@@ -173,11 +200,13 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 		case r.Context().Err() != nil:
 			return Outcome{Status: clientClosedRequest, Upstream: id.Upstream}
 		case err != nil:
-			return Fail(w, http.StatusBadGateway, Failed, id.Upstream, "the upstream failed")
+			out := Fail(w, http.StatusBadGateway, Failed, id.Upstream, "the upstream failed")
+			out.Err = err
+			return out
 		case status != http.StatusOK:
 			return Fail(w, http.StatusNotFound, NotFound, id.Upstream, "not found upstream")
 		}
-		return e.streamFill(w, r, f, Miss, q.at)
+		return e.streamFill(w, r, f, Miss, at)
 	}
 	return Fail(w, http.StatusBadGateway, Failed, id.Upstream, "the object could not be fetched")
 }
@@ -233,10 +262,12 @@ func (e *Engine) streamFill(w http.ResponseWriter, r *http.Request, f *fill, res
 		case errors.Is(ferr, errLocal):
 			// The upstream answered; it is this side that could not keep the
 			// bytes. The client still gets them, from the same upstream.
-			out, status := e.relay(w, r, f.src)
+			out, status := e.relay(w, r, f.src, at)
 			return e.afterPassthrough(w, out, status, f.id.Upstream)
 		default:
-			return Fail(w, http.StatusBadGateway, Failed, f.id.Upstream, "the upstream failed")
+			out := Fail(w, http.StatusBadGateway, Failed, f.id.Upstream, "the upstream failed")
+			out.Err = ferr
+			return out
 		}
 	}
 	f.mu.Lock()
@@ -255,6 +286,9 @@ func (e *Engine) streamFill(w http.ResponseWriter, r *http.Request, f *fill, res
 	}
 	if byDigest(f.src.meta.Kind) && f.src.want.algo == "sha256" {
 		setDigest(h, f.src.want.hex)
+	}
+	if at.etag != "" {
+		h.Set("ETag", at.etag)
 	}
 	if !setCaching(h, f.src.meta.Kind, at) {
 		if lm := upstreamHeader.Get("Last-Modified"); lm != "" {
@@ -281,10 +315,12 @@ func (e *Engine) serveWhenStored(w http.ResponseWriter, r *http.Request, f *fill
 	case r.Context().Err() != nil:
 		return Outcome{Status: clientClosedRequest, Upstream: f.id.Upstream}
 	case errors.Is(err, errLocal):
-		out, status := e.relay(w, r, f.src)
+		out, status := e.relay(w, r, f.src, at)
 		return e.afterPassthrough(w, out, status, f.id.Upstream)
 	case err != nil:
-		return Fail(w, http.StatusBadGateway, Failed, f.id.Upstream, "the upstream failed")
+		out := Fail(w, http.StatusBadGateway, Failed, f.id.Upstream, "the upstream failed")
+		out.Err = err
+		return out
 	}
 	if out, ok := e.serveHeld(w, r, f.id, res, at); ok {
 		return out

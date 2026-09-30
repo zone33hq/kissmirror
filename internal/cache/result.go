@@ -3,6 +3,7 @@ package cache
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -57,6 +58,34 @@ var (
 	ErrReplaced = errors.New("cache: the copy was replaced since it was looked up")
 )
 
+// UpstreamStatusError is an upstream that answered a fill or a page with a
+// status the engine does not act on: neither a 200, a 304, a 404 nor a 410.
+// It is the cause a failed lookup wraps with ErrUpstream, and the Err of a
+// failed fill's Outcome, so that a format that must tell a refusal from an
+// outage can: the hf format answers a gated repo's 401 as GatedRepo and an
+// unreachable Hub as a 502 (AI spec §8.1; the review of Plan U, U-I2). A
+// page's status is the one the format's Status function gave.
+type UpstreamStatusError struct {
+	Upstream string
+	Key      string
+	Status   int
+	Header   http.Header // the answer's headers, read-only
+}
+
+func (e *UpstreamStatusError) Error() string {
+	return fmt.Sprintf("cache: %s answered %d for %s", e.Upstream, e.Status, e.Key)
+}
+
+// upstreamFailed is the error of a lookup that stops with nothing held:
+// ErrUpstream, wrapping what failed when it is known, so that errors.Is
+// finds both (the review of Plan U, U-I3).
+func upstreamFailed(cause error) error {
+	if cause == nil {
+		return ErrUpstream
+	}
+	return fmt.Errorf("%w: %w", ErrUpstream, cause)
+}
+
 // Outcome describes one answered request, for the logs, the metrics and
 // the tallies.
 type Outcome struct {
@@ -64,6 +93,11 @@ type Outcome struct {
 	Status   int    // HTTP status sent to the client
 	Upstream string // the upstream that answered, if one did
 	Bytes    int64  // body bytes sent to the client
+	// Err is why the engine failed a fill it had started, when it failed on
+	// the upstream's side: the fill's error, which wraps an
+	// *UpstreamStatusError when the upstream answered with a status. Only a
+	// format that decides its own answer reads it; the counting does not.
+	Err error
 
 	// abort asks the entry point to drop the connection once the request is
 	// counted: the body could not be delivered whole, and the client must

@@ -529,6 +529,7 @@ type fill struct {
 type flight struct {
 	done   chan struct{}
 	status int
-	page   *Page // for a 200
+	header http.Header // the answer's headers, whatever the status
+	page   *Page       // for a 200
 	err    error
 }

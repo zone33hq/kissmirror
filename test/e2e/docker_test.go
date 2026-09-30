@@ -139,6 +139,12 @@ func checkBases(t *testing.T, r *Row, bodies []string) {
 	}
 }
 
+// runEnv is the variable a row's script reads its run's number from, 1 for
+// the cold run: a step that must first happen in a warm run (the hf-cli
+// row's case variant) is run then only. Its value comes from the docker
+// command's environment (dockerEnv), set by runShell.
+const runEnv = "KM_E2E_RUN"
+
 // runArgs are the arguments of a row's `docker run`: the networking that
 // lets the container reach the instance (ruling 7), and the privileges of a
 // row that starts a daemon of its own.
@@ -162,6 +168,7 @@ func (in *instance) runArgs(r *Row) []string {
 	if r.Auth != "" && r.hostedNPM() {
 		args = append(args, "-e", writeTokenEnv)
 	}
+	args = append(args, "-e", runEnv)
 	args = append(args, "--entrypoint", r.Entrypoint, r.Ref(), "-s")
 	return args
 }

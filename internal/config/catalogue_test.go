@@ -35,7 +35,8 @@ func TestCatalogue(t *testing.T) {
 		"rocky", "almalinux", "centos-stream", "fedora", "epel", "oracle", "ubi", "amazonlinux",
 		"docker-ce-rpm", "microsoft-rpm", "postgresql-rpm", "nodesource-rpm", "hashicorp",
 		"cuda-rpm", "nvidia-container-toolkit-rpm", "rocm-rpm",
-		"maven-central", "google", "gradle-plugins"}
+		"maven-central", "google", "gradle-plugins",
+		"huggingface"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("catalogue order: %v, want %v", names, want)
 	}
@@ -59,7 +60,7 @@ func TestCatalogue(t *testing.T) {
 // order in which `presets` and `init` group the entries, and the list their
 // errors give.
 func TestCatalogueFormats(t *testing.T) {
-	if got := CatalogueFormats(); !reflect.DeepEqual(got, []string{FormatPyPI, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, FormatMaven}) {
+	if got := CatalogueFormats(); !reflect.DeepEqual(got, []string{FormatPyPI, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, FormatMaven, FormatHF}) {
 		t.Errorf("formats: %v", got)
 	}
 	got := CatalogueFormats()
@@ -294,7 +295,7 @@ func TestBuiltinRepoKeepsItsFormat(t *testing.T) {
 		"repos: { quay: { format: pypi, enabled: false } }": "repos.quay: format pypi differs from the built-in repo quay (oci); give your own repo another name",
 		// An empty format is not another format: it is the ordinary
 		// invalid-format error, without an empty name in the sentence.
-		`repos: { pypi: { format: "" } }`: `repos.pypi: format must be "pypi", "raw", "oci", "npm", "apt", "apk", "rpm" or "maven", not ""`,
+		`repos: { pypi: { format: "" } }`: `repos.pypi: format must be "pypi", "raw", "oci", "npm", "apt", "apk", "rpm", "maven" or "hf", not ""`,
 	} {
 		_, err := loadString(t, "data: /d\n"+text+"\n", nil)
 		if err == nil || !strings.HasSuffix(err.Error(), want) {

@@ -175,7 +175,7 @@ func (e *Engine) download(f *fill) error {
 		f.answered(resp)
 		return nil
 	}
-	return fmt.Errorf("cache: %s answered %d for %s", f.id.Upstream, resp.StatusCode, f.id.Key)
+	return &UpstreamStatusError{Upstream: f.id.Upstream, Key: f.id.Key, Status: resp.StatusCode, Header: resp.Header}
 }
 
 // fetch sends the request of a fill or of a pass-through: through FetchBlob

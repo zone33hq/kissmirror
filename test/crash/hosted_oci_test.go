@@ -505,6 +505,10 @@ func TestAKillDuringATagMove(t *testing.T) {
 	removeIndex(t, in.data)
 
 	in.start()
+	// The index is rebuilt in the background, and a manifest by tag is
+	// answered from the records meanwhile: the index is looked at once it
+	// is ready, as the kill during a PUT waits for it.
+	waitHostedReady(t, in, token)
 	if _, got := in.getManifest(token, "team/app", "latest"); got != d1 {
 		t.Errorf("latest after the kill answers %s, want the first manifest %s", got, d1)
 	}

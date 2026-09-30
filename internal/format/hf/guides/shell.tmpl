@@ -1,0 +1,22 @@
+{{define "purpose"}}
+Point every huggingface_hub client (transformers, datasets, sentence-transformers, diffusers, the hf CLI, vLLM) at {{.Repo}} with one environment variable, HF_ENDPOINT.
+{{end}}
+
+{{define "snippet:hf.env"}}
+# ~/.profile, a CI job's environment, or a container's.
+{{- template "env" .}}
+# For a site with no route out: the hf CLI's daily check of pypi.org for a
+# newer huggingface_hub, and datasets' download count sent to
+# s3.amazonaws.com, are the only requests these clients make outside
+# HF_ENDPOINT that a setting turns off (the Limits guide lists them).
+export HF_HUB_DISABLE_UPDATE_CHECK=1
+export HF_UPDATE_DOWNLOAD_COUNTS=0
+{{end}}
+
+{{define "check"}}
+`curl -sI {{.Endpoint}}/{{.Model}}/resolve/main/config.json` answers a 307 to the commit's URL, and `curl -sI -L` the file's size, its `ETag` and an `X-KissMirror-Cache` header. The dashboard at {{.Host}}/ counts misses for a first download and hits for the next, in the {{.Repo}} row.
+{{end}}
+
+{{define "pitfalls"}}
+{{template "pitfalls:common" .}}
+{{end}}

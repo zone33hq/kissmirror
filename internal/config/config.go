@@ -18,6 +18,7 @@ const (
 	FormatAPK   = "apk"
 	FormatRPM   = "rpm"
 	FormatMaven = "maven"
+	FormatHF    = "hf"
 )
 
 // Config is the resolved configuration: defaults applied, presets expanded,
@@ -226,6 +227,15 @@ type Repo struct {
 	// port), on which bare /v2/<name> is always this repo. Empty: none.
 	Listen    string      `yaml:"listen,omitempty"`
 	Upstreams []*Upstream `yaml:"upstreams"`
+
+	// The policy of an hf repo (AI spec §8.1, §8.2); nil for every other
+	// format. Gated is the gated repo ids the organisation accepted, globs
+	// of the deny syntax. Refuse is the file classes refused: never nil once
+	// resolved, and [] is the policy off, which is why Show writes it always.
+	// Allow lifts classes for the repo ids its entries match.
+	Gated  []string  `yaml:"gated,omitempty"`
+	Refuse []string  `yaml:"refuse"`
+	Allow  []HFAllow `yaml:"allow,omitempty"`
 
 	// The fields of a hosted repo (hosted spec §4); a proxy repo has none of
 	// them. A hosted repo has no upstreams, and its UnusedDays is zero:

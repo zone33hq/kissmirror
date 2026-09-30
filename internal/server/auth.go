@@ -321,6 +321,7 @@ func (s *Server) refuseCredentials(w http.ResponseWriter, r *http.Request, st *a
 	}
 	s.authz.AuthFailed(st.caller, repo, st.err)
 	if ok {
+		s.hfMessage(w, repo, "the token sent is not valid for this KissMirror instance: HF_TOKEN must be a KissMirror token")
 		challenge(w, v2, scheme)
 	}
 }
@@ -334,6 +335,7 @@ func (s *Server) refuseCredentials(w http.ResponseWriter, r *http.Request, st *a
 func (s *Server) refuseRight(w http.ResponseWriter, st *authState, repo string, v2 bool, need auth.Level) {
 	st.refused = true
 	if st.caller.Principal.TokenID == "" {
+		s.hfMessage(w, repo, "authentication required: set HF_TOKEN to a KissMirror token that may read repo "+repo)
 		challenge(w, v2, challengeBasic)
 		return
 	}
@@ -345,6 +347,10 @@ func (s *Server) refuseRight(w http.ResponseWriter, st *authState, repo string, 
 	}
 	if cfg := s.cfg.Repo(repo); cfg != nil && cfg.Format == config.FormatNPM {
 		npmError(w, http.StatusForbidden, msg)
+		return
+	}
+	if cfg := s.cfg.Repo(repo); cfg != nil && cfg.Format == config.FormatHF {
+		hfError(w, http.StatusForbidden, msg)
 		return
 	}
 	http.Error(w, msg, http.StatusForbidden)
@@ -362,6 +368,24 @@ func npmError(w http.ResponseWriter, status int, msg string) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_, _ = w.Write(b)
+}
+
+// hfError is a refusal as the Hugging Face Hub words one (AI spec §5.4,
+// survey U19): the message in X-Error-Message, which huggingface_hub prints
+// with a 403 (utils/_http.py, hf_raise_for_status), and in the body as the
+// Hub's {"error": msg}. A text body alone would reach the user as a bare
+// status, or as "cannot find the file in the local cache".
+func hfError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("X-Error-Message", msg)
+	npmError(w, status, msg)
+}
+
+// hfMessage puts the reason of a 401 of an hf repo where huggingface_hub
+// reads it (survey U19); other repos' 401s are unchanged.
+func (s *Server) hfMessage(w http.ResponseWriter, repo, msg string) {
+	if cfg := s.cfg.Repo(repo); cfg != nil && cfg.Format == config.FormatHF {
+		w.Header().Set("X-Error-Message", msg)
+	}
 }
 
 // refusal is the 403's sentence: "alice may not read repo tools", "alice

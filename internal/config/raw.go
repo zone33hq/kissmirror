@@ -79,6 +79,13 @@ type rawRepo struct {
 	Listen     string        `yaml:"listen"`
 	Upstreams  []rawUpstream `yaml:"upstreams"`
 
+	// The keys of an hf repo (AI spec §8.1, hf.go). Refuse is a pointer, so
+	// that an absent key (the default classes) differs from refuse: [] (the
+	// policy off).
+	Gated  []string  `yaml:"gated"`
+	Refuse *[]string `yaml:"refuse"`
+	Allow  []HFAllow `yaml:"allow"`
+
 	// The keys of a hosted repo (hosted spec §4, hosted.go). ImmutableTags
 	// is kept as its node because it is a pattern or a boolean.
 	Type                 string             `yaml:"type"`

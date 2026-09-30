@@ -28,6 +28,7 @@ import (
 	"github.com/jonhicks/kissmirror/internal/config"
 	"github.com/jonhicks/kissmirror/internal/format/apk"
 	"github.com/jonhicks/kissmirror/internal/format/apt"
+	"github.com/jonhicks/kissmirror/internal/format/hf"
 	"github.com/jonhicks/kissmirror/internal/format/maven"
 	"github.com/jonhicks/kissmirror/internal/format/npm"
 	"github.com/jonhicks/kissmirror/internal/format/oci"
@@ -126,6 +127,10 @@ func referenceRegistry() (*guides.Registry, map[string]*config.Repo) {
 			{Name: "company", Names: []string{"com/acme/*"}},
 			{Name: "repo1.maven.org", Preset: "repo1.maven.org", URL: "https://repo1.maven.org/maven2/"},
 		}},
+		// huggingface as the catalogue has it, with the default policy.
+		"hf": {Name: hfRepo, Format: "hf", Upstreams: []*config.Upstream{
+			{Name: "huggingface.co", Preset: "huggingface.co", URL: "https://huggingface.co/"},
+		}},
 	}
 }
 
@@ -155,6 +160,9 @@ func newGuides() *guides.Registry {
 	}
 	for _, tpl := range maven.Templates() {
 		reg.Add("maven", tpl)
+	}
+	for _, tpl := range hf.Templates() {
+		reg.Add("hf", tpl)
 	}
 	return reg
 }
@@ -202,6 +210,12 @@ func TestE2E(t *testing.T) {
 			if r.Edge && !edgeColumn {
 				t.Run(r.ID, func(t *testing.T) {
 					t.Skipf("%s is the edge column: KISSMIRROR_E2E_EDGE=1 runs it", r.Image)
+				})
+				continue
+			}
+			if r.Manual != "" {
+				t.Run(r.ID, func(t *testing.T) {
+					t.Skipf("a manual row: %s", r.Manual)
 				})
 				continue
 			}
@@ -319,7 +333,8 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 			in.mavenPush(t, r)
 		}
 		before := u.Snapshot()
-		out, code := dockerEnv(t, fmt.Sprintf("%s#%d", r.ID, i+1), script, in.tokenEnv(r), in.runArgs(r)...)
+		env := append(in.tokenEnv(r), fmt.Sprintf("%s=%d", runEnv, i+1))
+		out, code := dockerEnv(t, fmt.Sprintf("%s#%d", r.ID, i+1), script, env, in.runArgs(r)...)
 		assertOutput(t, r, v, out, code, i+1)
 		if i == r.Runs-1 {
 			assertLast(t, r, v, out)
@@ -344,6 +359,8 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 		assertRPM(t, r, first, last, total)
 	case "maven":
 		assertMaven(t, r, first, last, total)
+	case "hf":
+		in.assertHF(t, r, v, first, last, total)
 	default:
 		assertFixture(t, r, v, first, last, total)
 	}
@@ -471,6 +488,9 @@ func (in *instance) runBuild(t *testing.T, r *Row, v vars, snips map[string]guid
 		return
 	case "maven":
 		assertMaven(t, r, first, last, total)
+		return
+	case "hf":
+		in.assertHF(t, r, v, first, last, total)
 		return
 	}
 	assertFixture(t, r, v, first, last, total)

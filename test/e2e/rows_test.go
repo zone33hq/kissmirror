@@ -84,6 +84,11 @@ type vars struct {
 	MavenGroup, MavenGoogleGroup, MavenCompanyGroup string
 	MavenProject                                    string
 
+	// The hf rows': the repositories of the row's family on the fixture
+	// Hub (fixture.HFFamily), and the row's repo as a client names it in
+	// HF_ENDPOINT, as Mirror.
+	HF fixture.HFNames
+
 	// Token is the secret of a row with `auth:` (auth spec §12.1), "" for
 	// the others: what a build row's secret file holds.
 	Token string
@@ -134,6 +139,10 @@ func (in *instance) varsFor(r *Row) vars {
 	if r.Format == "maven" {
 		v.MavenGroup, v.MavenGoogleGroup = fixture.MavenGroup(r.Family), fixture.MavenGoogleGroup(r.Family)
 		v.MavenCompanyGroup, v.MavenProject, v.Mirror = fixture.MavenCompanyGroup(r.Family), mavenProjectDir, host+"/"+r.Repo
+		return v
+	}
+	if r.Format == "hf" {
+		v.HF, v.Mirror = fixture.HFFamily(r.Family), host+"/"+r.Repo
 		return v
 	}
 	if r.Format == "oci" {
@@ -216,6 +225,8 @@ func (in *instance) repoFor(t *testing.T, r *Row, snippet string) *config.Repo {
 	case "rpm":
 		repo = in.byName[r.snippetRepo(snippet)]
 	case "maven":
+		repo = in.byName[r.Repo]
+	case "hf":
 		repo = in.byName[r.Repo]
 	case "raw":
 		if r.Repo != "" {

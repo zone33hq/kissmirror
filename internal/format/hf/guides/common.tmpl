@@ -1,0 +1,40 @@
+{{/*
+Blocks shared by every environment: the environment a client reads, and the
+pitfalls every guide gives (AI spec §9.1).
+*/}}
+
+{{define "env"}}
+export HF_ENDPOINT={{.Endpoint}}
+# A second guard: the mirror never offers Xet, so clients download through it
+# either way, and this keeps a client from even asking.
+export HF_HUB_DISABLE_XET=1
+# When this instance asks for a token (a KissMirror token, never a Hub one):
+# export HF_TOKEN={{.Token}}
+{{- end}}
+
+{{define "excludes"}}{{range .Exclude}} --exclude "{{.}}"{{end}}{{end}}
+
+{{define "ignore"}}[{{range $i, $p := .Exclude}}{{if $i}}, {{end}}"{{$p}}"{{end}}]{{end}}
+
+{{define "pitfall:policy"}}
+{{- if .Refuse}}This repo refuses the files of class {{range $i, $c := .Refuse}}{{if $i}}, {{end}}{{$c}}{{end}} (403 PolicyRefused): a download of a whole repo stops at the first such file, so the snippets leave them out ({{range $i, $p := .Patterns}}{{if $i}} {{end}}{{$p}}{{end}}, in any case, as the mirror refuses them); transformers loads safetensors weights when a repo has them.
+{{- else}}This repo refuses no class of file: pickle weights and remote code come through as the Hub serves them.
+{{- end}}
+{{- end}}
+
+{{define "pitfall:gated"}}
+{{- if .Gated}}Gated repos this repo accepts: {{range $i, $g := .Gated}}{{if $i}}, {{end}}{{$g}}{{end}}. Any other gated repo answers 403 GatedRepo, whatever the Hub account behind the mirror may read.
+{{- else}}No gated repo is accepted: a gated repo (Llama, Gemma and the like) answers 403 GatedRepo until an administrator lists it under gated: (the Limits guide).
+{{- end}}
+{{- end}}
+
+{{define "pitfalls:common"}}
+{{template "pitfall:gated" .}}
+{{template "pitfall:policy" .}}
+HF_ENDPOINT is read when huggingface_hub is imported: set it in the environment, or in os.environ before the first import of huggingface_hub, transformers or datasets.
+huggingface_hub keeps its own cache (~/.cache/huggingface): a file found there is not asked of the mirror, and HF_HUB_OFFLINE is not needed with a mirror.
+Clients authenticate to KissMirror, not to the Hub: HF_TOKEN is a KissMirror token when this instance asks for one; the Hub token, when there is one, stays on the server.
+{{- if .Insecure}}
+This instance is addressed over plain http, which huggingface_hub accepts; https with your organisation's certificate authority is the setting for production.
+{{- end}}
+{{- end}}

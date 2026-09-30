@@ -293,6 +293,8 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 			// A hosted npm repo's front door (Plan R ruling R12): the stub
 			// stands for the npm format.
 			config.FormatNPM: stubFormat{h: &g.stub},
+			// An hf repo's refusals (AI spec §5.4, survey U19).
+			config.FormatHF: stubFormat{h: &g.stub},
 		},
 		Health:      o.Health,
 		Dashboard:   o.Dashboard,

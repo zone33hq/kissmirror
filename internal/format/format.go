@@ -48,6 +48,11 @@ type Deps struct {
 	// ruling R15): uploads, deletes, tombstones and listings. nil where
 	// nothing is served (client-config); a hosted repo then answers 503.
 	Hosted Hosted
+	// Registry is the process's metrics registry, for the families a format
+	// publishes of its own (kissmirror_hf_refused_total, AI spec §8.2); nil
+	// where nothing is published (client-config), and a format then keeps
+	// its counters to itself.
+	Registry *metrics.Registry
 }
 
 // Hosted is what a format asks of the hosted package: *hosted.Service. The

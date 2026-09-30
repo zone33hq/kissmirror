@@ -1,0 +1,63 @@
+{{define "purpose"}}
+Fetch models and datasets through {{.Repo}} from Python: huggingface_hub, and transformers and datasets, which download through it.
+{{end}}
+
+{{define "snippet:hf.python"}}
+# HF_ENDPOINT is read when huggingface_hub is imported: set it first, here or
+# in the environment (the Shell guide). MODEL is any model id.
+import os
+os.environ.setdefault("HF_ENDPOINT", "{{.Endpoint}}")
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+
+from huggingface_hub import hf_hub_download, snapshot_download
+
+model = os.environ.get("MODEL", "{{.Model}}")
+print(hf_hub_download(model, "config.json"))
+{{- if .Exclude}}
+# The whole model, without the files this mirror refuses.
+print(snapshot_download(model, ignore_patterns={{template "ignore" .}}))
+{{- else}}
+print(snapshot_download(model))
+{{- end}}
+{{end}}
+
+{{define "snippet:transformers.python"}}
+import os
+os.environ.setdefault("HF_ENDPOINT", "{{.Endpoint}}")
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+
+from transformers import AutoModel, AutoTokenizer
+
+model = os.environ.get("MODEL", "{{.Model}}")
+tokenizer = AutoTokenizer.from_pretrained(model)
+# A model with safetensors weights: transformers loads them, and no pickle.
+AutoModel.from_pretrained(model)
+print("loaded", model)
+{{end}}
+
+{{define "snippet:datasets.python"}}
+import os
+os.environ.setdefault("HF_ENDPOINT", "{{.Endpoint}}")
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+
+from datasets import load_dataset
+
+name = os.environ.get("DATASET", "{{.Dataset}}")
+print(load_dataset(name))
+# The Hub's Parquet conversion of the dataset, a revision like any other.
+print(load_dataset(name, revision="refs/convert/parquet"))
+# Streaming reads ranges of the files: the mirror relays them and fetches
+# each whole file once, so the next run reads it from the mirror's disk.
+print(next(iter(load_dataset(name, split="train", streaming=True))))
+{{end}}
+
+{{define "check"}}
+Run the snippet twice with an empty cache (`HF_HOME=$(mktemp -d)`): the dashboard at {{.Host}}/ counts misses for the first run and hits for the second in the {{.Repo}} row.
+{{end}}
+
+{{define "pitfalls"}}
+transformers asks for optional files (generation_config.json, chat templates) that most repos lack: the mirror answers them 404 from the commit's file list, with no request to the Hub, and transformers goes on.
+datasets 5 runs no loading script: a dataset that has only a <name>.py and no data files cannot be loaded, through the mirror or not.
+The Hub's dataset viewer API (datasets-server) is not the Hub and is not mirrored: datasets tries it for some features and goes on without it.
+{{template "pitfalls:common" .}}
+{{end}}

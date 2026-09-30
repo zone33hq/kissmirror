@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"syscall"
 	"time"
@@ -89,11 +90,17 @@ func (e *Engine) flyPage(fl *flight, q LookupRequest, up *config.Upstream, heade
 		}
 		resp, err = e.client(q.Repo.Name, up).Page(ctx, q.URL(up), h)
 	}
+	if err == nil && q.Status != nil {
+		resp.Status = q.Status(resp.Status, resp.Header)
+	}
+	if err == nil && resp.Status == http.StatusOK && q.Transform != nil {
+		resp, err = transform(q, resp)
+	}
 	if err != nil {
 		fl.err = err
 		return
 	}
-	fl.status = resp.Status
+	fl.status, fl.header = resp.Status, resp.Header
 	switch resp.Status {
 	case http.StatusOK:
 		now := e.now()
@@ -109,7 +116,7 @@ func (e *Engine) flyPage(fl *flight, q LookupRequest, up *config.Upstream, heade
 			ETag:        resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified"),
 			FetchedAt: now, CheckedAt: now,
 		}
-		e.negative.Forget(q.Repo.Name, up.Name, q.Name)
+		e.negative.Forget(q.Repo.Name, up.Name, q.negativeName())
 		e.keepPage(ctx, id, resp.Body, m)
 		// The body is shared by every follower of this flight: read-only.
 		fl.page = &Page{Meta: m, Upstream: up, Result: Miss, Asked: true, body: resp.Body}
@@ -119,8 +126,26 @@ func (e *Engine) flyPage(fl *flight, q LookupRequest, up *config.Upstream, heade
 		}
 	case http.StatusNotFound, http.StatusGone:
 		// Drawn once, by the flight, before it leaves the table.
-		e.notFound(id, q.Name, held != nil)
+		e.notFound(id, q.negativeName(), held != nil)
 	}
+}
+
+// transform applies LookupRequest.Transform to a 200. What it gives back
+// must be a 200 with a body: the flight commits nothing else.
+func transform(q LookupRequest, resp *upstream.PageResponse) (*upstream.PageResponse, error) {
+	out, err := q.Transform(resp)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("cache: %s refused by the format: %w", q.Key, err)
+	case out == nil:
+		return nil, fmt.Errorf("cache: %s: the format's transform gave no page", q.Key)
+	case out.Status != http.StatusOK:
+		return nil, fmt.Errorf("cache: %s: the format's transform turned a 200 into a %d", q.Key, out.Status)
+	}
+	if out.Header == nil {
+		out.Header = http.Header{}
+	}
+	return out, nil
 }
 
 // keepPage stores a page. A page that cannot be stored is still served, and

@@ -243,6 +243,7 @@ func (in *instance) assertCredentialsKept(t *testing.T) {
 		"the public npm registry": in.npmPublic, "the internal npm registry": in.npmInternal,
 		"registry 1": in.registries["1"], "registry 2": in.registries["2"], "the apt archive": in.apt,
 		"the maven repositories": in.maven,
+		"the Hugging Face Hub":   in.hub,
 	}
 	var audits []byte
 	files, _ := filepath.Glob(filepath.Join(c.data, "audit", "*"))
