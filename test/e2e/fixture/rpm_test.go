@@ -158,10 +158,14 @@ func rpmOpenChecksum(md rpmRepomd) string {
 	return ""
 }
 
+// rpmMulti are the presets whose repositories publish both architectures
+// in one: Microsoft's and ROCm's.
+var rpmMulti = []string{"packages.microsoft.com-rpm", "repo.radeon.com-rpm"}
+
 // rpmArchesOf are the architectures of a preset's repositories that list the
-// packages: "" is the Microsoft layout's single repository.
+// packages: "" is the single repository of an rpmMulti layout.
 func rpmArchesOf(preset string) []string {
-	if preset == "packages.microsoft.com-rpm" {
+	if slices.Contains(rpmMulti, preset) {
 		return []string{""}
 	}
 	return fixture.RPMArches
@@ -256,7 +260,7 @@ func TestRPMMetadataNames(t *testing.T) {
 	}
 	for _, preset := range fixture.RPMPresets() {
 		repo := rpmRepo(r, "f", preset, "x86_64")
-		if preset == "packages.microsoft.com-rpm" {
+		if slices.Contains(rpmMulti, preset) {
 			repo = rpmRepo(r, "f", preset, "")
 		}
 		_, href, _ := rpmReadRepomd(t, h, repo)
@@ -465,6 +469,8 @@ func TestRPMKeys(t *testing.T) {
 		"rpm.nodesource.com":         {"gpgkey/ns-operations-public.key"},
 		"rpm.releases.hashicorp.com": {"gpg"},
 		"dl.fedoraproject.org-epel":  {"RPM-GPG-KEY-EPEL-9"},
+		"nvidia.github.io-rpm":       {"gpgkey"},
+		"repo.radeon.com-rpm":        {"rocm/rocm.gpg.key"},
 		fixture.RPMPrivate:           {fixture.RPMKeyName},
 	}
 	for preset, keys := range want {
@@ -479,6 +485,38 @@ func TestRPMKeys(t *testing.T) {
 			if b := mustGet(t, h, r.UpstreamURL("f", preset)+k); !bytes.Equal(b, fixture.RPMKey()) {
 				t.Errorf("%s/%s is not the fixture's key", preset, k)
 			}
+		}
+	}
+}
+
+// TestRPMCUDAKeys: NVIDIA's CUDA directories publish their key under the
+// name their own cuda-<distro>.repo gives, CDF6BA43.pub for rhel10 and
+// D42D0685.pub for the others, and only that one, so that a guide that
+// names the wrong key fails as it does against the real host.
+func TestRPMCUDAKeys(t *testing.T) {
+	r := fixture.NewRPM(fixture.RPMOptions{Families: []string{"f"}})
+	h := r.Handler()
+	root := r.UpstreamURL("f", "developer.download.nvidia.com-rpm")
+	for _, c := range []struct{ distro, arch, key, other string }{
+		{"rhel9", "x86_64", "D42D0685.pub", "CDF6BA43.pub"},
+		{"rhel8", "sbsa", "D42D0685.pub", "CDF6BA43.pub"},
+		{"amzn2023", "x86_64", "D42D0685.pub", "CDF6BA43.pub"},
+		{"rhel10", "x86_64", "CDF6BA43.pub", "D42D0685.pub"},
+		{"rhel10", "sbsa", "CDF6BA43.pub", "D42D0685.pub"},
+	} {
+		dir := root + c.distro + "/" + c.arch + "/"
+		repo := string(mustGet(t, h, dir+"cuda-"+c.distro+".repo"))
+		if want := "\ngpgkey=https://developer.download.nvidia.com/compute/cuda/repos/" + c.distro + "/" + c.arch + "/" + c.key + "\n"; !strings.Contains(repo, want) {
+			t.Errorf("%s: cuda-%s.repo lacks %q:\n%s", dir, c.distro, want, repo)
+		}
+		if b := mustGet(t, h, dir+c.key); !bytes.Equal(b, fixture.RPMKey()) {
+			t.Errorf("%s%s is not the fixture's key", dir, c.key)
+		}
+		if rec := aptGet(t, h, http.MethodGet, dir+c.other); rec.Code != http.StatusNotFound {
+			t.Errorf("%s%s answered %d", dir, c.other, rec.Code)
+		}
+		if rec := aptGet(t, h, http.MethodGet, dir+"cuda-rhel7.repo"); rec.Code != http.StatusNotFound {
+			t.Errorf("%scuda-rhel7.repo answered %d", dir, rec.Code)
 		}
 	}
 }
@@ -617,6 +655,8 @@ func TestRPMPresetURLs(t *testing.T) {
 		"dl.rockylinux.org", "download.docker.com-rpm", "download.postgresql.org", "mirror.stream.centos.org",
 		"packages.microsoft.com-rpm", fixture.RPMPrivate, "repo.almalinux.org", "rpm.nodesource.com",
 		"rpm.releases.hashicorp.com", "yum.oracle.com",
+		// AI spec §4.
+		"developer.download.nvidia.com-rpm", "nvidia.github.io-rpm", "repo.radeon.com-rpm",
 	}
 	slices.Sort(want)
 	if got := fixture.RPMPresets(); !slices.Equal(got, want) {
@@ -624,19 +664,22 @@ func TestRPMPresetURLs(t *testing.T) {
 	}
 	r := fixture.NewRPM(fixture.RPMOptions{Families: []string{"f"}})
 	for preset, root := range map[string]string{
-		"dl.rockylinux.org":          "/f/dl.rockylinux.org/pub/rocky/",
-		"repo.almalinux.org":         "/f/repo.almalinux.org/almalinux/",
-		"mirror.stream.centos.org":   "/f/mirror.stream.centos.org/",
-		"dl.fedoraproject.org":       "/f/dl.fedoraproject.org/pub/fedora/linux/",
-		"dl.fedoraproject.org-epel":  "/f/dl.fedoraproject.org-epel/pub/epel/",
-		"yum.oracle.com":             "/f/yum.oracle.com/repo/OracleLinux/",
-		"cdn-ubi.redhat.com":         "/f/cdn-ubi.redhat.com/content/public/ubi/dist/",
-		"cdn.amazonlinux.com":        "/f/cdn.amazonlinux.com/",
-		"download.docker.com-rpm":    "/f/download.docker.com-rpm/linux/",
-		"packages.microsoft.com-rpm": "/f/packages.microsoft.com-rpm/",
-		"download.postgresql.org":    "/f/download.postgresql.org/pub/repos/yum/",
-		"rpm.nodesource.com":         "/f/rpm.nodesource.com/",
-		"rpm.releases.hashicorp.com": "/f/rpm.releases.hashicorp.com/",
+		"dl.rockylinux.org":                 "/f/dl.rockylinux.org/pub/rocky/",
+		"repo.almalinux.org":                "/f/repo.almalinux.org/almalinux/",
+		"mirror.stream.centos.org":          "/f/mirror.stream.centos.org/",
+		"dl.fedoraproject.org":              "/f/dl.fedoraproject.org/pub/fedora/linux/",
+		"dl.fedoraproject.org-epel":         "/f/dl.fedoraproject.org-epel/pub/epel/",
+		"yum.oracle.com":                    "/f/yum.oracle.com/repo/OracleLinux/",
+		"cdn-ubi.redhat.com":                "/f/cdn-ubi.redhat.com/content/public/ubi/dist/",
+		"cdn.amazonlinux.com":               "/f/cdn.amazonlinux.com/",
+		"download.docker.com-rpm":           "/f/download.docker.com-rpm/linux/",
+		"packages.microsoft.com-rpm":        "/f/packages.microsoft.com-rpm/",
+		"download.postgresql.org":           "/f/download.postgresql.org/pub/repos/yum/",
+		"rpm.nodesource.com":                "/f/rpm.nodesource.com/",
+		"rpm.releases.hashicorp.com":        "/f/rpm.releases.hashicorp.com/",
+		"developer.download.nvidia.com-rpm": "/f/developer.download.nvidia.com-rpm/compute/cuda/repos/",
+		"nvidia.github.io-rpm":              "/f/nvidia.github.io-rpm/libnvidia-container/",
+		"repo.radeon.com-rpm":               "/f/repo.radeon.com-rpm/",
 	} {
 		if got := r.UpstreamURL("f", preset); got != root {
 			t.Errorf("UpstreamURL(%s) = %s, want %s", preset, got, root)
@@ -664,5 +707,26 @@ func TestRPMStart(t *testing.T) {
 	r.Stop()
 	if r.URL() != "" {
 		t.Error("URL after Stop")
+	}
+}
+
+// TestRPMCUDALayout: NVIDIA names its aarch64 directories sbsa, where the
+// aarch64 tree is served, and keeps its key D42D0685.pub in each of them
+// (AI spec §4).
+func TestRPMCUDALayout(t *testing.T) {
+	r := fixture.NewRPM(fixture.RPMOptions{Families: []string{"f"}})
+	h := r.Handler()
+	root := r.UpstreamURL("f", "developer.download.nvidia.com-rpm")
+	for dir, arch := range map[string]string{"rhel9/x86_64/": "x86_64", "rhel9/sbsa/": "aarch64", "amzn2023/sbsa/": "aarch64"} {
+		body := string(mustGet(t, h, root+dir+"repodata/repomd.xml"))
+		want := string(mustGet(t, h, rpmRepo(r, "f", "dl.rockylinux.org", arch)+"repodata/repomd.xml"))
+		if body != want {
+			t.Errorf("%s serves another tree than %s's", dir, arch)
+		}
+		file := "Packages/k/" + fixture.RPMFiles(fixture.RPMGen1, arch)[1]
+		mustGet(t, h, root+dir+file)
+		if key := mustGet(t, h, root+dir+"D42D0685.pub"); !bytes.Equal(key, fixture.RPMKey()) {
+			t.Errorf("%sD42D0685.pub is not the fixture's key", dir)
+		}
 	}
 }

@@ -21,14 +21,15 @@ import (
 )
 
 // The rpm case of the live suite (rpm spec §9): a real dnf install of a
-// small package through each of the thirteen rpm catalogue entries, with the
+// small package through each of the rpm catalogue entries (rpm spec §5.1,
+// AI spec §4), with the
 // real keys, and no package download redirected to a host outside the
 // preset's file_hosts (§5.1: no preset has any, and this is where a host
 // that starts redirecting shows).
 //
 // The repos are catalogue entries that exist only when a configuration lists
 // them, so this case runs the binary with a configuration of its own, the
-// thirteen listed by their bare names, on ports of its own. The images are
+// repos listed by their bare names, on ports of its own. The images are
 // the matrix's rows, run as they are published: the guide's snippets, as the
 // instance serves them at /_guides/<repo>/<env>, are what point dnf at the
 // mirror, so an image whose repository files the guide does not rewrite
@@ -55,6 +56,10 @@ var rpmLiveRepos = []struct{ repo, preset string }{
 	{"postgresql-rpm", "download.postgresql.org"},
 	{"nodesource-rpm", "rpm.nodesource.com"},
 	{"hashicorp", "rpm.releases.hashicorp.com"},
+	// The GPU software stacks (AI spec §4).
+	{"cuda-rpm", "developer.download.nvidia.com-rpm"},
+	{"nvidia-container-toolkit-rpm", "nvidia.github.io-rpm"},
+	{"rocm-rpm", "repo.radeon.com-rpm"},
 }
 
 // rpmCase is one container: the matrix row whose image it runs, the guide
@@ -99,6 +104,28 @@ for k in $(sed -n 's/^gpgkey *= *//p' "/etc/yum.repos.d/$new" | tr ',' ' '); do
 done
 rpm -K "/tmp/dl/$pkg.rpm"
 `
+	// rpmSmallestAlone is rpmSmallest for the GPU repositories (AI spec
+	// §4), whose smallest packages are metapackages that pull gigabytes of
+	// dependencies: the package alone is fetched through the mirror with
+	// curl, at the location dnf gives it, and verified by rpm. KM_ARCH, set
+	// by the case, is the architecture it is chosen from, whatever the
+	// machine's: ROCm publishes x86_64 alone, and repoquery reads
+	// metadata, which needs no emulation.
+	rpmSmallestAlone = `new=$(ls /etc/yum.repos.d | grep -vxFf /tmp/km-before | head -1)
+id=$(sed -n 's/^\[\(.*\)\]$/\1/p' "/etc/yum.repos.d/$new" | head -1)
+echo "KM-REPO=$id"
+dnf -y makecache
+arch="${KM_ARCH:-$(uname -m)}"
+loc=$(dnf -q repoquery --repo "$id" --forcearch "$arch" --arch "$arch,noarch" --latest-limit 1 --qf '%{size} %{name}' | sort -n | head -1 | cut -d' ' -f2)
+url=$(dnf -q repoquery --repo "$id" --forcearch "$arch" --arch "$arch,noarch" --latest-limit 1 --location "$loc" | head -1)
+echo "KM-PACKAGE=$url"
+mkdir -p /tmp/dl
+curl -fsS -o /tmp/dl/pkg.rpm "$url"
+for k in $(sed -n 's/^gpgkey *= *//p' "/etc/yum.repos.d/$new" | tr ',' ' '); do
+  curl -fsS -o /tmp/km.key "$k" && rpm --import /tmp/km.key
+done
+rpm -K /tmp/dl/pkg.rpm
+`
 )
 
 func rpmCases() []rpmCase {
@@ -113,6 +140,14 @@ func rpmCases() []rpmCase {
 			name: name, row: "rpm-hashicorp", snippets: []string{name + "/" + name + "/" + name + ".repo"},
 			before: rpmBefore, after: rpmSmallest, repos: map[string]bool{name: true},
 		}
+	}
+	gpu := func(name, arch string) rpmCase {
+		c := third(name)
+		c.after = rpmSmallestAlone
+		if arch != "" {
+			c.before += "KM_ARCH=" + arch + "\n"
+		}
+		return c
 	}
 	return []rpmCase{
 		distro("rocky", "rpm-rocky9", "rocky", "tree", "tree --version"),
@@ -138,6 +173,17 @@ func rpmCases() []rpmCase {
 		third("postgresql-rpm"),
 		third("nodesource-rpm"),
 		third("hashicorp"),
+		gpu("cuda-rpm", ""),
+		{
+			// rhel10 has a key of its own (CDF6BA43.pub), which the
+			// guide reads from NVIDIA's cuda-rhel10.repo: this case
+			// imports it and checks a package with it.
+			name: "cuda-rpm-rhel10", row: "rpm-cuda-rhel10",
+			snippets: []string{"cuda-rpm/cuda-rpm/cuda-rpm.repo"},
+			before:   rpmBefore, after: rpmSmallestAlone, repos: map[string]bool{"cuda-rpm": true},
+		},
+		gpu("nvidia-container-toolkit-rpm", ""),
+		gpu("rocm-rpm", "x86_64"),
 	}
 }
 
@@ -168,9 +214,60 @@ func TestLiveRPM(t *testing.T) {
 			}
 		})
 	}
+	t.Run("cuda-rpm-keys", func(t *testing.T) { in.checkCUDAKeys(t) })
 }
 
-// rpmConfig writes the configuration of the rpm case: the thirteen built-in
+// mirrorGet is the body of a GET through the mirror, or nil after an error
+// when it does not answer 200.
+func mirrorGet(t *testing.T, u string) []byte {
+	t.Helper()
+	c := &http.Client{Timeout: 60 * time.Second}
+	resp, err := c.Get(u)
+	if err != nil {
+		t.Errorf("GET %s: %v", u, err)
+		return nil
+	}
+	defer resp.Body.Close()
+	var b bytes.Buffer
+	if _, err := b.ReadFrom(resp.Body); err != nil || resp.StatusCode != http.StatusOK {
+		t.Errorf("GET %s: %d %v", u, resp.StatusCode, err)
+		return nil
+	}
+	return b.Bytes()
+}
+
+// cudaRPMDirs are the directories of NVIDIA's CUDA repository the cuda-rpm
+// guide and its note name (AI spec §4).
+var cudaRPMDirs = []string{"rhel8", "rhel9", "rhel10", "amzn2023"}
+
+// checkCUDAKeys fetches, through the mirror, NVIDIA's cuda-<distro>.repo of
+// every directory the guide names, on both architectures, and the key it
+// names, as the guide's snippet does: a directory whose file names no key,
+// or a key that is not there, fails here before it fails a dnf install.
+func (in *instance) checkCUDAKeys(t *testing.T) {
+	get := func(u string) []byte { return mirrorGet(t, u) }
+	for _, d := range cudaRPMDirs {
+		for _, a := range []string{"x86_64", "sbsa"} {
+			dir := "http://" + in.addr + "/cuda-rpm/" + d + "/" + a + "/"
+			var key string
+			for _, l := range strings.Split(string(get(dir+"cuda-"+d+".repo")), "\n") {
+				if v, ok := strings.CutPrefix(strings.TrimSpace(l), "gpgkey="); ok {
+					key = v[strings.LastIndexByte(v, '/')+1:]
+				}
+			}
+			if key == "" {
+				t.Errorf("%scuda-%s.repo names no key", dir, d)
+				continue
+			}
+			if b := get(dir + key); b != nil && !bytes.Contains(b, []byte("BEGIN PGP PUBLIC KEY BLOCK")) {
+				t.Errorf("%s%s is not an armored key", dir, key)
+			}
+			t.Logf("%s/%s: %s", d, a, key)
+		}
+	}
+}
+
+// rpmConfig writes the configuration of the rpm case: the built-in
 // repos listed by their bare names, which is how a user turns them on
 // (defaults first-run spec §2.1), so that the catalogue's definitions are
 // what the live suite runs against, and nothing else.

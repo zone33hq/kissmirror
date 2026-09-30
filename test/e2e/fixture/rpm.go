@@ -50,6 +50,12 @@ import (
 //	download.postgresql.org    pub/repos/yum/<major>/redhat/rhel-<ver>-<arch>/
 //	rpm.nodesource.com         pub_<major>.x/nodistro/nodejs/<arch>/
 //	rpm.releases.hashicorp.com {RHEL,fedora,AmazonLinux}/<ver>/<arch>/stable/
+//	developer.download.nvidia.com-rpm
+//	                           compute/cuda/repos/{rhel<n>,amzn2023,fedora<n>}/<x86_64 or sbsa>/,
+//	                           sbsa being NVIDIA's name for aarch64
+//	nvidia.github.io-rpm       libnvidia-container/stable/rpm/<arch>/
+//	repo.radeon.com-rpm        rocm/el<n>/<version or latest>/main/, both
+//	                           architectures in one repository
 //	private                    private/<any path>/<arch>/, a company repository
 //	                           (spec §5.3)
 //
@@ -209,12 +215,29 @@ type rpmLayout struct {
 	form string
 	// keys are the key files below root the real host publishes (spec §4.5).
 	keys []string
+	// dirKey is the key file name the real host publishes in a directory
+	// that repo matches, and names in the repository file it publishes
+	// beside it (NVIDIA's cuda-<distro>.repo), nil for a layout with none.
+	dirKey func(dir string) string
 	// extras matches the directories below root that list epel-release
 	// alone (RPMEPELRelease), nil for a layout with none.
 	extras *regexp.Regexp
 }
 
 const rpmArch = `(x86_64|aarch64)`
+
+// rpmCUDAArch is the architecture of NVIDIA's CUDA directories: sbsa is
+// its name for aarch64 (rpmArchOf).
+const rpmCUDAArch = `(x86_64|aarch64|sbsa)`
+
+// rpmArchOf is the architecture a layout's directory names, as the
+// committed trees name it.
+func rpmArchOf(dir string) string {
+	if dir == "sbsa" {
+		return "aarch64"
+	}
+	return dir
+}
 
 var rpmLayouts = map[string]rpmLayout{
 	"dl.rockylinux.org": {
@@ -279,11 +302,37 @@ var rpmLayouts = map[string]rpmLayout{
 		repo: regexp.MustCompile(`^(?:RHEL|fedora|AmazonLinux)/[0-9][0-9.]*/` + rpmArch + `/stable/$`),
 		keys: []string{"gpg"},
 	},
+	// The GPU software stacks (AI spec §4).
+	"developer.download.nvidia.com-rpm": {
+		root: "compute/cuda/repos/", form: rpmGzip, example: "rhel9/{arch}/",
+		repo:   regexp.MustCompile(`^(?:rhel[0-9]+|amzn2023|fedora[0-9]+)/` + rpmCUDAArch + `/$`),
+		dirKey: cudaKey,
+	},
+	"nvidia.github.io-rpm": {
+		root: "libnvidia-container/", form: rpmGzip, example: "stable/rpm/{arch}/",
+		repo: regexp.MustCompile(`^stable/rpm/` + rpmArch + `/$`),
+		keys: []string{"gpgkey"},
+	},
+	"repo.radeon.com-rpm": {
+		root: "", form: rpmGzip, example: "rocm/el9/latest/main/",
+		repo: regexp.MustCompile(`^rocm/el[0-9]+/(?:[0-9][0-9.]*|latest)/main/$`),
+		keys: []string{"rocm/rocm.gpg.key"},
+	},
 	RPMPrivate: {
 		root: "private/", form: rpmGzip, example: "el9/{arch}/",
 		repo: regexp.MustCompile(`^(?:[A-Za-z0-9._-]+/)*` + rpmArch + `/$`),
 		keys: []string{RPMKeyName},
 	},
+}
+
+// cudaKey is the key NVIDIA signs a CUDA directory with, as its
+// cuda-<distro>.repo names it (checked on 2026-09-28): rhel10's is
+// CDF6BA43.pub, every other distribution's D42D0685.pub.
+func cudaKey(dir string) string {
+	if strings.HasPrefix(dir, "rhel10/") {
+		return "CDF6BA43.pub"
+	}
+	return "D42D0685.pub"
 }
 
 // RPMPresets are the rpm presets the fixture stands in for, sorted, with
@@ -469,6 +518,17 @@ func (l rpmLayout) resolve(rest, gen string, tamper bool) (string, []byte) {
 	if slices.Contains(l.keys, rest) || strings.HasPrefix(path.Base(rest), "RPM-GPG-KEY-") {
 		return RPMKeyName, RPMKey()
 	}
+	if dir, file := path.Split(rest); l.dirKey != nil && l.repo.MatchString(dir) {
+		distro, _, _ := strings.Cut(dir, "/")
+		switch file {
+		case l.dirKey(dir):
+			return RPMKeyName, RPMKey()
+		case "cuda-" + distro + ".repo":
+			return file, []byte("[cuda-" + distro + "-" + path.Base(dir) + "]\nname=cuda-" + distro + "-" + path.Base(dir) +
+				"\nbaseurl=https://developer.download.nvidia.com/compute/cuda/repos/" + strings.TrimSuffix(dir, "/") +
+				"\nenabled=1\ngpgcheck=1\ngpgkey=https://developer.download.nvidia.com/compute/cuda/repos/" + dir + l.dirKey(dir) + "\n")
+		}
+	}
 	if l.form == rpmAmazon {
 		if m := rpmMirrorListRE.FindStringSubmatch(rest); m != nil {
 			line := "https://cdn.amazonlinux.com/al2023/" + m[1] + "/guids/" + RPMAmazonGUID(gen) + "/" + m[2] + "/\n"
@@ -501,7 +561,7 @@ func (l rpmLayout) resolve(rest, gen string, tamper bool) (string, []byte) {
 	}
 	arches := RPMArches
 	if len(m) > 1 {
-		arches = []string{m[1]}
+		arches = []string{rpmArchOf(m[1])}
 	}
 	for _, arch := range arches {
 		if slices.Contains(RPMFiles(gen, arch), file) {
@@ -527,7 +587,7 @@ func (l rpmLayout) tree(repo, gen string) string {
 	case len(m) == 1:
 		return gen + "/" + l.form + "-multi"
 	}
-	return gen + "/" + l.form + "-" + m[1]
+	return gen + "/" + l.form + "-" + rpmArchOf(m[1])
 }
 
 // blob is Amazon Linux's blobstore: a package file of the generation, of

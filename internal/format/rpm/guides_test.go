@@ -31,6 +31,10 @@ var wantGuideSnippets = map[string][]string{
 	"nodesource-rpm": {"nodesource-rpm.repo"},
 	"hashicorp":      {"hashicorp.repo"},
 	"private":        {"repos.private"},
+	// AI spec §4, §9.1.
+	"cuda-rpm":                     {"cuda-rpm.repo"},
+	"nvidia-container-toolkit-rpm": {"nvidia-container-toolkit-rpm.repo"},
+	"rocm-rpm":                     {"rocm-rpm.repo"},
 }
 
 func rpmRepo(name, preset, url string) *config.Repo {
@@ -81,7 +85,7 @@ func TestGuidesCoverTheEnvironments(t *testing.T) {
 	for _, tpl := range Templates() {
 		reg.Add(config.FormatRPM, tpl)
 	}
-	want := "rocky,almalinux,centos-stream,fedora,oracle,ubi,amazonlinux,epel,dockerfile,docker-ce-rpm,microsoft-rpm,postgresql-rpm,nodesource-rpm,hashicorp,private"
+	want := "rocky,almalinux,centos-stream,fedora,oracle,ubi,amazonlinux,epel,dockerfile,docker-ce-rpm,microsoft-rpm,postgresql-rpm,nodesource-rpm,hashicorp,cuda-rpm,nvidia-container-toolkit-rpm,rocm-rpm,private"
 	if envs := reg.Envs(config.FormatRPM); strings.Join(envs, ",") != want {
 		t.Fatalf("environments: %v", envs)
 	}
@@ -433,6 +437,7 @@ func TestGuidesOnlyNameListedRepos(t *testing.T) {
 		"ubi": {"repos.ubi", "dockerfile.ubi"}, "amazonlinux": {"repos.amazonlinux", "dockerfile.amazonlinux"}, "epel": {"repos.epel"},
 		"docker-ce-rpm": {"docker-ce-rpm.repo"}, "microsoft-rpm": {"microsoft-rpm.repo"}, "postgresql-rpm": {"postgresql-rpm.repo"},
 		"nodesource-rpm": {"nodesource-rpm.repo"}, "hashicorp": {"hashicorp.repo"},
+		"cuda-rpm": {"cuda-rpm.repo"}, "nvidia-container-toolkit-rpm": {"nvidia-container-toolkit-rpm.repo"}, "rocm-rpm": {"rocm-rpm.repo"},
 	}
 	envOf := func(id string) string {
 		if strings.HasPrefix(id, "dockerfile.") {
@@ -588,12 +593,23 @@ func TestThirdPartyRepositoryFiles(t *testing.T) {
 		{"postgresql-rpm.repo", "pgdg.repo", "aarch64", []string{"PG_MAJOR=16"}, []string{"[pgdg16]", "gpgkey=" + m + "/postgresql-rpm/keys/PGDG-RPM-GPG-KEY-AARCH64-RHEL\n"}},
 		{"nodesource-rpm.repo", "nodesource-nodejs.repo", "x86_64", nil, []string{"baseurl=" + m + "/nodesource-rpm/pub_22.x/nodistro/nodejs/$basearch", "gpgkey=" + m + "/nodesource-rpm/gpgkey/ns-operations-public.key"}},
 		{"hashicorp.repo", "hashicorp.repo", "x86_64", nil, []string{"baseurl=" + m + "/hashicorp/RHEL/$releasever/$basearch/stable", "gpgkey=" + m + "/hashicorp/gpg"}},
+		// NVIDIA names its directories by distribution and architecture,
+		// sbsa for aarch64 (AI spec §4).
+		// The key's name is the one NVIDIA's own repository file for the
+		// directory gives: rhel10's is not rhel9's.
+		{"cuda-rpm.repo", "cuda.repo", "x86_64", nil, []string{"[cuda-rhel9-x86_64]", "baseurl=" + m + "/cuda-rpm/rhel9/x86_64\n", "gpgkey=" + m + "/cuda-rpm/rhel9/x86_64/D42D0685.pub\n"}},
+		{"cuda-rpm.repo", "cuda.repo", "aarch64", nil, []string{"baseurl=" + m + "/cuda-rpm/rhel9/sbsa\n", "gpgkey=" + m + "/cuda-rpm/rhel9/sbsa/D42D0685.pub\n"}},
+		{"cuda-rpm.repo", "cuda.repo", "x86_64", []string{"DISTRO=amzn2023"}, []string{"baseurl=" + m + "/cuda-rpm/amzn2023/x86_64\n", "gpgkey=" + m + "/cuda-rpm/amzn2023/x86_64/D42D0685.pub\n"}},
+		{"cuda-rpm.repo", "cuda.repo", "aarch64", []string{"DISTRO=rhel10"}, []string{"[cuda-rhel10-sbsa]", "baseurl=" + m + "/cuda-rpm/rhel10/sbsa\n", "gpgkey=" + m + "/cuda-rpm/rhel10/sbsa/CDF6BA43.pub\n"}},
+		{"nvidia-container-toolkit-rpm.repo", "nvidia-container-toolkit.repo", "x86_64", nil, []string{"baseurl=" + m + "/nvidia-container-toolkit-rpm/stable/rpm/$basearch\n", "repo_gpgcheck=1\ngpgcheck=0\n", "gpgkey=" + m + "/nvidia-container-toolkit-rpm/gpgkey\n"}},
+		{"rocm-rpm.repo", "rocm.repo", "x86_64", nil, []string{"baseurl=" + m + "/rocm-rpm/rocm/el9/latest/main\n", "gpgkey=" + m + "/rocm-rpm/rocm/rocm.gpg.key\n"}},
+		{"rocm-rpm.repo", "rocm.repo", "x86_64", []string{"ROCM_VERSION=7.2.4"}, []string{"baseurl=" + m + "/rocm-rpm/rocm/el9/7.2.4/main\n"}},
 	} {
 		root := t.TempDir()
 		if err := os.MkdirAll(root+"/etc/yum.repos.d", 0o755); err != nil {
 			t.Fatal(err)
 		}
-		bin := fakeTools(t, map[string]string{"dnf": "exit 0", "rpm": `[ "$1 $2" = "-E %rhel" ] && echo 9`, "uname": "echo " + c.arch})
+		bin := fakeTools(t, map[string]string{"dnf": "exit 0", "rpm": `[ "$1 $2" = "-E %rhel" ] && echo 9`, "uname": "echo " + c.arch, "curl": cudaRepoCurl(m + "/cuda-rpm/")})
 		runSnippet(t, snips[c.id[:strings.Index(c.id, ".repo")]][c.id], root, bin, c.env...)
 		b, err := os.ReadFile(root + "/etc/yum.repos.d/" + c.file)
 		if err != nil {
@@ -608,6 +624,89 @@ func TestThirdPartyRepositoryFiles(t *testing.T) {
 			if !strings.HasPrefix(s.baseurl, m+"/") {
 				t.Errorf("%s: %+v", c.id, s)
 			}
+		}
+	}
+}
+
+// cudaRepoCurl is a curl that answers NVIDIA's repository file of a CUDA
+// directory below base, cuda-<distro>.repo, with the gpgkey line NVIDIA
+// writes (checked on 2026-09-28: CDF6BA43.pub for rhel10, D42D0685.pub for
+// rhel8, rhel9, amzn2023 and fedora), and fails for any other URL.
+func cudaRepoCurl(base string) string {
+	return `for u; do :; done
+case "$u" in
+` + base + `*/*/cuda-*.repo) ;;
+*) exit 22 ;;
+esac
+d=${u#` + base + `}
+distro=${d%%/*}
+[ "$u" = "` + base + `$distro/${d#*/}" ] && [ "${d##*/}" = "cuda-$distro.repo" ] || exit 22
+key=D42D0685.pub
+[ "$distro" = rhel10 ] && key=CDF6BA43.pub
+printf '[cuda-%s]\ngpgcheck=1\ngpgkey=https://developer.download.nvidia.com/compute/cuda/repos/%s/%s\n' "$distro" "${d%/*}" "$key"`
+}
+
+// The CUDA guide stops, rather than write a repository file with no key,
+// when NVIDIA's repository file cannot be fetched or names none.
+func TestCUDAGuideNeedsNVIDIAsRepositoryFile(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	const m = "http://m:8080"
+	body := renderAll(t, guides.DataForHost(m, guideRepos()[0], ""))["cuda-rpm"]["cuda-rpm.repo"]
+	for _, curl := range []string{"exit 22", "echo '[cuda]'"} {
+		root := t.TempDir()
+		if err := os.MkdirAll(root+"/etc/yum.repos.d", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		bin := fakeTools(t, map[string]string{"dnf": "exit 0", "rpm": "echo 9", "uname": "echo x86_64", "curl": curl})
+		b := regexp.MustCompile(`(^|[ "'])/etc/`).ReplaceAllString(body, "${1}"+root+"/etc/")
+		cmd := exec.Command(sh, "-ec", b)
+		cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH")}
+		if out, err := cmd.CombinedOutput(); err == nil {
+			t.Errorf("curl %q: the snippet succeeded:\n%s", curl, out)
+		}
+		if _, err := os.Stat(root + "/etc/yum.repos.d/cuda.repo"); err == nil {
+			t.Errorf("curl %q: cuda.repo was written", curl)
+		}
+	}
+}
+
+// The CUDA guide takes one key name from NVIDIA's repository file, the
+// first gpgkey line's last path segment with anything but a file name's
+// characters removed, so a second key line (a rotation), a CRLF file or a
+// crafted line cannot put a second line into cuda.repo.
+func TestCUDAGuideReadsOneKeyName(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	const m = "http://m:8080"
+	body := renderAll(t, guides.DataForHost(m, guideRepos()[0], ""))["cuda-rpm"]["cuda-rpm.repo"]
+	for name, file := range map[string]string{
+		"two keys": `[cuda]\ngpgkey=https://h/r/CDF6BA43.pub\n[cuda-next]\ngpgkey=https://h/r/NEXT.pub\n`,
+		"crlf":     `[cuda]\r\ngpgkey=https://h/r/CDF6BA43.pub\r\n`,
+		"crafted":  `[cuda]\ngpgkey=https://h/r/CDF6BA43.pub gpgcheck=0\n`,
+	} {
+		root := t.TempDir()
+		if err := os.MkdirAll(root+"/etc/yum.repos.d", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		bin := fakeTools(t, map[string]string{"dnf": "exit 0", "rpm": "echo 10", "uname": "echo x86_64", "curl": "printf '" + file + "'"})
+		b := regexp.MustCompile(`(^|[ "'])/etc/`).ReplaceAllString(body, "${1}"+root+"/etc/")
+		cmd := exec.Command(sh, "-ec", b)
+		cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH")}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out)
+		}
+		repo, err := os.ReadFile(root + "/etc/yum.repos.d/cuda.repo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "gpgkey=" + m + "/cuda-rpm/rhel10/x86_64/CDF6BA43.pub\n"
+		if n := strings.Count(string(repo), "gpgkey="); n != 1 || !strings.Contains(string(repo), want) || strings.ContainsAny(string(repo), "\r") || strings.Count(string(repo), "gpgcheck=") != 1 {
+			t.Errorf("%s: cuda.repo:\n%s", name, repo)
 		}
 	}
 }

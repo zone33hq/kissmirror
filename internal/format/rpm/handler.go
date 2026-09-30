@@ -626,8 +626,9 @@ func (s *fillSet) start(key string) (end func(error), ok bool) {
 // read again from its start. What a hash found is remembered by the stored
 // sha256 and the checksum (sumMemo), so that a hit is hashed once. Until
 // the memo holds it, requests that ask at once each hash the whole file:
-// no preset's upstream gives a sha512 or sha1 index checksum, so the work
-// is not shared.
+// the one preset whose upstream gives sha512 index checksums, NVIDIA's
+// container toolkit (AI spec §4), has index files of a few tens of
+// kilobytes, so the work is not shared.
 func (f *Format) holdsSum(obj store.Object, m *store.Meta, c checksum) (bool, error) {
 	if c.algo == algoSHA256 {
 		return m.SHA256 == c.hex, nil

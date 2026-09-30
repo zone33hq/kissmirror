@@ -1,0 +1,55 @@
+{{define "purpose"}}
+{{- with index .R "cuda-rpm"}}
+{{- if .Has}}
+Install NVIDIA's CUDA packages (the toolkit, the drivers, cuDNN, NCCL) from NVIDIA's RPM repository through {{.Name}}: the repository file names the mirror for its packages and for its signing key.
+{{- else}}
+Add NVIDIA's CUDA repository through this instance once {{.Name}} is listed under `repos:`: until then it stays on developer.download.nvidia.com.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "snippet:cuda-rpm.repo"}}
+{{- with index .R "cuda-rpm"}}
+{{- if .Note}}
+# {{.Note}}
+{{- else}}
+# As root. DISTRO is the directory of NVIDIA's repository for the system,
+# rhel<major> for the RHEL family (amzn2023 for Amazon Linux 2023), and
+# ARCH x86_64, or sbsa for aarch64. The signing key's name is the one
+# NVIDIA's own repository file for the directory gives, fetched through the
+# mirror: rhel10's key is not rhel9's. Only the first gpgkey line counts,
+# and only a file name's characters of its last path segment.
+DISTRO="${DISTRO:-rhel$(rpm -E %rhel)}"
+ARCH="${ARCH:-$(uname -m | sed 's/^aarch64$/sbsa/')}"
+KEY=$(curl -fsS "{{.URL}}/$DISTRO/$ARCH/cuda-$DISTRO.repo" | sed -n '/^gpgkey=/{s|^gpgkey=[[:space:]]*||;s|[[:space:]].*||;s|.*/||;s|[^A-Za-z0-9._-]||g;p;q;}')
+[ -n "$KEY" ] || { echo "no signing key named by {{.URL}}/$DISTRO/$ARCH/cuda-$DISTRO.repo" >&2; exit 1; }
+cat > /etc/yum.repos.d/cuda.repo <<EOF
+[cuda-$DISTRO-$ARCH]
+name=cuda-$DISTRO-$ARCH
+baseurl={{.URL}}/$DISTRO/$ARCH
+enabled=1
+gpgcheck=1
+gpgkey={{.URL}}/$DISTRO/$ARCH/$KEY
+EOF
+dnf -y makecache
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "check"}}
+{{- with index .R "cuda-rpm"}}
+{{- if .Has}}
+`dnf install -y cuda-toolkit` fetches from {{.URL}}/, and the dashboard at {{$.Host}}/ counts the downloads in the {{.Name}} row.
+{{- else}}
+Until {{.Name}} is listed under `repos:`, NVIDIA's CUDA repository stays on developer.download.nvidia.com.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+NVIDIA names its repositories by distribution and architecture, not by dnf's variables: `rpm -E %rhel` gives the major version on the RHEL family, and Amazon Linux 2023 takes DISTRO=amzn2023; arm64 servers are sbsa.
+NVIDIA signs its repositories with more than one key (rhel10's is CDF6BA43.pub, rhel8's, rhel9's and amzn2023's D42D0685.pub), so the snippet reads the key's name from NVIDIA's `cuda-<distro>.repo` in the same directory, through the mirror, and names the mirror for it.
+NVIDIA's repository carries every CUDA release: its primary index is read once per push, and the first package miss after a push waits for that read.
+{{template "pitfall:keys" .}}
+{{template "pitfalls:common" .}}
+{{end}}

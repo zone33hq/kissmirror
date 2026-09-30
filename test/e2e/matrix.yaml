@@ -5485,6 +5485,166 @@ rows:
         rpm_index_repeats_max: 1
         rpm_others_min: 1
 
+  # The GPU software stacks for RPM systems (AI spec §4, §9.2). NVIDIA
+  # names its CUDA directories by distribution and architecture, sbsa for
+  # aarch64, which the fixture serves the aarch64 tree under; Amazon Linux
+  # 2023 is amzn2023. ROCm's repository has both architectures in one, as
+  # the fixture's multi tree.
+
+  - id: rpm-cuda
+    title: "NVIDIA CUDA on Rocky Linux 9: rhel9/<x86_64 or sbsa>, the key through the mirror"
+    image: rockylinux/rockylinux
+    tag: "9"
+    digest: sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f
+    format: rpm
+    rpm_preset: developer.download.nvidia.com-rpm
+    repo: cuda-rpm
+    guide: cuda-rpm
+    snippets: [cuda-rpm.repo]
+    runs: 2
+    setup: |
+      rm -f /etc/yum.repos.d/*.repo
+    script: |
+      sh -e snippets/cuda-rpm.repo
+      dnf -y install km-hello
+      km-hello
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/rhel9/"]
+      stdout_absent: ["developer.download.nvidia.com", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+        rpm_others_min: 1
+
+  - id: rpm-cuda-amazonlinux
+    title: "NVIDIA CUDA on Amazon Linux 2023: DISTRO=amzn2023"
+    image: amazonlinux
+    tag: "2023"
+    digest: sha256:74c545e3e04db388b00bd31d7cc5640d4e9c12058a6d72af938d113da3c82893
+    format: rpm
+    rpm_preset: developer.download.nvidia.com-rpm
+    guide: cuda-rpm
+    snippets: [cuda-rpm.repo]
+    runs: 2
+    env: [DISTRO=amzn2023]
+    setup: |
+      rm -f /etc/yum.repos.d/*.repo
+    script: |
+      sh -e snippets/cuda-rpm.repo
+      dnf -y install km-hello
+      km-hello
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/amzn2023/"]
+      stdout_absent: ["developer.download.nvidia.com", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+        rpm_others_min: 1
+
+  # NVIDIA signs rhel10 with another key than rhel9 (CDF6BA43.pub): the
+  # guide reads the name from NVIDIA's cuda-rhel10.repo, and the fixture
+  # serves only that key there.
+  - id: rpm-cuda-rhel10
+    title: "NVIDIA CUDA on Rocky Linux 10: rhel10's own key, named by NVIDIA's cuda-rhel10.repo"
+    image: rockylinux/rockylinux
+    tag: "10"
+    digest: sha256:827d37bc128288ccf160ee318bb3cb92d591164cb217e92f8bc61e3982ae1834
+    format: rpm
+    rpm_preset: developer.download.nvidia.com-rpm
+    guide: cuda-rpm
+    snippets: [cuda-rpm.repo]
+    runs: 2
+    setup: |
+      rm -f /etc/yum.repos.d/*.repo
+    script: |
+      sh -e snippets/cuda-rpm.repo
+      grep -q '^gpgkey=.*/rhel10/\(x86_64\|sbsa\)/CDF6BA43\.pub$' /etc/yum.repos.d/cuda.repo && echo KM-CUDA-KEY
+      dnf -y install km-hello
+      km-hello
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/rhel10/", "KM-CUDA-KEY"]
+      stdout_absent: ["developer.download.nvidia.com", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+        rpm_others_min: 2
+
+  - id: rpm-nvidia-container-toolkit
+    title: "the NVIDIA Container Toolkit on AlmaLinux 9: repo_gpgcheck=1, gpgcheck=0 as NVIDIA's file has them"
+    image: almalinux
+    tag: "9"
+    digest: sha256:3a3fa7f043b142bc8008c8b308d39b47d2c84008addcd52f9f9a7a82d2a90474
+    format: rpm
+    rpm_preset: nvidia.github.io-rpm
+    repo: nvidia-container-toolkit-rpm
+    guide: nvidia-container-toolkit-rpm
+    snippets: [nvidia-container-toolkit-rpm.repo]
+    runs: 2
+    setup: |
+      rm -f /etc/yum.repos.d/*.repo
+    script: |
+      sh -e snippets/nvidia-container-toolkit-rpm.repo
+      dnf -y install km-hello
+      km-hello
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/stable/rpm/$basearch"]
+      stdout_absent: ["nvidia.github.io", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+        rpm_signatures_min: 1
+
+  - id: rpm-rocm
+    title: "AMD ROCm on Rocky Linux 9: rocm/el9/<version>/main, the key through the mirror"
+    image: rockylinux/rockylinux
+    tag: "9"
+    digest: sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f
+    format: rpm
+    rpm_preset: repo.radeon.com-rpm
+    repo: rocm-rpm
+    guide: rocm-rpm
+    snippets: [rocm-rpm.repo]
+    runs: 2
+    env: [ROCM_VERSION=7.2.4]
+    setup: |
+      rm -f /etc/yum.repos.d/*.repo
+    script: |
+      sh -e snippets/rocm-rpm.repo
+      dnf -y install km-hello
+      km-hello
+      grep -hE '^ *(baseurl|mirrorlist|metalink) *=' /etc/yum.repos.d/*.repo || true
+    assert:
+      stdout_contains: ["KM-RPM-OK g1", "data=1.0-1", "{{.Mirror}}/rocm/el9/7.2.4/main"]
+      stdout_absent: ["repo.radeon.com", "GPG check FAILED", "Curl error"]
+      fixture:
+        rpm_packages_min: 2
+        rpm_packages_last: 0
+        rpm_package_repeats_max: 1
+        rpm_repomd_min: 1
+        rpm_repomd_last: 0
+        rpm_index_repeats_max: 1
+        rpm_others_min: 1
+
   # A company repository as its own repo (rpm spec §5.3): no preset, the
   # upstream the fixture's private/ root, with the repository at
   # el9/<arch>/ below it and the key at its root, which the guide fetches

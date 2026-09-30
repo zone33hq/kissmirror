@@ -69,6 +69,10 @@ var specs = []guideSpec{
 	{env: "postgresql-rpm", title: "PostgreSQL (PGDG, RPM)", snippets: repoFileSnippet("postgresql-rpm", "the PGDG repository")},
 	{env: "nodesource-rpm", title: "Node.js (NodeSource, RPM)", snippets: repoFileSnippet("nodesource-rpm", "NodeSource's repository")},
 	{env: "hashicorp", title: "HashiCorp", snippets: repoFileSnippet("hashicorp", "HashiCorp's repository")},
+	// The GPU software stacks (AI spec §4, §9.1).
+	{env: "cuda-rpm", title: "NVIDIA CUDA (RPM)", snippets: repoFileSnippet("cuda-rpm", "NVIDIA's CUDA repository")},
+	{env: "nvidia-container-toolkit-rpm", title: "NVIDIA Container Toolkit (RPM)", snippets: repoFileSnippet("nvidia-container-toolkit-rpm", "NVIDIA's container toolkit repository")},
+	{env: "rocm-rpm", title: "AMD ROCm (RPM)", snippets: repoFileSnippet("rocm-rpm", "AMD's ROCm repository")},
 	{env: "private", title: "A company RPM repository", snippets: []snippetSpec{
 		{id: "repos.private", title: "Add the repository and its key", lang: "bash"},
 	}},
@@ -233,6 +237,10 @@ var upstreamRepos = map[string]upstreamRepo{
 	"postgresql-rpm": {name: "postgresql-rpm", preset: "download.postgresql.org", host: "download.postgresql.org", what: "The PGDG repository"},
 	"nodesource-rpm": {name: "nodesource-rpm", preset: "rpm.nodesource.com", host: "rpm.nodesource.com", what: "NodeSource's repository"},
 	"hashicorp":      {name: "hashicorp", preset: "rpm.releases.hashicorp.com", host: "rpm.releases.hashicorp.com", what: "HashiCorp's repository"},
+	// AI spec §4.
+	"cuda-rpm":                     {name: "cuda-rpm", preset: "developer.download.nvidia.com-rpm", host: "developer.download.nvidia.com", what: "NVIDIA's CUDA repository"},
+	"nvidia-container-toolkit-rpm": {name: "nvidia-container-toolkit-rpm", preset: "nvidia.github.io-rpm", host: "nvidia.github.io", what: "NVIDIA's container toolkit repository"},
+	"rocm-rpm":                     {name: "rocm-rpm", preset: "repo.radeon.com-rpm", host: "repo.radeon.com", what: "AMD's ROCm repository"},
 }
 
 // centosRewrite is CentOS Stream's rewrite: a metalink names its repository

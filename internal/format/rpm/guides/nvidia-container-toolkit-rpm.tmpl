@@ -1,0 +1,47 @@
+{{define "purpose"}}
+{{- with index .R "nvidia-container-toolkit-rpm"}}
+{{- if .Has}}
+Install the NVIDIA Container Toolkit, which gives containers the GPUs of their host, from NVIDIA's RPM repository through {{.Name}}: the repository file names the mirror for its packages and for its signing key.
+{{- else}}
+Add NVIDIA's container toolkit repository through this instance once {{.Name}} is listed under `repos:`: until then it stays on nvidia.github.io.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "snippet:nvidia-container-toolkit-rpm.repo"}}
+{{- with index .R "nvidia-container-toolkit-rpm"}}
+{{- if .Note}}
+# {{.Note}}
+{{- else}}
+# As root. NVIDIA signs this repository's repomd.xml, not its packages:
+# repo_gpgcheck=1 and gpgcheck=0 are NVIDIA's own settings.
+cat > /etc/yum.repos.d/nvidia-container-toolkit.repo <<EOF
+[nvidia-container-toolkit]
+name=nvidia-container-toolkit
+baseurl={{.URL}}/stable/rpm/\$basearch
+repo_gpgcheck=1
+gpgcheck=0
+enabled=1
+gpgkey={{.URL}}/gpgkey
+EOF
+dnf -y makecache
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "check"}}
+{{- with index .R "nvidia-container-toolkit-rpm"}}
+{{- if .Has}}
+`dnf install -y nvidia-container-toolkit` fetches from {{.URL}}/, and the dashboard at {{$.Host}}/ counts the downloads in the {{.Name}} row.
+{{- else}}
+Until {{.Name}} is listed under `repos:`, NVIDIA's container toolkit repository stays on nvidia.github.io.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+NVIDIA's repomd.xml gives sha512 checksums, which the mirror checks its index files against as it checks sha256 elsewhere.
+NVIDIA serves its key as `gpgkey`, a name without an extension, which the mirror passes through and does not keep: cut off from NVIDIA, the mirror still serves the repository, not the key.
+{{template "pitfall:keys" .}}
+{{template "pitfalls:common" .}}
+{{end}}

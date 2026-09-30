@@ -1,0 +1,48 @@
+{{define "purpose"}}
+{{- with index .R "rocm-rpm"}}
+{{- if .Has}}
+Install AMD's ROCm from repo.radeon.com through {{.Name}}: the repository file names the mirror for its packages and for its signing key.
+{{- else}}
+Add AMD's ROCm repository through this instance once {{.Name}} is listed under `repos:`: until then it stays on repo.radeon.com.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "snippet:rocm-rpm.repo"}}
+{{- with index .R "rocm-rpm"}}
+{{- if .Note}}
+# {{.Note}}
+{{- else}}
+# As root. ROCM_VERSION is the ROCm release to install, as repo.radeon.com
+# names it (7.2.4), or latest; the directory is el<major> of the system.
+ROCM_VERSION="${ROCM_VERSION:-latest}"
+cat > /etc/yum.repos.d/rocm.repo <<EOF
+[rocm]
+name=ROCm $ROCM_VERSION
+baseurl={{.URL}}/rocm/el$(rpm -E %rhel)/$ROCM_VERSION/main
+enabled=1
+priority=50
+gpgcheck=1
+gpgkey={{.URL}}/rocm/rocm.gpg.key
+EOF
+dnf -y makecache
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "check"}}
+{{- with index .R "rocm-rpm"}}
+{{- if .Has}}
+`dnf install -y rocm` fetches from {{.URL}}/, and the dashboard at {{$.Host}}/ counts the downloads in the {{.Name}} row.
+{{- else}}
+Until {{.Name}} is listed under `repos:`, AMD's ROCm repository stays on repo.radeon.com.
+{{- end}}
+{{- end}}
+{{end}}
+
+{{define "pitfalls"}}
+ROCm is published for x86_64 alone. `latest` moves with each ROCm release; a numbered release does not, and is what a reproducible build names.
+{{with index .R "rocm-rpm"}}{{if .Has}}AMD's amdgpu driver repository is on the same host, under {{.URL}}/amdgpu/<version>/el/<major>/main/x86_64, signed with the same key.{{end}}{{end}}
+{{template "pitfall:keys" .}}
+{{template "pitfalls:common" .}}
+{{end}}
