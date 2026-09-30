@@ -283,7 +283,7 @@ Applied with the plans, each where the plan touches it:
 - Filtered listings inside an air gap.
 - The Rust `hf-hub` crate (TGI, candle) and `huggingface.js` as tested clients.
 - conda (conda-forge, NVIDIA's channel), as a format of its own.
-- Ollama, if §4's probe moves it out of plan 1.
+- Ollama (§14.1, §14.5), a step of its own: a second hostname (or port) of the mirror for blob downloads, to which a blob `GET` of an oci repo answers a 307 with a short-lived signed URL, since the Ollama client follows it without credentials; that host serves the 100 MiB `Range` parts from the cache (a fill of the whole blob started on a miss, as §14.2 U13 does for hf); a `registry.ollama.ai` preset and catalogue entry with its `/v2/` quirk (a 404 where a registry answers 200 or 401) and `ollama-content-digest`; and a matrix row running the real `ollama pull` against a fixture registry. Until then the start-up warning and the pitfalls of §14.5 stand.
 
 ## 13. Assumptions
 
@@ -355,3 +355,12 @@ Plans T and U were drafted code first, run against the live upstreams and the re
 ### 14.4 Assumptions
 
 The assumption of §13 on the Hub's behaviour stands; the live row checks the header shapes of §14.2 on each run.
+
+### 14.5 Ollama, 2026-09-30
+
+`ollama pull` does not go through KissMirror (§14.1: the client wants each blob `GET` redirected to another host, and then reads 100 MiB `Range` parts there without credentials). Until the step of §12, Ollama is served through the `hf` format: a model's GGUF file is downloaded from an hf repo and imported.
+
+- **§9.1, guide.** The hf guides gain the environment `ollama`, "Use a model with Ollama" (`internal/format/hf/guides/ollama.tmpl`), with one snippet, `ollama.gguf`: the environment of the other hf snippets, `hf download "${MODEL:-bartowski/SmolLM2-135M-Instruct-GGUF}" "${GGUF:-SmolLM2-135M-Instruct-Q4_K_M.gguf}" --local-dir ./models`, a `Modelfile` holding `FROM ./models/<file>`, and `ollama create "${NAME:-smollm2-135m}" -f Modelfile`. The default is a public GGUF of about 105 MB (read on 2026-09-30).
+- **Pitfalls.** The Ollama guide says: "`ollama pull` through KissMirror is not supported yet (the Ollama client needs the registry to redirect downloads to another host); download the GGUF through this repo instead." It also says that GGUF is no refused class (§8.2: a `.gguf` file is served whatever the repo refuses), that a GGUF repository holds one file per quantisation and the snippet names one, that `ollama create` copies the file into Ollama's store and sends it to the server `OLLAMA_HOST` names, and that without a `TEMPLATE` line the chat template comes from the GGUF. The oci Docker Engine guide says that `ollama pull` does not work through an oci repo, even one whose upstream is `registry.ollama.ai`, that the pull stops with `Error: http: no Location header in response` (Ollama 0.34.4), and names the hf guide.
+- **Warning.** `serve` logs one warning at start, naming the repos, when an oci repo has an upstream whose URL host is `registry.ollama.ai` (any case, any port). The configuration is not refused and no event is recorded.
+- **§9.2, row.** `hf-ollama` runs the snippet verbatim in `ollama/ollama:0.34.4`, pinned by its index digest, cold then warm, against a family's `tiny-gguf` model on the fixture Hub: a GGUF v3 of a one-block llama (F32, 32 wide, a SentencePiece vocabulary of 287 tokens) generated in Go, whose weights answer "ok" to any prompt and then stop. The row asserts that `ollama show` reads its architecture and context length, that `ollama run` answers "ok" (the tensors load on the CPU), and that the warm run reaches no upstream. It is a full-tier row: the image is about 3.8 GB on amd64 and 2.8 GB on arm64, and the row installs python3-venv from Ubuntu and huggingface_hub from PyPI. The snippet's default model was run once by hand against the live Hub through `kissmirror serve` (a miss, then a hit in a fresh container; `ollama run` answered).
