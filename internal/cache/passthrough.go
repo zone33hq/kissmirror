@@ -59,9 +59,12 @@ func (e *Engine) relay(w http.ResponseWriter, r *http.Request, src source, at un
 		// The client's conditions name the answer's ETag, not the upstream's
 		// (the Hub's CDN names a file by its Xet hash): none of them reaches
 		// the upstream, and a Range is kept only when its If-Range names the
-		// ETag, which is what the upstream's bytes are. An If-None-Match is
-		// then answered in full, which is correct and rare on a miss.
+		// ETag, which is what the upstream's bytes are. If-None-Match,
+		// If-Modified-Since and If-Range are all deleted: an upstream 304 on a
+		// date never carries the format's ETag, or the client would keep a
+		// stale file under the new validator.
 		header.Del("If-None-Match")
+		header.Del("If-Modified-Since")
 		header.Del("If-Range")
 		if ir := r.Header.Get("If-Range"); ir != "" && ir != at.etag {
 			header.Del("Range")

@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -121,6 +122,18 @@ func TestETagOfAPassThrough(t *testing.T) {
 	resp, _, _ = g.do(http.MethodHead, path, "If-None-Match", gitETag)
 	if resp.Header.Get("ETag") != gitETag || up.lastRequest().Header.Get("If-None-Match") != "" {
 		t.Errorf("HEAD: %v, upstream If-None-Match %q", resp.Header, up.lastRequest().Header.Get("If-None-Match"))
+	}
+	// If-Modified-Since must also be stripped so that an upstream 304 on a
+	// date never carries the format's ETag: the client would keep a stale
+	// file under the new validator (Plan U Task 2 review I1).
+	up.handle("/files/dated.json", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, strings.Repeat("cache ", 50))
+	})
+	body2 := strings.Repeat("cache ", 50)
+	path2 := "/answered/up/dated.json?sha256=" + sum(body2) + "&etag=" + urlQuery(gitETag)
+	resp, _ = g.mustGet(path2, "Range", "bytes=0-5", "If-Modified-Since", "Wed, 21 Oct 2015 07:28:00 GMT")
+	if resp.Header.Get("ETag") != gitETag || up.lastRequest().Header.Get("If-Modified-Since") != "" {
+		t.Errorf("If-Modified-Since: %v, upstream If-Modified-Since %q", resp.Header, up.lastRequest().Header.Get("If-Modified-Since"))
 	}
 	// An answer that is not the file carries no ETag at all.
 	up.handle("/files/refused.json", func(w http.ResponseWriter, r *http.Request) {
