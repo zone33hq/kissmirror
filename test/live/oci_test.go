@@ -56,7 +56,7 @@ func liveDockerHub(t *testing.T, in *instance) {
 	t.Logf("pulling %s through %s from Docker Hub", alpineImage, host)
 
 	cold := in.metrics(t)
-	in.dockerPull(t, dind, host, netArgs)
+	in.dockerPull(t, dind, host, netArgs, alpineImage)
 	afterCold := in.metrics(t)
 	fetched := upstreamBytes(afterCold) - upstreamBytes(cold)
 	if fetched == 0 {
@@ -77,7 +77,7 @@ func liveDockerHub(t *testing.T, in *instance) {
 
 	// Warm: a fresh dockerd, with nothing of its own, pulls the same digest.
 	before := in.metrics(t)
-	in.dockerPull(t, dind, host, netArgs)
+	in.dockerPull(t, dind, host, netArgs, alpineImage)
 	after := in.metrics(t)
 	if got := upstreamBytes(after) - upstreamBytes(before); got != 0 {
 		t.Errorf("the warm pull fetched %s from Docker Hub, and an image pulled by digest is immutable: "+
@@ -102,8 +102,9 @@ func (in *instance) daemonHost() (string, []string) {
 
 // dockerPull starts a fresh dockerd whose daemon.json is the Docker Engine
 // guide's for a plain-HTTP instance (internal/format/oci/guides), and pulls
-// the image through it.
-func (in *instance) dockerPull(t *testing.T, dind, host string, netArgs []string) {
+// the image through it: a Docker Hub reference through registry-mirrors, or
+// <host:port>/<repo>/<name> through a named repo.
+func (in *instance) dockerPull(t *testing.T, dind, host string, netArgs []string, image string) {
 	t.Helper()
 	hostPort := strings.TrimPrefix(host, "http://")
 	script := fmt.Sprintf(`set -e
@@ -125,7 +126,7 @@ done
 docker pull %s
 docker image inspect %s >/dev/null
 echo KM-OK
-`, host, hostPort, alpineImage, alpineImage)
+`, host, hostPort, image, image)
 
 	args := []string{"run", "--rm", "-i", "--privileged"}
 	args = append(args, netArgs...)
@@ -206,5 +207,71 @@ func requireDockerHub(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode >= 500 {
 		skipOrFail(t, fmt.Sprintf("Docker Hub answered %d", resp.StatusCode))
+	}
+}
+
+// nvcrImage is NVIDIA's distroless Go image v4.1.4 on nvcr.io, pinned by its
+// index digest (13.7 MB for linux/arm64, taken on 2026-09-28 with
+//
+//	docker buildx imagetools inspect nvcr.io/nvidia/distroless/go:v4.1.4
+//
+// ): public, so pulled with the anonymous token nvcr.io/proxy_auth gives,
+// and small.
+const nvcrImage = "nvidia/distroless/go@sha256:965c2a14a594d7d467bbe9a6517d958cee22ed035333097bdc216da68fd55ba5"
+
+// The nvcr row of the live suite (AI spec §4): the catalogue's nvcr entry,
+// listed by its bare name, serves a public NGC image to a fresh dockerd
+// through <mirror>/nvcr/<name>, anonymously; a second, fresh dockerd pulls
+// it again and nothing is fetched from nvcr.io. dockerd sends its Accept as
+// one line per media type, and nvcr.io answers a platform manifest 404 to
+// the first line alone: the cold pull is also the check that every line is
+// forwarded (Plan S ruling S18) and that the 8 KiB bound leaves a real
+// client's list alone.
+func TestLiveNVCR(t *testing.T) {
+	requireDocker(t)
+	requireRegistry(t, "https://nvcr.io/v2/")
+	in := start(t, "docker", "nvcr")
+	dind := matrixImage(t, dindRow)
+	pull(t, "dind", dind)
+	host, netArgs := in.daemonHost()
+	image := strings.TrimPrefix(host, "http://") + "/nvcr/" + nvcrImage
+
+	cold := in.metrics(t)
+	began := time.Now()
+	in.dockerPull(t, dind, host, netArgs, image)
+	afterCold := in.metrics(t)
+	fetched := upstreamBytes(afterCold) - upstreamBytes(cold)
+	if fetched == 0 {
+		t.Errorf("the cold pull fetched nothing from nvcr.io: it did not go through the mirror")
+	}
+	t.Logf("cold: %s fetched from nvcr.io in %s", humanBytes(fetched), time.Since(began).Round(time.Millisecond))
+
+	before := in.metrics(t)
+	began = time.Now()
+	in.dockerPull(t, dind, host, netArgs, image)
+	after := in.metrics(t)
+	if got := upstreamBytes(after) - upstreamBytes(before); got != 0 {
+		t.Errorf("the warm pull fetched %s from nvcr.io, and an image pulled by digest is immutable.\n"+
+			"upstream requests by class, before: %v\nafter: %v", humanBytes(got), byClass(before), byClass(after))
+	}
+	if hits(after) == hits(before) {
+		t.Errorf("the warm pull produced no cache hit at all: it did not go through the mirror")
+	}
+	t.Logf("warm: %.0f hits, nothing from nvcr.io, in %s", hits(after)-hits(before), time.Since(began).Round(time.Millisecond))
+}
+
+// requireRegistry skips a row when its registry cannot be reached. A
+// registry answers /v2/ with 401 to an anonymous client, which is an answer.
+func requireRegistry(t *testing.T, v2 string) {
+	t.Helper()
+	c := &http.Client{Timeout: 15 * time.Second}
+	resp, err := c.Get(v2)
+	if err != nil {
+		skipOrFail(t, fmt.Sprintf("%s is not reachable: %v", v2, err))
+		return
+	}
+	resp.Body.Close()
+	if resp.StatusCode >= 500 {
+		skipOrFail(t, fmt.Sprintf("%s answered %d", v2, resp.StatusCode))
 	}
 }

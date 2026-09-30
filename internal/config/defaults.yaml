@@ -23,6 +23,41 @@ presets:
     url: https://pypi.org/simple/
     file_hosts: [files.pythonhosted.org]
     ttl: 10m
+  # PyTorch's wheel indexes (AI spec §4), one per build variant, as PyTorch's
+  # own install lines use one --index-url each; the name is the host's with
+  # the variant as a suffix. The variants are the ones the current release
+  # (torch 2.14.0) is published for, checked on 2026-09-28. The pages are
+  # HTML only and link to three other hosts besides their own relative
+  # /whl/ links: download-r2.pytorch.org (torch, torchvision, torchaudio,
+  # triton, with PEP 658 core metadata), files.pythonhosted.org (the pure
+  # Python dependencies, filelock, sympy, numpy...) and pypi.nvidia.com (the
+  # nvidia-* CUDA libraries).
+  download.pytorch.org-cpu:
+    format: pypi
+    url: https://download.pytorch.org/whl/cpu/
+    file_hosts: [download-r2.pytorch.org, files.pythonhosted.org, pypi.nvidia.com]
+    ttl: 10m
+  download.pytorch.org-cu126:
+    format: pypi
+    url: https://download.pytorch.org/whl/cu126/
+    file_hosts: [download-r2.pytorch.org, files.pythonhosted.org, pypi.nvidia.com]
+    ttl: 10m
+  download.pytorch.org-cu130:
+    format: pypi
+    url: https://download.pytorch.org/whl/cu130/
+    file_hosts: [download-r2.pytorch.org, files.pythonhosted.org, pypi.nvidia.com]
+    ttl: 10m
+  download.pytorch.org-cu132:
+    format: pypi
+    url: https://download.pytorch.org/whl/cu132/
+    file_hosts: [download-r2.pytorch.org, files.pythonhosted.org, pypi.nvidia.com]
+    ttl: 10m
+  # NVIDIA's own index (AI spec §4): HTML only, links relative to its pages,
+  # no core metadata, so it needs no file_hosts.
+  pypi.nvidia.com:
+    format: pypi
+    url: https://pypi.nvidia.com/
+    ttl: 10m
   # Container registries (OCI spec §5.1). A preset's name is the registry's
   # name in image references, which is what the guides print. blob_hosts
   # lists where blob downloads are known to redirect; it is informational,
@@ -58,6 +93,13 @@ presets:
     format: oci
     url: https://public.ecr.aws/
     blob_hosts: []
+  # NVIDIA's NGC catalogue (AI spec §4). A public image is pulled with the
+  # anonymous token nvcr.io/proxy_auth gives (checked on 2026-09-28); a
+  # private one takes the upstream's auth:. Blobs redirect to layers.nvcr.io.
+  nvcr.io:
+    format: oci
+    url: https://nvcr.io/
+    blob_hosts: [layers.nvcr.io]
   # The public npm registry (npm spec §5.1). It serves its tarballs from its
   # own host, so it needs no file_hosts. services sends audit and search here
   # (§4.5): the package list of a lockfile goes to the public registry, which
@@ -112,6 +154,23 @@ presets:
   ppa.launchpadcontent.net:
     format: apt
     url: https://ppa.launchpadcontent.net/
+    ttl: 5m
+  # GPU software stacks (AI spec §4), checked on 2026-09-28: none redirects
+  # its package downloads. NVIDIA's CUDA and container toolkit repositories
+  # are flat (AI spec §4.1): <distro>/<arch>/ and stable/deb/<arch>/ hold
+  # their InRelease beside their packages; the container toolkit's lists
+  # SHA512 only. AMD's ROCm, amdgpu and graphics archives share one host.
+  developer.download.nvidia.com:
+    format: apt
+    url: https://developer.download.nvidia.com/compute/cuda/repos/
+    ttl: 5m
+  nvidia.github.io:
+    format: apt
+    url: https://nvidia.github.io/libnvidia-container/
+    ttl: 5m
+  repo.radeon.com:
+    format: apt
+    url: https://repo.radeon.com/
     ttl: 5m
   # apk repositories (apk spec §5.1). ttl is the freshness of APKINDEX.tar.gz
   # and of the files beside the repositories; package files are immutable,
@@ -190,6 +249,21 @@ presets:
     format: rpm
     url: https://rpm.releases.hashicorp.com/
     ttl: 5m
+  # The same GPU hosts for RPM systems (AI spec §4), checked on 2026-09-28:
+  # none redirects its package downloads. The container toolkit's
+  # repomd.xml gives sha512 checksums.
+  developer.download.nvidia.com-rpm:
+    format: rpm
+    url: https://developer.download.nvidia.com/compute/cuda/repos/
+    ttl: 5m
+  nvidia.github.io-rpm:
+    format: rpm
+    url: https://nvidia.github.io/libnvidia-container/
+    ttl: 5m
+  repo.radeon.com-rpm:
+    format: rpm
+    url: https://repo.radeon.com/
+    ttl: 5m
   # Maven repositories (maven spec §5.1). ttl is the freshness of
   # maven-metadata.xml, of plain snapshots and of the files beside the
   # repository; artifacts are immutable, and verified against the .sha256 or
@@ -224,6 +298,33 @@ catalogue:
     note: the Python Package Index
     upstreams:
       - preset: pypi.org
+  # PyTorch and NVIDIA wheel indexes (AI spec §4): an index for the
+  # packages it publishes, used beside pypi, not in its place.
+  pytorch-cpu:
+    format: pypi
+    note: PyTorch CPU wheels; every torch release; torch's --index-url is <mirror>/pytorch-cpu/simple/
+    upstreams:
+      - preset: download.pytorch.org-cpu
+  pytorch-cu126:
+    format: pypi
+    note: PyTorch wheels for CUDA 12.6; torch 2.6 and later; torch's --index-url is <mirror>/pytorch-cu126/simple/
+    upstreams:
+      - preset: download.pytorch.org-cu126
+  pytorch-cu130:
+    format: pypi
+    note: PyTorch wheels for CUDA 13.0; torch 2.9 and later; torch's --index-url is <mirror>/pytorch-cu130/simple/
+    upstreams:
+      - preset: download.pytorch.org-cu130
+  pytorch-cu132:
+    format: pypi
+    note: PyTorch wheels for CUDA 13.2; torch 2.12 and later; torch's --index-url is <mirror>/pytorch-cu132/simple/
+    upstreams:
+      - preset: download.pytorch.org-cu132
+  nvidia-pypi:
+    format: pypi
+    note: NVIDIA's Python index (pypi.nvidia.com), for the nvidia-* packages it publishes
+    upstreams:
+      - preset: pypi.nvidia.com
   docker:
     format: oci
     note: Docker Hub; the default repo for bare /v2/ paths
@@ -259,6 +360,11 @@ catalogue:
     note: Amazon ECR Public Gallery
     upstreams:
       - preset: public.ecr.aws
+  nvcr:
+    format: oci
+    note: NVIDIA's NGC catalogue (nvcr.io); private images need the upstream's auth
+    upstreams:
+      - preset: nvcr.io
   npm:
     format: npm
     note: the public npm registry
@@ -318,6 +424,22 @@ catalogue:
     note: any Launchpad PPA; point apt at /ppa/<owner>/<name>/ubuntu
     upstreams:
       - preset: ppa.launchpadcontent.net
+  # GPU software stacks (AI spec §4).
+  cuda:
+    format: apt
+    note: NVIDIA CUDA, a flat repository; point apt at /cuda/<ubuntu2204, ubuntu2404, debian12 or debian13>/<x86_64 or sbsa>/, suite /
+    upstreams:
+      - preset: developer.download.nvidia.com
+  nvidia-container-toolkit:
+    format: apt
+    note: NVIDIA Container Toolkit, a flat repository; point apt at /nvidia-container-toolkit/stable/deb/<arch>/, suite /
+    upstreams:
+      - preset: nvidia.github.io
+  rocm:
+    format: apt
+    note: AMD ROCm; point apt at /rocm/rocm/apt/<version>, suite <codename>
+    upstreams:
+      - preset: repo.radeon.com
   # apk repositories (apk spec §5.1): one repo per upstream, since signed
   # indexes cannot be merged. Where a client points at more than
   # <mirror>/<repo>, the note says the path.
@@ -404,6 +526,21 @@ catalogue:
     note: HashiCorp's RPM repository; point dnf at /hashicorp/RHEL/$releasever/$basearch/stable/
     upstreams:
       - preset: rpm.releases.hashicorp.com
+  cuda-rpm:
+    format: rpm
+    note: NVIDIA CUDA for RPM systems; point dnf at /cuda-rpm/<rhel9, rhel10 or amzn2023>/<x86_64 or sbsa>/
+    upstreams:
+      - preset: developer.download.nvidia.com-rpm
+  nvidia-container-toolkit-rpm:
+    format: rpm
+    note: NVIDIA Container Toolkit for RPM systems; point dnf at /nvidia-container-toolkit-rpm/stable/rpm/$basearch/
+    upstreams:
+      - preset: nvidia.github.io-rpm
+  rocm-rpm:
+    format: rpm
+    note: AMD ROCm for RPM systems; point dnf at /rocm-rpm/rocm/el<major>/<version>/main/
+    upstreams:
+      - preset: repo.radeon.com-rpm
   # Maven repositories (maven spec §5.1): one repo per upstream, since
   # clients route each repository id to its own mirror and the mirror merges
   # no metadata. maven-central is the name Nexus gives the same repository.

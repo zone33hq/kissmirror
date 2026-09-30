@@ -5,47 +5,59 @@ listen: ":8080"
 data: /var/lib/kissmirror
 repos:
   # pypi
-  pypi:               # the Python Package Index
+  pypi:                            # the Python Package Index
+  # pytorch-cpu:                   # PyTorch CPU wheels; every torch release; torch's --index-url is <mirror>/pytorch-cpu/simple/
+  # pytorch-cu126:                 # PyTorch wheels for CUDA 12.6; torch 2.6 and later; torch's --index-url is <mirror>/pytorch-cu126/simple/
+  # pytorch-cu130:                 # PyTorch wheels for CUDA 13.0; torch 2.9 and later; torch's --index-url is <mirror>/pytorch-cu130/simple/
+  # pytorch-cu132:                 # PyTorch wheels for CUDA 13.2; torch 2.12 and later; torch's --index-url is <mirror>/pytorch-cu132/simple/
+  # nvidia-pypi:                   # NVIDIA's Python index (pypi.nvidia.com), for the nvidia-* packages it publishes
   # oci
-  docker:             # Docker Hub; the default repo for bare /v2/ paths
-  # ghcr:             # GitHub Container Registry
-  # quay:             # Red Hat Quay (quay.io)
-  # gcr:              # Google Container Registry (gcr.io)
-  # mcr:              # Microsoft Container Registry
-  # k8s:              # Kubernetes images (registry.k8s.io)
-  # ecr-public:       # Amazon ECR Public Gallery
+  docker:                          # Docker Hub; the default repo for bare /v2/ paths
+  # ghcr:                          # GitHub Container Registry
+  # quay:                          # Red Hat Quay (quay.io)
+  # gcr:                           # Google Container Registry (gcr.io)
+  # mcr:                           # Microsoft Container Registry
+  # k8s:                           # Kubernetes images (registry.k8s.io)
+  # ecr-public:                    # Amazon ECR Public Gallery
+  # nvcr:                          # NVIDIA's NGC catalogue (nvcr.io); private images need the upstream's auth
   # npm
-  # npm:              # the public npm registry
+  # npm:                           # the public npm registry
   # apt
-  # debian:           # the Debian archive, every architecture
-  # debian-security:  # Debian security updates
-  # ubuntu:           # Ubuntu amd64 and i386 (release, updates, backports)
-  # ubuntu-security:  # Ubuntu amd64 and i386 security updates
-  # ubuntu-ports:     # Ubuntu arm64, armhf, ppc64el, s390x, riscv64, security included
-  # docker-ce:        # Docker Engine; point apt at /docker-ce/ubuntu or /docker-ce/debian
-  # microsoft:        # Microsoft packages; point apt at /microsoft/<distro>/<version>/prod or /microsoft/repos/<name>
-  # postgresql:       # PostgreSQL (PGDG), suites <codename>-pgdg
-  # nodesource:       # NodeSource; point apt at /nodesource/node_<major>.x, suite nodistro
-  # ppa:              # any Launchpad PPA; point apt at /ppa/<owner>/<name>/ubuntu
+  # debian:                        # the Debian archive, every architecture
+  # debian-security:               # Debian security updates
+  # ubuntu:                        # Ubuntu amd64 and i386 (release, updates, backports)
+  # ubuntu-security:               # Ubuntu amd64 and i386 security updates
+  # ubuntu-ports:                  # Ubuntu arm64, armhf, ppc64el, s390x, riscv64, security included
+  # docker-ce:                     # Docker Engine; point apt at /docker-ce/ubuntu or /docker-ce/debian
+  # microsoft:                     # Microsoft packages; point apt at /microsoft/<distro>/<version>/prod or /microsoft/repos/<name>
+  # postgresql:                    # PostgreSQL (PGDG), suites <codename>-pgdg
+  # nodesource:                    # NodeSource; point apt at /nodesource/node_<major>.x, suite nodistro
+  # ppa:                           # any Launchpad PPA; point apt at /ppa/<owner>/<name>/ubuntu
+  # cuda:                          # NVIDIA CUDA, a flat repository; point apt at /cuda/<ubuntu2204, ubuntu2404, debian12 or debian13>/<x86_64 or sbsa>/, suite /
+  # nvidia-container-toolkit:      # NVIDIA Container Toolkit, a flat repository; point apt at /nvidia-container-toolkit/stable/deb/<arch>/, suite /
+  # rocm:                          # AMD ROCm; point apt at /rocm/rocm/apt/<version>, suite <codename>
   # apk
-  # alpine:           # Alpine Linux, every branch (v3.x, edge) and section (main, community, testing)
-  # wolfi:            # Wolfi, Chainguard's rolling apk distribution; point apk at /wolfi
-  # chainguard:       # Chainguard's public apk repository, what wolfi-base installs from; point apk at /chainguard
+  # alpine:                        # Alpine Linux, every branch (v3.x, edge) and section (main, community, testing)
+  # wolfi:                         # Wolfi, Chainguard's rolling apk distribution; point apk at /wolfi
+  # chainguard:                    # Chainguard's public apk repository, what wolfi-base installs from; point apk at /chainguard
   # rpm
-  # rocky:            # Rocky Linux; point dnf at /rocky/$releasever/<BaseOS, AppStream, CRB, extras>/$basearch/os/
-  # almalinux:        # AlmaLinux; point dnf at /almalinux/$releasever/<BaseOS, AppStream, CRB, extras>/$basearch/os/
-  # centos-stream:    # CentOS Stream; point dnf at /centos-stream/<9 or 10>-stream/<BaseOS, AppStream, CRB>/$basearch/os/
-  # fedora:           # Fedora; point dnf at /fedora/releases/$releasever/Everything/$basearch/os/ and /fedora/updates/$releasever/Everything/$basearch/
-  # epel:             # EPEL (Extra Packages for Enterprise Linux); point dnf at /epel/$releasever/Everything/$basearch/
-  # oracle:           # Oracle Linux; point dnf at /oracle/OL<major>/<repository>/$basearch/
-  # ubi:              # Red Hat Universal Base Image; point dnf at /ubi/ubi<major>/<major>/$basearch/<baseos, appstream, codeready-builder>/os/
-  # amazonlinux:      # Amazon Linux 2023; point dnf at /amazonlinux/al2023/core/guids/<hash>/$basearch/, which mirror.list names
-  # docker-ce-rpm:    # Docker Engine for RPM systems; point dnf at /docker-ce-rpm/<centos, rhel or fedora>/$releasever/$basearch/stable/
-  # microsoft-rpm:    # Microsoft packages for RPM systems; point dnf at /microsoft-rpm/<distro>/<version>/prod/
-  # postgresql-rpm:   # PostgreSQL (PGDG) for RPM systems; point dnf at /postgresql-rpm/<major>/redhat/rhel-$releasever-$basearch/
-  # nodesource-rpm:   # NodeSource for RPM systems; point dnf at /nodesource-rpm/pub_<major>.x/nodistro/nodejs/$basearch/
-  # hashicorp:        # HashiCorp's RPM repository; point dnf at /hashicorp/RHEL/$releasever/$basearch/stable/
+  # rocky:                         # Rocky Linux; point dnf at /rocky/$releasever/<BaseOS, AppStream, CRB, extras>/$basearch/os/
+  # almalinux:                     # AlmaLinux; point dnf at /almalinux/$releasever/<BaseOS, AppStream, CRB, extras>/$basearch/os/
+  # centos-stream:                 # CentOS Stream; point dnf at /centos-stream/<9 or 10>-stream/<BaseOS, AppStream, CRB>/$basearch/os/
+  # fedora:                        # Fedora; point dnf at /fedora/releases/$releasever/Everything/$basearch/os/ and /fedora/updates/$releasever/Everything/$basearch/
+  # epel:                          # EPEL (Extra Packages for Enterprise Linux); point dnf at /epel/$releasever/Everything/$basearch/
+  # oracle:                        # Oracle Linux; point dnf at /oracle/OL<major>/<repository>/$basearch/
+  # ubi:                           # Red Hat Universal Base Image; point dnf at /ubi/ubi<major>/<major>/$basearch/<baseos, appstream, codeready-builder>/os/
+  # amazonlinux:                   # Amazon Linux 2023; point dnf at /amazonlinux/al2023/core/guids/<hash>/$basearch/, which mirror.list names
+  # docker-ce-rpm:                 # Docker Engine for RPM systems; point dnf at /docker-ce-rpm/<centos, rhel or fedora>/$releasever/$basearch/stable/
+  # microsoft-rpm:                 # Microsoft packages for RPM systems; point dnf at /microsoft-rpm/<distro>/<version>/prod/
+  # postgresql-rpm:                # PostgreSQL (PGDG) for RPM systems; point dnf at /postgresql-rpm/<major>/redhat/rhel-$releasever-$basearch/
+  # nodesource-rpm:                # NodeSource for RPM systems; point dnf at /nodesource-rpm/pub_<major>.x/nodistro/nodejs/$basearch/
+  # hashicorp:                     # HashiCorp's RPM repository; point dnf at /hashicorp/RHEL/$releasever/$basearch/stable/
+  # cuda-rpm:                      # NVIDIA CUDA for RPM systems; point dnf at /cuda-rpm/<rhel9, rhel10 or amzn2023>/<x86_64 or sbsa>/
+  # nvidia-container-toolkit-rpm:  # NVIDIA Container Toolkit for RPM systems; point dnf at /nvidia-container-toolkit-rpm/stable/rpm/$basearch/
+  # rocm-rpm:                      # AMD ROCm for RPM systems; point dnf at /rocm-rpm/rocm/el<major>/<version>/main/
   # maven
-  # maven-central:    # Maven Central; the name Nexus uses
-  # google:           # Google's Maven repository (Android, androidx)
-  # gradle-plugins:   # the Gradle Plugin Portal; for pluginManagement
+  # maven-central:                 # Maven Central; the name Nexus uses
+  # google:                        # Google's Maven repository (Android, androidx)
+  # gradle-plugins:                # the Gradle Plugin Portal; for pluginManagement

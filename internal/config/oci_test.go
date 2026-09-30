@@ -7,11 +7,11 @@ import (
 	"time"
 )
 
-// The seven built-in oci repos of the OCI spec §5.1, each on the preset that
-// carries its registry, all present once listed by name (defaults first-run
+// The seven built-in oci repos of the OCI spec §5.1 and nvcr (AI spec §4),
+// each on the preset that carries its registry, all present once listed by name (defaults first-run
 // spec §2.1), with docker as the repo that owns bare /v2/<name>.
 func TestBuiltinOCIRepos(t *testing.T) {
-	cfg, err := loadString(t, "data: /d\nrepos: { pypi: , docker: , ghcr: , quay: , gcr: , mcr: , k8s: , ecr-public: }\n", nil)
+	cfg, err := loadString(t, "data: /d\nrepos: { pypi: , docker: , ghcr: , quay: , gcr: , mcr: , k8s: , ecr-public: , nvcr: }\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,6 +27,7 @@ func TestBuiltinOCIRepos(t *testing.T) {
 		"mcr":        {"mcr.microsoft.com", "https://mcr.microsoft.com/", false, []string{}},
 		"k8s":        {"registry.k8s.io", "https://registry.k8s.io/", false, []string{}},
 		"ecr-public": {"public.ecr.aws", "https://public.ecr.aws/", false, []string{}},
+		"nvcr":       {"nvcr.io", "https://nvcr.io/", false, []string{"layers.nvcr.io"}},
 	}
 	for name, w := range want {
 		repo := cfg.Repo(name)
@@ -52,7 +53,7 @@ func TestBuiltinOCIRepos(t *testing.T) {
 		}
 	}
 	if len(cfg.Repos) != len(want)+1 {
-		t.Errorf("repos: %d, want the seven oci repos and pypi", len(cfg.Repos))
+		t.Errorf("repos: %d, want the eight oci repos and pypi", len(cfg.Repos))
 	}
 	if cfg.OCI.DefaultRepo != "docker" {
 		t.Errorf("oci.default_repo = %q, want docker", cfg.OCI.DefaultRepo)

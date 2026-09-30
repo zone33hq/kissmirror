@@ -7,7 +7,8 @@ import (
 	"time"
 )
 
-// aptPresets are the ten apt presets of the apt spec §5.1 and their URLs.
+// aptPresets are the ten apt presets of the apt spec §5.1, and the three of
+// the AI spec §4, and their URLs.
 var aptPresets = map[string]string{
 	"deb.debian.org":           "https://deb.debian.org/debian/",
 	"deb.debian.org-security":  "https://deb.debian.org/debian-security/",
@@ -19,24 +20,32 @@ var aptPresets = map[string]string{
 	"apt.postgresql.org":       "https://apt.postgresql.org/pub/repos/apt/",
 	"deb.nodesource.com":       "https://deb.nodesource.com/",
 	"ppa.launchpadcontent.net": "https://ppa.launchpadcontent.net/",
+	// NVIDIA's CUDA and container toolkit repositories are flat (AI spec
+	// §4.1); AMD's ROCm keeps its archives under one host.
+	"developer.download.nvidia.com": "https://developer.download.nvidia.com/compute/cuda/repos/",
+	"nvidia.github.io":              "https://nvidia.github.io/libnvidia-container/",
+	"repo.radeon.com":               "https://repo.radeon.com/",
 }
 
-// aptRepos are the ten built-in apt repos of the apt spec §5.1 and the preset
-// each one proxies.
+// aptRepos are the ten built-in apt repos of the apt spec §5.1, and the
+// three of the AI spec §4, and the preset each one proxies.
 var aptRepos = map[string]string{
-	"debian":          "deb.debian.org",
-	"debian-security": "deb.debian.org-security",
-	"ubuntu":          "archive.ubuntu.com",
-	"ubuntu-security": "security.ubuntu.com",
-	"ubuntu-ports":    "ports.ubuntu.com",
-	"docker-ce":       "download.docker.com",
-	"microsoft":       "packages.microsoft.com",
-	"postgresql":      "apt.postgresql.org",
-	"nodesource":      "deb.nodesource.com",
-	"ppa":             "ppa.launchpadcontent.net",
+	"debian":                   "deb.debian.org",
+	"debian-security":          "deb.debian.org-security",
+	"ubuntu":                   "archive.ubuntu.com",
+	"ubuntu-security":          "security.ubuntu.com",
+	"ubuntu-ports":             "ports.ubuntu.com",
+	"docker-ce":                "download.docker.com",
+	"microsoft":                "packages.microsoft.com",
+	"postgresql":               "apt.postgresql.org",
+	"nodesource":               "deb.nodesource.com",
+	"ppa":                      "ppa.launchpadcontent.net",
+	"cuda":                     "developer.download.nvidia.com",
+	"nvidia-container-toolkit": "nvidia.github.io",
+	"rocm":                     "repo.radeon.com",
 }
 
-// The ten apt presets of the apt spec §5.1, each one in an apt repo of the
+// The apt presets (apt spec §5.1, AI spec §4), each one in an apt repo of the
 // user's own (the only repos the file lists), and the default index cache.
 func TestAPTPresets(t *testing.T) {
 	var text strings.Builder
@@ -70,7 +79,7 @@ func TestAPTPresets(t *testing.T) {
 	}
 }
 
-// The ten built-in apt repos (apt spec §5.1) are catalogue entries: they
+// The built-in apt repos (apt spec §5.1, AI spec §4) are catalogue entries: they
 // exist only when listed under repos: (apt spec §10, as amended by the
 // defaults first-run spec §8), and each one listed bare is an apt repo on
 // its preset. Neither the demo set nor repos: {} has any of them.
@@ -123,7 +132,7 @@ func TestAPTBuiltinReposOnlyWhenListed(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(cfg.Repos) != len(aptRepos) {
-		t.Errorf("the ten listed: %s", cfg.ReposLine())
+		t.Errorf("all listed: %s", cfg.ReposLine())
 	}
 }
 

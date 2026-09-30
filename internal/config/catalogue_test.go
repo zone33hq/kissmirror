@@ -27,17 +27,19 @@ func TestCatalogue(t *testing.T) {
 			}
 		}
 	}
-	want := []string{"pypi", "docker", "ghcr", "quay", "gcr", "mcr", "k8s", "ecr-public", "npm",
+	want := []string{"pypi", "pytorch-cpu", "pytorch-cu126", "pytorch-cu130", "pytorch-cu132", "nvidia-pypi", "docker", "ghcr", "quay", "gcr", "mcr", "k8s", "ecr-public", "nvcr", "npm",
 		"debian", "debian-security", "ubuntu", "ubuntu-security", "ubuntu-ports",
 		"docker-ce", "microsoft", "postgresql", "nodesource", "ppa",
+		"cuda", "nvidia-container-toolkit", "rocm",
 		"alpine", "wolfi", "chainguard",
 		"rocky", "almalinux", "centos-stream", "fedora", "epel", "oracle", "ubi", "amazonlinux",
 		"docker-ce-rpm", "microsoft-rpm", "postgresql-rpm", "nodesource-rpm", "hashicorp",
+		"cuda-rpm", "nvidia-container-toolkit-rpm", "rocm-rpm",
 		"maven-central", "google", "gradle-plugins"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("catalogue order: %v, want %v", names, want)
 	}
-	pypi, docker := cat[0], cat[1]
+	pypi, docker := cat[0], cat[6]
 	if pypi.Format != FormatPyPI || pypi.Note != "the Python Package Index" ||
 		pypi.Upstreams[0].URL != "https://pypi.org/simple/" || pypi.Upstreams[0].Preset != "pypi.org" {
 		t.Errorf("pypi: %+v %+v", pypi, pypi.Upstreams[0])
@@ -340,5 +342,43 @@ func TestReposLine(t *testing.T) {
 	}
 	if got := (&Config{}).ReposLine(); got != "none" {
 		t.Errorf("no repo: %q", got)
+	}
+}
+
+// The PyTorch and NVIDIA indexes (AI spec §4): one entry per PyTorch
+// variant, each reaching its own host and the three hosts its pages link
+// to, and NVIDIA's index, whose links are relative, its own host alone.
+func TestAIPythonIndexes(t *testing.T) {
+	byName := map[string]CatalogueEntry{}
+	for _, e := range Catalogue() {
+		byName[e.Name] = e
+	}
+	// Each note says which torch line the variant carries: PyTorch stops
+	// building a CUDA variant a few releases on, and the note is where a
+	// user reads that the entry stopped with it (checked on 2026-09-29).
+	lines := map[string]string{"cpu": "every torch release", "cu126": "torch 2.6 and later", "cu130": "torch 2.9 and later", "cu132": "torch 2.12 and later"}
+	for _, v := range []string{"cpu", "cu126", "cu130", "cu132"} {
+		e, ok := byName["pytorch-"+v]
+		if !ok {
+			t.Fatalf("no pytorch-%s entry", v)
+		}
+		if !strings.Contains(e.Note, "; "+lines[v]+";") {
+			t.Errorf("pytorch-%s: the note does not say %q: %q", v, lines[v], e.Note)
+		}
+		up := e.Upstreams[0]
+		if e.Format != FormatPyPI || up.Preset != "download.pytorch.org-"+v || up.URL != "https://download.pytorch.org/whl/"+v+"/" {
+			t.Errorf("pytorch-%s: %+v %+v", v, e, up)
+		}
+		want := []string{"download.pytorch.org", "download-r2.pytorch.org", "files.pythonhosted.org", "pypi.nvidia.com"}
+		if got := e.EgressHosts(); !reflect.DeepEqual(got, want) {
+			t.Errorf("pytorch-%s egress hosts: %v", v, got)
+		}
+	}
+	e := byName["nvidia-pypi"]
+	if e.Format != FormatPyPI || e.Upstreams[0].URL != "https://pypi.nvidia.com/" {
+		t.Errorf("nvidia-pypi: %+v", e)
+	}
+	if got := e.EgressHosts(); !reflect.DeepEqual(got, []string{"pypi.nvidia.com"}) {
+		t.Errorf("nvidia-pypi egress hosts: %v", got)
 	}
 }

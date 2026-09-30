@@ -7,43 +7,49 @@ import (
 	"time"
 )
 
-// rpmPresets are the thirteen rpm presets of the rpm spec §5.1 and their
-// URLs.
+// rpmPresets are the thirteen rpm presets of the rpm spec §5.1, and the
+// three of the AI spec §4, and their URLs.
 var rpmPresets = map[string]string{
-	"dl.rockylinux.org":          "https://dl.rockylinux.org/pub/rocky/",
-	"repo.almalinux.org":         "https://repo.almalinux.org/almalinux/",
-	"mirror.stream.centos.org":   "https://mirror.stream.centos.org/",
-	"dl.fedoraproject.org":       "https://dl.fedoraproject.org/pub/fedora/linux/",
-	"dl.fedoraproject.org-epel":  "https://dl.fedoraproject.org/pub/epel/",
-	"yum.oracle.com":             "https://yum.oracle.com/repo/OracleLinux/",
-	"cdn-ubi.redhat.com":         "https://cdn-ubi.redhat.com/content/public/ubi/dist/",
-	"cdn.amazonlinux.com":        "https://cdn.amazonlinux.com/",
-	"download.docker.com-rpm":    "https://download.docker.com/linux/",
-	"packages.microsoft.com-rpm": "https://packages.microsoft.com/",
-	"download.postgresql.org":    "https://download.postgresql.org/pub/repos/yum/",
-	"rpm.nodesource.com":         "https://rpm.nodesource.com/",
-	"rpm.releases.hashicorp.com": "https://rpm.releases.hashicorp.com/",
+	"dl.rockylinux.org":                 "https://dl.rockylinux.org/pub/rocky/",
+	"repo.almalinux.org":                "https://repo.almalinux.org/almalinux/",
+	"mirror.stream.centos.org":          "https://mirror.stream.centos.org/",
+	"dl.fedoraproject.org":              "https://dl.fedoraproject.org/pub/fedora/linux/",
+	"dl.fedoraproject.org-epel":         "https://dl.fedoraproject.org/pub/epel/",
+	"yum.oracle.com":                    "https://yum.oracle.com/repo/OracleLinux/",
+	"cdn-ubi.redhat.com":                "https://cdn-ubi.redhat.com/content/public/ubi/dist/",
+	"cdn.amazonlinux.com":               "https://cdn.amazonlinux.com/",
+	"download.docker.com-rpm":           "https://download.docker.com/linux/",
+	"packages.microsoft.com-rpm":        "https://packages.microsoft.com/",
+	"download.postgresql.org":           "https://download.postgresql.org/pub/repos/yum/",
+	"rpm.nodesource.com":                "https://rpm.nodesource.com/",
+	"rpm.releases.hashicorp.com":        "https://rpm.releases.hashicorp.com/",
+	"developer.download.nvidia.com-rpm": "https://developer.download.nvidia.com/compute/cuda/repos/",
+	"nvidia.github.io-rpm":              "https://nvidia.github.io/libnvidia-container/",
+	"repo.radeon.com-rpm":               "https://repo.radeon.com/",
 }
 
-// rpmRepos are the thirteen catalogue entries of the rpm spec §5.1 and the
-// preset each one proxies.
+// rpmRepos are the thirteen catalogue entries of the rpm spec §5.1, and the
+// three of the AI spec §4, and the preset each one proxies.
 var rpmRepos = map[string]string{
-	"rocky":          "dl.rockylinux.org",
-	"almalinux":      "repo.almalinux.org",
-	"centos-stream":  "mirror.stream.centos.org",
-	"fedora":         "dl.fedoraproject.org",
-	"epel":           "dl.fedoraproject.org-epel",
-	"oracle":         "yum.oracle.com",
-	"ubi":            "cdn-ubi.redhat.com",
-	"amazonlinux":    "cdn.amazonlinux.com",
-	"docker-ce-rpm":  "download.docker.com-rpm",
-	"microsoft-rpm":  "packages.microsoft.com-rpm",
-	"postgresql-rpm": "download.postgresql.org",
-	"nodesource-rpm": "rpm.nodesource.com",
-	"hashicorp":      "rpm.releases.hashicorp.com",
+	"rocky":                        "dl.rockylinux.org",
+	"almalinux":                    "repo.almalinux.org",
+	"centos-stream":                "mirror.stream.centos.org",
+	"fedora":                       "dl.fedoraproject.org",
+	"epel":                         "dl.fedoraproject.org-epel",
+	"oracle":                       "yum.oracle.com",
+	"ubi":                          "cdn-ubi.redhat.com",
+	"amazonlinux":                  "cdn.amazonlinux.com",
+	"docker-ce-rpm":                "download.docker.com-rpm",
+	"microsoft-rpm":                "packages.microsoft.com-rpm",
+	"postgresql-rpm":               "download.postgresql.org",
+	"nodesource-rpm":               "rpm.nodesource.com",
+	"hashicorp":                    "rpm.releases.hashicorp.com",
+	"cuda-rpm":                     "developer.download.nvidia.com-rpm",
+	"nvidia-container-toolkit-rpm": "nvidia.github.io-rpm",
+	"rocm-rpm":                     "repo.radeon.com-rpm",
 }
 
-// The thirteen rpm presets of the rpm spec §5.1, each one in an rpm repo of
+// The rpm presets (rpm spec §5.1, AI spec §4), each one in an rpm repo of
 // the user's own: no file_hosts (no host redirects its package downloads),
 // repomd.xml revalidated every five minutes; and the default index cache.
 func TestRPMPresets(t *testing.T) {
@@ -76,7 +82,7 @@ func TestRPMPresets(t *testing.T) {
 	}
 }
 
-// The thirteen built-in rpm repos (rpm spec §5.1) are catalogue entries:
+// The built-in rpm repos (rpm spec §5.1, AI spec §4) are catalogue entries:
 // they exist only when listed under repos:, each one listed bare is an rpm
 // repo on its preset, and its only egress host is the preset's.
 func TestRPMBuiltinReposOnlyWhenListed(t *testing.T) {

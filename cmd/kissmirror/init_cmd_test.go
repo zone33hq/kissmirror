@@ -51,14 +51,16 @@ func TestInitAll(t *testing.T) {
 // An unknown item or an empty list: exit 2, the valid names on stderr,
 // nothing on stdout.
 func TestInitErrors(t *testing.T) {
+	var names []string
+	for _, e := range config.Catalogue() {
+		names = append(names, e.Name)
+	}
 	for _, args := range [][]string{
 		{"init", "--formats", "npn"}, {"init", "--formats", ""}, {"init", "--formats=pypi,"},
 	} {
 		code, out, errs := runCLI(args...)
 		if code != 2 || out != "" || !strings.Contains(errs, "formats: pypi, oci, npm, apt, apk, rpm, maven;") ||
-			!strings.Contains(errs, "repos: pypi, docker, ghcr, quay, gcr, mcr, k8s, ecr-public, npm, debian, debian-security, ubuntu, ubuntu-security, ubuntu-ports, docker-ce, microsoft, postgresql, nodesource, ppa, alpine, wolfi, chainguard, "+
-				"rocky, almalinux, centos-stream, fedora, epel, oracle, ubi, amazonlinux, docker-ce-rpm, microsoft-rpm, postgresql-rpm, nodesource-rpm, hashicorp, "+
-				"maven-central, google, gradle-plugins;") {
+			!strings.Contains(errs, "repos: "+strings.Join(names, ", ")+";") {
 			t.Errorf("%q: code %d, stdout %q, stderr %q", args, code, out, errs)
 		}
 	}

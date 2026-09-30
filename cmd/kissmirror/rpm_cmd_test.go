@@ -9,17 +9,20 @@ import (
 	"github.com/jonhicks/kissmirror/internal/config"
 )
 
-// rpmEntries are the thirteen rpm catalogue entries of the rpm spec §5.1, in
-// the catalogue's order, and the host each one proxies.
+// rpmEntries are the thirteen rpm catalogue entries of the rpm spec §5.1 and
+// the three of the AI spec §4, in the catalogue's order, and the host each
+// one proxies.
 var rpmEntries = [][2]string{
 	{"rocky", "dl.rockylinux.org"}, {"almalinux", "repo.almalinux.org"}, {"centos-stream", "mirror.stream.centos.org"},
 	{"fedora", "dl.fedoraproject.org"}, {"epel", "dl.fedoraproject.org"}, {"oracle", "yum.oracle.com"},
 	{"ubi", "cdn-ubi.redhat.com"}, {"amazonlinux", "cdn.amazonlinux.com"}, {"docker-ce-rpm", "download.docker.com"},
 	{"microsoft-rpm", "packages.microsoft.com"}, {"postgresql-rpm", "download.postgresql.org"},
 	{"nodesource-rpm", "rpm.nodesource.com"}, {"hashicorp", "rpm.releases.hashicorp.com"},
+	{"cuda-rpm", "developer.download.nvidia.com"}, {"nvidia-container-toolkit-rpm", "nvidia.github.io"},
+	{"rocm-rpm", "repo.radeon.com"},
 }
 
-// `init --formats rpm` selects the thirteen rpm catalogue entries, with no
+// `init --formats rpm` selects the rpm catalogue entries, with no
 // code of their own (rpm spec §5.1), and the file loads as serve would load
 // it.
 func TestInitFormatsRPM(t *testing.T) {
@@ -43,7 +46,7 @@ func TestInitFormatsRPM(t *testing.T) {
 	}
 }
 
-// `presets --format rpm` lists the thirteen entries, each with the one
+// `presets --format rpm` lists the entries, each with the one
 // egress host of its preset: none redirects its package downloads (rpm
 // spec §5.1).
 func TestPresetsFormatRPM(t *testing.T) {

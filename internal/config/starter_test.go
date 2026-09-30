@@ -42,7 +42,8 @@ func TestEveryStarterLoads(t *testing.T) {
 		}
 	}
 	// Mixed items, in any order, repeats counted once.
-	want["ghcr,pypi,ghcr"] = []string{"pypi", "ghcr"}
+	// pypi is a format there: every pypi entry, then ghcr.
+	want["ghcr,pypi,ghcr"] = append(slices.Clone(want[FormatPyPI]), "ghcr")
 	for item, names := range want {
 		t.Run(item, func(t *testing.T) {
 			sel, err := SelectStarter(strings.Split(item, ","))
@@ -154,6 +155,12 @@ func TestStarterAll(t *testing.T) {
 // An unknown item, an empty item or an empty list is refused with the valid
 // names.
 func TestSelectStarterErrors(t *testing.T) {
+	// The repos are the catalogue's names in its order, which TestCatalogue
+	// pins.
+	var names []string
+	for _, e := range Catalogue() {
+		names = append(names, e.Name)
+	}
 	for _, items := range [][]string{{}, {""}, {"pypi", ""}, {"npn"}, {"pypi", "Docker"}} {
 		_, err := SelectStarter(items)
 		if err == nil {
@@ -162,10 +169,7 @@ func TestSelectStarterErrors(t *testing.T) {
 		}
 		for _, want := range []string{
 			"formats: pypi, oci, npm, apt, apk, rpm, maven;",
-			"repos: pypi, docker, ghcr, quay, gcr, mcr, k8s, ecr-public, npm, debian, debian-security, ubuntu, " +
-				"ubuntu-security, ubuntu-ports, docker-ce, microsoft, postgresql, nodesource, ppa, alpine, wolfi, chainguard, " +
-				"rocky, almalinux, centos-stream, fedora, epel, oracle, ubi, amazonlinux, " +
-				"docker-ce-rpm, microsoft-rpm, postgresql-rpm, nodesource-rpm, hashicorp, maven-central, google, gradle-plugins;",
+			"repos: " + strings.Join(names, ", ") + ";",
 			"or all",
 		} {
 			if !strings.Contains(err.Error(), want) {

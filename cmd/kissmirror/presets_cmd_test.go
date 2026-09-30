@@ -31,7 +31,13 @@ func TestPresetsFormat(t *testing.T) {
 		t.Fatalf("code %d", code)
 	}
 	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-	if len(lines) != 2 || !strings.HasPrefix(lines[0], "FORMAT") || !strings.HasPrefix(lines[1], "pypi    pypi") {
+	pypi := 0
+	for _, e := range config.Catalogue() {
+		if e.Format == config.FormatPyPI {
+			pypi++
+		}
+	}
+	if len(lines) != 1+pypi || !strings.HasPrefix(lines[0], "FORMAT") || !strings.HasPrefix(lines[1], "pypi    pypi ") {
 		t.Errorf("--format pypi:\n%s", out)
 	}
 	code, out, errs := runCLI("presets", "--format", "npn")
