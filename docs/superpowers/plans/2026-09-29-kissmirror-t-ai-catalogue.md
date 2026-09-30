@@ -11627,6 +11627,7 @@ func (in *instance) checkCUDAKeys(t *testing.T) {
 			for _, l := range strings.Split(string(get(dir+"cuda-"+d+".repo")), "\n") {
 				if v, ok := strings.CutPrefix(strings.TrimSpace(l), "gpgkey="); ok {
 					key = v[strings.LastIndexByte(v, '/')+1:]
+					break
 				}
 			}
 			if key == "" {
@@ -12178,7 +12179,7 @@ Add NVIDIA's CUDA repository through this instance once {{.Name}} is listed unde
 DISTRO="${DISTRO:-rhel$(rpm -E %rhel)}"
 ARCH="${ARCH:-$(uname -m | sed 's/^aarch64$/sbsa/')}"
 KEY=$(curl -fsS "{{.URL}}/$DISTRO/$ARCH/cuda-$DISTRO.repo" | sed -n '/^gpgkey=/{s|^gpgkey=[[:space:]]*||;s|[[:space:]].*||;s|.*/||;s|[^A-Za-z0-9._-]||g;p;q;}')
-[ -n "$KEY" ] || { echo "no signing key named by {{.URL}}/$DISTRO/$ARCH/cuda-$DISTRO.repo" >&2; exit 1; }
+[ -n "$KEY" ] || { echo "no signing key named by {{.URL}}/$DISTRO/$ARCH/cuda-$DISTRO.repo" >&2; false; }
 cat > /etc/yum.repos.d/cuda.repo <<EOF
 [cuda-$DISTRO-$ARCH]
 name=cuda-$DISTRO-$ARCH
@@ -20871,6 +20872,9 @@ Replace `internal/format/apt/guides_test.go`:
 package apt
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -21123,8 +21127,10 @@ func TestThirdPartyGuides(t *testing.T) {
 			"# ubuntu2204, ubuntu2404, debian12 or debian13,",
 			`DISTRO="${DISTRO:-$(. /etc/os-release; echo "$ID$VERSION_ID" | tr -d .)}"`,
 			`ARCH="${ARCH:-$(uname -m | sed 's/^aarch64$/sbsa/')}"`,
-			`curl -fsSL "` + m + `/cuda/$DISTRO/$ARCH/cuda-keyring_1.1-1_all.deb" -o /tmp/cuda-keyring.deb`,
-			"dpkg-deb --fsys-tarfile /tmp/cuda-keyring.deb | tar -xO ./usr/share/keyrings/cuda-archive-keyring.gpg > /etc/apt/keyrings/cuda-archive-keyring.gpg\n",
+			`DEB="$(mktemp)"`,
+			`curl -fsSL "` + m + `/cuda/$DISTRO/$ARCH/cuda-keyring_1.1-1_all.deb" -o "$DEB"`,
+			`dpkg-deb --fsys-tarfile "$DEB" | tar -xO ./usr/share/keyrings/cuda-archive-keyring.gpg > /etc/apt/keyrings/cuda-archive-keyring.gpg` + "\nrm -f \"$DEB\"\n" +
+				`[ -s /etc/apt/keyrings/cuda-archive-keyring.gpg ] ||`,
 			"URIs: " + m + "/cuda/$DISTRO/$ARCH/\nSuites: /\nSigned-By: /etc/apt/keyrings/cuda-archive-keyring.gpg\nEOF",
 			// NVIDIA's pin, as cuda-keyring installs it on Ubuntu: by the
 			// Release label, which comes through the mirror unchanged, and
@@ -21310,6 +21316,52 @@ func TestCUDAPinPitfall(t *testing.T) {
 	}
 	if strings.Contains(p, "a pin that prefers NVIDIA's packages: installed, it sends apt to NVIDIA directly") {
 		t.Errorf("the pitfalls still say the pin sends apt around the mirror:\n%s", p)
+	}
+}
+
+// The CUDA guide's keyring package is apt's trust root, so it goes to a
+// private temporary file, never to a fixed path in /tmp that another user
+// could have planted, and the snippet stops when nothing came out of it.
+func TestCUDAGuideKeyringIsPrivateAndNonEmpty(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	for _, tok := range []string{"", "tok"} {
+		body := renderAll(t, guides.DataForHost("http://m:8080", aptRepo("cuda", "", "http://x/"), tok))["cuda"]["cuda.sources"]
+		if tok != "" {
+			body = renderAll(t, guides.DataForHost("http://m:8080", aptRepo("cuda", "", "http://x/"), tok))["cuda"]["cuda.sources.token"]
+		}
+		if strings.Contains(body, "/tmp/") {
+			t.Errorf("token %q: the snippet names a fixed /tmp path:\n%s", tok, body)
+		}
+		for key, wantOK := range map[string]bool{"": false, "KEY": true} {
+			root, tmp, bin := t.TempDir(), t.TempDir(), t.TempDir()
+			for _, d := range []string{"preferences.d", "sources.list.d"} {
+				if err := os.MkdirAll(filepath.Join(root, "etc/apt", d), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, script := range map[string]string{
+				"curl": "exit 0", "dpkg-deb": "exit 0", "tar": "cat >/dev/null; printf '" + key + "'"} {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b := regexp.MustCompile(`(^|[ "'>])/etc/`).ReplaceAllString(body, "${1}"+root+"/etc/")
+			cmd := exec.Command(sh, "-ec", b)
+			cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "TMPDIR=" + tmp, "DISTRO=ubuntu2404", "ARCH=x86_64"}
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != wantOK {
+				t.Errorf("token %q key %q: the snippet's success is %v, want %v:\n%s", tok, key, err == nil, wantOK, out)
+			}
+			if _, err := os.Stat(root + "/etc/apt/sources.list.d/cuda.sources"); (err == nil) != wantOK {
+				t.Errorf("token %q key %q: cuda.sources written is %v, want %v", tok, key, err == nil, wantOK)
+			}
+			if left, _ := os.ReadDir(tmp); len(left) != 0 {
+				t.Errorf("token %q key %q: the keyring package was left in TMPDIR", tok, key)
+			}
+		}
 	}
 }
 
@@ -23100,13 +23152,16 @@ Install NVIDIA's CUDA packages (the toolkit, the drivers, cuDNN, NCCL) from NVID
 {{- end}}
 # The key is the one NVIDIA's cuda-keyring package carries, taken out of
 # it: installed, the package would also add a sources file that names
-# NVIDIA's host.
+# NVIDIA's host. The package goes to a private temporary file, not a fixed
+# path another user could plant: its key is apt's trust root.
 DISTRO="${DISTRO:-$(. /etc/os-release; echo "$ID$VERSION_ID" | tr -d .)}"
 ARCH="${ARCH:-$(uname -m | sed 's/^aarch64$/sbsa/')}"
 install -m 0755 -d /etc/apt/keyrings
-curl -fsSL{{template "curl-auth" .}} "{{.Mirror}}/$DISTRO/$ARCH/cuda-keyring_1.1-1_all.deb" -o /tmp/cuda-keyring.deb
-dpkg-deb --fsys-tarfile /tmp/cuda-keyring.deb | tar -xO ./usr/share/keyrings/cuda-archive-keyring.gpg > /etc/apt/keyrings/cuda-archive-keyring.gpg
-rm -f /tmp/cuda-keyring.deb
+DEB="$(mktemp)"
+curl -fsSL{{template "curl-auth" .}} "{{.Mirror}}/$DISTRO/$ARCH/cuda-keyring_1.1-1_all.deb" -o "$DEB"
+dpkg-deb --fsys-tarfile "$DEB" | tar -xO ./usr/share/keyrings/cuda-archive-keyring.gpg > /etc/apt/keyrings/cuda-archive-keyring.gpg
+rm -f "$DEB"
+[ -s /etc/apt/keyrings/cuda-archive-keyring.gpg ] || { echo "no signing key in the cuda-keyring package of {{.Mirror}}/$DISTRO/$ARCH" >&2; false; }
 chmod a+r /etc/apt/keyrings/cuda-archive-keyring.gpg
 # On Ubuntu, cuda-keyring also installs a pin that prefers the packages of
 # NVIDIA's repository, by its Release label, over the archive's nvidia-*
@@ -33618,7 +33673,7 @@ repos:
   # nodesource-rpm:                # NodeSource for RPM systems; point dnf at /nodesource-rpm/pub_<major>.x/nodistro/nodejs/$basearch/
   # hashicorp:                     # HashiCorp's RPM repository; point dnf at /hashicorp/RHEL/$releasever/$basearch/stable/
   # rpm, extra: selected by name, not by --formats rpm
-  # cuda-rpm:                      # NVIDIA CUDA for RPM systems; point dnf at /cuda-rpm/<rhel9, rhel10 or amzn2023>/<x86_64 or sbsa>/
+  # cuda-rpm:                      # NVIDIA CUDA for RPM systems; point dnf at /cuda-rpm/<rhel8, rhel9, rhel10 or amzn2023>/<x86_64 or sbsa>/
   # nvidia-container-toolkit-rpm:  # NVIDIA Container Toolkit for RPM systems; point dnf at /nvidia-container-toolkit-rpm/stable/rpm/$basearch/
   # rocm-rpm:                      # AMD ROCm for RPM systems; point dnf at /rocm-rpm/rocm/el<major>/<version>/main/
   # maven
@@ -33675,7 +33730,7 @@ rpm     microsoft-rpm                   https://packages.microsoft.com/         
 rpm     postgresql-rpm                  https://download.postgresql.org/pub/repos/yum/             download.postgresql.org                                                              PostgreSQL (PGDG) for RPM systems; point dnf at /postgresql-rpm/<major>/redhat/rhel-$releasever-$basearch/
 rpm     nodesource-rpm                  https://rpm.nodesource.com/                                rpm.nodesource.com                                                                   NodeSource for RPM systems; point dnf at /nodesource-rpm/pub_<major>.x/nodistro/nodejs/$basearch/
 rpm     hashicorp                       https://rpm.releases.hashicorp.com/                        rpm.releases.hashicorp.com                                                           HashiCorp's RPM repository; point dnf at /hashicorp/RHEL/$releasever/$basearch/stable/
-rpm     cuda-rpm *                      https://developer.download.nvidia.com/compute/cuda/repos/  developer.download.nvidia.com                                                        NVIDIA CUDA for RPM systems; point dnf at /cuda-rpm/<rhel9, rhel10 or amzn2023>/<x86_64 or sbsa>/
+rpm     cuda-rpm *                      https://developer.download.nvidia.com/compute/cuda/repos/  developer.download.nvidia.com                                                        NVIDIA CUDA for RPM systems; point dnf at /cuda-rpm/<rhel8, rhel9, rhel10 or amzn2023>/<x86_64 or sbsa>/
 rpm     nvidia-container-toolkit-rpm *  https://nvidia.github.io/libnvidia-container/              nvidia.github.io                                                                     NVIDIA Container Toolkit for RPM systems; point dnf at /nvidia-container-toolkit-rpm/stable/rpm/$basearch/
 rpm     rocm-rpm *                      https://repo.radeon.com/                                   repo.radeon.com                                                                      AMD ROCm for RPM systems; point dnf at /rocm-rpm/rocm/el<major>/<version>/main/
 maven   maven-central                   https://repo1.maven.org/maven2/                            repo1.maven.org                                                                      Maven Central; the name Nexus uses
@@ -34690,7 +34745,7 @@ catalogue:
       - preset: rpm.releases.hashicorp.com
   cuda-rpm:
     format: rpm
-    note: NVIDIA CUDA for RPM systems; point dnf at /cuda-rpm/<rhel9, rhel10 or amzn2023>/<x86_64 or sbsa>/
+    note: NVIDIA CUDA for RPM systems; point dnf at /cuda-rpm/<rhel8, rhel9, rhel10 or amzn2023>/<x86_64 or sbsa>/
     extra: true
     upstreams:
       - preset: developer.download.nvidia.com-rpm
@@ -35142,3 +35197,22 @@ The amendments committed with this plan. Where they and the sections above them 
 - **Hosted pypi, npm and raw read only the first Accept line** (open question 5): no bug today (pip, uv and npm send one line); a shared bounded helper would stop it recurring.
 - **Ollama** (open question 6): a later step (AI spec §12).
 - **Flat subdirectory layouts** (T-M7): a sources line naming a subdirectory of the archive root is proxied, not cached.
+
+## Executed
+
+Executed subagent-driven on 2026-09-30 in the worktree `plan-t-ai-catalogue` (six tasks, each transcribed byte for byte, checked with `plantool check`, then reviewed). Task 1 was reviewed by Opus, Tasks 2 to 6 by Sonnet, the whole branch by Opus. Every task review came back clean; the minors below were deferred at the time.
+
+Minors deferred by the task reviews:
+- **Task 1**: the `FuzzFlatPaths` order assertion is weak (`TestWithoutDotSegments` covers concrete cases); a repository-root flat suite makes each package lookup of that repository read the root `Packages` index once, and the comment could say so; an unlisted SHA512 by-hash across mixed-algorithm generations answers 404 (fails closed, practically unreachable).
+- **Task 2**: `maxAccept` sits at the end of `handler.go`, far from its use; the exact 8192-byte boundary is untested.
+- **Task 3**: the pytorch preset comment names torchaudio beyond §14.1's torch, torchvision and triton; the `cuda-rpm` note did not name rhel8 (fixed by the final fix); one `oci_test.go` comment line is unwrapped.
+- **Task 4**: the live `checkCUDAKeys` took the last `gpgkey` line where the guide takes the first (fixed by the final fix); dated key names in the pitfall and comments go stale on rotation (the live `cuda-rpm-keys` row catches it); `repo:` is set on `rpm-cuda` but not on its two siblings.
+- **Task 5**: the keyring deb went to the fixed path `/tmp/cuda-keyring.deb` (fixed by the final fix, below); no check for an empty key after `dpkg-deb | tar -xO` (fixed by the final fix); the pin is asserted only in `apt-cuda-ubuntu2404` and the guide test.
+- **Task 6**: the `TestInitExtras` comment says the file loads but the test does not load it; no test for a format item plus one of its own extras (`apt,cuda` covers the path).
+
+Final review (Opus, base ae877c9): ready with fixes.
+- **Important I1**: the apt `cuda` snippet downloaded `cuda-keyring` to the fixed path `/tmp/cuda-keyring.deb` as root, so on a multi-user host another user could pre-create the file and swap the key apt trusts. Fixed in 4f68837: the deb goes to a `mktemp` file removed after extraction, and an empty extracted key stops the snippet. New test `TestCUDAGuideKeyringIsPrivateAndNonEmpty`; the `TestThirdPartyGuides` pins were updated.
+- **Also fixed in 4f68837**: the `cuda-rpm` snippet ends with `false` instead of `exit 1`, so a pasted snippet does not close an interactive shell; the live `checkCUDAKeys` stops at the first `gpgkey` line, as the guide does; the `cuda-rpm` note names rhel8, and `init.golden`, `presets.golden` and `defaults.yaml` follow.
+- **I2, commit messages**: the trailers of three commits (Tasks 2, 4 and 5) were glued to the subject, and one carried a wrong model name. The unpushed branch was rewritten message only (trailers in one block after a blank line, trees unchanged); the head is 4f68837, and the old head c0b54be is kept as `backup-plan-t-before-reword`.
+
+Re-sync: after the final fix the blocks of the files it changed were replaced with the branch's content, so that the plan's blocks are the merged code again: Task 4 `internal/format/rpm/guides/cuda-rpm.tmpl` and `test/live/rpm_test.go`; Task 5 `internal/format/apt/guides/cuda.tmpl` and `internal/format/apt/guides_test.go`; Task 6 `cmd/kissmirror/testdata/init.golden`, `cmd/kissmirror/testdata/presets.golden` and `internal/config/defaults.yaml`. The Task 3 blocks of the last three files stay as the intermediates they are.
