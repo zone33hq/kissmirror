@@ -7491,3 +7491,44 @@ rows:
     format: hf
     guide: vllm
     snippets: [vllm.docker]
+
+  # Ollama through the hf repo (AI spec §14.5): `ollama pull` cannot go
+  # through KissMirror yet (the client wants each blob redirected to another
+  # host), so the guide downloads a GGUF file with the hf CLI and imports it
+  # with ollama create. The row runs that snippet verbatim in the official
+  # image, against the family's tiny llama on the fixture Hub, whose weights
+  # answer "ok" to any prompt: ollama show reads the file's metadata and
+  # ollama run loads its tensors on the CPU. The second run, in a fresh
+  # container, reaches no upstream. The image is about 3.8 GB on amd64
+  # (2.8 GB on arm64): it carries the GPU runtimes the row does not use.
+  - id: hf-ollama
+    title: "Ollama 0.34.4: a GGUF file downloaded with hf download through the mirror, imported with ollama create, shown and run, cold then warm"
+    image: ollama/ollama
+    tag: 0.34.4
+    digest: sha256:8262851b2846b87c649eddf3e76beb270c52f4d1bc94559f47efde16b0841551
+    tier: full
+    network: "python3-venv is installed from Ubuntu's archive, and huggingface_hub and hf_xet from the real PyPI, before the guide is applied"
+    format: hf
+    guide: ollama
+    snippets: [ollama.gguf]
+    runs: 2
+    setup: |
+      apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3-venv > /dev/null
+      python3 -m venv /opt/hf
+      /opt/hf/bin/pip install --no-cache-dir -q --disable-pip-version-check huggingface_hub==2.0.0 hf_xet==1.6.0
+      export PATH="/opt/hf/bin:$PATH"
+      ollama serve > serve.log 2>&1 &
+      i=0; until ollama list > /dev/null 2>&1; do i=$((i+1)); if [ "$i" -gt 100 ]; then cat serve.log; exit 1; fi; sleep 0.2; done
+    script: |
+      MODEL={{.HF.GGUF}} GGUF={{.HF.GGUFFile}} NAME=km-tiny sh snippets/ollama.gguf
+      test -s models/{{.HF.GGUFFile}} && echo KM-GGUF-OK
+      ollama show km-tiny | tee show.out
+      grep -Eq 'architecture +llama' show.out && grep -Eq 'context length +128' show.out && echo KM-SHOW-OK
+      echo "KM-ANSWER [$(ollama run km-tiny hi | tr -d '\n ')]"
+    assert:
+      stdout_contains: [KM-GGUF-OK, KM-SHOW-OK, "KM-ANSWER [ok]"]
+      stdout_absent: [Traceback]
+      fixture:
+        hf_files_first_min: 1
+        hf_requests_last: 0
+        hf_file_repeats_max: 1

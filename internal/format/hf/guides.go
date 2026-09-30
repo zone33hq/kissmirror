@@ -48,6 +48,9 @@ var specs = []guideSpec{
 	{env: "vllm", title: "vLLM", snippets: []snippetSpec{
 		{id: "vllm.docker", title: "Serve a model with vLLM's container, its weights through the mirror", lang: "bash"},
 	}},
+	{env: "ollama", title: "Use a model with Ollama", snippets: []snippetSpec{
+		{id: "ollama.gguf", title: "Download a GGUF file and import it with ollama create", lang: "bash"},
+	}},
 	{env: "dockerfile", title: "Dockerfile", snippets: []snippetSpec{
 		{id: "dockerfile.hf", title: "Bake a model into an image at build time", lang: "dockerfile"},
 	}},
@@ -151,6 +154,16 @@ const (
 	exampleDataset = "cornell-movie-review-data/rotten_tomatoes"
 )
 
+// The Ollama guide's example (AI spec §14.5): a tiny public GGUF, about
+// 105 MB, read on 2026-09-30, and the name Ollama gives it. ollama pull
+// cannot go through the mirror yet, so the guide downloads the GGUF file
+// and imports it.
+const (
+	exampleOllamaModel = "bartowski/SmolLM2-135M-Instruct-GGUF"
+	exampleOllamaFile  = "SmolLM2-135M-Instruct-Q4_K_M.gguf"
+	exampleOllamaName  = "smollm2-135m"
+)
+
 // The hosts an egress firewall at the mirror must allow (survey U14, §8.1):
 // the Hub, and the CDN its large files are redirected to.
 var egressHosts = []string{"huggingface.co", "us.aws.cdn.hf.co"}
@@ -165,6 +178,10 @@ type view struct {
 	Token    string // the secret, or the <TOKEN> placeholder (auth spec §11)
 
 	Model, Dataset string // the examples
+
+	// OllamaModel, OllamaFile and OllamaName are the Ollama guide's
+	// example: a GGUF repository, one of its files, and the model's name.
+	OllamaModel, OllamaFile, OllamaName string
 
 	// Exclude's patterns match every case (caseless); Patterns are the same
 	// as a reader reads them, in lower case. EgressSeen are the other hosts
@@ -212,6 +229,7 @@ func newView(d guides.Data) (view, error) {
 	v := view{
 		Host: host, Repo: d.Repo.Name, Endpoint: host + "/" + d.Repo.Name, Insecure: d.Insecure, Token: d.Secret(),
 		Model: exampleModel, Dataset: exampleDataset,
+		OllamaModel: exampleOllamaModel, OllamaFile: exampleOllamaFile, OllamaName: exampleOllamaName,
 		Gated: d.Repo.Gated, Refuse: d.Repo.Refuse, Egress: egressHosts,
 	}
 	if u, err := url.Parse(host); err == nil && u.Hostname() != "" {

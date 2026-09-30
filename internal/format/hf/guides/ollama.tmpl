@@ -1,0 +1,27 @@
+{{define "purpose"}}
+Run a model of the Hub with Ollama: download its GGUF file through {{.Repo}} with the hf CLI, then import it with ollama create. Nothing is asked of registry.ollama.ai.
+{{end}}
+
+{{define "snippet:ollama.gguf"}}
+# MODEL is a model repository that holds GGUF files, GGUF the one to run,
+# NAME what Ollama calls the model. ollama serve must be running.
+{{- template "env" .}}
+hf download "${MODEL:-{{.OllamaModel}}}" "${GGUF:-{{.OllamaFile}}}" --local-dir ./models
+# Ollama imports the file hf downloaded, and serves it from its own store.
+echo "FROM ./models/${GGUF:-{{.OllamaFile}}}" > Modelfile
+ollama create "${NAME:-{{.OllamaName}}}" -f Modelfile
+{{end}}
+
+{{define "check"}}
+`ollama show {{.OllamaName}}` prints the model's architecture and parameters, and `ollama run {{.OllamaName}} "Hello"` answers; the dashboard at {{.Host}}/ counts the GGUF file in the {{.Repo}} row, a miss for the first download and a hit for the next.
+{{end}}
+
+{{define "pitfalls"}}
+`ollama pull` through KissMirror is not supported yet (the Ollama client needs the registry to redirect downloads to another host); download the GGUF through this repo instead.
+GGUF is no refused class: this repo serves a .gguf file whatever it refuses of pickle, keras and remote code, and the snippet, which names one file, excludes nothing.
+A GGUF repository holds one file per quantisation, each nearly the size of the model: download the one you run, as the snippet does, never the whole repository.
+ollama create copies the file into Ollama's own store (~/.ollama/models, or OLLAMA_MODELS): ./models can be deleted afterwards, and the disk needs room for both copies while it runs.
+ollama create sends the file to the server OLLAMA_HOST names, which may be another host than the one that downloaded it.
+A Modelfile may add PARAMETER, SYSTEM and TEMPLATE lines after FROM; without TEMPLATE, ollama create takes the chat template the GGUF carries, when it has one.
+{{template "pitfalls:common" .}}
+{{end}}

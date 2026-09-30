@@ -72,6 +72,7 @@ func TestClientConfigHF(t *testing.T) {
 		"python":     {"hf.python", "transformers.python", "datasets.python"},
 		"cli":        {"hf.cli"},
 		"vllm":       {"vllm.docker"},
+		"ollama":     {"ollama.gguf"},
 		"dockerfile": {"dockerfile.hf"},
 		"limits":     {"repos.hf.yaml"},
 	} {

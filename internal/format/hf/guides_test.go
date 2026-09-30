@@ -18,6 +18,7 @@ var wantGuideSnippets = map[string][]string{
 	"python":     {"hf.python", "transformers.python", "datasets.python"},
 	"cli":        {"hf.cli"},
 	"vllm":       {"vllm.docker"},
+	"ollama":     {"ollama.gguf"},
 	"dockerfile": {"dockerfile.hf"},
 	"limits":     {"repos.hf.yaml"},
 }
@@ -59,7 +60,7 @@ func TestGuidesCoverTheEnvironments(t *testing.T) {
 	for _, tpl := range Templates() {
 		reg.Add(config.FormatHF, tpl)
 	}
-	if envs := reg.Envs(config.FormatHF); strings.Join(envs, ",") != "shell,python,cli,vllm,dockerfile,limits" {
+	if envs := reg.Envs(config.FormatHF); strings.Join(envs, ",") != "shell,python,cli,vllm,ollama,dockerfile,limits" {
 		t.Fatalf("environments: %v", envs)
 	}
 	all := render(t, guides.Data{Host: "https://mirror.example", Repo: hfRepo(nil)})
@@ -286,6 +287,41 @@ func TestGuidesSyntax(t *testing.T) {
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Errorf("%s: %v\n%s\n%s", id, err, out, tpl.Body)
 			}
+		}
+	}
+}
+
+// The Ollama guide fetches one GGUF file through the mirror and imports it
+// with ollama create, since ollama pull cannot go through KissMirror yet
+// (AI spec §14.5): the file comes from ${MODEL} and ${GGUF}, with a tiny
+// public default, and the Modelfile names the file hf downloaded. GGUF is
+// no refused class, so nothing is excluded.
+func TestGuidesOllama(t *testing.T) {
+	g := render(t, guides.Data{Host: "https://mirror.example", Repo: hfRepo(nil)})["ollama"]
+	s := snippet(g, "ollama.gguf")
+	for _, want := range []string{
+		"export HF_ENDPOINT=https://mirror.example/huggingface",
+		`hf download "${MODEL:-bartowski/SmolLM2-135M-Instruct-GGUF}" "${GGUF:-SmolLM2-135M-Instruct-Q4_K_M.gguf}" --local-dir ./models`,
+		"FROM ./models/${GGUF:-SmolLM2-135M-Instruct-Q4_K_M.gguf}",
+		`ollama create "${NAME:-smollm2-135m}" -f Modelfile`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("ollama.gguf lacks %q:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "--exclude") || strings.Contains(s, "ollama pull") {
+		t.Errorf("ollama.gguf:\n%s", s)
+	}
+	if c := classOf("models/" + exampleOllamaFile); c != "" {
+		t.Errorf("a GGUF file is of class %q", c)
+	}
+	text := strings.Join(g.Pitfalls, "\n")
+	for _, want := range []string{
+		"`ollama pull` through KissMirror is not supported yet (the Ollama client needs the registry to redirect downloads to another host); download the GGUF through this repo instead.",
+		"GGUF is no refused class",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("ollama pitfalls lack %q:\n%s", want, text)
 		}
 	}
 }
