@@ -1,0 +1,33 @@
+# The release and edge image (CI spec §4.3, §4.5), built from binaries
+# GoReleaser already built: the context holds each at $TARGETPLATFORM/kissmirror
+# (GoReleaser's dockers_v2 lays it out so; `make edge-image` copies them so). contrib/docker/Dockerfile builds from source; this
+# one keeps everything that file does for a reason (read its comments): scratch,
+# the CA certificates, /data made and owned by the runtime user before VOLUME,
+# a non-root numeric user.
+#
+# The prep stage runs on the build machine's own platform: it only makes a
+# directory and provides the certificates, which are the same bytes on every
+# architecture, so no emulator is needed for arm64.
+FROM --platform=$BUILDPLATFORM alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8 AS prep
+RUN mkdir -p /data && chown 65532:65532 /data
+
+FROM scratch
+ARG TARGETPLATFORM
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG CREATED
+LABEL org.opencontainers.image.title="KissMirror" \
+      org.opencontainers.image.description="A pull-through cache and artifact repository in one binary." \
+      org.opencontainers.image.source="https://github.com/zone33hq/kissmirror" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="$VERSION" \
+      org.opencontainers.image.revision="$REVISION" \
+      org.opencontainers.image.created="$CREATED"
+COPY --from=prep /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY $TARGETPLATFORM/kissmirror /kissmirror
+COPY --from=prep --chown=65532:65532 /data /data
+VOLUME ["/data"]
+EXPOSE 8080
+USER 65532:65532
+ENTRYPOINT ["/kissmirror"]
+CMD ["serve", "--data", "/data"]

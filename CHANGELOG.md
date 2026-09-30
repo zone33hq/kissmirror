@@ -1,0 +1,15 @@
+# Changelog
+
+Every change a KissMirror user will notice, written for them. The format
+follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
+follow [Semantic Versioning](https://semver.org/): before 1.0, a minor release
+may break what a major one would, and its "Upgrade notes" say how to move.
+`RELEASING.md` says how an entry becomes a release.
+
+## [Unreleased]
+
+### Added
+
+- Release builds: Linux amd64 and arm64 archives, `.deb` and `.rpm`
+  packages, and a multi-arch image at `ghcr.io/zone33hq/kissmirror`, each
+  signed, with provenance and an SBOM. `SECURITY.md` says how to verify them.

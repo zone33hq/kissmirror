@@ -3,7 +3,7 @@ export CGO_ENABLED = 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -X github.com/zone33hq/kissmirror/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build test vet fuzz fuzz-list tidy e2e e2e-quick e2e-edge e2e-upgrade e2e-live demo e2e-demo crash bench loadgen \
+.PHONY: build test vet fuzz fuzz-list tidy release-snapshot edge-image e2e e2e-quick e2e-edge e2e-upgrade e2e-live demo e2e-demo crash bench loadgen \
 	bench-cloud bench-cloud-up bench-cloud-down
 
 build:
@@ -45,6 +45,32 @@ fuzz:
 
 tidy:
 	$(GO) mod tidy
+
+# A whole release built locally and published nowhere (CI spec §4): archives,
+# packages, SBOMs and one image per platform, in dist/. The workflows pin the
+# same GoReleaser version; syft must be on PATH for the SBOMs.
+GORELEASER_VERSION = v2.18.2
+GORELEASER ?= $(GO) run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION)
+release-snapshot:
+	KISSMIRROR_VERSION=$$(packaging/version.sh) $(GORELEASER) release --snapshot --clean
+
+# The edge image (CI spec §4.5): this commit's binaries, built by GoReleaser,
+# in one multi-arch image tagged edge and sha-<short commit>. EDGE_PUSH=1
+# pushes it, with BuildKit's SBOM and provenance; without it the image is only
+# built, which checks that it builds. Needs a buildx builder that can build
+# both platforms (setup-buildx-action's does).
+EDGE_IMAGE ?= ghcr.io/zone33hq/kissmirror
+edge-image:
+	KISSMIRROR_VERSION=$$(packaging/version.sh) $(GORELEASER) build --snapshot --clean
+	rm -rf dist/edge && mkdir -p dist/edge/linux/amd64 dist/edge/linux/arm64
+	cp dist/kissmirror_linux_amd64*/kissmirror dist/edge/linux/amd64/
+	cp dist/kissmirror_linux_arm64*/kissmirror dist/edge/linux/arm64/
+	docker buildx build --platform linux/amd64,linux/arm64 -f contrib/docker/Dockerfile.release \
+		--build-arg VERSION=$$(packaging/version.sh) --build-arg REVISION=$$(git rev-parse HEAD) \
+		--build-arg CREATED=$$(git show -s --format=%cI HEAD) \
+		$(if $(EDGE_PUSH),--push --sbom=true --provenance=mode=max,--output type=cacheonly) \
+		--metadata-file dist/edge-metadata.json \
+		-t $(EDGE_IMAGE):edge -t $(EDGE_IMAGE):sha-$$(git rev-parse --short HEAD) dist/edge
 
 # The offline client matrix (spec §13.1). e2e runs every row of
 # test/e2e/matrix.yaml, e2e-quick the subset every pull request runs (the rows
