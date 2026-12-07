@@ -178,6 +178,8 @@ loadgen:
 # the anonymous group and sends a service account's Bearer token on every
 # request (auth spec §12.1): run it beside a run without, whose figure it must
 # stay within 5 % of.
+# SCENARIO=tunnel benches a tunnel repo against a direct connection to an echo
+# origin, at 1 and 1,000 concurrent connections (tunnel spec §14).
 BENCH_DURATION ?= 30s
 BENCH_CLIENTS ?= 50
 SCENARIO ?= raw
