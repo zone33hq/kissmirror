@@ -1,0 +1,46 @@
+package tunnel
+
+import (
+	"net/netip"
+	"testing"
+)
+
+func TestClassify(t *testing.T) {
+	for _, tc := range []struct {
+		addr    string
+		class   string
+		private bool
+	}{
+		{"127.0.0.1", "loopback", false},
+		{"127.255.0.1", "loopback", false},
+		{"::1", "loopback", false},
+		{"169.254.169.254", "link-local", false},
+		{"fe80::1", "link-local", false},
+		{"0.0.0.0", "unspecified", false},
+		{"::", "unspecified", false},
+		{"224.0.0.1", "multicast", false},
+		{"ff02::1", "multicast", false},
+		{"255.255.255.255", "broadcast", false},
+		{"10.1.2.3", "private", true},
+		{"172.16.0.1", "private", true},
+		{"192.168.1.1", "private", true},
+		{"100.64.0.1", "shared", true},
+		{"fd00::1", "unique local", true},
+		{"::ffff:127.0.0.1", "loopback", false},
+		{"::ffff:10.0.0.1", "private", true},
+		{"1.1.1.1", "", false},
+		{"2606:4700::1111", "", false},
+	} {
+		class, private := Classify(netip.MustParseAddr(tc.addr))
+		if class != tc.class || private != tc.private {
+			t.Errorf("Classify(%s) = %q, %v; want %q, %v", tc.addr, class, private, tc.class, tc.private)
+		}
+	}
+}
+
+func TestAddressErrorText(t *testing.T) {
+	e := &AddressError{Host: "a.test", Addr: netip.MustParseAddr("127.0.0.1"), Class: "loopback"}
+	if got, want := e.Error(), "a.test resolves to 127.0.0.1, a loopback address"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
