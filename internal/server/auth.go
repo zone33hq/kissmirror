@@ -233,7 +233,10 @@ func (s *Server) admitProbe(w http.ResponseWriter, r *http.Request, repos []stri
 // always has anonymous's grants too (lane A ruling 1), so one question covers
 // both. Every repo includes the hosted ones (Plan P ruling R6): once a
 // hosted repo is configured, anonymous's '*' no longer opens the metrics,
-// which name hosted repos and count their uploads.
+// which name hosted repos and count their uploads. Every repo includes the
+// tunnel repos too, which '*' never reaches: once one is configured, read on
+// each by name is asked as well (tunnel spec §18.5), since the tunnel series
+// name them. Only here: a search and the Access report keep '*' as it was.
 func (s *Server) admitMetrics(w http.ResponseWriter, r *http.Request) bool {
 	st := authOf(r)
 	if st == nil {
@@ -244,7 +247,7 @@ func (s *Server) admitMetrics(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	rights := s.authz.Rights(st.caller.Principal)
-	if rights.Admin() || s.authz.LevelIn(rights, auth.AllRepos) >= auth.Read {
+	if rights.Admin() || s.authz.LevelIn(rights, auth.AllRepos) >= auth.Read && s.authz.ReadsEveryTunnelRepo(rights) {
 		return true
 	}
 	if st.err != nil {
@@ -258,7 +261,11 @@ func (s *Server) admitMetrics(w http.ResponseWriter, r *http.Request) bool {
 	}
 	st.refused = true
 	s.authz.Refused(st.caller, "", auth.Read)
-	http.Error(w, st.caller.Principal.Name+" may not read the metrics (admin or read on * needed)", http.StatusForbidden)
+	need := "admin or read on * needed"
+	if len(s.cfg.TunnelRepos()) > 0 {
+		need = "admin, or read on * and on every tunnel repo by name, needed"
+	}
+	http.Error(w, st.caller.Principal.Name+" may not read the metrics ("+need+")", http.StatusForbidden)
 	return false
 }
 

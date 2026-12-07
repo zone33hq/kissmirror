@@ -235,7 +235,7 @@ func TestPurgeInvalidateTunnelRefused(t *testing.T) {
 
 // A grant of anonymous to a tunnel repo that sets no clients grants nothing
 // to anyone, authenticated principals included, and every consumer of LevelIn
-// agrees with the listener (controller ruling T3c). A principal's own grant
+// agrees with the listener (tunnel spec §18.3). A principal's own grant
 // on the repo still counts even when anonymous's would have won the tie.
 func TestAnonymousGrantWithoutClientsGrantsNothing(t *testing.T) {
 	h := newHarness(t)
@@ -269,32 +269,42 @@ func TestAnonymousGrantWithoutClientsGrantsNothing(t *testing.T) {
 	}
 }
 
-// '*' is "every repo", tunnel repos included once one is configured (the
-// hosted precedent, controller ruling T3d): a '*: read' principal no longer
-// reads every repo, which is what /_metrics and an unfiltered search ask.
-func TestAllReposLevelCountsTunnelRepos(t *testing.T) {
+// '*' keeps the meaning it has for the hosted repos (tunnel spec §18.5): a
+// tunnel repo holds no object, so it changes nothing a search or the Access
+// report asks of "every repo". Only /_metrics, whose series name tunnel
+// repos, asks more, in internal/server.
+func TestAllReposLevelIgnoresTunnelRepos(t *testing.T) {
 	h := newHarness(t)
 	grantTunnelGroups(t, h)
-	h.users(t, map[string][]string{"both": {"ci", "pay"}})
 	rights := h.s.Rights(princ("cia"))
 	if got := h.s.LevelIn(rights, auth.AllRepos); got != auth.Read {
 		t.Fatalf("no tunnel repo: %v", got)
 	}
 	withTunnel(t, h, "payments")
-	if got := h.s.LevelIn(rights, auth.AllRepos); got != auth.None {
-		t.Errorf("ci with a tunnel repo: %v", got)
-	}
-	if lvl, group := h.s.SourceIn(rights, auth.AllRepos); lvl != auth.None || group != "" {
-		t.Errorf("source: %v %q", lvl, group)
-	}
-	if got := h.s.Level(princ("both"), auth.AllRepos); got != auth.Read {
-		t.Errorf("'*' read plus every tunnel repo by name: %v", got)
-	}
 	withTunnel(t, h, "second")
-	if got := h.s.Level(princ("both"), auth.AllRepos); got != auth.None {
-		t.Errorf("one tunnel repo not granted: %v", got)
+	if got := h.s.LevelIn(rights, auth.AllRepos); got != auth.Read {
+		t.Errorf("ci with tunnel repos: %v", got)
 	}
-	if got := h.s.Level(auth.Root, auth.AllRepos); got != auth.None {
+	if lvl, _ := h.s.SourceIn(rights, auth.AllRepos); lvl != auth.Read {
+		t.Errorf("source: %v", lvl)
+	}
+	if got := h.s.Level(auth.Root, auth.AllRepos); got != auth.Delete {
 		t.Errorf("root: %v", got)
+	}
+	// The tunnel repos themselves are still reached by name only, which
+	// ReadsEveryTunnelRepo asks for /_metrics.
+	if got := h.s.LevelIn(rights, "payments"); got != auth.None {
+		t.Errorf("ci on payments: %v", got)
+	}
+	if h.s.ReadsEveryTunnelRepo(rights) {
+		t.Error("ci reads every tunnel repo")
+	}
+	h.users(t, map[string][]string{"both": {"ci", "pay"}})
+	if h.s.ReadsEveryTunnelRepo(h.s.Rights(princ("both"))) {
+		t.Error("one tunnel repo of two")
+	}
+	must(t, h.s.Grant(ctx, root, "pay", "second", auth.Read))
+	if !h.s.ReadsEveryTunnelRepo(h.s.Rights(princ("both"))) {
+		t.Error("every tunnel repo by name")
 	}
 }

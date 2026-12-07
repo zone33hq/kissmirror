@@ -59,6 +59,19 @@ func (s *Service) TunnelAllowed(p auth.Principal, repo *config.Repo, client neti
 	return ""
 }
 
+// ReadsEveryTunnelRepo reports whether rights hold read on every configured
+// tunnel repo, by name as always (tunnel spec §18.5): what /_metrics asks
+// beyond '*', since its tunnel series name tunnel repos. True when there is
+// none.
+func (s *Service) ReadsEveryTunnelRepo(r auth.Rights) bool {
+	for _, t := range s.cfg.TunnelRepos() {
+		if l, _ := s.tunnelSource(r, t); l < auth.Read {
+			return false
+		}
+	}
+	return true
+}
+
 // AnonymousTunnelGrants lists the tunnel repos the anonymous group is granted
 // by name while the repo sets no clients, in name order: a grant that serves
 // no one, anonymous or authenticated (§6.3), which the start warns about.
