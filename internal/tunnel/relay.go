@@ -20,8 +20,16 @@ type Counters struct {
 	In, Out atomic.Int64
 }
 
-// activity is the instant of the last byte in either direction, in UnixNano.
-type activity struct{ last atomic.Int64 }
+// activity is the instant of the last byte in either direction, as an offset
+// from base. base carries Go's monotonic reading, so an NTP step or a VM
+// resume cannot cut every tunnel at once, nor keep dead ones holding §8.2 slots.
+type activity struct {
+	base time.Time
+	last atomic.Int64
+}
+
+func (a *activity) touch()               { a.last.Store(int64(time.Since(a.base))) }
+func (a *activity) since() time.Duration { return time.Since(a.base) - time.Duration(a.last.Load()) }
 
 // countingWriter counts what passes and notes the activity: the idle timer
 // must restart on a byte in either direction, and a long one-way download is
@@ -33,10 +41,28 @@ type countingWriter struct {
 }
 
 func (c countingWriter) Write(p []byte) (int, error) {
+	// Noted before the write too: a write blocked on a slow but steady reader
+	// is progress, not idleness, and the bytes just read prove the source is live.
+	c.a.touch()
 	n, err := c.w.Write(p)
 	if n > 0 {
 		c.n.Add(int64(n))
-		c.a.last.Store(time.Now().UnixNano())
+		c.a.touch()
+	}
+	return n, err
+}
+
+// countingReader notes activity on the read side, so that a long wait for a
+// slow reader to take a chunk does not make a streaming tunnel look idle.
+type countingReader struct {
+	r io.Reader
+	a *activity
+}
+
+func (c countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 {
+		c.a.touch()
 	}
 	return n, err
 }
@@ -53,9 +79,14 @@ type closeWriter interface{ CloseWrite() error }
 // broken, and waiting for the other direction would only hold its slot (§8.2).
 // Both conns are closed and both copy goroutines have ended when it returns.
 func Relay(client, dest net.Conn, idle time.Duration, c *Counters) error {
-	var act activity
-	act.last.Store(time.Now().UnixNano())
-	var idled atomic.Bool
+	if c == nil {
+		c = &Counters{}
+	}
+	act := activity{base: time.Now()}
+	// mu orders the watcher's verdict against the end of the tunnel: ErrIdle
+	// is reported only when the watcher cut a tunnel that had not ended.
+	var mu sync.Mutex
+	var idled, finished bool
 	stop := make(chan struct{})
 	var once sync.Once
 	closeBoth := func() {
@@ -80,9 +111,16 @@ func Relay(client, dest net.Conn, idle time.Duration, c *Counters) error {
 			case <-stop:
 				return
 			case <-t.C:
-				if time.Since(time.Unix(0, act.last.Load())) >= idle {
-					idled.Store(true)
-					closeBoth()
+				if act.since() >= idle {
+					mu.Lock()
+					if !finished {
+						idled = true
+					}
+					cut := idled
+					mu.Unlock()
+					if cut {
+						closeBoth()
+					}
 					return
 				}
 			}
@@ -91,7 +129,7 @@ func Relay(client, dest net.Conn, idle time.Duration, c *Counters) error {
 
 	pipe := func(dst, src net.Conn, n *atomic.Int64) {
 		defer pipes.Done()
-		_, err := io.Copy(countingWriter{dst, n, &act}, src)
+		_, err := io.Copy(countingWriter{dst, n, &act}, countingReader{src, &act})
 		if err != nil {
 			closeBoth()
 			return
@@ -105,11 +143,15 @@ func Relay(client, dest net.Conn, idle time.Duration, c *Counters) error {
 	go pipe(dest, client, &c.In)
 	go pipe(client, dest, &c.Out)
 	pipes.Wait()
+	mu.Lock()
+	finished = true
+	cut := idled
+	mu.Unlock()
 	close(stop)
 	watcher.Wait()
 	closeBoth()
 
-	if idled.Load() {
+	if cut {
 		return ErrIdle
 	}
 	// The errors of a copy are the ordinary end of a tunnel (a reset, or a

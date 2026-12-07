@@ -237,3 +237,50 @@ func selfSigned() (tls.Certificate, error) {
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: k}, nil
 }
+
+func TestRelayNilCounters(t *testing.T) {
+	a, b := tcpPair(t)
+	c, d := tcpPair(t)
+	done := make(chan error, 1)
+	go func() { done <- Relay(b, c, time.Minute, nil) }()
+	a.Write([]byte("x"))
+	a.Close()
+	d.Close()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Relay did not return")
+	}
+}
+
+// A destination streaming to a client that reads slowly but steadily, for
+// longer than idle, is not idle: the write blocks on the reader, and the bytes
+// read from the destination count as activity.
+func TestRelaySlowReaderNotIdle(t *testing.T) {
+	r := startRelay(t, 100*time.Millisecond)
+	r.peerC.(*net.TCPConn).SetReadBuffer(4096)
+	r.client.(*net.TCPConn).SetWriteBuffer(4096)
+	r.dest.(*net.TCPConn).SetReadBuffer(4096)
+	r.peerD.(*net.TCPConn).SetWriteBuffer(4096)
+	go func() {
+		chunk := make([]byte, 16<<10)
+		for i := 0; i < 400; i++ {
+			if _, err := r.peerD.Write(chunk); err != nil {
+				return
+			}
+		}
+	}()
+	start := time.Now()
+	buf := make([]byte, 16<<10)
+	for time.Since(start) < 500*time.Millisecond {
+		if _, err := io.ReadFull(r.peerC, buf); err != nil {
+			t.Fatalf("cut after %v: %v", time.Since(start), err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case err := <-r.done:
+		t.Fatalf("Relay returned %v after %v", err, time.Since(start))
+	default:
+	}
+}

@@ -75,7 +75,8 @@ func (b *Bounds) Admit(client netip.Addr) (release func(), ok bool) {
 
 // Track registers an open tunnel, gives it its ID, and returns the func that
 // removes it (idempotent). A nil Counters is replaced so that List never hands
-// out a nil.
+// out a nil. The *Open must not be modified after Track: List reads it under
+// the lock, and a later write would race with it.
 func (b *Bounds) Track(o *Open) (untrack func()) {
 	b.mu.Lock()
 	b.nextID++
