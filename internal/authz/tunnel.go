@@ -133,7 +133,7 @@ func (s *Service) TunnelAccount(name string) (p auth.Principal, disabledAcct boo
 		return p, disabled(snap, p), nil
 	}
 	if _, ok := snap.Token(name); ok {
-		return auth.Principal{}, false, invalid("%s is a token id; --as takes the name of a user or service account", name)
+		return auth.Principal{}, false, invalid("%q is a token id; --as takes the name of a user or service account", name)
 	}
-	return auth.Principal{}, false, invalid("no user or service account named %s", name)
+	return auth.Principal{}, false, invalid("no user or service account named %q", name)
 }

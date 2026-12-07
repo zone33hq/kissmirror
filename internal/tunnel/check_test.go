@@ -3,7 +3,6 @@ package tunnel
 import (
 	"context"
 	"errors"
-	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -162,6 +161,29 @@ func TestExplainAllowed(t *testing.T) {
 	if txt := e.Text(); !strings.Contains(txt, "allowed, through payments") {
 		t.Fatal(txt)
 	}
+	// The check answers for the account; a token of it scoped away from
+	// every allowed candidate is still refused, and the note says so.
+	const note = "a token of pay whose repos include none of payments is still refused (denied_actor)"
+	if e.Note != note || !strings.Contains(e.Text(), "note: "+note) {
+		t.Fatalf("note %q\n%s", e.Note, e.Text())
+	}
+	root := authz.Caller{Principal: auth.Root, Via: audit.ViaCLI}
+	scoped, _, err := w.az.CreateToken(context.Background(), root, "pay", authz.TokenSpec{Name: "s", Repos: []string{"object-storage"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Decide(context.Background(), w.cfg, w.az, Request{Host: "api.stripe.com", Port: 443,
+		ProxyAuthorization: []string{"Bearer " + scoped}, Client: netip.MustParseAddr("192.0.2.1")})
+	if d.Result != "denied_actor" {
+		t.Fatalf("the scoped token: %q", d.Result)
+	}
+	// Nothing to note for anonymous, which sends no token, nor for a refusal.
+	if e := w.explain(t, "s3.example.com", "", "10.1.2.3"); e.Verdict != "allowed" || e.Note != "" {
+		t.Fatalf("%+v", e)
+	}
+	if e := w.explain(t, "api.stripe.com", "ci", ""); e.Note != "" {
+		t.Fatalf("%+v", e)
+	}
 }
 
 func TestExplainClients(t *testing.T) {
@@ -251,8 +273,16 @@ func TestExplainUnknownPrincipal(t *testing.T) {
 	w := newCheckWorld(t)
 	_, err := Explain(w.cfg, w.az, "api.stripe.com", "nobody", netip.Addr{})
 	var ce *CheckError
-	if !errors.As(err, &ce) || err.Error() != "no user or service account named nobody" {
+	if !errors.As(err, &ce) || err.Error() != `no user or service account named "nobody"` {
 		t.Fatalf("%T %v", err, err)
+	}
+	// What is not a name is refused as one, quoted, online and offline, so
+	// that no input reaches a line as written.
+	for _, az := range []CheckAuthorizer{w.az, nil} {
+		_, err = Explain(w.cfg, az, "api.stripe.com", "a\nb", netip.Addr{})
+		if !errors.As(err, &ce) || err.Error() != `no user or service account named "a\nb"` {
+			t.Fatalf("%v: %T %v", az != nil, err, err)
+		}
 	}
 	// A token id is not a name: the check takes accounts, as the listener
 	// takes a token's owner.
@@ -266,31 +296,6 @@ func TestExplainUnknownPrincipal(t *testing.T) {
 			t.Errorf("%q: %v", bad, err)
 		}
 	}
-}
-
-// Explain takes no Dialer and no resolver: it answers from the
-// configuration and the grants alone (§9.4, "without connecting anywhere").
-// A Dialer that fails the test is in scope, and nothing can reach it.
-func TestExplainNeverDials(t *testing.T) {
-	w := newCheckWorld(t)
-	d := &Dialer{
-		Dial: func(context.Context, string, string) (net.Conn, error) {
-			t.Fatal("Explain dialled")
-			return nil, nil
-		},
-		Resolver: failResolver{t},
-	}
-	for _, h := range []string{"api.stripe.com", "s3.example.com", "dead.example.com", "evil.test"} {
-		w.explain(t, h, "pay", "10.1.2.3")
-	}
-	_ = d
-}
-
-type failResolver struct{ t *testing.T }
-
-func (f failResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
-	f.t.Fatal("Explain resolved a name")
-	return nil, nil
 }
 
 // TestExplainMatchesDecide pins the two to one rule set (ruling P4): for

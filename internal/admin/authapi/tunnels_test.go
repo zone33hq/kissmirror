@@ -89,7 +89,7 @@ func TestTunnelCheckEndpoint(t *testing.T) {
 		}
 	}
 	err := g.post(PathTunnelCheck, TunnelCheckRequest{Host: "api.stripe.com", As: "nobody"}, nil)
-	if err == nil || !strings.Contains(err.Error(), "no user or service account named nobody") {
+	if err == nil || !strings.Contains(err.Error(), `no user or service account named "nobody"`) {
 		t.Errorf("%v", err)
 	}
 	if err := g.get(PathTunnelCheck, nil, nil); httpStatus(err) != http.StatusMethodNotAllowed {

@@ -155,13 +155,13 @@ func TestServeTunnelCheck(t *testing.T) {
 		t.Errorf("no candidate: %d\n%s%s", code, out, errs)
 	}
 
-	for _, as := range []string{"nobody", auth.TokenID(ci)} {
+	for _, as := range []string{"nobody", auth.TokenID(ci), "two\nlines"} {
 		code, out, errs = authRun(in.instance, "tunnel", "check", "api.test", "--as", as)
 		if code != 2 || out != "" || strings.Count(errs, "\n") != 1 || !strings.HasPrefix(errs, "kissmirror: ") {
 			t.Errorf("--as %s: %d %q %q", as, code, out, errs)
 		}
 	}
-	if _, _, errs := authRun(in.instance, "tunnel", "check", "api.test", "--as", "nobody"); !strings.Contains(errs, "no user or service account named nobody") {
+	if _, _, errs := authRun(in.instance, "tunnel", "check", "api.test", "--as", "nobody"); !strings.Contains(errs, `no user or service account named "nobody"`) {
 		t.Errorf("unknown: %q", errs)
 	}
 	if _, _, errs := authRun(in.instance, "tunnel", "check", "api.test", "--as", auth.TokenID(ci)); !strings.Contains(errs, "is a token id") {
@@ -193,5 +193,35 @@ repos:
 	if code != 0 || !strings.Contains(out, "object-storage: 10.9.9.9 is not in its clients (10.1.0.0/16); grants not consulted") ||
 		!strings.Contains(out, "the admin socket is unreachable: grants were not consulted") {
 		t.Errorf("%d\n%s%s", code, out, errs)
+	}
+}
+
+// The offline fallback needs the configuration: when it cannot be read
+// either, both failures are said, not the socket's alone.
+func TestTunnelCheckOfflineNoConfig(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "absent.yaml")
+	code, out, errs := runCLI("tunnel", "check", "s3.test", "--admin", "http://127.0.0.1:1", "--config", missing)
+	if code != 1 || out != "" || !strings.Contains(errs, "127.0.0.1:1") || !strings.Contains(errs, "absent.yaml") ||
+		strings.Count(errs, "\n") != 1 {
+		t.Errorf("%d %q %q", code, out, errs)
+	}
+}
+
+// An --as with a newline is one line of error, offline too.
+func TestTunnelCheckOfflineBadName(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kissmirror.yaml")
+	y := `admin_listen: "127.0.0.1:1"
+data: ` + filepath.Join(dir, "data") + `
+tunnel: { listen: "127.0.0.1:3128" }
+repos:
+  object-storage: { format: tunnel, hosts: [s3.test] }
+`
+	if err := os.WriteFile(path, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runCLI("tunnel", "check", "s3.test", "--as", "x\ny", "--config", path)
+	if code != 2 || out != "" || errs != "kissmirror: no user or service account named \"x\\ny\"\n" {
+		t.Errorf("%d %q %q", code, out, errs)
 	}
 }

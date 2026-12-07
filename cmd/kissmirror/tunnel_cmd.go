@@ -37,8 +37,9 @@ Commands:
                    the grant found or missing, the clients match
 
 Flags of check:
-  --as name        the user or service account whose token would be sent
-                   (default: anonymous, a CONNECT without credentials)
+  --as name        the user or service account to answer for (default:
+                   anonymous, a CONNECT without credentials); a token of it
+                   scoped to other repos is still refused, which a note says
   --from address   the client's address, matched against the repos' clients
 
 With the admin socket unreachable, check reads the configuration (--config)
@@ -108,7 +109,11 @@ func tunnelCheck(c *cli, host, as, from string) int {
 	case errors.As(err, &netErr):
 		cfg, cerr := config.Load(config.Options{Path: *c.cfgPath, DataOptional: true})
 		if cerr != nil {
-			return c.finish(err)
+			// Both, on one line: the socket's failure says why the
+			// configuration was needed, the configuration's why it did not
+			// help.
+			msg := strings.ReplaceAll(cerr.Error(), "\n", "; ")
+			return c.finish(fmt.Errorf("%v; and without the socket the configuration cannot be read: %s", err, msg))
 		}
 		if e, err = tunnel.Explain(cfg, nil, host, as, addr); err != nil {
 			fmt.Fprintln(c.stderr, "kissmirror:", err)

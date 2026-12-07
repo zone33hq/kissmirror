@@ -35,7 +35,9 @@ func (e *CheckError) Error() string { return e.Msg }
 // answer hangs on a repo's clients and no address was given. Result is
 // Decide's result for a decided verdict ("" when allowed, Repo then naming
 // the repo the tunnel is attributed to), and Reason the verdict line of the
-// text.
+// text. Note, when allowed for an account, says what the check does not
+// see: it answers for the account, and a token of it scoped away from every
+// allowed candidate (hosted spec §7.2, ruling 10) is still refused.
 type Explanation struct {
 	Host            string         `json:"host"`
 	Port            int            `json:"port"`
@@ -47,11 +49,13 @@ type Explanation struct {
 	Result          string         `json:"result"`
 	Repo            string         `json:"repo,omitempty"`
 	Reason          string         `json:"reason"`
+	Note            string         `json:"note,omitempty"`
 }
 
 // CandidateDoc is one repo whose hosts cover the target. ClientMatch is nil
-// when the repo sets no clients or no address was given; Grant is the
-// group whose grant by name gives read, "" when none does; Allowed is nil
+// when the repo sets no clients or no address was given; Grant is a group
+// whose grant by name gives read, the one SourceIn reports and not every
+// one that does, "" when none does; Allowed is nil
 // when the grants were not consulted. Result is TunnelAllowed's for the
 // repo, and Reason its line of the text.
 type CandidateDoc struct {
@@ -73,6 +77,9 @@ type CandidateDoc struct {
 // verdict), and each repo's answer is TunnelAllowed's, so that the check
 // tells an operator what the listener would do: §18.3 and ruling 10
 // included. What Explain adds is the reason, read from the grants.
+//
+// Explain connects nowhere (§9.4): it takes no Dialer and no resolver, and
+// reads only cfg and az. A host is explained whether or not it resolves.
 func Explain(cfg *config.Config, az CheckAuthorizer, hostport, as string, from netip.Addr) (Explanation, error) {
 	h, err := config.ParseTunnelHost(hostport)
 	if err != nil || h.Wildcard {
@@ -80,6 +87,12 @@ func Explain(cfg *config.Config, az CheckAuthorizer, hostport, as string, from n
 	}
 	if as == "" {
 		as = auth.AnonymousName
+	}
+	// Only a name reaches a line of the answer: what is not one is quoted
+	// in the error, so that the CLI prints one line whatever was typed. A
+	// token id has the grammar of a name, and authz tells it apart.
+	if as != auth.AnonymousName && as != auth.RootName && !auth.ValidName(as) {
+		return Explanation{}, &CheckError{Msg: fmt.Sprintf("no user or service account named %q", as)}
 	}
 	from = from.Unmap()
 	e := Explanation{Host: h.Name, Port: h.Port, As: as, Candidates: []CandidateDoc{}}
@@ -142,6 +155,16 @@ func Explain(cfg *config.Config, az CheckAuthorizer, hostport, as string, from n
 	case result == "":
 		e.Verdict, e.Repo = "allowed", allowed.Name
 		e.Reason = "allowed, through " + allowed.Name + " (the first allowed candidate in name order)"
+		if p.Kind == auth.KindUser || p.Kind == auth.KindServiceAccount {
+			var names []string
+			for i, r := range cands {
+				if results[i] == "" {
+					names = append(names, r.Name)
+				}
+			}
+			e.Note = "a token of " + as + " whose repos include none of " + strings.Join(names, ", ") +
+				" is still refused (denied_actor)"
+		}
 	case !from.IsValid() && hasResult(results, "denied_client"):
 		// The listener decides with the TCP peer's address, which the check
 		// does not have: a repo that sets clients could still allow it.
@@ -220,5 +243,8 @@ func (e Explanation) Text() string {
 		fmt.Fprintf(&b, "  %s: %s\n", c.Repo, c.Reason)
 	}
 	b.WriteString(e.Reason + "\n")
+	if e.Note != "" {
+		b.WriteString("note: " + e.Note + "\n")
+	}
 	return b.String()
 }
