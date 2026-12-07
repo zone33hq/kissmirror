@@ -14,6 +14,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/format/pypi"
 	"github.com/zone33hq/kissmirror/internal/format/raw"
 	"github.com/zone33hq/kissmirror/internal/format/rpm"
+	"github.com/zone33hq/kissmirror/internal/format/tunnel"
 	"github.com/zone33hq/kissmirror/internal/guides"
 	"github.com/zone33hq/kissmirror/internal/metrics"
 )
@@ -35,6 +36,7 @@ func newFormats(deps format.Deps) map[string]format.Format {
 		rpm.New(deps),
 		maven.New(deps),
 		hf.New(deps),
+		tunnel.New(deps),
 	} {
 		out[f.Name()] = f
 	}
