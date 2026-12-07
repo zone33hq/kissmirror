@@ -5,6 +5,8 @@ package e2e
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -115,6 +117,16 @@ type instance struct {
 	// write in npm-local alone (hosted_npm_test.go).
 	writer string
 
+	// tunnels are the tunnel rows' instances and fixtures (tunnel_test.go),
+	// on the open instance and on the tunnel instances themselves.
+	tunnels *tunnels
+	// tunnelOnly marks a tunnel instance: its configuration has no repo
+	// with a listener of its own, and a tunnel listener, whose port
+	// tunnelPort is. tlsPool trusts its certificate when it serves TLS.
+	tunnelOnly bool
+	tunnelPort string
+	tlsPool    *x509.CertPool
+
 	logMu sync.Mutex
 	log   strings.Builder // the binary's standard error, one JSON line each
 }
@@ -198,6 +210,7 @@ func start(t *testing.T, m *Matrix) *instance {
 	in.closed.close(t, m)
 	in.openMetrics(t)
 	in.closed.closeHosted(t)
+	in.tunnels = startTunnels(t)
 	return in
 }
 
@@ -265,16 +278,21 @@ func (in *instance) launch(t *testing.T, upgrade bool) {
 	in.byName["docker"].Listen = net.JoinHostPort("0.0.0.0", in.repoPort)
 	in.setRepoListeners()
 
-	// Ruling 7: on Linux the containers share the host's network stack; on
-	// macOS they reach the host by name, and the listener is on 0.0.0.0 for
-	// exactly that.
+	in.reach(t, "http")
+}
+
+// reach is how the containers reach the instance's main listener, which
+// serves scheme. Ruling 7: on Linux the containers share the host's network
+// stack; on macOS they reach the host by name, and the listener is on
+// 0.0.0.0 for exactly that.
+func (in *instance) reach(t *testing.T, scheme string) {
 	if runtime.GOOS == "linux" {
 		in.netArgs = []string{"--network", "host"}
-		in.host = "http://" + in.addr
+		in.host = scheme + "://" + in.addr
 	} else {
 		in.netArgs = []string{"--add-host=host.docker.internal:host-gateway"}
 		_, port, _ := net.SplitHostPort(in.addr)
-		in.host = "http://host.docker.internal:" + port
+		in.host = scheme + "://host.docker.internal:" + port
 	}
 	t.Logf("KissMirror on %s; containers reach it at %s", in.addr, in.host)
 }
@@ -387,12 +405,18 @@ func (in *instance) serve(t *testing.T, cfgPath string) {
 	}
 
 	// The first `listening` line is the main listener's, with the admin
-	// one's address; one more follows per repo with a listener of its own.
-	type listening struct{ Msg, Addr, Admin, Repo string }
+	// one's address; one more follows per repo with a listener of its own,
+	// and one for the tunnel listener when there is one.
+	type listening struct{ Msg, Addr, Admin, Repo, Tunnel string }
+	own := repoListeners()
+	if in.tunnelOnly {
+		own = nil
+	}
 	var (
 		done     = make(chan struct{})
 		listened = make(chan listening, 1)
-		repoLn   = make(chan listening, len(repoListeners()))
+		repoLn   = make(chan listening, len(own))
+		tunnelLn = make(chan listening, 1)
 	)
 	go func() {
 		defer close(done)
@@ -411,6 +435,9 @@ func (in *instance) serve(t *testing.T, cfgPath string) {
 			ch := listened
 			if rec.Repo != "" {
 				ch = repoLn
+			}
+			if rec.Tunnel != "" {
+				ch = tunnelLn
 			}
 			select {
 			case ch <- rec:
@@ -449,29 +476,49 @@ func (in *instance) serve(t *testing.T, cfgPath string) {
 		t.Fatal("kissmirror serve never logged a listening address")
 	}
 	in.repoPorts = map[string]string{}
-	for len(in.repoPorts) < len(repoListeners()) {
+	for len(in.repoPorts) < len(own) {
 		select {
 		case rec := <-repoLn:
 			_, port, err := net.SplitHostPort(rec.Addr)
-			if err != nil || !slices.Contains(repoListeners(), rec.Repo) {
-				t.Fatalf("the repo listener line %+v is not the host:port of a repo of %v", rec, repoListeners())
+			if err != nil || !slices.Contains(own, rec.Repo) {
+				t.Fatalf("the repo listener line %+v is not the host:port of a repo of %v", rec, own)
 			}
 			in.repoPorts[rec.Repo] = port
 		case <-done:
-			t.Fatalf("kissmirror serve exited before the own listeners of %v were up", repoListeners())
+			t.Fatalf("kissmirror serve exited before the own listeners of %v were up", own)
 		case <-time.After(30 * time.Second):
-			t.Fatalf("kissmirror serve never logged the own listeners of %v: %v", repoListeners(), in.repoPorts)
+			t.Fatalf("kissmirror serve never logged the own listeners of %v: %v", own, in.repoPorts)
 		}
 	}
 	in.repoPort = in.repoPorts["docker"]
+	if in.cfg.Tunnel.Listen != "" {
+		select {
+		case rec := <-tunnelLn:
+			_, port, err := net.SplitHostPort(rec.Tunnel)
+			if err != nil {
+				t.Fatalf("the tunnel listener line names %q, not host:port", rec.Tunnel)
+			}
+			in.tunnelPort = port
+		case <-done:
+			t.Fatal("kissmirror serve exited before the tunnel listener was up")
+		case <-time.After(30 * time.Second):
+			t.Fatal("kissmirror serve never logged the tunnel listener")
+		}
+	}
 	in.waitHealthy(t)
 }
 
 func (in *instance) waitHealthy(t *testing.T) {
 	t.Helper()
+	url, client := "http://"+in.addr+"/_health", http.DefaultClient
+	if in.tlsPool != nil {
+		// A TLS instance's certificate names 127.0.0.1 (tunnel_test.go).
+		url = "https://" + in.addr + "/_health"
+		client = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: in.tlsPool}}}
+	}
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		resp, err := http.Get("http://" + in.addr + "/_health")
+		resp, err := client.Get(url)
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {

@@ -75,6 +75,8 @@ func (in *instance) countsFor(r *Row) snapshotter {
 		return in.maven
 	case "hf":
 		return hubFamily{in.hub, r.Family}
+	case "tunnel":
+		return noCounts{}
 	}
 	return in.fixtureFor(r)
 }

@@ -167,6 +167,11 @@ type Row struct {
 	MavenGeneration string        `yaml:"maven_generation"`
 	MavenProject    *MavenProject `yaml:"maven_project"`
 
+	// TunnelTLS runs a tunnel row against the TLS tunnel listener rather
+	// than the plain-HTTP one (tunnel spec §5.2, §10): the TLS twin of a
+	// client that speaks TLS to its proxy.
+	TunnelTLS bool `yaml:"tunnel_tls"`
+
 	// Family is the fixture project family this row installs; it defaults to
 	// the row's id, so that rows can run in parallel and still assert what
 	// their own client made the fixture serve.
@@ -263,6 +268,9 @@ type Assert struct {
 	// Audit are records the row's writes must have left in the audit log
 	// (hosted spec §7.3).
 	Audit []AuditAssert `yaml:"audit"`
+	// TunnelResults are the results of tunnel spec §9.1 the row's tunnel
+	// listener must have logged a request line with once the row ran.
+	TunnelResults []string `yaml:"tunnel_results"`
 }
 
 // RegistryAssert is what an oci row made the fixture registries serve,
@@ -498,6 +506,12 @@ func (r *Row) normalise() error {
 	}
 	if r.Format == "hf" {
 		return r.normaliseHF()
+	}
+	if r.Format != "tunnel" && (r.TunnelTLS || len(r.Assert.TunnelResults) > 0) {
+		return fmt.Errorf("tunnel_tls and tunnel_results are for tunnel rows")
+	}
+	if r.Format == "tunnel" {
+		return r.normaliseTunnel()
 	}
 	if r.Format == "raw" && r.Repo != "" && r.Registry == "" && len(r.SnippetRepos) == 0 && r.MoveTag == nil {
 		return nil // a row of a hosted raw repo names it (hosted_test.go)

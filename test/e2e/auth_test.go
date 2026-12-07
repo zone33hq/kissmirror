@@ -125,6 +125,9 @@ func (in *instance) cli(t *testing.T, args ...string) string {
 
 // forRow is the instance a row runs against.
 func (in *instance) forRow(r *Row) *instance {
+	if r.Format == "tunnel" {
+		return in.tunnels.forRow(r)
+	}
 	if r.Auth != "" {
 		return in.closed
 	}
