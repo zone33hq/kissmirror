@@ -16,6 +16,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/authz"
 	"github.com/zone33hq/kissmirror/internal/config"
 	"github.com/zone33hq/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/tunnel"
 )
 
 var rootCaller = authz.Caller{Principal: auth.Root, Via: audit.ViaCLI}
@@ -491,5 +492,72 @@ func TestFilterHidesTunnelFromStar(t *testing.T) {
 	i := slices.IndexFunc(payer.Repos, func(r RepoDoc) bool { return r.Name == "payments" })
 	if i < 0 || payer.Repos[i].Tunnel == nil || len(payer.Events) != 1 {
 		t.Errorf("a viewer granted payments sees %+v, events %+v", payer.Repos, payer.Events)
+	}
+}
+
+// An admin sees a tunnel repo's card without reading the repo (tunnel spec
+// §18.4), and /_guides/<repo>/ refuses whoever cannot read it: the card
+// links and shows the guides only to a viewer granted the repo by name.
+func TestTunnelCardGuidesOnlyForReaders(t *testing.T) {
+	deps, _ := testDeps(t)
+	payments := &config.Repo{Name: "payments", Format: config.FormatTunnel}
+	if err := payments.SetTunnel([]string{"api.stripe.com:443"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	deps.Config.Repos = append(deps.Config.Repos, payments)
+	deps.Guides.Add(config.FormatTunnel, fakeTemplate{env: "curl", title: "curl"})
+	deps.Tunnels = func(string) tunnel.Figures { return tunnel.Figures{Open: 1} }
+	dir := t.TempDir()
+	st, err := auth.OpenFileStore(filepath.Join(dir, "auth"), func() time.Time { return testTime })
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := audit.Open(filepath.Join(dir, "audit"), audit.Options{Now: func() time.Time { return testTime }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { log.Close() })
+	az := authz.New(authz.Options{Store: st, Audit: log, Config: deps.Config, Now: func() time.Time { return testTime }, PasswordIterations: 1})
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(az.Bootstrap(ctx))
+	must(az.CreateGroup(ctx, rootCaller, "payers", ""))
+	must(az.Grant(ctx, rootCaller, "payers", "payments", auth.Read))
+	must(az.CreateServiceAccount(ctx, rootCaller, "payer", "", "", []string{"payers"}))
+	must(az.CreateServiceAccount(ctx, rootCaller, "ops", "", "", []string{auth.AdminsGroup}))
+	deps.Authz = az
+
+	sa := func(name string) auth.Principal { return auth.Principal{Name: name, Kind: auth.KindServiceAccount} }
+	for _, c := range []struct {
+		who    string
+		p      auth.Principal
+		guides bool
+	}{
+		{"an admins member", sa("ops"), false},
+		{"a viewer granted payments by name", sa("payer"), true},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r = r.WithContext(authz.WithCaller(r.Context(), authz.Caller{Principal: c.p, Via: audit.ViaAPI}))
+		w := httptest.NewRecorder()
+		Handler(deps).ServeHTTP(w, r)
+		body := w.Body.String()
+		i := strings.Index(body, `id="repo-payments"`)
+		if w.Code != http.StatusOK || i < 0 {
+			t.Fatalf("%s: status %d, no card for payments", c.who, w.Code)
+		}
+		card := body[i:]
+		if j := strings.Index(card[1:], `id="repo-`); j >= 0 {
+			card = card[:j+1]
+		}
+		links := strings.Contains(card, "/_guides/payments/")
+		shown := strings.Contains(card, "point a client at this repo")
+		if links != c.guides || shown != c.guides {
+			t.Errorf("%s: guide links %v, guide shown %v, want %v", c.who, links, shown, c.guides)
+		}
 	}
 }

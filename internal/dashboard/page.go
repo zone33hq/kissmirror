@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zone33hq/kissmirror/internal/auth"
 	"github.com/zone33hq/kissmirror/internal/config"
 	"github.com/zone33hq/kissmirror/internal/guides"
 )
@@ -283,9 +284,11 @@ func build(d Deps, doc StatusDoc, r *http.Request) pageData {
 				Refused: count(int64(t.Refused24h)), In: humanBytes(t.BytesIn24h), Out: humanBytes(t.BytesOut24h),
 			}
 			pr.Size, pr.Objects, pr.Packages, pr.LastUsed = "", "", "", ""
-			pr.Guide, pr.Links = guideFor(d, rd.Name, host)
-			if p.Operator != nil {
-				pr.GuidesURL = "/_admin/guides#repo-" + rd.Name
+			// An admin sees the card without reading the repo (tunnel spec
+			// §18.4), and /_guides/ refuses whoever cannot read it: the
+			// guides are shown to those they open for only.
+			if readsRepo(d, r, rd.Name) {
+				pr.Guide, pr.Links = guideFor(d, rd.Name, host)
 			}
 			p.Repos = append(p.Repos, pr)
 			p.Cards = append(p.Cards, pr)
@@ -476,6 +479,17 @@ func operatorOf(d Deps, r *http.Request) (string, *pageOperator) {
 // guideFor is the repo's default guide — its format's first environment — and
 // the links to every guide it has (spec §11.3). A user who has just installed
 // KissMirror lands on this page: the snippet to copy must be on it.
+// readsRepo is /_guides/'s own rule for r's viewer: read on repo.
+func readsRepo(d Deps, r *http.Request, repo string) bool {
+	if d.Authz == nil {
+		return true
+	}
+	if r == nil {
+		return false
+	}
+	return d.Authz.Allowed(viewer(d, r), repo, auth.Read)
+}
+
 func guideFor(d Deps, repo, host string) (*pageGuide, []pageLink) {
 	if d.Guides == nil || d.Config == nil {
 		return nil, nil
