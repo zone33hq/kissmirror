@@ -856,8 +856,10 @@ func TestServeTunnelStatusFigures(t *testing.T) {
 		t.Errorf("while the tunnel is open: %+v", f)
 	}
 	a.conn.Close()
+	// The tunnel leaves the open list a moment before its record, which
+	// carries the bytes, is observed: wait for both.
 	var f *dashboard.TunnelDoc
-	eventually(t, "the tunnel to end", func() bool { f = figures(); return f.Open == 0 })
+	eventually(t, "the tunnel to end", func() bool { f = figures(); return f.Open == 0 && f.BytesIn24h > 0 })
 	if f.Opened24h != 1 || f.BytesIn24h == 0 || f.BytesOut24h == 0 {
 		t.Errorf("after the tunnel ended: %+v", f)
 	}

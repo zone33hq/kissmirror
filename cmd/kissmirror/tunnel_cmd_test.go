@@ -109,7 +109,7 @@ func TestServeTunnelLs(t *testing.T) {
 	}
 	out := mustRun(t, in.instance, "tunnel", "ls")
 	lines := strings.Split(out, "\n")
-	if len(lines) != 2 || strings.Join(strings.Fields(lines[1])[:4], " ") != "office office.test anonymous 127.0.0.1" ||
+	if len(lines) != 2 || strings.Join(strings.Fields(lines[1])[:4], " ") != "office office.test:443 anonymous 127.0.0.1" ||
 		!strings.HasSuffix(strings.Join(strings.Fields(lines[1]), " "), "0 B 0 B") {
 		t.Errorf("one tunnel:\n%s", out)
 	}
