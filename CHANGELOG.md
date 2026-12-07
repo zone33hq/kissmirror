@@ -17,4 +17,4 @@ may break what a major one would, and its "Upgrade notes" say how to move.
   of hosts written in the configuration, for the accounts granted the repo by
   name, so that an isolated network needs one way out. Off unless
   `tunnel.listen` and a tunnel repo are configured. With a tunnel repo
-  configured, /_metrics also requires read on every tunnel repo by name.
+  configured, `/_metrics` also requires read on every tunnel repo by name.

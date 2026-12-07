@@ -274,7 +274,7 @@ func (s *Service) Level(p auth.Principal, repo string) auth.Level {
 // For auth.AllRepos it is the hosted-aware level, which tunnel repos do not
 // change (tunnel spec §18.5): they hold no object, so a search and the Access
 // report keep their meaning. /_metrics, whose series name tunnel repos, asks
-// for them by name itself (TunnelReposReadable).
+// for them by name itself (ReadsEveryTunnelRepo).
 func (s *Service) LevelIn(r auth.Rights, repo string) auth.Level {
 	l, _ := s.SourceIn(r, repo)
 	return l

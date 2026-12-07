@@ -785,8 +785,6 @@ func TestServePanicIsContained(t *testing.T) {
 	}
 }
 
-// CloseAll during a dial ends it as a shutdown: not a dial_error, nothing
-// written, nothing audited.
 // A dial that succeeds after CloseAll has run is a shutdown too, not a
 // client that left: the destination conn is closed, nothing is written, and
 // nothing is audited.
@@ -806,6 +804,8 @@ func TestServeCloseAllAfterDial(t *testing.T) {
 	}
 }
 
+// CloseAll during a dial ends it as a shutdown: not a dial_error, nothing
+// written, nothing audited.
 func TestServeCloseAllDuringDial(t *testing.T) {
 	h := newHarness(t, harnessOpts{})
 	c := h.dial()
