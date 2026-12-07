@@ -248,3 +248,67 @@ func TestDialErrors(t *testing.T) {
 		t.Fatalf("got %v, want DialError{Timeout: false}", err)
 	}
 }
+
+// An IPv4-mapped answer is judged, and dialled, as the IPv4 address it
+// carries (spec §7.2).
+func TestDialIPv4Mapped(t *testing.T) {
+	f := &fakeDial{}
+	d := &Dialer{Resolver: fakeResolver{"a.test": addrs("::ffff:127.0.0.1")}, Dial: f.dial}
+	_, _, err := d.DialChecked(context.Background(), "a.test", 443, true)
+	var ae *AddressError
+	if !errors.As(err, &ae) || ae.Class != "loopback" {
+		t.Fatalf("got %v, want loopback AddressError", err)
+	}
+	if len(f.calls()) != 0 {
+		t.Fatalf("dialled %v", f.calls())
+	}
+
+	f = &fakeDial{}
+	d = &Dialer{Resolver: fakeResolver{"a.test": addrs("::ffff:203.0.113.5")}, Dial: f.dial}
+	conn, _, err := d.DialChecked(context.Background(), "a.test", 443, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if got := f.calls(); len(got) != 1 || got[0] != "203.0.113.5:443" {
+		t.Fatalf("dialled %v, want exactly 203.0.113.5:443", got)
+	}
+}
+
+type deadlineResolver struct{ deadline time.Time }
+
+func (r *deadlineResolver) LookupNetIP(ctx context.Context, _, _ string) ([]netip.Addr, error) {
+	r.deadline, _ = ctx.Deadline()
+	return addrs("203.0.113.5"), nil
+}
+
+// Resolution has its own 5 s bound (spec §8.1).
+func TestDialResolutionTimeout(t *testing.T) {
+	r := &deadlineResolver{}
+	d := &Dialer{Resolver: r, Dial: (&fakeDial{}).dial}
+	conn, _, err := d.DialChecked(context.Background(), "a.test", 443, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if r.deadline.IsZero() {
+		t.Fatal("lookup context has no deadline")
+	}
+	if left := time.Until(r.deadline); left > 5*time.Second || left < 4*time.Second {
+		t.Fatalf("lookup deadline %v away, want about 5 s", left)
+	}
+}
+
+func TestDialBadPort(t *testing.T) {
+	for _, port := range []int{0, -1, 65536} {
+		r := &deadlineResolver{}
+		f := &fakeDial{}
+		d := &Dialer{Resolver: r, Dial: f.dial}
+		if _, _, err := d.DialChecked(context.Background(), "a.test", port, false); err == nil {
+			t.Errorf("port %d accepted", port)
+		}
+		if !r.deadline.IsZero() || len(f.calls()) != 0 {
+			t.Errorf("port %d: resolved or dialled before refusing", port)
+		}
+	}
+}

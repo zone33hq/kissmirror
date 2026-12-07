@@ -21,6 +21,9 @@ var sharedSpace = netip.MustParsePrefix("100.64.0.0/10")
 func Classify(a netip.Addr) (class string, private bool) {
 	a = a.Unmap()
 	switch {
+	case !a.IsValid():
+		// A zero Addr matches no other rule; it must not read as public.
+		return "invalid", false
 	case a.IsLoopback():
 		return "loopback", false
 	case a.IsUnspecified():

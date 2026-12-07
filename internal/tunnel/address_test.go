@@ -44,3 +44,11 @@ func TestAddressErrorText(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+// A zero Addr is not a public address: nothing may be dialled for it.
+func TestClassifyInvalid(t *testing.T) {
+	class, private := Classify(netip.Addr{})
+	if class != "invalid" || private {
+		t.Fatalf("Classify(zero) = %q, %v", class, private)
+	}
+}

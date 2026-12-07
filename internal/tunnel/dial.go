@@ -76,6 +76,9 @@ func ResolverFor(addr string) Resolver {
 // refused, *DNSError when the lookup fails, *DialError when every attempt
 // fails.
 func (d *Dialer) DialChecked(ctx context.Context, host string, port int, allowPrivate bool) (net.Conn, netip.AddrPort, error) {
+	if port < 1 || port > 65535 {
+		return nil, netip.AddrPort{}, fmt.Errorf("invalid port %d", port)
+	}
 	res := d.Resolver
 	if res == nil {
 		res = net.DefaultResolver
