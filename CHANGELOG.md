@@ -26,4 +26,6 @@ may break what a major one would, and its "Upgrade notes" say how to move.
   under the catalogue's, for the outbound rule, and `kissmirror init
   --formats tunnel` prints a gateway instance: the tunnel listener and one
   placeholder tunnel repo, no mirror. The MCP `repos` tool lists tunnel repos
-  with their hosts, to whoever may see them.
+  with their hosts, to whoever may see them. The dashboard shows the tunnels
+  open and their volume, and each tunnel repo's guide has snippets for curl,
+  wget, Python, Go, git and ACME clients.

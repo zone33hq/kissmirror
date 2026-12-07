@@ -140,6 +140,17 @@ repository's own path.
 - Storage is the local filesystem. S3 is designed, not built.
 - Readers are assumed to be on a trusted network: proxy repositories are
   readable anonymously unless a group says otherwise.
+- A tunnel repo carries data out as well as in: an allowed host such as an
+  object storage endpoint reaches every bucket on it, the attacker's included.
+- Behind a shared front (a CDN that routes by the inner `Host` header) a
+  tunnel to one tenant's name may reach another tenant: KissMirror sees
+  neither header.
+- A tunnel is not required to carry TLS: any protocol may run inside it, to
+  the allowed host and port only.
+- Revoking a token does not close a tunnel that is already open.
+- Behind a TCP load balancer that does not keep the source address, a tunnel
+  listener sees the balancer as its one client: `clients` and
+  `max_tunnels_per_client` then apply to everyone at once.
 
 ## More
 
