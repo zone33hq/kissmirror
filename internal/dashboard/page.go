@@ -476,9 +476,6 @@ func operatorOf(d Deps, r *http.Request) (string, *pageOperator) {
 	return "", &pageOperator{Links: links, Logout: LogoutPath, Token: token}
 }
 
-// guideFor is the repo's default guide — its format's first environment — and
-// the links to every guide it has (spec §11.3). A user who has just installed
-// KissMirror lands on this page: the snippet to copy must be on it.
 // readsRepo is /_guides/'s own rule for r's viewer: read on repo.
 func readsRepo(d Deps, r *http.Request, repo string) bool {
 	if d.Authz == nil {
@@ -490,6 +487,9 @@ func readsRepo(d Deps, r *http.Request, repo string) bool {
 	return d.Authz.Allowed(viewer(d, r), repo, auth.Read)
 }
 
+// guideFor is the repo's default guide — its format's first environment — and
+// the links to every guide it has (spec §11.3). A user who has just installed
+// KissMirror lands on this page: the snippet to copy must be on it.
 func guideFor(d Deps, repo, host string) (*pageGuide, []pageLink) {
 	if d.Guides == nil || d.Config == nil {
 		return nil, nil
