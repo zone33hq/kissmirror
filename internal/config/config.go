@@ -19,6 +19,9 @@ const (
 	FormatRPM   = "rpm"
 	FormatMaven = "maven"
 	FormatHF    = "hf"
+	// FormatTunnel is a repo that serves no objects: it is an allowlist of
+	// destinations a CONNECT may reach (tunnel spec §4).
+	FormatTunnel = "tunnel"
 )
 
 // Config is the resolved configuration: defaults applied, presets expanded,
@@ -57,6 +60,8 @@ type Config struct {
 	APK APK
 	// RPM holds the format-wide settings of the rpm spec §5.2.
 	RPM RPM
+	// Tunnel holds the settings of the tunnel listener (tunnel spec §4.2).
+	Tunnel Tunnel
 
 	// trusted is TrustedProxies parsed once, at load. It is unexported so
 	// that it can never disagree with the strings above: TrustsProxy reads
@@ -255,6 +260,17 @@ type Repo struct {
 	// RetentionMaxFraction is the safety valve of hosted spec §9.4: a pass
 	// that would delete more of the repo's units stops. In (0, 1].
 	RetentionMaxFraction float64 `yaml:"retention_max_fraction,omitempty"`
+
+	// The fields of a tunnel repo (tunnel spec §4.2, tunnel.go). Hosts and
+	// Clients are kept as the file wrote them, which is what Show writes;
+	// the parsed forms beside them are set by SetTunnel only, so that the two
+	// cannot disagree.
+	Hosts        []string `yaml:"hosts,omitempty"`
+	Clients      []string `yaml:"clients,omitempty"`
+	AllowPrivate bool     `yaml:"allow_private,omitempty"`
+
+	tunnelHosts []TunnelHost
+	clients     []netip.Prefix
 }
 
 // OCI is the format-wide configuration of the OCI spec §5.2.

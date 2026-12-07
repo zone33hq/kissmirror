@@ -39,8 +39,10 @@ type showDoc struct {
 	// of the file or of the variable is written (step-3 spec §4).
 	AdminUI AdminUI `yaml:"admin_ui"`
 	// Auth is written whole, for the reason APT is.
-	Auth  AuthSettings `yaml:"auth"`
-	Repos *yaml.Node   `yaml:"repos"`
+	Auth AuthSettings `yaml:"auth"`
+	// Tunnel is written whole, for the reason APT is (tunnel spec §4.3).
+	Tunnel Tunnel     `yaml:"tunnel"`
+	Repos  *yaml.Node `yaml:"repos"`
 }
 
 // Show writes the effective configuration as YAML. The output is a valid
@@ -73,6 +75,16 @@ func (c *Config) Show(w io.Writer) error {
 			repos.Content = append(repos.Content, key, &value)
 			continue
 		}
+		// A tunnel repo is its hosts, its clients and allow_private: the
+		// upstreams and unused_days it cannot have would be refused by a
+		// reload (tunnel spec §4.3).
+		if r.Tunnel() {
+			mapDelete(&value, "unused_days")
+			mapDelete(&value, "upstreams")
+			key := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: r.Name}
+			repos.Content = append(repos.Content, key, &value)
+			continue
+		}
 		switch r.Format {
 		case FormatOCI:
 			if err := showOCIUpstreams(&value, r.Upstreams); err != nil {
@@ -93,7 +105,7 @@ func (c *Config) Show(w io.Writer) error {
 		Log:            c.Log, Egress: c.Egress, Cleanup: c.Cleanup, OCI: c.OCI, AdminUI: c.AdminUI, Repos: repos,
 		APT: c.APT, Auth: c.Auth,
 		APK: c.APK,
-		RPM: c.RPM,
+		RPM: c.RPM, Tunnel: c.Tunnel,
 	}
 	enc := yaml.NewEncoder(w)
 	enc.SetIndent(2)

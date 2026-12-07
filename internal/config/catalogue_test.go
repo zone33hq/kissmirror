@@ -295,7 +295,7 @@ func TestBuiltinRepoKeepsItsFormat(t *testing.T) {
 		"repos: { quay: { format: pypi, enabled: false } }": "repos.quay: format pypi differs from the built-in repo quay (oci); give your own repo another name",
 		// An empty format is not another format: it is the ordinary
 		// invalid-format error, without an empty name in the sentence.
-		`repos: { pypi: { format: "" } }`: `repos.pypi: format must be "pypi", "raw", "oci", "npm", "apt", "apk", "rpm", "maven" or "hf", not ""`,
+		`repos: { pypi: { format: "" } }`: `repos.pypi: format must be "pypi", "raw", "oci", "npm", "apt", "apk", "rpm", "maven", "hf" or "tunnel", not ""`,
 	} {
 		_, err := loadString(t, "data: /d\n"+text+"\n", nil)
 		if err == nil || !strings.HasSuffix(err.Error(), want) {

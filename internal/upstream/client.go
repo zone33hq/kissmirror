@@ -266,28 +266,11 @@ func proxyFunc(e config.Egress) (func(*http.Request) (*url.URL, error), error) {
 		u.User = url.UserPassword(e.ProxyAuth.Username, e.ProxyAuth.Password())
 	}
 	return func(r *http.Request) (*url.URL, error) {
-		if bypassProxy(e.NoProxy, r.URL.Hostname()) {
+		if config.BypassProxy(e.NoProxy, r.URL.Hostname()) {
 			return nil, nil
 		}
 		return u, nil
 	}, nil
-}
-
-// bypassProxy reports whether host matches an entry of no_proxy: "*", the
-// host itself, or a domain it belongs to ("corp.example" and ".corp.example"
-// both match "nexus.corp.example").
-func bypassProxy(noProxy []string, host string) bool {
-	host = strings.ToLower(host)
-	for _, entry := range noProxy {
-		entry = strings.ToLower(strings.TrimSpace(entry))
-		if entry == "*" || entry == host {
-			return true
-		}
-		if entry != "" && strings.HasSuffix(host, "."+strings.TrimPrefix(entry, ".")) {
-			return true
-		}
-	}
-	return false
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
