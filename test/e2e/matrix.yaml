@@ -27,6 +27,21 @@
 #   .Family .App .Lib .Core .AppMod .LibMod .CoreMod .AppVersion
 # and, for the npm rows (npm spec §9.2):
 #   .Registry .NPMApp .NPMLib .NPMCore .NPMUtil .NPMAppVersion .PackageJSON .Lockfile
+# and, for the tunnel rows (tunnel spec §10):
+#   .TunnelURL .OriginHost .OriginCA .TunnelCA .PebbleHost .PebbleAddr
+#
+# `fixtures:` are the images the harness itself runs, pinned like the rows'
+# and bumped by the same bot: Pebble, the ACME directory of the tunnel-acme
+# rows, and the relay that is the only other member of their internal
+# network (tunnel_acme_test.go).
+
+fixtures:
+  pebble:
+    ref: ghcr.io/letsencrypt/pebble:2.10.3 # 2026-12-07
+    digest: sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
+  relay:
+    ref: alpine:3 # the alpine rows' pin
+    digest: sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
 
 rows:
   # ---------------------------------------------------------------- pip, distributions
@@ -7532,3 +7547,344 @@ rows:
         hf_files_first_min: 1
         hf_requests_last: 0
         hf_file_repeats_max: 1
+
+  # ---------------------------------------------------------------- tunnel (tunnel spec §10, §14)
+  #
+  # The tunnel rows run against instances of their own (tunnel_test.go): a
+  # plain-HTTP tunnel listener, and a TLS one for `tunnel_tls: true`. Their
+  # repo `payments` lists the fixture origin and loopback.tunnel.test, with
+  # allow_private, and the service account tunnel-ci is granted it by name:
+  # its token is the row's KISSMIRROR_TOKEN (`auth: token`). KissMirror
+  # resolves the names through a fixture DNS server (tunnel.resolver); the
+  # container never does, a CONNECT carries the name. .OriginHost is
+  # origin.tunnel.test and the port the origin took; .OriginCA is the PEM of
+  # the origin's test CA and .TunnelCA that of the TLS listener's ("" on the
+  # plain one). The snippets run as printed: each row trusts the two CAs
+  # through its setup, never through the snippet.
+
+  - id: tunnel-curl
+    title: "curl 8.22 on curlimages/curl through the plain-HTTP tunnel listener: the guide's CONNECT with a token, then a loopback address and a host outside the repo refused with a 403"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: quick
+    format: tunnel
+    guide: curl
+    auth: token
+    snippets: [curl, curl.token]
+    setup: |
+      cat > ca.pem <<'KM_CA'
+      {{.OriginCA}}{{.TunnelCA}}KM_CA
+      # curl's own configuration file: CURL_CA_BUNDLE reaches the target
+      # only, proxy-cacert is what an https:// proxy is verified with.
+      printf 'cacert = "%s"\nproxy-cacert = "%s"\n' {{.Work}}/ca.pem {{.Work}}/ca.pem > "$HOME/.curlrc"
+    script: &tunnel-curl-script |
+      sh -e snippets/curl > curl.out
+      cat curl.out
+      grep -qx 'KM-TUNNEL-ORIGIN-OK' curl.out && echo KM-CURL-OK
+      sh -e snippets/curl.token | grep -qx 'KM-TUNNEL-ORIGIN-OK' && echo KM-CURL-TOKEN-OK
+      # The address rules (tunnel spec §7.2): loopback.tunnel.test is in the
+      # repo and resolves to 127.0.0.1, which allow_private never lets through.
+      curl -sS -o /dev/null --proxy {{.TunnelURL}} --proxy-user "token:$KISSMIRROR_TOKEN" https://loopback.tunnel.test/ > loopback.out 2>&1 || true
+      cat loopback.out
+      grep -q 'CONNECT tunnel failed, response 403' loopback.out && echo KM-LOOPBACK-REFUSED
+      # A host in no tunnel repo: the §6.2 403, before any address is looked up.
+      curl -sS -o /dev/null --proxy {{.TunnelURL}} --proxy-user "token:$KISSMIRROR_TOKEN" https://evil.tunnel.test/ > evil.out 2>&1 || true
+      cat evil.out
+      grep -q 'CONNECT tunnel failed, response 403' evil.out && echo KM-EVIL-REFUSED
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-CURL-OK, KM-CURL-TOKEN-OK, KM-LOOPBACK-REFUSED, KM-EVIL-REFUSED, KM-OK]
+      tunnel_results: [tunnel, denied_address, denied_host]
+
+  - id: tunnel-curl-tls
+    title: "curl 8.22 on curlimages/curl through the TLS tunnel listener: the same CONNECTs inside a TLS session with the proxy"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: full
+    format: tunnel
+    tunnel_tls: true
+    guide: curl
+    auth: token
+    snippets: [curl, curl.token]
+    setup: |
+      cat > ca.pem <<'KM_CA'
+      {{.OriginCA}}{{.TunnelCA}}KM_CA
+      printf 'cacert = "%s"\nproxy-cacert = "%s"\n' {{.Work}}/ca.pem {{.Work}}/ca.pem > "$HOME/.curlrc"
+    script: *tunnel-curl-script
+    assert:
+      stdout_contains: [KM-CURL-OK, KM-CURL-TOKEN-OK, KM-LOOPBACK-REFUSED, KM-EVIL-REFUSED, KM-OK]
+      tunnel_results: [tunnel, denied_address, denied_host]
+
+  - id: tunnel-wget
+    title: "GNU wget 1.21 on Debian 12 (buildpack-deps:bookworm-curl): https_proxy from the environment, plain HTTP only since wget speaks no TLS to its proxy (tunnel spec §5.2)"
+    image: buildpack-deps
+    tag: bookworm-curl
+    digest: sha256:5135e67ffae6dc97b3d17d6d5b2b64bff157327afb8c8c3a19d0bbb44ee1899d
+    tier: full
+    format: tunnel
+    guide: wget
+    auth: token
+    snippets: [wget.env]
+    setup: |
+      cat > ca.pem <<'KM_CA'
+      {{.OriginCA}}{{.TunnelCA}}KM_CA
+    script: |
+      wget --version | head -1
+      . ./snippets/wget.env
+      wget -qO- --ca-certificate={{.Work}}/ca.pem https://{{.OriginHost}}/ | tee wget.out
+      grep -qx 'KM-TUNNEL-ORIGIN-OK' wget.out && echo KM-WGET-OK
+    assert:
+      stdout_contains: [KM-WGET-OK]
+      tunnel_results: [tunnel]
+
+  - id: tunnel-python
+    title: "Python 3.13 (python:3.13-slim), the requests vendored by pip: HTTPS_PROXY with the token in the URL, through the plain-HTTP tunnel listener"
+    image: python
+    tag: 3.13-slim
+    digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    tier: full
+    format: tunnel
+    guide: python
+    auth: token
+    snippets: [python.env]
+    setup: |
+      cat > ca.pem <<'KM_CA'
+      {{.OriginCA}}{{.TunnelCA}}KM_CA
+    # pip._vendor.requests is requests itself, with its environment handling
+    # and pip's own urllib3 (Plan W ruling W1): the row stays offline. The
+    # first line prints both versions.
+    script: &tunnel-python-script |
+      python3 -c "from pip._vendor import requests, urllib3; print('requests', requests.__version__, 'urllib3', urllib3.__version__)"
+      . ./snippets/python.env
+      python3 -c "from pip._vendor import requests; print(requests.get('https://{{.OriginHost}}/', verify='{{.Work}}/ca.pem').text)" | tee python.out
+      grep -qx 'KM-TUNNEL-ORIGIN-OK' python.out && echo KM-PYTHON-OK
+    assert:
+      stdout_contains: [KM-PYTHON-OK]
+      stdout_absent: [Traceback]
+      tunnel_results: [tunnel]
+
+  - id: tunnel-python-tls
+    title: "Python 3.13 (python:3.13-slim), the requests vendored by pip: HTTPS_PROXY as https://, through the TLS tunnel listener"
+    image: python
+    tag: 3.13-slim
+    digest: sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0
+    tier: full
+    format: tunnel
+    tunnel_tls: true
+    guide: python
+    auth: token
+    snippets: [python.env]
+    setup: |
+      cat > ca.pem <<'KM_CA'
+      {{.OriginCA}}{{.TunnelCA}}KM_CA
+    script: *tunnel-python-script
+    assert:
+      stdout_contains: [KM-PYTHON-OK]
+      stdout_absent: [Traceback]
+      tunnel_results: [tunnel]
+
+  - id: tunnel-go
+    title: "Go 1.26 net/http (golang:1.26): HTTPS_PROXY, the token sent on the first CONNECT, through the plain-HTTP tunnel listener"
+    image: golang
+    tag: "1.26"
+    digest: sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
+    tier: full
+    format: tunnel
+    guide: go
+    auth: token
+    snippets: [go.env]
+    setup: &tunnel-go-setup |
+      cat > ca.pem <<'KM_CA'
+      {{.OriginCA}}{{.TunnelCA}}KM_CA
+      # The guide's own trust setting for a private CA.
+      export SSL_CERT_FILE={{.Work}}/ca.pem
+      mkdir -p probe
+      cat > probe/main.go <<'KM_GO'
+      package main
+
+      import ("fmt"; "io"; "net/http"; "os")
+
+      func main() {
+      	resp, err := http.Get("https://{{.OriginHost}}/")
+      	if err != nil { fmt.Println(err); os.Exit(1) }
+      	defer resp.Body.Close()
+      	b, _ := io.ReadAll(resp.Body)
+      	fmt.Print(string(b))
+      }
+      KM_GO
+    script: &tunnel-go-script |
+      go version
+      . ./snippets/go.env
+      (cd probe && go run main.go) | tee go.out
+      grep -qx 'KM-TUNNEL-ORIGIN-OK' go.out && echo KM-GO-OK
+    assert:
+      stdout_contains: [KM-GO-OK]
+      tunnel_results: [tunnel]
+
+  - id: tunnel-go-tls
+    title: "Go 1.26 net/http (golang:1.26): HTTPS_PROXY as https://, through the TLS tunnel listener"
+    image: golang
+    tag: "1.26"
+    digest: sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
+    tier: full
+    format: tunnel
+    tunnel_tls: true
+    guide: go
+    auth: token
+    snippets: [go.env]
+    setup: *tunnel-go-setup
+    script: *tunnel-go-script
+    assert:
+      stdout_contains: [KM-GO-OK]
+      tunnel_results: [tunnel]
+
+  - id: tunnel-git
+    title: "git 2.39 on Debian 12 (buildpack-deps:bookworm-scm): http.<url>.proxy for one host, ls-remote and a clone over dumb HTTP through the plain-HTTP tunnel listener"
+    image: buildpack-deps
+    tag: bookworm-scm
+    digest: sha256:c1074fbc2283024832adb97a9dab3f7717bbbb49e606cd00ccbfcdcb4ca92c8d
+    tier: full
+    format: tunnel
+    guide: git
+    auth: token
+    snippets: [git.config]
+    setup: &tunnel-git-setup |
+      cat > ca.pem <<'KM_CA'
+      {{.OriginCA}}{{.TunnelCA}}KM_CA
+      # The target's CA and the proxy's, as the guide's pitfalls name them
+      # (http.sslCAInfo, http.proxySSLCAInfo), from the environment.
+      export GIT_SSL_CAINFO={{.Work}}/ca.pem GIT_PROXY_SSL_CAINFO={{.Work}}/ca.pem
+      # The origin serves static files (Plan W ruling W2).
+      export GIT_SMART_HTTP=0
+    script: &tunnel-git-script |
+      git --version
+      sh -e snippets/git.config
+      git ls-remote https://{{.OriginHost}}/repo.git | tee ls-remote.out
+      grep -q 'refs/heads/main' ls-remote.out && echo KM-LS-REMOTE-OK
+      git clone -q https://{{.OriginHost}}/repo.git clone
+      grep -qx 'KM-TUNNEL-GIT-OK' clone/README && echo KM-CLONE-OK
+    assert:
+      stdout_contains: [KM-LS-REMOTE-OK, KM-CLONE-OK]
+      tunnel_results: [tunnel]
+
+  - id: tunnel-git-tls
+    title: "git 2.39 on Debian 12 (buildpack-deps:bookworm-scm): http.<url>.proxy as https://, through the TLS tunnel listener"
+    image: buildpack-deps
+    tag: bookworm-scm
+    digest: sha256:c1074fbc2283024832adb97a9dab3f7717bbbb49e606cd00ccbfcdcb4ca92c8d
+    tier: full
+    format: tunnel
+    tunnel_tls: true
+    guide: git
+    auth: token
+    snippets: [git.config]
+    setup: *tunnel-git-setup
+    script: *tunnel-git-script
+    assert:
+      stdout_contains: [KM-LS-REMOTE-OK, KM-CLONE-OK]
+      tunnel_results: [tunnel]
+
+  # The ACME rows (tunnel spec §14, criterion 6): lego obtains a certificate
+  # from a Pebble directory (the `pebble` fixture above) through the second
+  # tunnel repo of the tunnel instances, `acme`, which lists
+  # pebble.tunnel.test and the port Pebble's container was published on
+  # (.PebbleHost). `no_route: true` puts the container on an internal Docker
+  # network with no gateway, whose only other member relays the tunnel
+  # listener's port (the `relay` fixture): the row first proves that Pebble's
+  # own address (.PebbleAddr) cannot be reached from there. Pebble runs with
+  # PEBBLE_VA_ALWAYS_VALID=1 and validates nothing (Plan W ruling W3): what
+  # the row proves is that the client's calls to the directory, the orders
+  # and the downloads all go through the tunnel. lego trusts the CA of
+  # Pebble's certificate, and on the TLS listener the listener's, through
+  # LEGO_CA_CERTIFICATES in its setup.
+
+  - id: tunnel-acme
+    title: "lego 5.9 (goacme/lego) with no route but the plain-HTTP tunnel listener: HTTPS_PROXY from the guide, a certificate from a Pebble directory"
+    image: goacme/lego
+    tag: v5.9.0
+    digest: sha256:25e4405a2a400f7d6a2b2802659b72972555805eb9b91a634def160cf69a47ef
+    tier: full
+    format: tunnel
+    repo: acme
+    no_route: true
+    guide: acme
+    auth: token
+    snippets: [acme.env]
+    setup: &tunnel-acme-setup |
+      cat > ca.pem <<'KM_CA'
+      {{.OriginCA}}{{.TunnelCA}}KM_CA
+      # lego's own trust setting for a private ACME directory and proxy.
+      export LEGO_CA_CERTIFICATES={{.Work}}/ca.pem
+    script: &tunnel-acme-script |
+      /lego --version
+      # No other route: Pebble's own address, which a container on the
+      # default network reaches (the harness checks it), is unreachable here.
+      addr={{.PebbleAddr}}
+      command -v nc >/dev/null || echo KM-NO-NC
+      if nc -z -w 3 "${addr%:*}" "${addr##*:}"; then echo KM-DIRECT-ROUTE; else echo KM-NO-DIRECT-ROUTE; fi
+      . ./snippets/acme.env
+      /lego run --server https://{{.PebbleHost}}/dir --email a@example.test --domains app.example.test --http --accept-tos 2>&1 | tee lego.out
+      grep -q 'Server responded with a certificate' lego.out && echo KM-ACME-CERT-OK
+    assert:
+      stdout_contains: [KM-NO-DIRECT-ROUTE, KM-ACME-CERT-OK]
+      stdout_absent: [KM-DIRECT-ROUTE, KM-NO-NC]
+      tunnel_results: [tunnel]
+
+  - id: tunnel-acme-tls
+    title: "lego 5.9 (goacme/lego) with no route but the TLS tunnel listener: HTTPS_PROXY as https://, a certificate from a Pebble directory"
+    image: goacme/lego
+    tag: v5.9.0
+    digest: sha256:25e4405a2a400f7d6a2b2802659b72972555805eb9b91a634def160cf69a47ef
+    tier: full
+    format: tunnel
+    tunnel_tls: true
+    repo: acme
+    no_route: true
+    guide: acme
+    auth: token
+    snippets: [acme.env]
+    setup: *tunnel-acme-setup
+    script: *tunnel-acme-script
+    assert:
+      stdout_contains: [KM-NO-DIRECT-ROUTE, KM-ACME-CERT-OK]
+      stdout_absent: [KM-DIRECT-ROUTE, KM-NO-NC]
+      tunnel_results: [tunnel]
+
+  # The gateway row (tunnel spec §13.1): an instance whose configuration is
+  # what `kissmirror init --formats tunnel` prints, with its placeholder host
+  # replaced by the fixture origin and the harness's ports, data directory
+  # and resolver (tunnel_test.go, launchGateway). Its one repo is the one
+  # init names; tunnel-ci, created on the gateway itself, is granted it by
+  # name. The guide's curl reaches the origin through it, and its main
+  # listener answers /_health and serves no repo path.
+
+  - id: tunnel-gateway
+    title: "curl 8.22 on curlimages/curl against a gateway instance from init --formats tunnel: the guide's CONNECT, /_health, and 404 for a mirror's path"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: full
+    format: tunnel
+    gateway: true
+    guide: curl
+    auth: token
+    snippets: [curl]
+    setup: |
+      cat > ca.pem <<'KM_CA'
+      {{.OriginCA}}KM_CA
+      printf 'cacert = "%s"\n' {{.Work}}/ca.pem > "$HOME/.curlrc"
+    script: |
+      sh -e snippets/curl > curl.out
+      cat curl.out
+      grep -qx 'KM-TUNNEL-ORIGIN-OK' curl.out && echo KM-GATEWAY-TUNNEL-OK
+      curl -fsS -o /dev/null {{.Host}}/_health && echo KM-GATEWAY-HEALTH-OK
+      # A gateway serves no repo path (§13.1): a mirror's index is not there.
+      code=$(curl -sS -o /dev/null -w '%{http_code}' {{.Host}}/pypi/simple/)
+      echo "GET /pypi/simple/ answered $code"
+      [ "$code" = 404 ] && echo KM-GATEWAY-NO-REPO-PATH
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-GATEWAY-TUNNEL-OK, KM-GATEWAY-HEALTH-OK, KM-GATEWAY-NO-REPO-PATH, KM-OK]
+      tunnel_results: [tunnel]

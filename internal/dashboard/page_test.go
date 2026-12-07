@@ -11,6 +11,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/cache"
 	"github.com/zone33hq/kissmirror/internal/config"
 	"github.com/zone33hq/kissmirror/internal/guides"
+	"github.com/zone33hq/kissmirror/internal/tunnel"
 )
 
 func render(t *testing.T, d Deps, header ...string) *httptest.ResponseRecorder {
@@ -347,5 +348,32 @@ func TestPageOffersOnlyTheGuidesOfTheRepo(t *testing.T) {
 	}
 	if !strings.Contains(body, "/_guides/tools/curl") || !strings.Contains(body, "Point curl at this instance.") {
 		t.Errorf("the proxy repo's card does not show its curl guide:\n%s", body)
+	}
+}
+
+func TestPageTunnelCard(t *testing.T) {
+	deps, _ := testDeps(t)
+	deps.Config.Repos = append(deps.Config.Repos, &config.Repo{Name: "payments", Format: config.FormatTunnel})
+	if err := deps.Config.Repos[2].SetTunnel([]string{"api.stripe.com:443"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	deps.Tunnels = func(string) tunnel.Figures {
+		return tunnel.Figures{Open: 4, Opened: 3, Refused: 2, In: 1 << 20, Out: 2 << 20}
+	}
+	body := render(t, deps).Body.String()
+	i := strings.Index(body, `id="repo-payments"`)
+	if i < 0 {
+		t.Fatal("no card for payments")
+	}
+	card := body[i:]
+	for _, want := range []string{"api.stripe.com:443", "open", "opened (24 h)", "refused (24 h)", "1.0 MiB", "2.0 MiB"} {
+		if !strings.Contains(card, want) {
+			t.Errorf("the tunnel card does not contain %q", want)
+		}
+	}
+	for _, not := range []string{"<h3>store</h3>", "<h3>traffic</h3>", "hit ratio per hour"} {
+		if strings.Contains(card, not) {
+			t.Errorf("the tunnel card contains %q", not)
+		}
 	}
 }

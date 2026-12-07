@@ -44,7 +44,7 @@
   <div style="overflow-x:auto">
   <table class="overview">
     <tr><th>repo</th><th>format</th><th>upstreams</th><th class="n">files</th><th class="n">size</th><th class="n">hit ratio, 24 hours</th><th class="n">last used</th></tr>
-    {{range .Repos}}<tr{{if .Warn}} class="warn"{{end}}><td><a href="#repo-{{.Name}}">{{.Name}}</a>{{if .Unconfigured}} <span class="badge warn">no longer configured</span>{{end}}</td><td>{{.Format}}</td><td>{{range .Upstreams}}<span class="badge{{if .Bad}} warn{{end}}"{{with .Detail}} title="{{.}}"{{end}}>{{.Name}}: {{.Health}}</span> {{end}}</td><td class="n">{{.Objects}}</td><td class="n">{{.Size}}</td><td class="n">{{.Day.Ratio}}</td><td class="n">{{.LastUsed}}</td></tr>
+    {{range .Repos}}<tr{{if .Warn}} class="warn"{{end}}><td><a href="#repo-{{.Name}}">{{.Name}}</a>{{if .Unconfigured}} <span class="badge warn">no longer configured</span>{{end}}</td><td>{{.Format}}</td><td>{{range .Upstreams}}<span class="badge{{if .Bad}} warn{{end}}"{{with .Detail}} title="{{.}}"{{end}}>{{.Name}}: {{.Health}}</span> {{end}}</td>{{if .Tunnel}}<td class="n" colspan="4">{{.Tunnel.Open}} open · {{.Tunnel.Opened}} opened (24 h)</td>{{else}}<td class="n">{{.Objects}}</td><td class="n">{{.Size}}</td><td class="n">{{.Day.Ratio}}</td><td class="n">{{.LastUsed}}</td>{{end}}</tr>
     {{end}}
   </table>
   </div>
@@ -111,6 +111,16 @@
     {{- if .ObjectsURL}}<span class="links"><a href="{{.ObjectsURL}}">objects</a><a href="{{.GuidesURL}}">guides</a></span>{{end}}
   </div>
 
+  {{with .Tunnel}}
+  <p class="muted">hosts: {{.Hosts}}</p>
+  <div class="grid">
+    <div class="fact"><small>open</small><b>{{.Open}}</b></div>
+    <div class="fact"><small>opened (24 h)</small><b>{{.Opened}}</b></div>
+    <div class="fact"><small>refused (24 h)</small><b>{{.Refused}}</b></div>
+    <div class="fact"><small>bytes in (24 h)</small><b>{{.In}}</b></div>
+    <div class="fact"><small>bytes out (24 h)</small><b>{{.Out}}</b></div>
+  </div>
+  {{else}}
   <h3>store</h3>
   <div class="grid">
     <div class="fact"><small>size</small><b>{{.Size}}</b></div>
@@ -141,6 +151,7 @@
     <tr><th>package</th><th class="n">downloads</th></tr>
     {{range .Top}}<tr><td>{{.Name}}</td><td class="n">{{.Hits}}</td></tr>{{end}}
   </table>
+  {{end}}
   {{end}}
 
   {{with .Guide}}

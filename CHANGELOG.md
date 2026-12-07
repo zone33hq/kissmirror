@@ -18,3 +18,15 @@ may break what a major one would, and its "Upgrade notes" say how to move.
   name, so that an isolated network needs one way out. Off unless
   `tunnel.listen` and a tunnel repo are configured. With a tunnel repo
   configured, `/_metrics` also requires read on every tunnel repo by name.
+  `kissmirror tunnel ls` and the admin UI's Tunnels page list the tunnels
+  open now, since revoking a token does not close one. `kissmirror tunnel
+  check <host> --as <account> --from <address>` explains, without
+  connecting, why a host is or is not reachable.
+  `kissmirror presets --config <file>` lists the hosts of the tunnel repos
+  under the catalogue's, for the outbound rule, and `kissmirror init
+  --formats tunnel` prints a gateway instance: the tunnel listener and one
+  placeholder tunnel repo, no mirror. The MCP `repos` tool lists tunnel repos
+  with their hosts, to whoever may see them. The dashboard shows the tunnels
+  open and their volume, and `/_status` entries for tunnel repos carry
+  `"type": "tunnel"` and a `tunnel` object with those figures. Each tunnel
+  repo's guide has snippets for curl, wget, Python, Go, git and ACME clients.

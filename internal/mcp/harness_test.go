@@ -146,13 +146,19 @@ func (h *harness) status() dashboard.StatusDoc {
 			TopPackages: []dashboard.PackageDoc{{Name: name + "-top", Hits: 5}},
 		}
 	}
-	return dashboard.StatusDoc{
+	doc := dashboard.StatusDoc{
 		V: dashboard.StatusVersion, Version: "test", StartedAt: t0, UptimeSeconds: 60, IndexReady: true,
 		Store: dashboard.StoreDoc{Bytes: 3 << 20, DiskFreeBytes: 1 << 30, DiskTotalBytes: 2 << 30},
 		Repos: []dashboard.RepoDoc{
 			repo("npm", config.FormatNPM, "npmjs"), repo("pypi", config.FormatPyPI, "pypi.org"), repo("secret", config.FormatPyPI, "internal"),
 		},
 	}
+	// A tunnel repo a test adds to the configuration has a card, as the
+	// dashboard builds one (tunnel spec §9.4).
+	for _, r := range h.cfg.TunnelRepos() {
+		doc.Repos = append(doc.Repos, dashboard.RepoDoc{Name: r.Name, Format: r.Format, Type: dashboard.TypeTunnel, Configured: true, Tunnel: &dashboard.TunnelDoc{}})
+	}
+	return doc
 }
 
 // connect opens a client session with who's token ("" for none).

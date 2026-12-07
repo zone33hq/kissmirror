@@ -78,6 +78,10 @@ Usage:
                          --format <package format>: installs)
   loadgen repo-config --format <package format> --upstream URL
                          the bench repo's entry of the mirror's configuration, for the scripts
+  loadgen tunnel-origin [flags]
+                         the tunnel scenario's echo origin and the resolver that names it (tunnel spec §14)
+  loadgen tunnel [flags] 1 and 1,000 concurrent tunnels against a direct connection to that origin:
+                         throughput and the connect latency a tunnel adds (needs KISSMIRROR_TOKEN)
 
 The package formats are generated packages behind an upstream of their own, installed the
 way their clients install (bench packages spec); "loadgen seed -h" lists the ones built in.
@@ -116,10 +120,14 @@ func dispatch(args []string, stdout, stderr io.Writer) error {
 		return coldCmd(args[1:], stdout, stderr)
 	case "repo-config":
 		return repoConfigCmd(args[1:], stdout, stderr)
+	case "tunnel":
+		return tunnelCmd(args[1:], stdout, stderr)
+	case "tunnel-origin":
+		return tunnelOriginCmd(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprintln(stdout, usage)
 		return nil
 	}
 	fmt.Fprintln(stderr, usage)
-	return fmt.Errorf("loadgen: %q is not a phase (seed, cold, run) or repo-config", args[0])
+	return fmt.Errorf("loadgen: %q is not a phase (seed, cold, run, tunnel, tunnel-origin) or repo-config", args[0])
 }

@@ -58,12 +58,7 @@ func Decide(ctx context.Context, cfg *config.Config, az Authorizer, req Request)
 	// An IPv4 peer arrives as ::ffff:a.b.c.d on a dual-stack listener.
 	req.Client = req.Client.Unmap()
 	hostPort := req.Host + ":" + strconv.Itoa(req.Port)
-	var d Decision
-	for _, r := range cfg.TunnelRepos() {
-		if r.MatchesHost(req.Host, req.Port) {
-			d.Candidates = append(d.Candidates, r)
-		}
-	}
+	d := Decision{Candidates: Candidates(cfg, req.Host, req.Port)}
 	if len(d.Candidates) == 0 {
 		return d.refuse(403, "denied_host", hostPort+" is not in any tunnel repo of this instance")
 	}
@@ -87,15 +82,52 @@ func Decide(ctx context.Context, cfg *config.Config, az Authorizer, req Request)
 		return d.refuse(407, "auth_failed", challenge)
 	}
 
+	results := make([]string, len(d.Candidates))
+	for i, r := range d.Candidates {
+		results[i] = az.TunnelAllowed(d.Principal, r, req.Client)
+	}
+	var result string
 	var deniedClient *config.Repo
-	needAuthSeen := false
-	for _, r := range d.Candidates {
-		switch az.TunnelAllowed(d.Principal, r, req.Client) {
+	d.Repo, result, deniedClient = verdict(d.Candidates, results)
+	switch result {
+	case "":
+		return d
+	case "auth_required":
+		return d.refuse(407, "auth_required", challenge)
+	case "denied_client":
+		return d.refuse(403, "denied_client", req.Client.String()+" is not in the clients of "+deniedClient.Name)
+	}
+	// The message names no repo: the dashboard hides from an actor the
+	// repos it cannot read (§6.2).
+	return d.refuse(403, "denied_actor", d.Principal.Name+" may not open tunnels to "+hostPort)
+}
+
+// Candidates are the tunnel repos with a host entry that covers host:port,
+// in name order (§6.1 step 1). Decide and Explain both take them from here.
+func Candidates(cfg *config.Config, host string, port int) []*config.Repo {
+	var out []*config.Repo
+	for _, r := range cfg.TunnelRepos() {
+		if r.MatchesHost(host, port) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// verdict is §6.1 steps 3 and 4 over TunnelAllowed's result for each
+// candidate, in the candidates' name order: the first allowed repo; else
+// auth_required when any candidate wants credentials, then denied_client
+// with the first repo whose clients refused the address, then denied_actor.
+// Decide and Explain both answer through it, so that `tunnel check` cannot
+// tell an operator other than what the listener does (§9.4).
+func verdict(cands []*config.Repo, results []string) (allowed *config.Repo, result string, deniedClient *config.Repo) {
+	needAuth := false
+	for i, r := range cands {
+		switch results[i] {
 		case "":
-			d.Repo = r
-			return d
+			return r, "", nil
 		case "auth_required":
-			needAuthSeen = true
+			needAuth = true
 		case "denied_client":
 			if deniedClient == nil {
 				deniedClient = r
@@ -103,14 +135,12 @@ func Decide(ctx context.Context, cfg *config.Config, az Authorizer, req Request)
 		}
 	}
 	switch {
-	case needAuthSeen:
-		return d.refuse(407, "auth_required", challenge)
+	case needAuth:
+		return nil, "auth_required", nil
 	case deniedClient != nil:
-		return d.refuse(403, "denied_client", req.Client.String()+" is not in the clients of "+deniedClient.Name)
+		return nil, "denied_client", deniedClient
 	}
-	// The message names no repo: the dashboard hides from an actor the
-	// repos it cannot read (§6.2).
-	return d.refuse(403, "denied_actor", d.Principal.Name+" may not open tunnels to "+hostPort)
+	return nil, "denied_actor", nil
 }
 
 func (d Decision) refuse(status int, result, msg string) Decision {

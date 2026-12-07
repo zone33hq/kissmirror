@@ -15,6 +15,10 @@ import (
 type StarterSelection struct {
 	Names []string // catalogue names, in catalogue order
 	All   bool     // the list held `all`, which carries a warning
+	// Tunnel is set by the item `tunnel`, which is no catalogue format: it
+	// adds a tunnel block and a placeholder tunnel repo, and with no other
+	// item it is a gateway instance (tunnel spec §13.1).
+	Tunnel bool
 	// LeftOut is the extra entries of the formats named that no item
 	// selected, in catalogue order: what init tells the user exists.
 	LeftOut []string
@@ -46,6 +50,10 @@ func SelectStarter(items []string) (StarterSelection, error) {
 			sel.All = true
 		}
 		sel.items = append(sel.items, item)
+		if item == "tunnel" {
+			sel.Tunnel = true
+			continue
+		}
 		found := false
 		for _, e := range cat {
 			switch {
@@ -95,7 +103,7 @@ func starterError(what string, cat []CatalogueEntry) error {
 		names = append(names, e.Name)
 	}
 	return fmt.Errorf("--formats: %s; formats: %s; repos: %s; or all",
-		what, strings.Join(CatalogueFormats(), ", "), strings.Join(names, ", "))
+		what, strings.Join(append(CatalogueFormats(), FormatTunnel), ", "), strings.Join(names, ", "))
 }
 
 // StarterAllWarning is what `init --formats all` says on stderr and above
@@ -115,6 +123,10 @@ func RenderStarter(sel StarterSelection, command, version string) []byte {
 	cat := Catalogue()
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "# KissMirror configuration, written by `%s` (kissmirror %s).\n", command, version)
+	if sel.Tunnel && len(sel.Names) == 0 {
+		b.WriteString(gatewayStarter)
+		return b.Bytes()
+	}
 	b.WriteString("# `kissmirror presets` lists every built-in repo, its upstream and the hosts it reaches.\n")
 	b.WriteString("# A repo exists once it is listed under repos:; remove the # in front of a name to add it.\n")
 	b.WriteString("listen: \":8080\"\n")
@@ -153,6 +165,13 @@ func RenderStarter(sel StarterSelection, command, version string) []byte {
 		}
 	}
 
+	// The placeholder repo sits under repos:, so it comes before whatever
+	// follows the repos mapping; its host is the one a matrix row and a
+	// reader both recognise as one to replace.
+	if sel.Tunnel {
+		b.WriteString(tunnelPlaceholder)
+	}
+
 	// docker owns bare /v2/ by the defaults' own oci.default_repo; without it
 	// an oci selection must name the repo that does (spec §2.4), or the file
 	// would not load.
@@ -164,5 +183,27 @@ func RenderStarter(sel StarterSelection, command, version string) []byte {
 			}
 		}
 	}
+	if sel.Tunnel {
+		b.WriteString(tunnelBlock)
+	}
 	return b.Bytes()
 }
+
+// The tunnel pieces of a starter (tunnel spec §4, §13.1). api.example.com is
+// a placeholder to replace with the hosts a tunnel may reach.
+const (
+	tunnelBlock = "# Tunnels: CONNECT through :3128 to the hosts of the tunnel repos, for the accounts granted them by name.\n" +
+		"tunnel:\n  listen: \":3128\"\n"
+	tunnelPlaceholder = "  # A tunnel repo: replace the placeholder host; grant it by name (kissmirror group grant).\n" +
+		"  example:\n    format: tunnel\n    hosts:\n      - api.example.com\n"
+	gatewayStarter = "# A gateway instance (tunnel spec §13.1): tunnel repos only, no mirror.\n" +
+		"# The main listener keeps /_health and /_status for the supervisor, the dashboard, and the admin UI when a password is set.\n" +
+		"# It has identities of its own: create service accounts, tokens and groups on it (kissmirror sa, token, group), not on a mirror.\n" +
+		"listen: \":8080\"\n" +
+		"admin_listen: \"127.0.0.1:8081\"\n" +
+		"data: /var/lib/kissmirror-gateway\n" +
+		"tunnel:\n  listen: \":3128\"\n" +
+		"repos:\n" +
+		"  # Replace the placeholder host; grant the repo by name to the accounts that may open a tunnel.\n" +
+		"  example:\n    format: tunnel\n    hosts:\n      - api.example.com\n"
+)

@@ -59,7 +59,7 @@ func TestInitErrors(t *testing.T) {
 		{"init", "--formats", "npn"}, {"init", "--formats", ""}, {"init", "--formats=pypi,"},
 	} {
 		code, out, errs := runCLI(args...)
-		if code != 2 || out != "" || !strings.Contains(errs, "formats: pypi, oci, npm, apt, apk, rpm, maven, hf;") ||
+		if code != 2 || out != "" || !strings.Contains(errs, "formats: pypi, oci, npm, apt, apk, rpm, maven, hf, tunnel;") ||
 			!strings.Contains(errs, "repos: "+strings.Join(names, ", ")+";") {
 			t.Errorf("%q: code %d, stdout %q, stderr %q", args, code, out, errs)
 		}
@@ -98,5 +98,53 @@ func TestInitHelpNamesTheExtras(t *testing.T) {
 	}
 	if !strings.Contains(errs, "a format leaves out its extra repos") {
 		t.Errorf("init -h:\n%s", errs)
+	}
+}
+
+// tunnel alone prints a gateway instance (tunnel spec §13.1): the tunnel
+// block, one placeholder tunnel repo, no mirror.
+func TestInitTunnelOnly(t *testing.T) {
+	code, out, errs := runCLI("init", "--formats", "tunnel")
+	if code != 0 || errs != "" {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	cfg, err := config.Load(config.Options{Path: writeConfig(t, out), DataOptional: true})
+	if err != nil {
+		t.Fatalf("%v:\n%s", err, out)
+	}
+	if len(cfg.Repos) != 1 || cfg.Repos[0].Name != "example" || !cfg.Repos[0].Tunnel() || len(cfg.Repos[0].Hosts) != 1 || cfg.Repos[0].Hosts[0] != "api.example.com" {
+		t.Errorf("repos: %s", cfg.ReposLine())
+	}
+	for _, want := range []string{"tunnel:\n  listen: \":3128\"\n", "main listener", "identities of its own", "written by `kissmirror init --formats tunnel`"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "pypi") || strings.Contains(out, "docker") {
+		t.Errorf("a mirror in a gateway starter:\n%s", out)
+	}
+}
+
+// tunnel with other formats adds the block and the placeholder repo to the
+// mirror starter.
+func TestInitTunnelWithPypi(t *testing.T) {
+	code, out, errs := runCLI("init", "--formats", "pypi,tunnel")
+	if code != 0 || strings.Contains(errs, "tunnel is") {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	cfg, err := config.Load(config.Options{Path: writeConfig(t, out), DataOptional: true})
+	if err != nil {
+		t.Fatalf("%v:\n%s", err, out)
+	}
+	if got := cfg.ReposLine(); !strings.Contains(got, "pypi (builtin)") || cfg.Repo("example") == nil || !cfg.Repo("example").Tunnel() || cfg.Tunnel.Listen != ":3128" {
+		t.Errorf("repos: %s, tunnel %+v", got, cfg.Tunnel)
+	}
+	_, plain, _ := runCLI("init", "--formats", "pypi")
+	if !strings.Contains(out, "  # pypi\n") || !strings.Contains(out, "\n  pypi:") || strings.Count(out, "\n") <= strings.Count(plain, "\n") {
+		t.Errorf("the pypi starter:\n%s", out)
+	}
+	// An unknown item still names tunnel among the valid ones.
+	if _, _, errs := runCLI("init", "--formats", "nope"); !strings.Contains(errs, "tunnel") {
+		t.Errorf("error does not name tunnel: %q", errs)
 	}
 }

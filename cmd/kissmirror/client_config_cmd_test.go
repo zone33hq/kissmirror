@@ -184,3 +184,40 @@ func TestClientConfigKnowsTheDefaultRepo(t *testing.T) {
 		}
 	}
 }
+
+// A tunnel repo has the six guides of tunnel spec §10, and with
+// tunnel.listen on every interface the proxy URL is the host the user gave
+// (--host) with the tunnel's port, never ":3128" alone.
+func TestClientConfigTunnel(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kissmirror.yaml")
+	body := fmt.Sprintf(`listen: ":8443"
+data: %q
+tls: { cert: %q, key: %q }
+tunnel:
+  listen: ":3128"
+repos:
+  payments:
+    format: tunnel
+    hosts: [api.stripe.com]
+`, dir, filepath.Join(dir, "c.pem"), filepath.Join(dir, "k.pem"))
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runCLI("client-config", "payments", "--config", path)
+	if code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	for _, env := range []string{"curl", "wget", "python", "go", "git", "acme"} {
+		if !strings.Contains(out, env) {
+			t.Errorf("the listing lacks %q:\n%s", env, out)
+		}
+	}
+	code, out, errs = runCLI("client-config", "payments", "--env", "curl", "--config", path, "--host", "km.internal")
+	if code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	if !strings.Contains(out, "curl --proxy https://km.internal:3128 ") || strings.Contains(out, "://:3128") {
+		t.Errorf("the curl guide:\n%s", out)
+	}
+}

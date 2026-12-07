@@ -140,3 +140,32 @@ func TestHostFrom(t *testing.T) {
 		})
 	}
 }
+
+// TunnelURL (tunnel spec §10): the scheme of the listener, the host the client
+// already uses, the port of tunnel.listen; "" with no tunnel listener.
+func TestTunnelURL(t *testing.T) {
+	for _, tc := range []struct {
+		listen string
+		tls    bool
+		host   string
+		want   string
+	}{
+		{":3128", true, "https://km.example:8443", "https://km.example:3128"},
+		{":3128", false, "http://km.example/", "http://km.example:3128"},
+		{"0.0.0.0:3128", false, "http://10.0.0.5:8080", "http://10.0.0.5:3128"},
+		{":3128", false, "http://[::1]:8080", "http://[::1]:3128"},
+		{"", true, "https://km.example", ""},
+	} {
+		cfg := &config.Config{Tunnel: config.Tunnel{Listen: tc.listen}}
+		if tc.tls {
+			cfg.TLS = config.TLS{Cert: "c", Key: "k"}
+		}
+		repo := &config.Repo{Name: "r", Format: config.FormatTunnel}
+		if got := DataForConfig(tc.host, repo, cfg).TunnelURL; got != tc.want {
+			t.Errorf("listen %q tls %v host %q: %q, want %q", tc.listen, tc.tls, tc.host, got, tc.want)
+		}
+	}
+	if DataForHost("https://m", &config.Repo{Name: "r"}, "").TunnelURL != "" {
+		t.Errorf("DataForHost has no configuration to read a tunnel listener from")
+	}
+}

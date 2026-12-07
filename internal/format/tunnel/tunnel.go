@@ -31,9 +31,9 @@ func (f *Format) Name() string { return config.FormatTunnel }
 // PackageName is empty: a tunnel repo stores nothing to index.
 func (f *Format) PackageName(string) string { return "" }
 
-// Guides are none yet: the proxy settings of each client ship with the
-// matrix rows that run them (tunnel spec §10), in a later plan.
-func (f *Format) Guides() []guides.Template { return nil }
+// Guides are the proxy settings of curl, wget, Python, Go, git and an ACME
+// client (tunnel spec §10).
+func (f *Format) Guides() []guides.Template { return Templates() }
 
 // Handler answers every path of a tunnel repo on the main listener 404 with
 // where the repo is used instead (spec §5.1: the main listener never opens

@@ -31,6 +31,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/guides"
 	"github.com/zone33hq/kissmirror/internal/index"
 	"github.com/zone33hq/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/tunnel"
 	"github.com/zone33hq/kissmirror/internal/workers"
 )
 
@@ -118,6 +119,11 @@ type Deps struct {
 	// at all to a viewer who can read none. Nil shows everything, as before
 	// this step.
 	Authz *authz.Service
+
+	// Tunnels are a tunnel repo's figures: the last day's tallies and the
+	// tunnels open now (tunnel spec §9.4). Nil when there is no tunnel
+	// listener: a tunnel repo then shows its hosts and zeros.
+	Tunnels func(repo string) tunnel.Figures
 }
 
 // Operator is what the dashboard asks about a request's session; the admin
@@ -244,6 +250,23 @@ type RepoDoc struct {
 	// defaults step under the same version: fields added, none renamed.
 	LastUsed *time.Time `json:"last_used"`
 	Idle     bool       `json:"idle"`
+	// Tunnel is the figures of a tunnel repo (Type "tunnel") and absent from
+	// every other (tunnel spec §9.4); added under the same version.
+	Tunnel *TunnelDoc `json:"tunnel,omitempty"`
+}
+
+// TypeTunnel is RepoDoc.Type of a tunnel repo.
+const TypeTunnel = "tunnel"
+
+// TunnelDoc is what a tunnel repo reports: its allowlist, the tunnels open
+// now, and the last 24 hours' tunnels, refusals and bytes each way.
+type TunnelDoc struct {
+	Hosts       []string `json:"hosts"`
+	Open        int      `json:"open"`
+	Opened24h   int      `json:"opened_24h"`
+	Refused24h  int      `json:"refused_24h"`
+	BytesIn24h  int64    `json:"bytes_in_24h"`
+	BytesOut24h int64    `json:"bytes_out_24h"`
 }
 
 // UpstreamDoc is one upstream's state. LastError carries the message the
@@ -386,6 +409,10 @@ func Build(d Deps) StatusDoc {
 	doc.LastUseKnown = doc.IndexReady && snap != nil && snap.IndexReady
 	for _, repo := range reposOf(d, status, snap) {
 		seen[repo.Name] = true
+		if repo.Tunnel {
+			doc.Repos = append(doc.Repos, tunnelDoc(d, repo))
+			continue
+		}
 		rf := workers.FiguresOf(snap, repo.Name)
 		rd := repoDoc(repo, rf, byRepo[repo.Name], sinceFlush(live, snap, repo.Name), doc.LastUseKnown)
 		rd.Idle = doc.LastUseKnown && idle(rf.LastUsed, d.Started, now)
@@ -434,13 +461,21 @@ type repoSummary struct {
 	Name, Format string
 	Configured   bool
 	Hosted       bool
+	// TunnelHosts is a tunnel repo's allowlist as written (spec §4.1); Tunnel
+	// says the repo is one, since an empty list is not a proxy repo.
+	Tunnel      bool
+	TunnelHosts []string
 }
 
 func reposOf(d Deps, status cache.Status, snap *Snapshot) []repoSummary {
 	if d.Config != nil {
 		out := make([]repoSummary, 0, len(d.Config.Repos))
 		for _, r := range d.Config.Repos {
-			out = append(out, repoSummary{Name: r.Name, Format: r.Format, Configured: true, Hosted: r.Hosted()})
+			rs := repoSummary{Name: r.Name, Format: r.Format, Configured: true, Hosted: r.Hosted(), Tunnel: r.Tunnel()}
+			for _, h := range r.TunnelHosts() {
+				rs.TunnelHosts = append(rs.TunnelHosts, h.String())
+			}
+			out = append(out, rs)
 		}
 		return out
 	}
@@ -545,6 +580,19 @@ func repoDoc(repo repoSummary, rf RepoFigures, st cache.RepoStatus, since index.
 		})
 	}
 	return rd
+}
+
+// tunnelDoc is a tunnel repo's entry (tunnel spec §9.4): its hosts and the
+// tunnel figures, and nothing of a store, an upstream or the engine's request
+// tallies, which the stub format's 404s would otherwise feed. It is never
+// idle: it holds no object whose last use could age.
+func tunnelDoc(d Deps, repo repoSummary) RepoDoc {
+	td := &TunnelDoc{Hosts: repo.TunnelHosts}
+	if d.Tunnels != nil {
+		f := d.Tunnels(repo.Name)
+		td.Open, td.Opened24h, td.Refused24h, td.BytesIn24h, td.BytesOut24h = f.Open, f.Opened, f.Refused, f.In, f.Out
+	}
+	return RepoDoc{Name: repo.Name, Format: repo.Format, Type: TypeTunnel, Configured: true, Tunnel: td}
 }
 
 // counters projects one period onto the document.

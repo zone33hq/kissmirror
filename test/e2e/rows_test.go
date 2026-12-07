@@ -89,6 +89,15 @@ type vars struct {
 	// HF_ENDPOINT, as Mirror.
 	HF fixture.HFNames
 
+	// The tunnel rows' (tunnel_test.go): the proxy URL the guides name, the
+	// fixture origin as the repo lists it, the PEM of the origin's test CA,
+	// and that of the TLS tunnel listener's CA, "" on the plain listener.
+	TunnelURL, OriginHost, OriginCA, TunnelCA string
+	// PebbleHost is the acme rows' directory as the acme repo lists it,
+	// pebble.tunnel.test and its port; PebbleAddr the address and port it
+	// is really on, which a no_route row proves it cannot reach.
+	PebbleHost, PebbleAddr string
+
 	// Token is the secret of a row with `auth:` (auth spec §12.1), "" for
 	// the others: what a build row's secret file holds.
 	Token string
@@ -96,9 +105,15 @@ type vars struct {
 
 func (in *instance) varsFor(r *Row) vars {
 	host, _ := in.hostFor(r)
-	hostPort := strings.TrimPrefix(host, "http://")
+	hostPort := strings.TrimPrefix(strings.TrimPrefix(host, "http://"), "https://")
 	app, lib, core := r.Family+"-app", r.Family+"-lib", r.Family+"-core"
 	hostname, _, _ := net.SplitHostPort(hostPort)
+	if r.Format == "tunnel" {
+		// A tunnel instance has none of the mirror fixtures.
+		v := vars{Host: host, HostPort: hostPort, Hostname: hostname, Family: r.Family, Work: workDir, Token: in.secretFor(r)}
+		v.tunnelVars(in, host)
+		return v
+	}
 	v := vars{
 		Host: host, HostPort: hostPort, Hostname: hostname,
 		Index:    in.host + "/pypi/simple/",
@@ -206,6 +221,10 @@ func (in *instance) snippets(t *testing.T, r *Row) map[string]guides.Snippet {
 func (in *instance) dataFor(r *Row, host string, repo *config.Repo) guides.Data {
 	d := guides.DataForHost(host, repo, "docker")
 	d.Token = in.secretFor(r)
+	if repo.Format == config.FormatTunnel {
+		// What DataForConfig adds, which the tunnel guides need alone.
+		d.TunnelURL = guides.TunnelURL(host, in.cfg)
+	}
 	return d
 }
 
@@ -228,6 +247,10 @@ func (in *instance) repoFor(t *testing.T, r *Row, snippet string) *config.Repo {
 		repo = in.byName[r.Repo]
 	case "hf":
 		repo = in.byName[r.Repo]
+	case "tunnel":
+		if r.Repo != "" {
+			repo = in.byName[r.Repo]
+		}
 	case "raw":
 		if r.Repo != "" {
 			repo = in.byName[r.Repo]

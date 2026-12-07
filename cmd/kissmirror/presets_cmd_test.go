@@ -119,3 +119,28 @@ func TestPresetsUsage(t *testing.T) {
 		}
 	}
 }
+
+// A configuration with tunnel repos adds, after the upstream table, the hosts
+// their tunnels may reach: the other half of what an operator hands to the
+// firewall (tunnel spec §4.3).
+func TestPresetsTunnelHosts(t *testing.T) {
+	path := writeConfig(t, "tunnel: { listen: \":3128\" }\nrepos:\n  pypi:\n  payments: { format: tunnel, hosts: [ api.stripe.com, \"*.stripe.com:8443\" ] }\n")
+	code, out, errs := runCLI("presets", "--config", path)
+	if code != 0 || errs != "" {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	_, tail, ok := strings.Cut(out, "\n\n")
+	if !ok {
+		t.Fatalf("no second table:\n%s", out)
+	}
+	lines := strings.Split(strings.TrimSuffix(tail, "\n"), "\n")
+	if len(lines) != 3 || strings.Join(strings.Fields(lines[0]), " ") != "TUNNEL REPO HOSTS" ||
+		strings.Join(strings.Fields(lines[1]), " ") != "payments api.stripe.com:443" ||
+		strings.Join(strings.Fields(lines[2]), " ") != "*.stripe.com:8443" {
+		t.Errorf("tunnel table:\n%s", tail)
+	}
+	// Without tunnel repos, or without a file, the output has no such table.
+	if _, out, _ := runCLI("presets", "--config", writeConfig(t, "repos: { pypi: }\n")); strings.Contains(out, "TUNNEL REPO") {
+		t.Errorf("no tunnel repo:\n%s", out)
+	}
+}

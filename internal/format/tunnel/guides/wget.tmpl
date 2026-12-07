@@ -1,0 +1,43 @@
+{{/* With tls set the tunnel listener speaks TLS only, and GNU wget cannot
+speak TLS to its proxy: the guide then says so and prints no proxy URL
+(tunnel spec §19.1). Its snippet is rendered for plain instances only, and
+the tunnel-wget row runs it there. */}}
+
+{{define "purpose" -}}
+{{if .TLS -}}
+GNU wget cannot reach this instance's tunnel listener: the listener speaks TLS only, and wget cannot speak TLS to its proxy. Reach {{.Host}} through the {{.Repo.Name}} tunnel with a client that can: curl, or wget2.
+{{- else -}}
+Reach {{.Host}} with GNU wget through the {{.Repo.Name}} tunnel of this instance, from the environment: wget takes its proxy from https_proxy.
+{{- end}}
+{{- end}}
+
+{{define "wget.env" -}}
+{{if not .TLS}}export https_proxy={{.Creds}}{{end}}
+{{- end}}
+
+{{define "check" -}}
+{{if .TLS -}}
+# wget cannot reach this instance's tunnel listener: check the tunnel with
+# the curl guide's check instead.
+{{- else -}}
+# On the KissMirror host: the tunnel is listed while it is open, and each
+# CONNECT has a request line in the log.
+kissmirror tunnel ls
+# A host outside the repo answers the 403 line (the text is below):
+# "{{.Probe}}:443 is not in any tunnel repo of this instance". wget does not
+# print the status, it says "Proxy tunneling failed: Forbidden":
+wget -S -O /dev/null https://{{.Probe}}/ 2>&1 | grep -iE 'forbidden|403'
+{{- end}}
+{{- end}}
+
+{{define "pitfalls" -}}
+{{if not .TLS -}}
+GNU wget cannot speak TLS to its proxy: the token crosses the network to the tunnel listener in clear, so reach it over a network you trust, or restrict the repo with clients (and grant it to anonymous, so that no token is needed).
+{{template "tokenenv" .}}
+To use an open repo with no token, drop "token:$KISSMIRROR_TOKEN@" from the URL as well, not only the variable: an empty token still sends Proxy-Authorization and gets a 407.
+Set https_proxy in lower case: wget reads that name, and only that one.
+Never pass --no-check-certificate to work around a private certificate authority at the target: give wget the CA instead (--ca-certificate=/path/ca.crt).
+{{template "answers" .}}
+{{end -}}
+{{template "limits" .}}
+{{- end}}

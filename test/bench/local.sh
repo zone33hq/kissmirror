@@ -42,6 +42,18 @@
 # figures are partly the client's: every metadata body is hashed on the same
 # cores the mirror runs on.
 #
+# SCENARIO=tunnel (tunnel spec §14) benches a tunnel repo against a direct
+# connection: `loadgen tunnel-origin` serves an echo origin on a private
+# address of this machine (a tunnel refuses loopback, §7.2) and the resolver
+# that names it, and `loadgen tunnel` opens 1 and then 1,000 concurrent
+# connections straight to the origin and through the tunnel, printing
+# throughput and the connect latency each way. Its tunables: TUNNEL_PORT
+# (13128), ORIGIN_PORT (19443), DNS_PORT (19053), TUNNEL_COUNTS (1,1000),
+# TUNNEL_BYTES (256MiB echoed per leg). 1,000 tunnels hold about 4,000
+# descriptors across the three processes: raise `ulimit -n` if a leg reports
+# "too many open files". It prints a markdown table; bench/results/ keeps the
+# one that was recorded by hand, as a local run.
+#
 # The full profiles (PROFILE=profiles/npm.json and the like) belong on Linux:
 # in Docker, or on the cloud bench. On macOS a cold storm of multi-megabyte
 # documents over loopback can exhaust the kernel's network buffers; a write
@@ -72,6 +84,11 @@ SCENARIO="${SCENARIO:-raw}"
 COPIES="${COPIES:-1}"
 COLD_CLIENTS="${COLD_CLIENTS:-20}"
 WORKING_SET="${WORKING_SET:-fit}"
+TUNNEL_PORT="${TUNNEL_PORT:-13128}"
+ORIGIN_PORT="${ORIGIN_PORT:-19443}"
+DNS_PORT="${DNS_PORT:-19053}"
+TUNNEL_COUNTS="${TUNNEL_COUNTS:-1,1000}"
+TUNNEL_BYTES="${TUNNEL_BYTES:-256MiB}"
 # MIRROR_CPUS and CLIENT_CPUS pin the mirror and the load generator to CPU
 # lists (taskset -c syntax, e.g. 0-15 and 16-47), so that on one big machine
 # the two do not share cores and the mirror's figure is its own
@@ -90,8 +107,10 @@ case "$SCENARIO" in
   raw) ;;
   oci) PROFILE="${PROFILE:-profiles/oci-small.json}" ;;
   npm | pypi | apt) PKG="$SCENARIO"; PROFILE="${PROFILE:-profiles/$SCENARIO-small.json}" ;;
-  *) die "SCENARIO=$SCENARIO: the scenarios are raw, oci, npm, pypi and apt" ;;
+  tunnel) ;;
+  *) die "SCENARIO=$SCENARIO: the scenarios are raw, oci, npm, pypi, apt and tunnel" ;;
 esac
+[ "$SCENARIO$TOKEN" != tunnel1 ] || die "TOKEN=1 does not apply to SCENARIO=tunnel: a tunnel always carries the token of its own service account"
 [ -x "$BIN" ] || die "$BIN is missing: run 'make build' first"
 [ -x "$LOADGEN" ] || die "$LOADGEN is missing: run 'make bench' (it builds it)"
 
@@ -111,7 +130,10 @@ fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/kissmirror-bench.XXXXXX")"
 PID=""
+ORIGIN_PID=""
 cleanup() {
+  [ -n "$ORIGIN_PID" ] && kill "$ORIGIN_PID" 2>/dev/null || true
+  [ -n "$ORIGIN_PID" ] && wait "$ORIGIN_PID" 2>/dev/null || true
   [ -n "$PID" ] && kill "$PID" 2>/dev/null || true
   [ -n "$PID" ] && wait "$PID" 2>/dev/null || true
   if [ "${KEEP:-0}" = 1 ]; then
@@ -136,7 +158,30 @@ dashboard: false
 shutdown_drain: 0s
 log: { level: warn, format: json }
 CFG
-if [ "$SCENARIO" = oci ]; then
+if [ "$SCENARIO" = tunnel ]; then
+  # The origin first: the configuration names its name and its resolver.
+  "$LOADGEN" tunnel-origin --port "$ORIGIN_PORT" --dns "127.0.0.1:$DNS_PORT" > "$WORK/origin.out" 2> "$WORK/origin.log" &
+  ORIGIN_PID=$!
+  for _ in $(seq 1 50); do [ -s "$WORK/origin.out" ] && break; kill -0 "$ORIGIN_PID" 2>/dev/null || { cat "$WORK/origin.log" >&2; die "the origin exited"; }; sleep 0.1; done
+  ORIGIN="$(sed -n 's/^origin //p' "$WORK/origin.out")"
+  [ -n "$ORIGIN" ] || die "the origin printed no address"
+  log "echo origin on $ORIGIN, named origin.bench.test by the resolver on 127.0.0.1:$DNS_PORT"
+  # No mirror repo: the one repo is the tunnel's, allow_private because the
+  # origin is on a private address. The bounds are above the largest count.
+  cat >> "$WORK/kissmirror.yaml" <<CFG
+tunnel:
+  listen: "127.0.0.1:$TUNNEL_PORT"
+  resolver: "127.0.0.1:$DNS_PORT"
+  max_tunnels: 20000
+  max_tunnels_per_client: 20000
+repos:
+  bench:
+    format: tunnel
+    allow_private: true
+    hosts:
+      - origin.bench.test:$ORIGIN_PORT
+CFG
+elif [ "$SCENARIO" = oci ]; then
   # The bench repo is the default OCI repo, so the pulls are /v2/warm/...,
   # which is what dockerd's registry-mirrors sends. Its ttl is a year for the
   # same reason as raw's: no tag revalidates while run measures.
@@ -191,7 +236,19 @@ if [ "$TOKEN" = 1 ]; then
   export KISSMIRROR_TOKEN
 fi
 
-if [ "$SCENARIO" = oci ]; then
+if [ "$SCENARIO" = tunnel ]; then
+  km() { "$BIN" "$@" --admin "http://127.0.0.1:$ADMIN_PORT"; }
+  km group create bench-tunnel >/dev/null
+  km group grant bench-tunnel bench read >/dev/null
+  km sa create bench --description "the load generator" >/dev/null
+  km sa groups bench bench-tunnel >/dev/null
+  KISSMIRROR_TOKEN="$(km token create bench --name "make bench")"
+  export KISSMIRROR_TOKEN
+  log "tunnels: counts $TUNNEL_COUNTS, $TUNNEL_BYTES echoed per leg, direct and through the tunnel"
+  ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" tunnel \
+    --proxy "127.0.0.1:$TUNNEL_PORT" --target "origin.bench.test:$ORIGIN_PORT" --direct "$ORIGIN" \
+    --counts "$TUNNEL_COUNTS" --bytes "$TUNNEL_BYTES" --label loopback
+elif [ "$SCENARIO" = oci ]; then
   MIRROR="http://127.0.0.1:$MIRROR_PORT"
   log "seeding $COPIES cop(ies) of $PROFILE, then filling the cache"
   ${CLIENT_RUN[@]+"${CLIENT_RUN[@]}"} "$LOADGEN" seed --format oci \

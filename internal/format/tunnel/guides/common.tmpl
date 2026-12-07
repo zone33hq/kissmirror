@@ -1,0 +1,22 @@
+{{/* What every tunnel guide shares: the limits of tunnel spec §12, one per
+line, and the two answers of §6.2 a client sees. */}}
+
+{{define "limits" -}}
+An allowed host can carry data out: a tunnel to an object storage endpoint reaches every bucket on it, the attacker's included. The allowlist narrows where data can go; it does not inspect what goes.
+A shared front can hide another destination: on a CDN that routes by the inner Host header, a tunnel opened to one tenant's name may reach another tenant, and KissMirror sees neither header.
+The tunnel is not required to carry TLS: any protocol may run inside it, to the allowed host and port only.
+Revoking a token does not close a tunnel that is already open: see kissmirror tunnel ls, and the idle timeout.
+Behind a TCP load balancer the client address is the balancer's: the tunnel listener reads no PROXY protocol header and trusts no X-Forwarded-For, so clients and max_tunnels_per_client then see one client.
+{{- end}}
+
+{{define "answers" -}}
+A 403 "<host>:<port> is not in any tunnel repo of this instance" means the host or the port is in no tunnel repo; a 407 means the proxy wants credentials (or refused them).
+{{- end}}
+
+{{define "plain" -}}
+{{if not .TLS}}The tunnel listener of this instance is plain HTTP, so the token crosses the network in clear: use it on a network you trust, restrict the repo with clients, or set tls in the configuration.{{end}}
+{{- end}}
+
+{{define "tokenenv" -}}
+KISSMIRROR_TOKEN holds the token (the token creation page shows it once); a closed instance refuses a CONNECT without it with a 407.
+{{- end}}

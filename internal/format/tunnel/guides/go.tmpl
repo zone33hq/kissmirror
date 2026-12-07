@@ -1,0 +1,29 @@
+{{define "purpose" -}}
+Reach {{.Host}} from a Go program through the {{.Repo.Name}} tunnel of this instance: net/http reads HTTPS_PROXY and sends the credentials in the first CONNECT.
+{{- end}}
+
+{{define "go.env" -}}
+export HTTPS_PROXY={{.Creds}}
+# NO_PROXY stays what it is on your machine: do not add the tunnel's hosts to it.
+export NO_PROXY="${NO_PROXY:-}"
+{{- end}}
+
+{{define "check" -}}
+# On the KissMirror host: the tunnel is listed while it is open, and each
+# CONNECT has a request line in the log.
+kissmirror tunnel ls
+# A host outside the repo answers the 403 line (the text is below):
+# "{{.Probe}}:443 is not in any tunnel repo of this instance"; net/http reports the status in its
+# error, "Forbidden":
+d=$(mktemp -d) && printf 'package main\nimport "net/http"\nfunc main() { _, err := http.Get("https://{{.Probe}}/"); println(err.Error()) }\n' > "$d/main.go" && (cd "$d" && go mod init probe >/dev/null 2>&1 && go run .) 2>&1 | grep -i 'forbidden'
+{{- end}}
+
+{{define "pitfalls" -}}
+net/http reads the environment once per process and never proxies localhost, 127.0.0.1 or ::1, whatever NO_PROXY says.
+{{if .TLS}}If the tunnel listener's certificate is issued by a private CA, point SSL_CERT_FILE (or SSL_CERT_DIR) at a bundle that holds it, and the target's CA too if that is private; never set InsecureSkipVerify.{{else}}If the target's certificate is issued by a private CA, point SSL_CERT_FILE (or SSL_CERT_DIR) at a bundle that holds it; never set InsecureSkipVerify.{{end}}
+A program that builds its own http.Transport must set Proxy: http.ProxyFromEnvironment, or it ignores HTTPS_PROXY.
+{{template "tokenenv" .}}
+{{template "plain" .}}
+{{template "answers" .}}
+{{template "limits" .}}
+{{- end}}

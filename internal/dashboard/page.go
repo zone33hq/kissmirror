@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zone33hq/kissmirror/internal/auth"
 	"github.com/zone33hq/kissmirror/internal/config"
 	"github.com/zone33hq/kissmirror/internal/guides"
 )
@@ -171,6 +172,15 @@ type pageRepo struct {
 	// of a repo with a bad upstream or gone from the configuration.
 	LastUsed string
 	Warn     bool
+	// Tunnel is set for a tunnel repo, whose card shows it in place of the
+	// store, the traffic and the sparklines (tunnel spec §9.4).
+	Tunnel *pageTunnel
+}
+
+type pageTunnel struct {
+	Hosts                 string
+	Open, Opened, Refused string
+	In, Out               string
 }
 
 type pageUpstream struct {
@@ -267,6 +277,22 @@ func build(d Deps, doc StatusDoc, r *http.Request) pageData {
 			Day: countersLine(rd.Day), Total: countersLine(rd.Total), Top: rd.TopPackages,
 			Platforms: platformsLine(rd.Platforms),
 			LastUsed:  lastUsedString(rd.LastUsed, doc.LastUseKnown, now), Warn: !rd.Configured,
+		}
+		if t := rd.Tunnel; t != nil {
+			pr.Tunnel = &pageTunnel{
+				Hosts: strings.Join(t.Hosts, ", "), Open: count(int64(t.Open)), Opened: count(int64(t.Opened24h)),
+				Refused: count(int64(t.Refused24h)), In: humanBytes(t.BytesIn24h), Out: humanBytes(t.BytesOut24h),
+			}
+			pr.Size, pr.Objects, pr.Packages, pr.LastUsed = "", "", "", ""
+			// An admin sees the card without reading the repo (tunnel spec
+			// §18.4), and /_guides/ refuses whoever cannot read it: the
+			// guides are shown to those they open for only.
+			if readsRepo(d, r, rd.Name) {
+				pr.Guide, pr.Links = guideFor(d, rd.Name, host)
+			}
+			p.Repos = append(p.Repos, pr)
+			p.Cards = append(p.Cards, pr)
+			continue
 		}
 		for _, up := range rd.Upstreams {
 			// "up" is the state, and a past failure is said as a past failure.
@@ -448,6 +474,17 @@ func operatorOf(d Deps, r *http.Request) (string, *pageOperator) {
 		links = nav.NavLinks(r)
 	}
 	return "", &pageOperator{Links: links, Logout: LogoutPath, Token: token}
+}
+
+// readsRepo is /_guides/'s own rule for r's viewer: read on repo.
+func readsRepo(d Deps, r *http.Request, repo string) bool {
+	if d.Authz == nil {
+		return true
+	}
+	if r == nil {
+		return false
+	}
+	return d.Authz.Allowed(viewer(d, r), repo, auth.Read)
 }
 
 // guideFor is the repo's default guide — its format's first environment — and

@@ -174,7 +174,7 @@ func TestSelectStarterErrors(t *testing.T) {
 			continue
 		}
 		for _, want := range []string{
-			"formats: pypi, oci, npm, apt, apk, rpm, maven, hf;",
+			"formats: pypi, oci, npm, apt, apk, rpm, maven, hf, tunnel;",
 			"repos: " + strings.Join(names, ", ") + ";",
 			"or all",
 		} {

@@ -8,7 +8,9 @@ package guides
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -41,6 +43,12 @@ type Data struct {
 	// §11): the secret itself on the token creation page, "" everywhere
 	// else, where the snippets print the <TOKEN> placeholder.
 	Token string
+	// TunnelURL is the URL a client names as its HTTPS proxy, for a tunnel
+	// repo's guides (tunnel spec §10): https:// when tls is set, else
+	// http://, the host of Host and the port of tunnel.listen. "" when the
+	// configuration has no tunnel listener, or the guide is rendered without
+	// one (DataForHost has no configuration to read it from).
+	TunnelURL string
 }
 
 // Snippet is one unit of a guide: something to copy, run by the client
@@ -252,7 +260,32 @@ func DataFor(r *http.Request, repo *config.Repo, cfg *config.Config, trusted Tru
 func DataForConfig(host string, repo *config.Repo, cfg *config.Config) Data {
 	d := DataForHost(host, repo, cfg.OCI.DefaultRepo)
 	d.Lookup = cfg.Repo
+	d.TunnelURL = TunnelURL(host, cfg)
 	return d
+}
+
+// TunnelURL is the proxy URL of the tunnel listener for a client that reached
+// the instance at host (tunnel spec §5.2, §10). The scheme is the listener's,
+// which shares the instance's tls; the host is the one the client already
+// uses, because tunnel.listen is often ":3128", which is no address to paste;
+// the port is tunnel.listen's.
+func TunnelURL(host string, cfg *config.Config) string {
+	if cfg.Tunnel.Listen == "" {
+		return ""
+	}
+	_, port, err := net.SplitHostPort(cfg.Tunnel.Listen)
+	if err != nil || port == "" {
+		return ""
+	}
+	u, err := url.Parse(host)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	scheme := "http"
+	if cfg.TLS.Enabled() {
+		scheme = "https"
+	}
+	return scheme + "://" + net.JoinHostPort(u.Hostname(), port)
 }
 
 // DataForHost is DataFor without a request: what `kissmirror client-config`

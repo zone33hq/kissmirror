@@ -136,7 +136,7 @@ The tunnel listener serves TLS with `tls.cert` and `tls.key` when they are set, 
 
 A token sent to a plain-HTTP tunnel listener crosses the network in clear. With `tls` unset, the start logs a warning on the model of the admin UI's (admin UI spec §4): `the tunnel listener is plain HTTP: every token sent to it crosses the network in clear; set tls, or restrict tunnel repos with clients and grant them to anonymous`. The guides (§10) write the proxy URL as `https://` when `tls` is set.
 
-Not every client speaks TLS to its proxy. curl, Go's `net/http`, Python `requests` (urllib3 2) and git (through libcurl) do; GNU wget does not. A client that cannot is given the plain-HTTP form by its guide, which then says that the tunnel listener must be reached over a network the operator trusts, or that the repo should be restricted with `clients`.
+Not every client speaks TLS to its proxy. curl, Go's `net/http`, Python `requests` (urllib3 1.26 or later) and git (through libcurl) do; GNU wget does not. A client that cannot is given the plain-HTTP form by its guide, which then says that the tunnel listener must be reached over a network the operator trusts, or that the repo should be restricted with `clients`.
 
 ### 5.3 The request
 
@@ -389,3 +389,12 @@ Decisions taken while implementing Plan V, each reviewed; they change or complet
 6. **Addresses that carry an IPv4 address** (§7.2). `64:ff9b::/96`, `64:ff9b:1::/48` (NAT64) and `2002::/16` (6to4) are judged by the IPv4 address they embed; IPv4-compatible `::/96` is refused; site-local `fec0::/10` is private. On a host behind NAT64, a name whose AAAA record embeds a private or metadata address would otherwise reach it.
 7. **Audit grouping** (§9.2). A `denied_host` refusal is audited under the one target `tunnel:`, with the requested host and port in the record's detail; a refusal on a listed host is keyed on the matching entry of the repo (`*.s3.fr-par.scw.cloud:443`), the requested host in the detail. What a client invents freely is never part of the grouping, or one client could write a record per name it makes up.
 8. **Bounds and figures** (§4.1, §9.3). `max_tunnels_per_client` defaults to the smaller of 100 and `max_tunnels`. The tunnel duration histogram has buckets up to a day (300 s, 900 s, 1 h, 4 h, 24 h added), since tunnels last minutes to hours.
+
+## 19. Amendments from Plan W's execution
+
+Decisions taken while implementing Plan W, each reviewed; they change or complete the sections they name. Code comments cite these items.
+
+1. **wget on an instance with `tls`** (§5.2, §10). With `tls` set, the tunnel listener speaks TLS only: there is no plain-HTTP form to give a client that cannot speak TLS to its proxy. The wget guide then says that wget cannot reach this instance's tunnel listener and names the clients that can (curl, wget2); it prints no proxy URL.
+2. **The figures on a tunnel repo's card** (§9.4). "Opened" counts the tunnels admitted in the window, at the moment they open; bytes count when a tunnel ends, in the hour it ends. "Refused" counts the refusals that name the repo — the audited results of §6.2, §7.3 and §8.2, `limit` and `auth_limited` included — and never `client_gone` or `shutdown`, nor a refusal that names no repo (`denied_host`). The window is the last 24 whole hours. The figures live in memory and start again at zero when the process restarts. A tunnel repo's card shows these figures only, never the request tallies of the mirror engine.
+3. **`kissmirror tunnel check`** (§9.4). It answers for an account (`--as` names a user or service account, `anonymous` or `root`), not for a token: when the answer is "allowed", it notes that a token of that account scoped to other repos is still refused. Without `--from`, a candidate that sets `clients` leaves the answer undecided. It exits 0 whatever the answer, since it explains and probes nothing; its JSON carries the verdict.
+4. **The proxy URL in a guide** (§10). The host is the one clients use for the main listener (`--host`, or the configured public URL); the port is that of `tunnel.listen`, whatever address it binds.

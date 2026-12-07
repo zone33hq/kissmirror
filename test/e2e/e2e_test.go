@@ -35,6 +35,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/format/pypi"
 	"github.com/zone33hq/kissmirror/internal/format/raw"
 	"github.com/zone33hq/kissmirror/internal/format/rpm"
+	"github.com/zone33hq/kissmirror/internal/format/tunnel"
 	"github.com/zone33hq/kissmirror/internal/guides"
 	"github.com/zone33hq/kissmirror/test/e2e/fixture"
 )
@@ -62,7 +63,7 @@ func TestMatrixRunsEverySnippet(t *testing.T) {
 	for format, repo := range repos {
 		for _, env := range reg.Envs(format) {
 			repo := referenceFor(reg, env, repo, hosted)
-			g, err := reg.Render(format, env, guides.DataForHost("http://mirror.example:8080", repo, "docker"))
+			g, err := reg.Render(format, env, referenceData(repo))
 			if err != nil {
 				t.Fatalf("%s/%s: %v", format, env, err)
 			}
@@ -88,7 +89,7 @@ func TestMatrixRunsEverySnippet(t *testing.T) {
 		}
 		for _, s := range r.Snippets {
 			env, id := r.snippetEnv(s)
-			if _, err := reg.Snippet(env, id, guides.DataForHost("http://mirror.example:8080", repo, "docker")); err != nil {
+			if _, err := reg.Snippet(env, id, referenceData(repo)); err != nil {
 				t.Errorf("row %s: %v", r.ID, err)
 			}
 		}
@@ -131,6 +132,8 @@ func referenceRegistry() (*guides.Registry, map[string]*config.Repo) {
 		"hf": {Name: hfRepo, Format: "hf", Upstreams: []*config.Upstream{
 			{Name: "huggingface.co", Preset: "huggingface.co", URL: "https://huggingface.co/"},
 		}},
+		// payments as the tunnel instances have it (tunnel_test.go).
+		"tunnel": referenceTunnel(),
 	}
 }
 
@@ -163,6 +166,9 @@ func newGuides() *guides.Registry {
 	}
 	for _, tpl := range hf.Templates() {
 		reg.Add("hf", tpl)
+	}
+	for _, tpl := range tunnel.Templates() {
+		reg.Add("tunnel", tpl)
 	}
 	return reg
 }
@@ -361,6 +367,8 @@ func (in *instance) runShell(t *testing.T, r *Row, v vars, snips map[string]guid
 		assertMaven(t, r, first, last, total)
 	case "hf":
 		in.assertHF(t, r, v, first, last, total)
+	case "tunnel":
+		in.assertTunnelResults(t, r)
 	default:
 		assertFixture(t, r, v, first, last, total)
 	}

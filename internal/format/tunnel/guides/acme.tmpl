@@ -1,0 +1,30 @@
+{{define "purpose" -}}
+Let an ACME client (certbot, lego, acme.sh, a library) reach its CA's directory from a network with no other way out, through the {{.Repo.Name}} tunnel of this instance: the client's calls use the standard HTTPS proxy variable.
+{{- end}}
+
+{{define "acme.env" -}}
+export HTTPS_PROXY={{.Creds}}
+# The ACME directory and the CA's validation are two different directions:
+# only the client's own calls (the directory, the orders, the downloads) go
+# through the tunnel; the CA validating the challenge reaches you on its own.
+{{- end}}
+
+{{define "check" -}}
+# On the KissMirror host: the tunnel is listed while it is open, and each
+# CONNECT has a request line in the log.
+kissmirror tunnel ls
+# A host outside the repo answers the 403 line (the text is below):
+# "{{.Probe}}:443 is not in any tunnel repo of this instance"; curl reports the status of the CONNECT:
+curl -sS -o /dev/null -w '%{http_connect}\n' https://{{.Probe}}/ || true
+{{- end}}
+
+{{define "pitfalls" -}}
+The repo's hosts must be the CA's directory host and port (and its OCSP or download hosts, if the client uses them), exactly: a host the repo does not list is refused with a 403.
+The tunnel carries the client's calls, not the CA's validation: an HTTP-01 challenge needs the CA to reach port 80 of your server, and a DNS-01 challenge needs the DNS provider's API to be reachable, from the client or by its own means.
+{{if .TLS}}If the tunnel listener's certificate is issued by a private CA, give the client that CA through its own trust setting (SSL_CERT_FILE, or the client's option); a private ACME directory (Pebble, step-ca) needs its root trusted the same way.{{else}}A private ACME directory (Pebble, step-ca) needs its root trusted by the client (SSL_CERT_FILE, or the client's option).{{end}}
+acme.sh uses curl when it is installed and falls back to wget otherwise: wget ignores HTTPS_PROXY and cannot use an https:// proxy, so install curl on that machine.
+{{template "tokenenv" .}}
+{{template "plain" .}}
+{{template "answers" .}}
+{{template "limits" .}}
+{{- end}}

@@ -62,9 +62,17 @@ type ReposIn struct {
 
 // ReposOut is the figures of every readable repo, as /_status has them.
 type ReposOut struct {
-	Repos     []dashboard.RepoDoc `json:"repos"`
-	Truncated bool                `json:"truncated,omitempty"`
-	Cursor    string              `json:"cursor,omitempty"`
+	Repos     []RepoEntry `json:"repos"`
+	Truncated bool        `json:"truncated,omitempty"`
+	Cursor    string      `json:"cursor,omitempty"`
+}
+
+// RepoEntry is a repo's /_status document and, for a tunnel repo, its hosts
+// as the configuration allows them, so that an agent answering "can this
+// reach api.stripe.com?" has the list at hand (tunnel spec §9.4).
+type RepoEntry struct {
+	dashboard.RepoDoc
+	Hosts []string `json:"hosts,omitempty"`
 }
 
 // SearchIn selects cached objects.

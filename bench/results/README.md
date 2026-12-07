@@ -26,6 +26,13 @@ section with the upstream fetches per path. Compare a record only with
 the same format and working set; the fit and overflow records of one release
 read together are the render-cache cliff, if there is one.
 
+A tunnel record (`SCENARIO=tunnel`, tunnel spec §14) is `<version>-<date>-tunnel.md`:
+what a tunnel repo adds to a direct connection to an echo origin, at 1 and at
+1,000 concurrent connections: throughput in MB/s each way and the connect
+latency (p50, p99) each way, whose difference is the added latency. The
+local record is written by hand from `make bench SCENARIO=tunnel`'s table and
+says it is a loopback run; it is never compared with another scenario's.
+
 ## How a file gets here
 
     RECORD=1 bench/scaleway/run.sh all      # or: RECORD=1 make bench-cloud

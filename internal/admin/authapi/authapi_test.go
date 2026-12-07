@@ -60,7 +60,7 @@ type rig struct {
 	client *admin.Client
 }
 
-func newRig(t *testing.T) *rig {
+func newRig(t *testing.T, build ...func(*Options)) *rig {
 	t.Helper()
 	g := &rig{t: t, data: t.TempDir(), ops: &fakeOps{}}
 	cfg := &config.Config{
@@ -83,9 +83,13 @@ func newRig(t *testing.T) *rig {
 		c, _ := authz.CallerFrom(r.Context())
 		admin.WriteJSON(w, http.StatusOK, map[string]string{"caller": c.Principal.Name})
 	})
-	srv := httptest.NewServer(Handler(Options{
+	opts := Options{
 		Authz: g.az, Audit: g.log, Store: g.store, Admin: g.ops, Config: cfg, Status: status, Data: g.data,
-	}))
+	}
+	for _, b := range build {
+		b(&opts)
+	}
+	srv := httptest.NewServer(Handler(opts))
 	t.Cleanup(srv.Close)
 	g.client = &admin.Client{Base: srv.URL}
 	return g
