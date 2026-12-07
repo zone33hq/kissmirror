@@ -33,7 +33,13 @@ import (
 // that shares the host's network namespace would take over the host's own
 // bridge and firewall rules. It reaches the instance through the host
 // gateway instead, which is what every row does on macOS.
+//
+// A no_route row's container is on the internal network alone, where
+// host.docker.internal names its instance's relay (tunnel_acme_test.go).
 func (in *instance) hostFor(r *Row) (string, []string) {
+	if r.NoRoute {
+		return in.noRoute.hostFor(in)
+	}
 	if runtime.GOOS == "linux" && r.Privileged {
 		_, port, _ := net.SplitHostPort(in.addr)
 		return "http://host.docker.internal:" + port, []string{"--add-host=host.docker.internal:host-gateway"}

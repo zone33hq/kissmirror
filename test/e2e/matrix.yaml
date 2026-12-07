@@ -28,7 +28,20 @@
 # and, for the npm rows (npm spec §9.2):
 #   .Registry .NPMApp .NPMLib .NPMCore .NPMUtil .NPMAppVersion .PackageJSON .Lockfile
 # and, for the tunnel rows (tunnel spec §10):
-#   .TunnelURL .OriginHost .OriginCA .TunnelCA
+#   .TunnelURL .OriginHost .OriginCA .TunnelCA .PebbleHost .PebbleAddr
+#
+# `fixtures:` are the images the harness itself runs, pinned like the rows'
+# and bumped by the same bot: Pebble, the ACME directory of the tunnel-acme
+# rows, and the relay that is the only other member of their internal
+# network (tunnel_acme_test.go).
+
+fixtures:
+  pebble:
+    ref: ghcr.io/letsencrypt/pebble:2.10.3 # 2026-12-07
+    digest: sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
+  relay:
+    ref: alpine:3 # the alpine rows' pin
+    digest: sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
 
 rows:
   # ---------------------------------------------------------------- pip, distributions
@@ -7771,4 +7784,106 @@ rows:
     script: *tunnel-git-script
     assert:
       stdout_contains: [KM-LS-REMOTE-OK, KM-CLONE-OK]
+      tunnel_results: [tunnel]
+
+  # The ACME rows (tunnel spec §14, criterion 6): lego obtains a certificate
+  # from a Pebble directory (the `pebble` fixture above) through the second
+  # tunnel repo of the tunnel instances, `acme`, which lists
+  # pebble.tunnel.test and the port Pebble's container was published on
+  # (.PebbleHost). `no_route: true` puts the container on an internal Docker
+  # network with no gateway, whose only other member relays the tunnel
+  # listener's port (the `relay` fixture): the row first proves that Pebble's
+  # own address (.PebbleAddr) cannot be reached from there. Pebble runs with
+  # PEBBLE_VA_ALWAYS_VALID=1 and validates nothing (Plan W ruling W3): what
+  # the row proves is that the client's calls to the directory, the orders
+  # and the downloads all go through the tunnel. lego trusts the CA of
+  # Pebble's certificate, and on the TLS listener the listener's, through
+  # LEGO_CA_CERTIFICATES in its setup.
+
+  - id: tunnel-acme
+    title: "lego 5.9 (goacme/lego) with no route but the plain-HTTP tunnel listener: HTTPS_PROXY from the guide, a certificate from a Pebble directory"
+    image: goacme/lego
+    tag: v5.9.0
+    digest: sha256:25e4405a2a400f7d6a2b2802659b72972555805eb9b91a634def160cf69a47ef
+    tier: full
+    format: tunnel
+    repo: acme
+    no_route: true
+    guide: acme
+    auth: token
+    snippets: [acme.env]
+    setup: &tunnel-acme-setup |
+      cat > ca.pem <<'KM_CA'
+      {{.OriginCA}}{{.TunnelCA}}KM_CA
+      # lego's own trust setting for a private ACME directory and proxy.
+      export LEGO_CA_CERTIFICATES={{.Work}}/ca.pem
+    script: &tunnel-acme-script |
+      /lego --version
+      # No other route: Pebble's own address, which a container on the
+      # default network reaches (the harness checks it), is unreachable here.
+      addr={{.PebbleAddr}}
+      if nc -z -w 3 "${addr%:*}" "${addr##*:}"; then echo KM-DIRECT-ROUTE; else echo KM-NO-DIRECT-ROUTE; fi
+      . ./snippets/acme.env
+      /lego run --server https://{{.PebbleHost}}/dir --email a@example.test --domains app.example.test --http --accept-tos 2>&1 | tee lego.out
+      grep -q 'Server responded with a certificate' lego.out && echo KM-ACME-CERT-OK
+    assert:
+      stdout_contains: [KM-NO-DIRECT-ROUTE, KM-ACME-CERT-OK]
+      stdout_absent: [KM-DIRECT-ROUTE]
+      tunnel_results: [tunnel]
+
+  - id: tunnel-acme-tls
+    title: "lego 5.9 (goacme/lego) with no route but the TLS tunnel listener: HTTPS_PROXY as https://, a certificate from a Pebble directory"
+    image: goacme/lego
+    tag: v5.9.0
+    digest: sha256:25e4405a2a400f7d6a2b2802659b72972555805eb9b91a634def160cf69a47ef
+    tier: full
+    format: tunnel
+    tunnel_tls: true
+    repo: acme
+    no_route: true
+    guide: acme
+    auth: token
+    snippets: [acme.env]
+    setup: *tunnel-acme-setup
+    script: *tunnel-acme-script
+    assert:
+      stdout_contains: [KM-NO-DIRECT-ROUTE, KM-ACME-CERT-OK]
+      stdout_absent: [KM-DIRECT-ROUTE]
+      tunnel_results: [tunnel]
+
+  # The gateway row (tunnel spec §13.1): an instance whose configuration is
+  # what `kissmirror init --formats tunnel` prints, with its placeholder host
+  # replaced by the fixture origin and the harness's ports, data directory
+  # and resolver (tunnel_test.go, launchGateway). Its one repo is the one
+  # init names; tunnel-ci, created on the gateway itself, is granted it by
+  # name. The guide's curl reaches the origin through it, and its main
+  # listener answers /_health and serves no repo path.
+
+  - id: tunnel-gateway
+    title: "curl 8.22 on curlimages/curl against a gateway instance from init --formats tunnel: the guide's CONNECT, /_health, and 404 for a mirror's path"
+    image: curlimages/curl
+    tag: latest
+    digest: sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+    tier: full
+    format: tunnel
+    gateway: true
+    guide: curl
+    auth: token
+    snippets: [curl]
+    setup: |
+      cat > ca.pem <<'KM_CA'
+      {{.OriginCA}}KM_CA
+      printf 'cacert = "%s"\n' {{.Work}}/ca.pem > "$HOME/.curlrc"
+    script: |
+      sh -e snippets/curl > curl.out
+      cat curl.out
+      grep -qx 'KM-TUNNEL-ORIGIN-OK' curl.out && echo KM-GATEWAY-TUNNEL-OK
+      curl -fsS -o /dev/null {{.Host}}/_health && echo KM-GATEWAY-HEALTH-OK
+      # A gateway serves no repo path (§13.1): a mirror's index is not there.
+      code=$(curl -sS -o /dev/null -w '%{http_code}' {{.Host}}/pypi/simple/)
+      echo "GET /pypi/simple/ answered $code"
+      [ "$code" = 404 ] && echo KM-GATEWAY-NO-REPO-PATH
+      echo KM-OK
+    assert:
+      stdout_contains: [KM-GATEWAY-TUNNEL-OK, KM-GATEWAY-HEALTH-OK, KM-GATEWAY-NO-REPO-PATH, KM-OK]
       tunnel_results: [tunnel]

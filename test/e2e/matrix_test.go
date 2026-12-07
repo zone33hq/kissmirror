@@ -21,7 +21,10 @@ import (
 
 // Matrix is test/e2e/matrix.yaml.
 type Matrix struct {
-	Rows []*Row `yaml:"rows"`
+	// Fixtures are the images the harness runs itself, by name: Pebble and
+	// the relay of the tunnel-acme rows (tunnel_acme_test.go).
+	Fixtures map[string]*Base `yaml:"fixtures"`
+	Rows     []*Row           `yaml:"rows"`
 }
 
 // Row is one client.
@@ -171,6 +174,13 @@ type Row struct {
 	// than the plain-HTTP one (tunnel spec §5.2, §10): the TLS twin of a
 	// client that speaks TLS to its proxy.
 	TunnelTLS bool `yaml:"tunnel_tls"`
+	// NoRoute puts a tunnel row's container on an internal Docker network
+	// whose only other member relays the tunnel listener: the client has
+	// no route but the proxy (tunnel spec §14, criterion 6).
+	NoRoute bool `yaml:"no_route"`
+	// Gateway runs a tunnel row against the gateway instance, the one
+	// `kissmirror init --formats tunnel` prints (tunnel spec §13.1).
+	Gateway bool `yaml:"gateway"`
 
 	// Family is the fixture project family this row installs; it defaults to
 	// the row's id, so that rows can run in parallel and still assert what
@@ -393,6 +403,11 @@ func loadMatrix(path string) (*Matrix, error) {
 		}
 		seen[r.ID] = true
 	}
+	for name, f := range m.Fixtures {
+		if f == nil || f.Ref == "" || !strings.HasPrefix(f.Digest, "sha256:") {
+			return nil, fmt.Errorf("%s: fixture %q needs a ref and a sha256 digest", path, name)
+		}
+	}
 	return &m, nil
 }
 
@@ -507,8 +522,8 @@ func (r *Row) normalise() error {
 	if r.Format == "hf" {
 		return r.normaliseHF()
 	}
-	if r.Format != "tunnel" && (r.TunnelTLS || len(r.Assert.TunnelResults) > 0) {
-		return fmt.Errorf("tunnel_tls and tunnel_results are for tunnel rows")
+	if r.Format != "tunnel" && (r.TunnelTLS || r.NoRoute || r.Gateway || len(r.Assert.TunnelResults) > 0) {
+		return fmt.Errorf("tunnel_tls, no_route, gateway and tunnel_results are for tunnel rows")
 	}
 	if r.Format == "tunnel" {
 		return r.normaliseTunnel()

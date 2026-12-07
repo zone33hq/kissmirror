@@ -93,6 +93,10 @@ type vars struct {
 	// fixture origin as the repo lists it, the PEM of the origin's test CA,
 	// and that of the TLS tunnel listener's CA, "" on the plain listener.
 	TunnelURL, OriginHost, OriginCA, TunnelCA string
+	// PebbleHost is the acme rows' directory as the acme repo lists it,
+	// pebble.tunnel.test and its port; PebbleAddr the address and port it
+	// is really on, which a no_route row proves it cannot reach.
+	PebbleHost, PebbleAddr string
 
 	// Token is the secret of a row with `auth:` (auth spec §12.1), "" for
 	// the others: what a build row's secret file holds.
@@ -243,6 +247,10 @@ func (in *instance) repoFor(t *testing.T, r *Row, snippet string) *config.Repo {
 		repo = in.byName[r.Repo]
 	case "hf":
 		repo = in.byName[r.Repo]
+	case "tunnel":
+		if r.Repo != "" {
+			repo = in.byName[r.Repo]
+		}
 	case "raw":
 		if r.Repo != "" {
 			repo = in.byName[r.Repo]

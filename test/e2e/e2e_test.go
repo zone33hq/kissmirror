@@ -62,9 +62,6 @@ func TestMatrixRunsEverySnippet(t *testing.T) {
 	hosted := referenceHosted()
 	for format, repo := range repos {
 		for _, env := range reg.Envs(format) {
-			if awaitingRow[format+"/"+env] {
-				continue
-			}
 			repo := referenceFor(reg, env, repo, hosted)
 			g, err := reg.Render(format, env, referenceData(repo))
 			if err != nil {

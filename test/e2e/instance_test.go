@@ -126,6 +126,9 @@ type instance struct {
 	tunnelOnly bool
 	tunnelPort string
 	tlsPool    *x509.CertPool
+	// noRoute is the internal network of the no_route rows and this tunnel
+	// instance's relay on it (tunnel_acme_test.go), nil when none runs.
+	noRoute *noRoute
 
 	logMu sync.Mutex
 	log   strings.Builder // the binary's standard error, one JSON line each
@@ -210,7 +213,7 @@ func start(t *testing.T, m *Matrix) *instance {
 	in.closed.close(t, m)
 	in.openMetrics(t)
 	in.closed.closeHosted(t)
-	in.tunnels = startTunnels(t)
+	in.tunnels = startTunnels(t, m)
 	return in
 }
 
