@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -375,5 +376,67 @@ func TestFilterHidesTheEventsOfAnUnconfiguredRepoFromNonAdmins(t *testing.T) {
 	got, _ = Filter(doc, az, auth.Root, testTime)
 	if len(got.Events) != 2 {
 		t.Fatalf("root sees %+v", got.Events)
+	}
+}
+
+// Visibility is not egress (ruling T3e revised): an admin sees a tunnel
+// repo, its card and its events, though it opens no tunnel without a grant
+// by name; a viewer reading every repo through '*' does not see it, and a
+// viewer granted it by name does (tunnel spec §9.4).
+func TestFilterShowsTunnelReposToAdmins(t *testing.T) {
+	deps, _ := testDeps(t)
+	deps.Config.Repos = append(deps.Config.Repos, &config.Repo{Name: "payments", Format: config.FormatTunnel})
+	dir := t.TempDir()
+	st, err := auth.OpenFileStore(filepath.Join(dir, "auth"), func() time.Time { return testTime })
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := audit.Open(filepath.Join(dir, "audit"), audit.Options{Now: func() time.Time { return testTime }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { log.Close() })
+	az := authz.New(authz.Options{Store: st, Audit: log, Config: deps.Config, Now: func() time.Time { return testTime }, PasswordIterations: 1})
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(az.Bootstrap(ctx))
+	must(az.CreateGroup(ctx, rootCaller, "readers", ""))
+	must(az.Grant(ctx, rootCaller, "readers", auth.AllRepos, auth.Read))
+	must(az.CreateServiceAccount(ctx, rootCaller, "star", "", "", []string{"readers"}))
+	must(az.CreateGroup(ctx, rootCaller, "payers", ""))
+	must(az.Grant(ctx, rootCaller, "payers", "payments", auth.Read))
+	must(az.CreateServiceAccount(ctx, rootCaller, "payer", "", "", []string{"payers"}))
+	must(az.CreateServiceAccount(ctx, rootCaller, "ops", "", "", []string{auth.AdminsGroup}))
+
+	doc := StatusDoc{
+		Repos:  []RepoDoc{{Name: "pypi"}, {Name: "payments"}},
+		Events: []EventDoc{{Repo: "payments", Message: "tunnel warning"}},
+	}
+	sa := func(name string) auth.Principal { return auth.Principal{Name: name, Kind: auth.KindServiceAccount} }
+	for _, c := range []struct {
+		who  string
+		p    auth.Principal
+		want bool
+	}{
+		{"root", auth.Root, true},
+		{"an admins member", sa("ops"), true},
+		{"a '*: read' viewer", sa("star"), false},
+		{"a viewer granted payments by name", sa("payer"), true},
+	} {
+		got, _ := Filter(doc, az, c.p, testTime)
+		sees := slices.ContainsFunc(got.Repos, func(r RepoDoc) bool { return r.Name == "payments" })
+		event := slices.ContainsFunc(got.Events, func(e EventDoc) bool { return e.Repo == "payments" })
+		if sees != c.want || event != c.want {
+			t.Errorf("%s: sees payments %v, its event %v, want %v", c.who, sees, event, c.want)
+		}
+	}
+	// Seeing it opens nothing: the admins member still has no read on it.
+	if az.LevelIn(az.Rights(sa("ops")), "payments") >= auth.Read {
+		t.Error("an admins member reads the tunnel repo")
 	}
 }

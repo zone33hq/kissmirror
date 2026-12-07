@@ -716,8 +716,8 @@ func TestServeTunnelDrain(t *testing.T) {
 
 // A tunnel repo is inert in the cache machinery: cleanup runs, status lists
 // it, purge and invalidate refuse it with RefuseTunnel's sentence, nothing
-// is created for it in the store, and the admin UI's objects page and the
-// dashboard do not show it to root, who holds no grant by name on it.
+// is created for it in the store, and the admin UI's objects page offers it
+// to no one, while the dashboard and /_status show it to admins.
 func TestServeTunnelRepoInert(t *testing.T) {
 	up := upstreamServing(t, map[string]string{"/a.txt": "a"})
 	pw := filepath.Join(t.TempDir(), "admin-password")
@@ -733,14 +733,22 @@ func TestServeTunnelRepoInert(t *testing.T) {
 	if resp, body := in.get("/payments/x"); resp.StatusCode == http.StatusOK {
 		t.Errorf("/payments/x on the main listener: %d %q", resp.StatusCode, body)
 	}
-	if code, out, errs := runCLI("admin", "cleanup", "--admin", "http://"+in.adminAddr); code != 0 {
+	// The index of a fresh data directory is built after the start: cleanup
+	// answers "being rebuilt" until it is ready, whatever the repos.
+	var code int
+	var out, errs string
+	eventually(t, "admin cleanup to run", func() bool {
+		code, out, errs = runCLI("admin", "cleanup", "--admin", "http://"+in.adminAddr)
+		return code == 0 || !strings.Contains(errs, "being rebuilt")
+	})
+	if code != 0 {
 		t.Errorf("admin cleanup: %d\n%s%s", code, out, errs)
 	}
-	// The admin socket acts as root, who holds no grant by name on the
-	// tunnel repo: its status, like the dashboard, leaves the repo out
-	// (ruling T3e) rather than showing it with cache figures it cannot have.
+	// The admin socket acts as root: visibility is not egress (ruling T3e
+	// revised), so its status lists the tunnel repo, which root still
+	// cannot open a tunnel through.
 	if code, out, errs := runCLI("admin", "status", "--admin", "http://"+in.adminAddr); code != 0 ||
-		!strings.Contains(out, `"name": "tools"`) || strings.Contains(out, "payments") {
+		!strings.Contains(out, `"name": "tools"`) || !strings.Contains(out, `"name": "payments"`) {
 		t.Errorf("admin status: %d\n%s%s", code, out, errs)
 	}
 	for op, args := range map[string][]string{
@@ -758,12 +766,14 @@ func TestServeTunnelRepoInert(t *testing.T) {
 	if resp, body := b.get("/_admin/objects"); resp.StatusCode != 200 || strings.Contains(body, "payments") {
 		t.Errorf("objects page: %d, lists payments: %v", resp.StatusCode, strings.Contains(body, "payments"))
 	}
+	// Root, signed in, sees the tunnel repo on the dashboard and in
+	// /_status; anonymous, reading every mirror through '*', does not.
 	for _, path := range []string{"/", "/_status"} {
-		if resp, _ := b.get(path); resp.StatusCode != 200 {
-			t.Errorf("%s signed in: %d", path, resp.StatusCode)
+		if resp, body := b.get(path); resp.StatusCode != 200 || !strings.Contains(body, "payments") {
+			t.Errorf("%s signed in: %d, shows payments: %v", path, resp.StatusCode, strings.Contains(body, "payments"))
 		}
-		if resp, _ := in.get(path); resp.StatusCode != 200 {
-			t.Errorf("%s signed out: %d", path, resp.StatusCode)
+		if resp, body := in.get(path); resp.StatusCode != 200 || strings.Contains(body, "payments") {
+			t.Errorf("%s signed out: %d, shows payments: %v", path, resp.StatusCode, strings.Contains(body, "payments"))
 		}
 	}
 
