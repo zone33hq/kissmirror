@@ -130,14 +130,22 @@ func TestRelayHalfCloseDest(t *testing.T) {
 	}
 }
 
+// The timing tests use an idle of a second, traffic at most every fifth of
+// it, and run for at least three times it, so that a loaded machine (-cpu 1,
+// -race, the whole suite at once) has room before a timer is late enough to
+// matter.
+const testIdle = time.Second
+
 func TestRelayIdle(t *testing.T) {
-	r := startRelay(t, 100*time.Millisecond)
 	start := time.Now()
+	r := startRelay(t, testIdle)
 	if err := r.wait(t); !errors.Is(err, ErrIdle) {
 		t.Fatalf("Relay = %v, want ErrIdle", err)
 	}
-	if d := time.Since(start); d > time.Second {
-		t.Fatalf("idle took %v", d)
+	// Not before idle has passed; and within idle and a check (idle/4), with
+	// seconds of room for a slow scheduler.
+	if d := time.Since(start); d < testIdle || d > 3*testIdle {
+		t.Fatalf("idle took %v, want between %v and %v", d, testIdle, 3*testIdle)
 	}
 	// Both conns were closed: a write on either fails.
 	if _, err := r.client.Write([]byte("x")); err == nil {
@@ -149,21 +157,26 @@ func TestRelayIdle(t *testing.T) {
 }
 
 func TestRelayIdleResetByTraffic(t *testing.T) {
-	r := startRelay(t, 100*time.Millisecond)
+	r := startRelay(t, testIdle)
 	go io.Copy(io.Discard, r.peerD)
 	start := time.Now()
-	for i := 0; i < 8; i++ {
+	tick := time.NewTicker(testIdle / 5)
+	defer tick.Stop()
+	for time.Since(start) < 3*testIdle {
 		if _, err := r.peerC.Write([]byte("x")); err != nil {
 			t.Fatal(err)
 		}
 		select {
 		case err := <-r.done:
 			t.Fatalf("Relay returned early (%v) after %v", err, time.Since(start))
-		case <-time.After(50 * time.Millisecond):
+		case <-tick.C:
 		}
 	}
 	if err := r.wait(t); !errors.Is(err, ErrIdle) {
 		t.Fatalf("Relay = %v, want ErrIdle once traffic stops", err)
+	}
+	if n := r.c.In.Load(); n < 10 {
+		t.Errorf("%d bytes relayed, want one per write", n)
 	}
 }
 
@@ -256,15 +269,33 @@ func TestRelayNilCounters(t *testing.T) {
 // A destination streaming to a client that reads slowly but steadily, for
 // longer than idle, is not idle: the write blocks on the reader, and the bytes
 // read from the destination count as activity.
+//
+// It cannot tell the read-side touch (countingReader) from the write-side one
+// (countingWriter, before and after each write): a write is never blocked
+// long enough for either alone to matter. What it pins is that steady
+// streaming to a slow reader survives three times idle.
+//
+// The reader takes a chunk every 10 ms, not every fifth of idle: at 80 KB/s
+// against a receive buffer the kernel does not shrink (macOS), one relay write
+// can wait more than a second for a window update, and the relay, which sees
+// activity only at a write's ends, rightly calls a second without either
+// idle. With idle at its 10 s minimum that is a write of 32 KiB taking 10 s.
 func TestRelaySlowReaderNotIdle(t *testing.T) {
-	r := startRelay(t, 100*time.Millisecond)
+	// Small buffers, set before the relay starts, so that the relay's
+	// writes block on the reader rather than fill the kernel's buffers.
+	r := &relayRig{c: &Counters{}, done: make(chan error, 1)}
+	r.peerC, r.client = tcpPair(t)
+	r.dest, r.peerD = tcpPair(t)
 	r.peerC.(*net.TCPConn).SetReadBuffer(4096)
 	r.client.(*net.TCPConn).SetWriteBuffer(4096)
 	r.dest.(*net.TCPConn).SetReadBuffer(4096)
 	r.peerD.(*net.TCPConn).SetWriteBuffer(4096)
+	go func() { r.done <- Relay(r.client, r.dest, testIdle, r.c) }()
 	go func() {
+		// Until the test ends and closes the conns: the reader, not the
+		// supply, sets the pace.
 		chunk := make([]byte, 16<<10)
-		for i := 0; i < 400; i++ {
+		for {
 			if _, err := r.peerD.Write(chunk); err != nil {
 				return
 			}
@@ -272,7 +303,7 @@ func TestRelaySlowReaderNotIdle(t *testing.T) {
 	}()
 	start := time.Now()
 	buf := make([]byte, 16<<10)
-	for time.Since(start) < 500*time.Millisecond {
+	for time.Since(start) < 3*testIdle {
 		if _, err := io.ReadFull(r.peerC, buf); err != nil {
 			t.Fatalf("cut after %v: %v", time.Since(start), err)
 		}

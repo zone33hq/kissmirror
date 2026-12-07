@@ -133,6 +133,9 @@ type harness struct {
 	audit  *fakeAudit
 	logs   *syncBuf
 	lim    *limiter.Limiter
+	// hanging receives once per dial of hang.test, when the dial has
+	// started: what a test that acts during a dial waits on.
+	hanging chan struct{}
 
 	mu    sync.Mutex
 	recs  []Record
@@ -217,6 +220,7 @@ repos:
 	h := &harness{
 		t: t, reg: metrics.NewRegistry(), events: metrics.NewEvents(), audit: &fakeAudit{}, logs: &syncBuf{},
 		now: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC), serve: make(chan error, 1),
+		hanging: make(chan struct{}, 16),
 	}
 	h.lim = limiter.New(h.clock, 10*time.Second)
 	h.lim.SetSleep(func(context.Context, time.Duration) error { return nil })
@@ -238,6 +242,10 @@ repos:
 			case netip.AddrPortFrom(hangIP, 443).String():
 				// A destination that never answers: the dial ends only
 				// when its context does.
+				select {
+				case h.hanging <- struct{}{}:
+				default:
+				}
 				<-ctx.Done()
 				return nil, ctx.Err()
 			case netip.AddrPortFrom(tlsIP, 443).String():
@@ -308,6 +316,16 @@ func (h *harness) records(n int) []Record {
 			h.t.Fatalf("got %d records, want %d: %+v", len(got), n, got)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// dialStarted waits until a dial of hang.test is in progress.
+func (h *harness) dialStarted() {
+	h.t.Helper()
+	select {
+	case <-h.hanging:
+	case <-time.After(10 * time.Second):
+		h.t.Fatal("the dial of hang.test did not start")
 	}
 }
 
@@ -727,7 +745,7 @@ func TestServeClientGoneDuringDial(t *testing.T) {
 	h := newHarness(t, harnessOpts{yaml: `tunnel: { listen: "127.0.0.1:3128", max_tunnels_per_client: 1 }`})
 	c := h.dial()
 	io.WriteString(c, connectReq("hang.test:443", goodAuth))
-	time.Sleep(50 * time.Millisecond)
+	h.dialStarted()
 	c.Close()
 	r := h.records(1)[0]
 	if r.Result != "client_gone" || r.Status != 0 || r.Host != "hang.test" {
@@ -792,7 +810,7 @@ func TestServeCloseAllDuringDial(t *testing.T) {
 	h := newHarness(t, harnessOpts{})
 	c := h.dial()
 	io.WriteString(c, connectReq("hang.test:443", goodAuth))
-	time.Sleep(50 * time.Millisecond)
+	h.dialStarted()
 	h.srv.CloseAll()
 	got, _ := io.ReadAll(c)
 	if len(got) != 0 {
