@@ -19,8 +19,9 @@ python3 -c "import requests; requests.get('https://{{.Probe}}/')" 2>&1 | grep -i
 {{- end}}
 
 {{define "pitfalls" -}}
-{{if .TLS}}Talking TLS to the proxy needs urllib3 2 (requests 2.32 or later with it installed): an older urllib3 does not speak to an https:// proxy.{{end}}
+{{if .TLS}}Talking TLS to the proxy needs urllib3 1.26 or later: an older urllib3 does not speak to an https:// proxy.{{end}}
 {{if .TLS}}If the tunnel listener's certificate is issued by a private CA, set REQUESTS_CA_BUNDLE (requests) or SSL_CERT_FILE (the standard library) to a bundle that holds it, and the target's CA too if that is private; never pass verify=False.{{else}}If the target's certificate is issued by a private CA, set REQUESTS_CA_BUNDLE or SSL_CERT_FILE to a bundle that holds it; never pass verify=False.{{end}}
+Python prefers a lowercase https_proxy when both are set, so an existing lowercase variable overrides this export.
 {{template "tokenenv" .}}
 The token is in an environment variable: anything that prints the environment prints it.
 {{template "plain" .}}

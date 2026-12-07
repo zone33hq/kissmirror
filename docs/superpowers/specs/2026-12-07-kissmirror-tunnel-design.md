@@ -136,7 +136,7 @@ The tunnel listener serves TLS with `tls.cert` and `tls.key` when they are set, 
 
 A token sent to a plain-HTTP tunnel listener crosses the network in clear. With `tls` unset, the start logs a warning on the model of the admin UI's (admin UI spec §4): `the tunnel listener is plain HTTP: every token sent to it crosses the network in clear; set tls, or restrict tunnel repos with clients and grant them to anonymous`. The guides (§10) write the proxy URL as `https://` when `tls` is set.
 
-Not every client speaks TLS to its proxy. curl, Go's `net/http`, Python `requests` (urllib3 2) and git (through libcurl) do; GNU wget does not. A client that cannot is given the plain-HTTP form by its guide, which then says that the tunnel listener must be reached over a network the operator trusts, or that the repo should be restricted with `clients`.
+Not every client speaks TLS to its proxy. curl, Go's `net/http`, Python `requests` (urllib3 1.26 or later) and git (through libcurl) do; GNU wget does not. A client that cannot is given the plain-HTTP form by its guide, which then says that the tunnel listener must be reached over a network the operator trusts, or that the repo should be restricted with `clients`.
 
 ### 5.3 The request
 

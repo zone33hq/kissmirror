@@ -200,3 +200,23 @@ func TestTunnelGuideNoListener(t *testing.T) {
 		}
 	}
 }
+
+// Review fixes: what real clients print, and the pitfalls that keep a
+// working setup from breaking.
+func TestTunnelGuidesClientSpecifics(t *testing.T) {
+	d := dataFor(t, true, "api.stripe.com")
+	w := render(t, "wget", d)
+	if !strings.Contains(w.Check, "grep -iE 'forbidden|403'") || !strings.Contains(w.Check, "Proxy tunneling failed: Forbidden") {
+		t.Errorf("wget check:\n%s", w.Check)
+	}
+	if !anyContains(w.Pitfalls, `drop "token:$KISSMIRROR_TOKEN@"`) {
+		t.Errorf("wget pitfalls: %v", w.Pitfalls)
+	}
+	p := render(t, "python", d)
+	if !anyContains(p.Pitfalls, "urllib3 1.26 or later") || anyContains(p.Pitfalls, "urllib3 2") || !anyContains(p.Pitfalls, "lowercase https_proxy") {
+		t.Errorf("python pitfalls: %v", p.Pitfalls)
+	}
+	if a := render(t, "acme", d); !anyContains(a.Pitfalls, "acme.sh") || !anyContains(a.Pitfalls, "wget") {
+		t.Errorf("acme pitfalls: %v", a.Pitfalls)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/zone33hq/kissmirror/internal/config"
 	"github.com/zone33hq/kissmirror/internal/guides"
 )
 
@@ -92,10 +93,14 @@ func (g *guide) Render(d guides.Data) (guides.Guide, error) {
 	if d.TunnelURL == "" {
 		return guides.Guide{}, fmt.Errorf("tunnel.listen is not set: this repo cannot be reached")
 	}
-	if d.Repo == nil || len(d.Repo.TunnelHosts()) == 0 {
+	var hosts []config.TunnelHost
+	if d.Repo != nil {
+		hosts = d.Repo.TunnelHosts()
+	}
+	if len(hosts) == 0 {
 		return guides.Guide{}, fmt.Errorf("tunnel guides: the repo lists no host")
 	}
-	first := d.Repo.TunnelHosts()[0]
+	first := hosts[0]
 	td := data{Data: d, Host: first.Name, Wild: first.Wildcard, Probe: "example.invalid",
 		ProxyAddr: strings.TrimPrefix(strings.TrimPrefix(d.TunnelURL, "https://"), "http://")}
 	if first.Wildcard {
