@@ -27,5 +27,6 @@ may break what a major one would, and its "Upgrade notes" say how to move.
   --formats tunnel` prints a gateway instance: the tunnel listener and one
   placeholder tunnel repo, no mirror. The MCP `repos` tool lists tunnel repos
   with their hosts, to whoever may see them. The dashboard shows the tunnels
-  open and their volume, and each tunnel repo's guide has snippets for curl,
-  wget, Python, Go, git and ACME clients.
+  open and their volume, and `/_status` entries for tunnel repos carry
+  `"type": "tunnel"` and a `tunnel` object with those figures. Each tunnel
+  repo's guide has snippets for curl, wget, Python, Go, git and ACME clients.
