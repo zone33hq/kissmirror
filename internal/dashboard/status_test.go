@@ -438,7 +438,7 @@ func TestStatusCarriesLastUsedAndIdle(t *testing.T) {
 	}
 }
 
-// A tunnel repo's entry holds tunnel figures only (tunnel spec §9.4, §18):
+// A tunnel repo's entry holds tunnel figures only (tunnel spec §9.4, §19.2):
 // no store, no upstreams, no cleanup, and none of the request tallies the
 // stub format's 404s feed.
 func TestStatusTunnelRepo(t *testing.T) {

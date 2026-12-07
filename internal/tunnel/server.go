@@ -53,9 +53,9 @@ type Record struct {
 }
 
 // Options are what a Server is built from. Config, Authz and Dialer are
-// required in practice; a nil Audit, Limiter, Events or Observe is skipped,
-// a nil Registry is a private one, a nil Logger discards, a nil Now is
-// time.Now.
+// required in practice; a nil Audit, Limiter, Events, Observe or Opened is
+// skipped, a nil Registry is a private one, a nil Logger discards, a nil
+// Now is time.Now.
 type Options struct {
 	Config   *config.Config
 	Authz    Authorizer
@@ -66,7 +66,11 @@ type Options struct {
 	Events   *metrics.Events
 	Logger   *slog.Logger
 	Observe  func(Record)
-	Now      func() time.Time
+	// Opened is called with the repo when a tunnel is admitted and opened,
+	// before any byte is relayed: the card counts tunnels when they open,
+	// not when they end (spec §19.2).
+	Opened func(repo string)
+	Now    func() time.Time
 }
 
 // The fixed bounds of spec §5.3 and §8.1.
@@ -522,6 +526,9 @@ func (s *Server) handle(conn net.Conn) {
 		Client: rec.Client, Since: s.o.Now(), Counters: counters,
 	})
 	s.open.Add(1, rec.Repo)
+	if s.o.Opened != nil {
+		s.o.Opened(rec.Repo)
+	}
 	// Once, and deferred too: a panic in the relay must not leave the
 	// tunnel listed nor the gauge up.
 	closed := sync.OnceFunc(func() { untrack(); s.open.Add(-1, rec.Repo) })

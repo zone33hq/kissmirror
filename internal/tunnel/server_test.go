@@ -137,10 +137,11 @@ type harness struct {
 	// started: what a test that acts during a dial waits on.
 	hanging chan struct{}
 
-	mu    sync.Mutex
-	recs  []Record
-	now   time.Time
-	serve chan error
+	mu     sync.Mutex
+	recs   []Record
+	opened []string
+	now    time.Time
+	serve  chan error
 }
 
 // The fixture addresses: the fake resolver maps names to documentation
@@ -266,6 +267,7 @@ repos:
 		Registry: h.reg, Events: h.events,
 		Logger:  slog.New(slog.NewJSONHandler(h.logs, nil)),
 		Observe: func(r Record) { h.mu.Lock(); h.recs = append(h.recs, r); h.mu.Unlock() },
+		Opened:  func(repo string) { h.mu.Lock(); h.opened = append(h.opened, repo); h.mu.Unlock() },
 		Now:     h.clock,
 	})
 	if ho.header > 0 {
@@ -433,6 +435,40 @@ func TestServeTunnelEcho(t *testing.T) {
 	}
 	if len(h.srv.Open()) != 0 {
 		t.Errorf("still open: %+v", h.srv.Open())
+	}
+}
+
+// A tunnel is reported opened while it is open, once, and a refusal is
+// never reported (tunnel spec §19.2: "opened" counts at admission).
+func TestServeOpenedAtAdmission(t *testing.T) {
+	h := newHarness(t, harnessOpts{})
+	c := h.openTunnel()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.mu.Lock()
+		got := append([]string(nil), h.opened...)
+		h.mu.Unlock()
+		if len(got) == 1 && got[0] == "payments" {
+			break
+		}
+		if len(got) > 1 || time.Now().After(deadline) {
+			t.Fatalf("opened %v while the tunnel is open, want [payments]", got)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := len(h.srv.Open()); n != 1 {
+		t.Fatalf("%d open, want 1", n)
+	}
+	c.Close()
+	h.records(1)
+	if resp, _ := h.ask(connectReq("api.test:443")); resp.StatusCode != 407 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	h.records(2)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.opened) != 1 {
+		t.Errorf("opened %v after a refusal, want one", h.opened)
 	}
 }
 

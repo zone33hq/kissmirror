@@ -378,7 +378,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		tunnelSrv = tunnel.New(tunnel.Options{
 			Config: cfg, Authz: az, Audit: az, Limiter: failures, Dialer: dialer,
 			Registry: reg, Events: events, Logger: log, Now: time.Now,
-			Observe: tunnelTallies.Observe,
+			Observe: tunnelTallies.Observe, Opened: tunnelTallies.Opened,
 		})
 	}
 

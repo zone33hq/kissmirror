@@ -298,7 +298,7 @@ func TestExplainUnknownPrincipal(t *testing.T) {
 	}
 }
 
-// TestExplainMatchesDecide pins the two to one rule set (ruling P4): for
+// TestExplainMatchesDecide pins the two to one rule set (§9.4, §19.3): for
 // every host, account and address of the table, Explain's Result is the one
 // Decide gives the account's token from that address, on the same
 // authz.Service.
