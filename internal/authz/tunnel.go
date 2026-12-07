@@ -16,6 +16,18 @@ func (s *Service) Tunnel(repo string) bool {
 	return r != nil && r.Tunnel()
 }
 
+// tunnelSource is the level on a tunnel repo and its source: the repo's own
+// grant, and, when the repo sets no clients, not the anonymous group's. A
+// tokenless request is the only thing that grant could serve, and the
+// listener never serves it without clients (§6.3), so it is granted to no one
+// rather than to every user and service account that carries it.
+func (s *Service) tunnelSource(r auth.Rights, repo *config.Repo) (auth.Level, string) {
+	if repo.HasClients() {
+		return r.NamedSource(repo.Name)
+	}
+	return r.NamedSourceNoAnonymous(repo.Name)
+}
+
 // TunnelAllowed decides whether p may open a tunnel through repo from the
 // connection address client (tunnel spec §6.1 step 3, §6.3). "" is allowed;
 // otherwise the result the listener answers and audits:
@@ -48,8 +60,9 @@ func (s *Service) TunnelAllowed(p auth.Principal, repo *config.Repo, client neti
 }
 
 // AnonymousTunnelGrants lists the tunnel repos the anonymous group is granted
-// by name while the repo sets no clients, in name order: a grant that can
-// never serve a request (§6.3), which the start warns about.
+// by name while the repo sets no clients, in name order: a grant that serves
+// no one, anonymous or authenticated (§6.3), which the start warns about.
+// It reads the grant itself, since LevelIn no longer reports it.
 func (s *Service) AnonymousTunnelGrants() []string {
 	rights := s.Rights(auth.Anonymous)
 	var out []string
@@ -64,9 +77,9 @@ func (s *Service) AnonymousTunnelGrants() []string {
 
 // TunnelRefused records a CONNECT refused for a reason of authorisation or of
 // the client's address (tunnel.refused, §9.2). It aggregates per minute like
-// auth.refused, by token, host and port, and result, so that a client in a
-// retry loop writes a line a minute; the address, actor and repo of the
-// first occurrence stay in the record.
+// auth.refused, by address, actor, token, host and port, and result, so that
+// a client in a retry loop writes a line a minute; only the repo is the first
+// occurrence's.
 func (s *Service) TunnelRefused(c Caller, repo, hostport, result string) {
 	s.log.Failure(s.record(c, audit.ActionTunnelRefused, "tunnel:"+hostport, audit.ResultRefused,
 		map[string]any{"result": result, "repo": repo}), c.Principal.TokenID+"/"+result)

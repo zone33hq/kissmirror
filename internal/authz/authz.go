@@ -270,18 +270,30 @@ func (s *Service) Level(p auth.Principal, repo string) auth.Level {
 // A tunnel repo is reached only through a grant that names it (tunnel spec
 // §6.3, rulings 2 and 10): the routing is here so that Allowed, Level, the
 // Access report, MCP, the dashboard and the admin UI inherit it.
+//
+// '*' is every repo, tunnel repos included once one is configured, as for the
+// hosted ones (controller ruling T3d): a principal that reads '*' but not
+// every tunnel repo does not read every repo, which /_metrics and the
+// unfiltered search ask.
 func (s *Service) LevelIn(r auth.Rights, repo string) auth.Level {
-	if s.Tunnel(repo) {
-		return r.NamedLevel(repo)
-	}
-	return r.Level(repo, s.Hosted(repo))
+	l, _ := s.SourceIn(r, repo)
+	return l
 }
 
 // SourceIn is LevelIn with the group that grants the level, for the Access
 // and account pages.
 func (s *Service) SourceIn(r auth.Rights, repo string) (auth.Level, string) {
-	if s.Tunnel(repo) {
-		return r.NamedSource(repo)
+	if repo == auth.AllRepos {
+		lvl, group := r.Source(repo, s.Hosted(repo))
+		for _, t := range s.cfg.TunnelRepos() {
+			if tl, tg := s.tunnelSource(r, t); tl < lvl {
+				lvl, group = tl, tg
+			}
+		}
+		return lvl, group
+	}
+	if t := s.cfg.Repo(repo); t != nil && t.Tunnel() {
+		return s.tunnelSource(r, t)
 	}
 	return r.Source(repo, s.Hosted(repo))
 }

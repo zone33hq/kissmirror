@@ -110,6 +110,8 @@ func TestTunnelAllowed(t *testing.T) {
 	}{
 		{"granted user, no clients", princ("paula"), open, out, ""},
 		{"ungranted user", princ("nobody"), private, in, "denied_actor"},
+		{"a grant of anonymous alone, repo without clients", princ("nobody"), dead, in, "denied_actor"},
+		{"a user of another group on a dead anonymous grant", princ("paula"), dead, in, "denied_actor"},
 		{"a '*' group is not a grant", princ("cia"), private, in, "denied_actor"},
 		{"admins are not a grant", princ("adam"), private, in, "denied_actor"},
 		{"root is not a principal of the listener", auth.Root, private, in, "denied_actor"},
@@ -229,4 +231,70 @@ func TestPurgeInvalidateTunnelRefused(t *testing.T) {
 	wantErr(t, err, admin.ErrInvalid)
 	_, err = h.s.Admin(inner, session("alice")).Purge(ctx, admin.PurgeRequest{Repo: "payments", All: true})
 	wantErr(t, err, ErrForbidden)
+}
+
+// A grant of anonymous to a tunnel repo that sets no clients grants nothing
+// to anyone, authenticated principals included, and every consumer of LevelIn
+// agrees with the listener (controller ruling T3c). A principal's own grant
+// on the repo still counts even when anonymous's would have won the tie.
+func TestAnonymousGrantWithoutClientsGrantsNothing(t *testing.T) {
+	h := newHarness(t)
+	withTunnel(t, h, "dead")
+	withTunnel(t, h, "gated", "10.1.0.0/16")
+	grantTunnelGroups(t, h)
+	must(t, h.s.Grant(ctx, root, auth.AnonymousGroup, "dead", auth.Read))
+	must(t, h.s.Grant(ctx, root, auth.AnonymousGroup, "gated", auth.Read))
+	must(t, h.s.Grant(ctx, root, "pay", "dead", auth.Read))
+	for _, tc := range []struct {
+		who, repo string
+		want      auth.Level
+	}{
+		{"nobody", "dead", auth.None}, {"nobody", "gated", auth.Read},
+		{"paula", "dead", auth.Read}, {"cia", "dead", auth.None},
+	} {
+		rights := h.s.Rights(princ(tc.who))
+		lvl, group := h.s.SourceIn(rights, tc.repo)
+		if got := h.s.LevelIn(rights, tc.repo); got != tc.want || lvl != tc.want {
+			t.Errorf("%s on %s: %v / %v, want %v", tc.who, tc.repo, got, lvl, tc.want)
+		}
+		if tc.who == "paula" && group != "pay" {
+			t.Errorf("paula's source: %q", group)
+		}
+		if tc.want == auth.None && group != "" {
+			t.Errorf("%s on %s: source %q for no level", tc.who, tc.repo, group)
+		}
+	}
+	if got := h.s.Level(auth.Anonymous, "dead"); got != auth.None {
+		t.Errorf("anonymous on a repo without clients: %v", got)
+	}
+}
+
+// '*' is "every repo", tunnel repos included once one is configured (the
+// hosted precedent, controller ruling T3d): a '*: read' principal no longer
+// reads every repo, which is what /_metrics and an unfiltered search ask.
+func TestAllReposLevelCountsTunnelRepos(t *testing.T) {
+	h := newHarness(t)
+	grantTunnelGroups(t, h)
+	h.users(t, map[string][]string{"both": {"ci", "pay"}})
+	rights := h.s.Rights(princ("cia"))
+	if got := h.s.LevelIn(rights, auth.AllRepos); got != auth.Read {
+		t.Fatalf("no tunnel repo: %v", got)
+	}
+	withTunnel(t, h, "payments")
+	if got := h.s.LevelIn(rights, auth.AllRepos); got != auth.None {
+		t.Errorf("ci with a tunnel repo: %v", got)
+	}
+	if lvl, group := h.s.SourceIn(rights, auth.AllRepos); lvl != auth.None || group != "" {
+		t.Errorf("source: %v %q", lvl, group)
+	}
+	if got := h.s.Level(princ("both"), auth.AllRepos); got != auth.Read {
+		t.Errorf("'*' read plus every tunnel repo by name: %v", got)
+	}
+	withTunnel(t, h, "second")
+	if got := h.s.Level(princ("both"), auth.AllRepos); got != auth.None {
+		t.Errorf("one tunnel repo not granted: %v", got)
+	}
+	if got := h.s.Level(auth.Root, auth.AllRepos); got != auth.None {
+		t.Errorf("root: %v", got)
+	}
 }
