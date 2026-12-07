@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/zone33hq/kissmirror/internal/admin/authapi"
+	"github.com/zone33hq/kissmirror/internal/auth"
 )
 
 // socketAnswering is an admin socket whose /tunnels says res.
@@ -117,5 +120,78 @@ func TestServeTunnelLs(t *testing.T) {
 			t.Fatal("the closed tunnel is still listed")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// `tunnel check` against the real serve path (tunnel spec §9.4): the line of
+// a candidate names the rule that refused, the verdict names the repo that
+// allows, and an --as that names no account, a token id among them, is a
+// one-line error with exit 2.
+func TestServeTunnelCheck(t *testing.T) {
+	data := t.TempDir()
+	in := startTunnel(t, data, tunnelYAML(data, "", paymentsRepo+`  object-storage:
+    format: tunnel
+    hosts: [s3.test]
+    clients: [10.1.0.0/16]
+`), nil)
+	ci := serviceToken(t, in.instance, "ci", "readers", "*", "read")
+	serviceToken(t, in.instance, "billing", "pay", "payments", "read", "object-storage", "read")
+
+	code, out, errs := authRun(in.instance, "tunnel", "check", "api.test", "--as", "ci")
+	if code != 0 || !strings.Contains(out, "payments: a '*' grant never covers a tunnel repo; grant payments by name") ||
+		!strings.Contains(out, "refused (denied_actor): ci may not open tunnels to api.test:443") {
+		t.Errorf("'*' grant: %d\n%s%s", code, out, errs)
+	}
+	code, out, errs = authRun(in.instance, "tunnel", "check", "api.test:443", "--as", "billing", "--from", "192.0.2.1")
+	if code != 0 || !strings.Contains(out, "allowed, through payments") {
+		t.Errorf("granted: %d\n%s%s", code, out, errs)
+	}
+	code, out, errs = authRun(in.instance, "tunnel", "check", "s3.test", "--as", "billing", "--from", "10.9.9.9")
+	if code != 0 || !strings.Contains(out, "10.9.9.9 is not in its clients (10.1.0.0/16)") {
+		t.Errorf("clients: %d\n%s%s", code, out, errs)
+	}
+	code, out, errs = authRun(in.instance, "tunnel", "check", "evil.test")
+	if code != 0 || !strings.Contains(out, "refused (denied_host): evil.test:443 is not in any tunnel repo") {
+		t.Errorf("no candidate: %d\n%s%s", code, out, errs)
+	}
+
+	for _, as := range []string{"nobody", auth.TokenID(ci)} {
+		code, out, errs = authRun(in.instance, "tunnel", "check", "api.test", "--as", as)
+		if code != 2 || out != "" || strings.Count(errs, "\n") != 1 || !strings.HasPrefix(errs, "kissmirror: ") {
+			t.Errorf("--as %s: %d %q %q", as, code, out, errs)
+		}
+	}
+	if _, _, errs := authRun(in.instance, "tunnel", "check", "api.test", "--as", "nobody"); !strings.Contains(errs, "no user or service account named nobody") {
+		t.Errorf("unknown: %q", errs)
+	}
+	if _, _, errs := authRun(in.instance, "tunnel", "check", "api.test", "--as", auth.TokenID(ci)); !strings.Contains(errs, "is a token id") {
+		t.Errorf("token id: %q", errs)
+	}
+	if code, _, errs := authRun(in.instance, "tunnel", "check", "api.test", "--from", "nope"); code != 2 || strings.Count(errs, "\n") != 1 {
+		t.Errorf("--from: %d %q", code, errs)
+	}
+	if code, _, _ := authRun(in.instance, "tunnel", "check"); code != 2 {
+		t.Errorf("no host: %d", code)
+	}
+}
+
+// With the admin socket unreachable, `tunnel check` reads the configuration
+// alone and says that grants were not consulted (§9.4).
+func TestTunnelCheckOffline(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kissmirror.yaml")
+	y := `admin_listen: "127.0.0.1:1"
+data: ` + filepath.Join(dir, "data") + `
+tunnel: { listen: "127.0.0.1:3128" }
+repos:
+  object-storage: { format: tunnel, hosts: [s3.test], clients: [10.1.0.0/16] }
+`
+	if err := os.WriteFile(path, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runCLI("tunnel", "check", "s3.test", "--as", "ci", "--from", "10.9.9.9", "--config", path)
+	if code != 0 || !strings.Contains(out, "object-storage: 10.9.9.9 is not in its clients (10.1.0.0/16); grants not consulted") ||
+		!strings.Contains(out, "the admin socket is unreachable: grants were not consulted") {
+		t.Errorf("%d\n%s%s", code, out, errs)
 	}
 }

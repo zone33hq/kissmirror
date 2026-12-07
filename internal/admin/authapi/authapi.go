@@ -153,6 +153,7 @@ func Handler(o Options) http.Handler {
 
 	route(PathAccess, http.MethodGet, a.access)
 	route(PathTunnels, http.MethodGet, a.tunnels)
+	route(PathTunnelCheck, http.MethodPost, a.tunnelCheck)
 	route(PathAudit, http.MethodGet, a.audit)
 	route(PathVerify, http.MethodGet, a.verify)
 	route(PathExport, http.MethodGet, a.export)

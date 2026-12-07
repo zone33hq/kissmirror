@@ -113,3 +113,27 @@ func (s *Service) TunnelRefused(c Caller, repo *config.Repo, host string, port i
 	s.log.Failure(s.record(c, audit.ActionTunnelRefused, target, audit.ResultRefused, detail),
 		c.Principal.TokenID+"/"+result)
 }
+
+// TunnelAccount is the principal `kissmirror tunnel check --as name` asks
+// about (tunnel spec §9.4): a user or a service account by name, with
+// whether it is disabled, which the listener answers auth_failed whatever its
+// grants; anonymous, the principal of a CONNECT without credentials; and
+// root, which never opens a tunnel (ruling 10) and which the check names
+// rather than refuses. A token id is refused by name: the check takes the
+// account a token belongs to, not the token, whose scope it does not apply.
+func (s *Service) TunnelAccount(name string) (p auth.Principal, disabledAcct bool, err error) {
+	switch name {
+	case auth.AnonymousName:
+		return auth.Anonymous, false, nil
+	case auth.RootName:
+		return auth.Root, false, nil
+	}
+	snap := s.store.Snapshot()
+	if p, ok := snap.PrincipalOf(name); ok {
+		return p, disabled(snap, p), nil
+	}
+	if _, ok := snap.Token(name); ok {
+		return auth.Principal{}, false, invalid("%s is a token id; --as takes the name of a user or service account", name)
+	}
+	return auth.Principal{}, false, invalid("no user or service account named %s", name)
+}
