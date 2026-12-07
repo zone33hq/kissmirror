@@ -231,7 +231,10 @@ type Rights struct {
 	// group but anonymous, which is what a hosted repo sees (ruling 5).
 	star, starNamed Grant
 	repos           map[string]Grant
-	cap             Level // Read for a read-only token, None for no cap
+	// reposNamed is repos without the anonymous group's grants, which is
+	// what a tunnel repo that sets no clients sees (tunnel spec §6.3).
+	reposNamed map[string]Grant
+	cap        Level // Read for a read-only token, None for no cap
 	// scope is a scoped token's repos (hosted spec §7.2), nil for none: a
 	// repo outside it has no level, and '*' is never inside it.
 	scope []string
@@ -255,7 +258,7 @@ func better(a, b Grant) bool {
 // newRights resolves the union of groups. A group's grant of None is not a
 // grant.
 func newRights(groups []Group) Rights {
-	r := Rights{repos: map[string]Grant{}}
+	r := Rights{repos: map[string]Grant{}, reposNamed: map[string]Grant{}}
 	for _, g := range groups {
 		if g.Admin && (r.admin == "" || g.Name < r.admin) && g.Name != AnonymousGroup {
 			r.admin = g.Name
@@ -273,6 +276,9 @@ func newRights(groups []Group) Rights {
 			}
 			if better(grant, r.repos[repo]) {
 				r.repos[repo] = grant
+			}
+			if g.Name != AnonymousGroup && better(grant, r.reposNamed[repo]) {
+				r.reposNamed[repo] = grant
 			}
 		}
 	}
@@ -330,6 +336,41 @@ func (r Rights) Source(repo string, hosted bool) (Level, string) {
 		best = star
 	}
 	return r.capped(best.Level), best.Group
+}
+
+// NamedSource is the level a principal has on a tunnel repo, with the group
+// that grants it: the repo's own grant and nothing else, so that no '*' of
+// any group, anonymous's and admins' included, reaches it (tunnel spec §6.3,
+// ruling 2), and root, which holds every right without a grant, has none
+// (ruling 10). A read-only cap and a token's scope apply as everywhere: a
+// repo outside the scope has no level.
+func (r Rights) NamedSource(repo string) (Level, string) {
+	return r.namedSource(repo, r.repos)
+}
+
+// NamedSourceNoAnonymous is NamedSource without the anonymous group's
+// grants, which every user and service account carries: the level on a
+// tunnel repo that sets no clients, where a grant of anonymous grants nothing
+// to anyone (tunnel spec §6.3, §18.3).
+func (r Rights) NamedSourceNoAnonymous(repo string) (Level, string) {
+	return r.namedSource(repo, r.reposNamed)
+}
+
+func (r Rights) namedSource(repo string, grants map[string]Grant) (Level, string) {
+	if r.all {
+		return None, ""
+	}
+	if r.scope != nil && !slices.Contains(r.scope, repo) {
+		return None, ""
+	}
+	g := grants[repo]
+	return r.capped(g.Level), g.Group
+}
+
+// NamedLevel is NamedSource without the group.
+func (r Rights) NamedLevel(repo string) Level {
+	l, _ := r.NamedSource(repo)
+	return l
 }
 
 func (r Rights) capped(l Level) Level {

@@ -162,6 +162,12 @@ func expandCatalogue(repos, cat *yaml.Node) ([]string, error) {
 		if t := mapGet(value, "type"); t != nil && !isNull(t) && t.Value != "" && t.Value != TypeProxy {
 			continue
 		}
+		// A tunnel repo of a catalogue name is the same: it holds no
+		// upstream, so the entry's must not be merged into it (tunnel spec
+		// §4.3).
+		if f := mapGet(value, "format"); f != nil && f.Value == FormatTunnel {
+			continue
+		}
 		mapDelete(entry, "note")
 		mapDelete(entry, "extra")
 		if f, g := mapGet(value, "format"), mapGet(entry, "format"); f != nil && !isNull(f) && f.Value != "" && g != nil && f.Value != g.Value {

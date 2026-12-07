@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -105,6 +106,24 @@ func segmentPrefix(prefix, path string) bool {
 // key collides is what makes the failure readable.
 func checkRepoListeners(cfg *Config) error {
 	taken := []struct{ field, addr string }{{"listen", cfg.Listen}, {"admin_listen", cfg.AdminListen}}
+	// The tunnel listener is checked against every other one first, so that
+	// the error names tunnel.listen whichever of them it collides with
+	// (tunnel spec §4.3); it is then one of the addresses a repo listener may
+	// not take.
+	if tl := cfg.Tunnel.Listen; tl != "" {
+		others := slices.Clone(taken)
+		for _, r := range cfg.Repos {
+			if r.Listen != "" {
+				others = append(others, struct{ field, addr string }{"repos." + r.Name + ".listen", r.Listen})
+			}
+		}
+		for _, t := range others {
+			if sameListen(t.addr, tl) {
+				return fmt.Errorf("tunnel.listen: %q is already the address of %s", tl, t.field)
+			}
+		}
+		taken = append(taken, struct{ field, addr string }{"tunnel.listen", tl})
+	}
 	for _, r := range cfg.Repos {
 		if r.Listen == "" {
 			continue

@@ -36,6 +36,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/metrics"
 	"github.com/zone33hq/kissmirror/internal/server"
 	"github.com/zone33hq/kissmirror/internal/store"
+	"github.com/zone33hq/kissmirror/internal/tunnel"
 	"github.com/zone33hq/kissmirror/internal/workers"
 )
 
@@ -86,6 +87,14 @@ type serveHooks struct {
 	// before anything is served, so that a test can publish into a repo
 	// without driving its format's upload over HTTP.
 	hosted func(*hosted.Service, *config.Config)
+	// server, when set, is handed the server once its listeners are bound,
+	// before ready: how a test reads the tunnel listener's and the repo
+	// listeners' addresses.
+	server func(*server.Server)
+	// tunnelDialer, when set, replaces the tunnel listener's dialler, so
+	// that a test maps fixture names to the addresses it needs and every
+	// connection to a fixture on loopback (tunnel spec §14).
+	tunnelDialer *tunnel.Dialer
 }
 
 func runServe(args []string, stdout, stderr io.Writer) int {
@@ -334,6 +343,23 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		Hosted: hostedOps,
 	})
 
+	// The tunnel listener (tunnel spec §5), only when tunnel.listen is set:
+	// otherwise nothing of it exists and no port is added (§14, criterion
+	// 1). It shares the limiter, so that a token tried on the tunnel
+	// listener and one tried on a repo add up (§6.2), and the registry, the
+	// events, the authorisation and the log of every other listener.
+	var tunnelSrv *tunnel.Server
+	if cfg.Tunnel.Listen != "" {
+		dialer := hooks.tunnelDialer
+		if dialer == nil {
+			dialer = &tunnel.Dialer{Resolver: tunnel.ResolverFor(cfg.Tunnel.Resolver)}
+		}
+		tunnelSrv = tunnel.New(tunnel.Options{
+			Config: cfg, Authz: az, Audit: az, Limiter: failures, Dialer: dialer,
+			Registry: reg, Events: events, Logger: log, Now: time.Now,
+		})
+	}
+
 	srv, err := server.New(server.Options{
 		Config: cfg, Engine: eng, Formats: formats, Guides: guideReg,
 		Registry: reg, Logger: log,
@@ -356,6 +382,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 			Authz: az, Admin: svc, Status: func() dashboard.StatusDoc { return dashboard.Build(deps) },
 			Events: events, Guides: guideReg, Config: cfg, Audit: auditLog, Logger: log,
 		}),
+		Tunnel: tunnelSrv,
 	})
 	if err != nil {
 		return err
@@ -376,12 +403,19 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 			log.Info("listening", "repo", repo.Name, "addr", addr, "tls", cfg.TLS.Enabled())
 		}
 	}
+	if addr := srv.TunnelAddr(); addr != "" {
+		log.Info("listening", "tunnel", addr, "tls", cfg.TLS.Enabled())
+	}
 	warnPlainHTTP(cfg, len(az.Snapshot().Tokens()) > 0, len(az.Snapshot().Users()) > 0, log)
 	warnNPMWithoutServices(cfg, log, events)
 	warnAPTWithoutCompanions(cfg, log, events)
 	warnMavenGroupNames(cfg, log, events)
+	warnTunnel(cfg, az, log, events)
 	warnOllamaUpstream(cfg, log)
 	warnOpenProbe(az, log)
+	if hooks.server != nil {
+		hooks.server(srv)
+	}
 	if hooks.ready != nil {
 		hooks.ready(srv.Addr(), srv.AdminAddr())
 	}
@@ -507,6 +541,29 @@ func warnAPTWithoutCompanions(cfg *config.Config, log *slog.Logger, events *metr
 func warnMavenGroupNames(cfg *config.Config, log *slog.Logger, events *metrics.Events) {
 	for _, w := range maven.NameWarnings(cfg) {
 		log.Warn(w.Message, "repo", w.Repo)
+		events.Add(metrics.Event{Level: "warn", Repo: w.Repo, Message: w.Message})
+	}
+}
+
+// warnTunnel logs one warning line and records one event for each thing
+// about the tunnel listener the start says without refusing (tunnel spec
+// §4.3, §5.2, §6.3): a listener with no tunnel repo, a tunnel host an
+// enabled upstream also reaches, a plain-HTTP listener, and each tunnel repo
+// granted to anonymous while it sets no clients, a grant that serves no one
+// and that the operator learns about here rather than from a client's 407.
+// `kissmirror config check` says the first three, which need no identity.
+func warnTunnel(cfg *config.Config, az *authz.Service, log *slog.Logger, events *metrics.Events) {
+	ws := cfg.TunnelWarnings()
+	for _, repo := range az.AnonymousTunnelGrants() {
+		ws = append(ws, config.Warning{Repo: repo,
+			Message: "anonymous is granted tunnel repo " + repo + ", which sets no clients: requests without credentials are refused (tunnel spec §6.3)"})
+	}
+	for _, w := range ws {
+		if w.Repo != "" {
+			log.Warn(w.Message, "repo", w.Repo)
+		} else {
+			log.Warn(w.Message)
+		}
 		events.Add(metrics.Event{Level: "warn", Repo: w.Repo, Message: w.Message})
 	}
 }

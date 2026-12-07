@@ -137,18 +137,27 @@ func (p *listing) fill(res admin.ObjectsResult, v *visit) {
 // repoNames is the objects page's picker: the configured repos, then the
 // repos that are no longer configured but still hold objects, which the
 // dashboard's document lists and which can still be purged (step-1 §11.2);
-// of those, the ones the visit can read.
+// of those, the ones the visit can read. A tunnel repo is never offered,
+// even to a viewer granted it by name: it relays connections and holds no
+// object (tunnel spec §6.3, §9.4).
 func (u *UI) repoNames(v *visit) []string {
 	var out []string
+	tunnel := func(name string) bool {
+		if u.d.Config == nil {
+			return false
+		}
+		r := u.d.Config.Repo(name)
+		return r != nil && r.Tunnel()
+	}
 	if u.d.Config != nil {
 		for _, r := range u.d.Config.Repos {
-			if v.reads(r.Name) {
+			if v.reads(r.Name) && !r.Tunnel() {
 				out = append(out, r.Name)
 			}
 		}
 	}
 	for _, r := range u.status(v).Repos {
-		if !slices.Contains(out, r.Name) {
+		if !slices.Contains(out, r.Name) && !tunnel(r.Name) {
 			out = append(out, r.Name)
 		}
 	}

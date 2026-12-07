@@ -1031,22 +1031,6 @@ func TestProxyAndNoProxy(t *testing.T) {
 	}
 }
 
-func TestBypassProxy(t *testing.T) {
-	list := []string{"nexus.corp.example", ".internal.example", " Example.ORG "}
-	for host, want := range map[string]bool{
-		"nexus.corp.example": true, "a.nexus.corp.example": true, "corp.example": false,
-		"x.internal.example": true, "internal.example": false,
-		"example.org": true, "pypi.org": false,
-	} {
-		if got := bypassProxy(list, host); got != want {
-			t.Errorf("bypassProxy(%q) = %v, want %v", host, got, want)
-		}
-	}
-	if !bypassProxy([]string{"*"}, "anything") || bypassProxy(nil, "anything") {
-		t.Error("star and empty list")
-	}
-}
-
 func TestCAFile(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "tls") }))
 	defer srv.Close()

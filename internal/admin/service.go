@@ -70,6 +70,23 @@ func RefuseHosted(op, repo string) error {
 	return invalid("repo %s is hosted: delete with DELETE /%s/<path> (the delete level), which leaves a tombstone", repo, repo)
 }
 
+// RefuseTunnel is the refusal of a purge or an invalidate of a tunnel repo
+// (tunnel spec §6.3): it relays connections and holds no object. It wraps
+// ErrInvalid like RefuseHosted, and authz refuses it before it audits the
+// operation.
+func RefuseTunnel(op, repo string) error {
+	return invalid("%s does not apply to tunnel repo %s: it holds no object", op, repo)
+}
+
+// tunnel reports whether a repo is configured as a tunnel repo.
+func (o *Operations) tunnel(repo string) bool {
+	if o.d.Engine == nil {
+		return false
+	}
+	r := o.d.Engine.Repo(repo)
+	return r != nil && r.Tunnel()
+}
+
 // hosted reports whether a repo is configured as a hosted one.
 func (o *Operations) hosted(repo string) bool {
 	if o.d.Engine == nil {
@@ -175,6 +192,8 @@ func (o *Operations) Purge(ctx context.Context, req PurgeRequest) (PurgeResult, 
 		return PurgeResult{}, invalid("give a glob, or all to purge the whole repo")
 	case o.hosted(req.Repo):
 		return PurgeResult{}, RefuseHosted("purge", req.Repo)
+	case o.tunnel(req.Repo):
+		return PurgeResult{}, RefuseTunnel("purge", req.Repo)
 	}
 	keys, err := keySet(req.Keys)
 	if err != nil {
@@ -259,6 +278,8 @@ func (o *Operations) Invalidate(ctx context.Context, req InvalidateRequest) (Inv
 		return InvalidateResult{}, invalid("give keys or a glob, not both")
 	case o.hosted(req.Repo):
 		return InvalidateResult{}, RefuseHosted("invalidate", req.Repo)
+	case o.tunnel(req.Repo):
+		return InvalidateResult{}, RefuseTunnel("invalidate", req.Repo)
 	}
 	keys, err := keySet(req.Keys)
 	if err != nil {

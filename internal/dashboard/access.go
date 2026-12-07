@@ -24,8 +24,12 @@ func Filter(doc StatusDoc, az *authz.Service, p auth.Principal, now time.Time) (
 	readable := make(map[string]bool, len(doc.Repos))
 	for _, rd := range doc.Repos {
 		// Hosted-aware (Plan P ruling R6): anonymous's '*' never shows a
-		// hosted repo, its figures or its events.
-		if az.LevelIn(rights, rd.Name) >= auth.Read {
+		// hosted repo, its figures or its events. A tunnel repo is read only
+		// through a grant that names it (tunnel spec §6.3), but visibility
+		// is not egress: an admin sees it, its card and its events, and
+		// still opens no tunnel through it without that grant (tunnel spec
+		// §18.4). Anyone else sees it only with the grant (§9.4).
+		if az.LevelIn(rights, rd.Name) >= auth.Read || (rights.Admin() && az.Tunnel(rd.Name)) {
 			if rd.HostedBytes > 0 && rights.Level(rd.Name, true) < auth.Read {
 				// The hosted bytes a proxy repo still holds (it was
 				// hosted once) are originals: not for a viewer that

@@ -295,6 +295,9 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 			config.FormatNPM: stubFormat{h: &g.stub},
 			// An hf repo's refusals (AI spec §5.4, survey U19).
 			config.FormatHF: stubFormat{h: &g.stub},
+			// A tunnel repo's stub format, for what /_metrics asks once one
+			// is configured (tunnel spec §18.5).
+			config.FormatTunnel: stubFormat{h: &g.stub},
 		},
 		Health:      o.Health,
 		Dashboard:   o.Dashboard,

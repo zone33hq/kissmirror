@@ -13,3 +13,8 @@ may break what a major one would, and its "Upgrade notes" say how to move.
 - Release builds: Linux amd64 and arm64 archives, `.deb` and `.rpm`
   packages, and a multi-arch image at `ghcr.io/zone33hq/kissmirror`, each
   signed, with provenance and an SBOM. `SECURITY.md` says how to verify them.
+- Tunnel repos: KissMirror can open HTTPS tunnels (CONNECT) to an allowlist
+  of hosts written in the configuration, for the accounts granted the repo by
+  name, so that an isolated network needs one way out. Off unless
+  `tunnel.listen` and a tunnel repo are configured. With a tunnel repo
+  configured, `/_metrics` also requires read on every tunnel repo by name.

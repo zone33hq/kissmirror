@@ -42,13 +42,27 @@ func (g *guarded) need(repo string, lvl auth.Level) error {
 	return forbidden("%s may not %s repo %s (%s needed)", g.c.Principal.Name, verb(lvl), repo, lvl)
 }
 
-// needUnhosted is need, then the refusal of op on a hosted repo.
-func (g *guarded) needUnhosted(op, repo string, lvl auth.Level) error {
-	if err := g.need(repo, lvl); err != nil {
-		return err
+// needStored is need, then the refusal of op on a hosted repo or a tunnel
+// repo: neither has a cached object to purge or revalidate (tunnel spec
+// §6.3).
+//
+// On a tunnel repo the level is by name only (LevelIn), which leaves root and
+// every administrator with none, so the level check alone would answer them
+// "forbidden" for an operation that applies to nobody. They are the callers
+// the refusal is for: the admin right reaches it, anyone else needs the
+// named level, and a caller with neither learns nothing more.
+func (g *guarded) needStored(op, repo string, lvl auth.Level) error {
+	tunnel := g.s.Tunnel(repo)
+	if !tunnel || !g.s.Rights(g.c.Principal).Admin() {
+		if err := g.need(repo, lvl); err != nil {
+			return err
+		}
 	}
 	if g.s.Hosted(repo) {
 		return admin.RefuseHosted(op, repo)
+	}
+	if tunnel {
+		return admin.RefuseTunnel(op, repo)
 	}
 	return nil
 }
@@ -160,7 +174,7 @@ func (g *guarded) Blobs(ctx context.Context, after string, limit int, walk bool)
 // more, and before the operation's ok record, which would say it ran.
 func (g *guarded) Purge(ctx context.Context, req admin.PurgeRequest) (admin.PurgeResult, error) {
 	detail := map[string]any{"glob": req.Glob, "all": req.All, "keys": len(req.Keys), "upstream": req.Upstream}
-	return audited(ctx, g, audit.ActionPurge, repoTarget(req.Repo), detail, g.needUnhosted("purge", req.Repo, auth.Delete),
+	return audited(ctx, g, audit.ActionPurge, repoTarget(req.Repo), detail, g.needStored("purge", req.Repo, auth.Delete),
 		func() (admin.PurgeResult, error) { return g.inner.Purge(ctx, req) },
 		func(r admin.PurgeResult) map[string]any {
 			return map[string]any{"deleted": r.Deleted, "bytes": r.Bytes}
@@ -169,7 +183,7 @@ func (g *guarded) Purge(ctx context.Context, req admin.PurgeRequest) (admin.Purg
 
 func (g *guarded) Invalidate(ctx context.Context, req admin.InvalidateRequest) (admin.InvalidateResult, error) {
 	detail := map[string]any{"glob": req.Glob, "keys": len(req.Keys), "upstream": req.Upstream}
-	return audited(ctx, g, audit.ActionInvalidate, repoTarget(req.Repo), detail, g.needUnhosted("invalidate", req.Repo, auth.Write),
+	return audited(ctx, g, audit.ActionInvalidate, repoTarget(req.Repo), detail, g.needStored("invalidate", req.Repo, auth.Write),
 		func() (admin.InvalidateResult, error) { return g.inner.Invalidate(ctx, req) },
 		func(r admin.InvalidateResult) map[string]any { return map[string]any{"invalidated": r.Invalidated} })
 }

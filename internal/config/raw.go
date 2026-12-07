@@ -24,6 +24,7 @@ type rawConfig struct {
 	Auth           AuthSettings         `yaml:"auth"`
 	APK            rawAPK               `yaml:"apk"`
 	RPM            rawRPM               `yaml:"rpm"`
+	Tunnel         rawTunnel            `yaml:"tunnel"`
 
 	// userDefaultRepo says whether the user's own file sets
 	// oci.default_repo. The built-in value names the built-in docker repo,
@@ -79,6 +80,13 @@ type rawRepo struct {
 	Listen     string        `yaml:"listen"`
 	Upstreams  []rawUpstream `yaml:"upstreams"`
 
+	// The keys of a tunnel repo (tunnel spec §4.2, tunnel.go). AllowPrivate
+	// is a pointer so that a key on a repo of another format is refused even
+	// when it says false.
+	Hosts        []string `yaml:"hosts"`
+	Clients      []string `yaml:"clients"`
+	AllowPrivate *bool    `yaml:"allow_private"`
+
 	// The keys of an hf repo (AI spec §8.1, hf.go). Refuse is a pointer, so
 	// that an absent key (the default classes) differs from refuse: [] (the
 	// policy off).
@@ -124,4 +132,15 @@ type rawAuth struct {
 	PasswordFile string `yaml:"password_file"`
 	TokenEnv     string `yaml:"token_env"`
 	TokenFile    string `yaml:"token_file"`
+}
+
+// rawTunnel is the `tunnel` block of the tunnel spec §4.1.
+type rawTunnel struct {
+	Listen      string   `yaml:"listen"`
+	IdleTimeout Duration `yaml:"idle_timeout"`
+	MaxTunnels  int      `yaml:"max_tunnels"`
+	// MaxTunnelsPerClient is nil when unset, which defaults it from
+	// max_tunnels; a 0 written in the file is refused, not defaulted.
+	MaxTunnelsPerClient *int   `yaml:"max_tunnels_per_client"`
+	Resolver            string `yaml:"resolver"`
 }

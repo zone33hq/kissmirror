@@ -442,6 +442,49 @@ func TestAuthInstanceEndpoints(t *testing.T) {
 	}
 }
 
+// With a tunnel repo configured, '*: read' no longer opens /_metrics (tunnel
+// spec §18.5): the tunnel series name tunnel repos, which only a grant by
+// name reaches, so "reads every repo" also asks read on each of them by name.
+// The admin right still opens it.
+func TestMetricsWithTunnelRepos(t *testing.T) {
+	g := newRig(t, func(o *rigOptions) {
+		o.Auth = true
+		o.Configure = func(c *config.Config) {
+			for _, name := range []string{"payments", "storage"} {
+				r := &config.Repo{Name: name, Format: config.FormatTunnel}
+				must(t, r.SetTunnel([]string{name + ".example.com"}, nil))
+				c.Repos = append(c.Repos, r)
+			}
+		}
+	})
+	star := g.tokenWith("prom", false, map[string]auth.Level{auth.AllRepos: auth.Read}, false)
+	admin := g.tokenWith("ops", false, nil, true)
+	one := g.tokenWith("pay", false, map[string]auth.Level{auth.AllRepos: auth.Read, "payments": auth.Read}, false)
+	every := g.tokenWith("tun", false, map[string]auth.Level{auth.AllRepos: auth.Read, "payments": auth.Read, "storage": auth.Read}, false)
+	for _, c := range []struct {
+		who, secret string
+		want        int
+	}{
+		{"anonymous, whose '*' reaches no tunnel repo", "", http.StatusUnauthorized},
+		{"'*: read'", star, http.StatusForbidden},
+		{"an admin", admin, http.StatusOK},
+		{"'*: read' and one tunnel repo of two", one, http.StatusForbidden},
+		{"'*: read' and every tunnel repo by name", every, http.StatusOK},
+	} {
+		var h []string
+		if c.secret != "" {
+			h = []string{"Authorization", "Bearer " + c.secret}
+		}
+		resp, body := g.get("/_metrics", h...)
+		if resp.StatusCode != c.want {
+			t.Errorf("%s: %d, want %d", c.who, resp.StatusCode, c.want)
+		}
+		if c.want == http.StatusForbidden && !strings.Contains(body, "read on * and on every tunnel repo by name") {
+			t.Errorf("%s: %q does not say what is needed", c.who, body)
+		}
+	}
+}
+
 // kissmirror_auth_requests_total counts every request once, by what its
 // credentials were worth (§6.7).
 func TestAuthRequestsMetric(t *testing.T) {

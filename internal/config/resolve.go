@@ -130,6 +130,9 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 	if cfg.RPM, err = resolveRPM(raw.RPM); err != nil {
 		return nil, err
 	}
+	if cfg.Tunnel, err = resolveTunnel(raw.Tunnel); err != nil {
+		return nil, err
+	}
 
 	names := make([]string, 0, len(raw.Repos))
 	for name := range raw.Repos {
@@ -156,7 +159,7 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 		if err := checkRepoType("repos."+name, rr); err != nil {
 			return nil, err
 		}
-		builtin = builtin && !isHosted(rr)
+		builtin = builtin && !isHosted(rr) && !isTunnel(rr)
 		if !builtin && (rr == nil || rr.Format == "") {
 			return nil, fmt.Errorf("repos.%s: a new repo needs format and upstreams%s", name, catalogueHint(name, raw.catalogue))
 		}
@@ -175,6 +178,9 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 		return nil, err
 	}
 	if err := checkRepoListeners(cfg); err != nil {
+		return nil, err
+	}
+	if err := checkTunnel(cfg); err != nil {
 		return nil, err
 	}
 	if cfg.OCI.DefaultRepo, err = resolveDefaultRepo(cfg.Repos, raw.OCI.DefaultRepo, raw.userDefaultRepo); err != nil {
@@ -289,8 +295,16 @@ func resolveProxyAuth(proxy string, ra *rawAuth, getenv func(string) (string, bo
 
 func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Repo, error) {
 	where := "repos." + name
-	if !slices.Contains([]string{FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, FormatMaven, FormatHF}, rr.Format) {
-		return nil, fmt.Errorf("%s: format must be %q, %q, %q, %q, %q, %q, %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, FormatMaven, FormatHF, rr.Format)
+	if !slices.Contains([]string{FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, FormatMaven, FormatHF, FormatTunnel}, rr.Format) {
+		return nil, fmt.Errorf("%s: format must be %q, %q, %q, %q, %q, %q, %q, %q, %q or %q, not %q", where, FormatPyPI, FormatRaw, FormatOCI, FormatNPM, FormatAPT, FormatAPK, FormatRPM, FormatMaven, FormatHF, FormatTunnel, rr.Format)
+	}
+	// A tunnel repo is an allowlist and nothing else: none of what follows
+	// applies to it (tunnel spec §4.3).
+	if rr.Format == FormatTunnel {
+		return resolveTunnelRepo(where, name, rr)
+	}
+	if err := checkTunnelKeys(where, rr); err != nil {
+		return nil, err
 	}
 	if err := checkHFKeys(where, rr); err != nil {
 		return nil, err

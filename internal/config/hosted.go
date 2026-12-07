@@ -133,6 +133,11 @@ func (r *rawNode) UnmarshalYAML(n *yaml.Node) error {
 // isHosted reports whether a decoded repo declares itself hosted.
 func isHosted(rr *rawRepo) bool { return rr != nil && rr.Type == TypeHosted }
 
+// isTunnel reports whether a decoded repo declares itself a tunnel repo. Like
+// a hosted one, it is the operator's own whatever its name: a tunnel repo
+// named pypi is not the built-in pypi repo (tunnel spec §4.3).
+func isTunnel(rr *rawRepo) bool { return rr != nil && rr.Format == FormatTunnel }
+
 // checkProxyKeys refuses, on a proxy repo, the keys only a hosted repo has.
 // A key that does nothing is a trap: a read_only proxy repo would still
 // cache, and retention on one would never run. Each refusal names its key.

@@ -47,6 +47,12 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 	for _, w := range maven.NameWarnings(cfg) {
 		fmt.Fprintln(stderr, "kissmirror: warning:", w.Message)
 	}
+	// The tunnel warnings that need no identity (tunnel spec §4.3, §5.2);
+	// the anonymous grant serve also warns about is runtime state, which
+	// this command never reads.
+	for _, w := range cfg.TunnelWarnings() {
+		fmt.Fprintln(stderr, "kissmirror: warning:", w.Message)
+	}
 	names := make([]string, 0, len(cfg.Repos))
 	for _, r := range cfg.Repos {
 		names = append(names, r.Name)

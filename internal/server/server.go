@@ -47,6 +47,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/guides"
 	"github.com/zone33hq/kissmirror/internal/limiter"
 	"github.com/zone33hq/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/tunnel"
 )
 
 // Timeouts of the public listener (Plan C ruling 3). ReadTimeout bounds a
@@ -118,6 +119,12 @@ type Options struct {
 	// the request's own credentials alone decide.
 	Session func(*http.Request) (authz.Caller, bool)
 
+	// Tunnel is the tunnel listener (tunnel spec §5), bound at
+	// Config.Tunnel.Listen with the instance's TLS, served beside the other
+	// listeners and drained with them (§8.3). Nil: no tunnel listener, and
+	// no port beyond the ones before tunnel repos existed (§14, criterion 1).
+	Tunnel *tunnel.Server
+
 	// WriteGrace and WriteRate are the rolling write deadline: a write of n
 	// bytes is given WriteGrace + n/WriteRate. WriteChunk is how much of a
 	// cached file one deadline covers, so that a long transfer is given its
@@ -172,6 +179,11 @@ type Server struct {
 	limiter      *limiter.Limiter
 	authRequests *metrics.Counter
 
+	// tunnel and tunnelLn are the tunnel listener of tunnel.go; nil without
+	// one.
+	tunnel   *tunnel.Server
+	tunnelLn net.Listener
+
 	mu      sync.Mutex
 	ln      net.Listener
 	adminLn net.Listener
@@ -204,6 +216,7 @@ func New(o Options) (*Server, error) {
 		trusted:     o.Config.TrustsProxy,
 		logRequests: o.Config.Log.Requests,
 		authz:       o.Authz,
+		tunnel:      o.Tunnel,
 	}
 	if o.Authz != nil {
 		s.limiter = o.Limiter
@@ -512,7 +525,7 @@ func (s *Server) Listen() error {
 		}
 		rl.ln = ln
 	}
-	return nil
+	return s.listenTunnel()
 }
 
 // Addr is the bound address, empty before Listen.
@@ -569,6 +582,7 @@ func (s *Server) Serve(ctx context.Context) error {
 			s.srv.Close()
 			s.closeAdmin()
 			s.closeRepoListeners()
+			s.closeTunnel()
 		case <-done:
 		}
 	}()
@@ -585,6 +599,10 @@ func (s *Server) Serve(ctx context.Context) error {
 			}
 		}
 	}()
+	// The tunnel listener too; Shutdown stops it, and its open tunnels are
+	// Shutdown's to end (tunnel spec §8.3), so returning from here only
+	// waits for its accept loop.
+	defer s.serveTunnel()()
 	if adminLn != nil {
 		admin := make(chan error, 1)
 		go func() { admin <- s.adminSrv.Serve(adminLn) }()
@@ -599,6 +617,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	if err := s.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		s.closeRepoListeners()
+		s.closeTunnel()
 		return fmt.Errorf("server: %w", err)
 	}
 	return nil
@@ -616,6 +635,10 @@ func (s *Server) Shutdown(ctx context.Context, drain, grace time.Duration) error
 	// nothing retries against it, and an operator who asked for a shutdown is
 	// not waiting to be taken out of rotation.
 	s.closeAdmin()
+	// The tunnel listener stops accepting at once too (tunnel spec §8.3),
+	// while its open tunnels keep relaying through the drain and the grace;
+	// a second signal closes them at once.
+	defer s.stopTunnelAccepting(ctx)()
 	if drain > 0 {
 		t := time.NewTimer(drain)
 		defer t.Stop()
@@ -647,6 +670,8 @@ func (s *Server) Shutdown(ctx context.Context, drain, grace time.Duration) error
 		})
 	}
 	wg.Wait()
+	// What is left of the grace is the open tunnels', then they are closed.
+	s.endTunnels(stop)
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("server: shutdown: %w", err)
 	}

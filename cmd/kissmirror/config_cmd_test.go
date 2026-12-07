@@ -82,6 +82,23 @@ func TestConfigCheckRefusesServicesOutsideNPM(t *testing.T) {
 	}
 }
 
+// The tunnel warnings of the start (tunnel spec §4.3, §5.2) are printed by
+// `config check` too, and leave the check passing.
+func TestConfigCheckWarnsAboutTunnels(t *testing.T) {
+	code, out, errs := runCLI("config", "check", writeConfig(t, `
+data: /d
+tunnel: { listen: ":3128" }
+repos:
+  payments: { format: tunnel, hosts: [pypi.test] }
+  pypi: { format: pypi, upstreams: [ { name: a, url: "https://pypi.test/simple/" } ] }
+`))
+	want := "kissmirror: warning: clients allowed to tunnel to pypi.test bypass the cache and the firewall of repo pypi\n" +
+		"kissmirror: warning: the tunnel listener is plain HTTP: every token sent to it crosses the network in clear; set tls, or restrict tunnel repos with clients and grant them to anonymous\n"
+	if code != 0 || out != "ok: 2 repos enabled: payments, pypi\n" || errs != want {
+		t.Fatalf("code %d, out %q, stderr %q", code, out, errs)
+	}
+}
+
 func TestConfigShow(t *testing.T) {
 	t.Setenv("NEXUS_PASSWORD", "s3cret")
 	path := writeConfig(t, `
