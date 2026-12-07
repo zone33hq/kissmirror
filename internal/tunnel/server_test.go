@@ -148,6 +148,9 @@ var (
 	timeoutIP = netip.MustParseAddr("203.0.113.20")
 	tlsIP     = netip.MustParseAddr("203.0.113.30")
 	hangIP    = netip.MustParseAddr("203.0.113.40")
+	// closingIP connects, but CloseAll runs while it does: the dial wins
+	// a race the drain has already ended.
+	closingIP = netip.MustParseAddr("203.0.113.50")
 )
 
 type mapResolver map[string][]netip.Addr
@@ -197,7 +200,7 @@ func newHarness(t *testing.T, ho harnessOpts) *harness {
 	y := `data: /d
 ` + ho.yaml + `
 repos:
-  payments: { format: tunnel, hosts: ["api.test", "example.com", "fail.test", "slow.test", "local.test", "hang.test"] }
+  payments: { format: tunnel, hosts: ["api.test", "example.com", "fail.test", "slow.test", "local.test", "hang.test", "closing.test"] }
   other: { format: tunnel, hosts: ["denied.test"] }
 `
 	if !strings.Contains(ho.yaml, "tunnel:") {
@@ -219,12 +222,13 @@ repos:
 	h.lim.SetSleep(func(context.Context, time.Duration) error { return nil })
 	d := &Dialer{
 		Resolver: mapResolver{
-			"api.test":    {echoIP},
-			"example.com": {tlsIP},
-			"slow.test":   {timeoutIP},
-			"local.test":  {netip.MustParseAddr("127.0.0.1")},
-			"denied.test": {echoIP},
-			"hang.test":   {hangIP},
+			"api.test":     {echoIP},
+			"example.com":  {tlsIP},
+			"slow.test":    {timeoutIP},
+			"local.test":   {netip.MustParseAddr("127.0.0.1")},
+			"denied.test":  {echoIP},
+			"hang.test":    {hangIP},
+			"closing.test": {closingIP},
 		},
 		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			var nd net.Dialer
@@ -238,6 +242,9 @@ repos:
 				return nil, ctx.Err()
 			case netip.AddrPortFrom(tlsIP, 443).String():
 				return nd.DialContext(ctx, network, ho.tlsAddr)
+			case netip.AddrPortFrom(closingIP, 443).String():
+				h.srv.CloseAll()
+				return nd.DialContext(context.Background(), network, echo)
 			}
 			return nd.DialContext(ctx, network, echo)
 		},
@@ -696,6 +703,13 @@ func TestServeMetrics(t *testing.T) {
 		`kissmirror_tunnel_bytes_total{repo="payments",direction="in"} 7`,
 		`kissmirror_tunnel_bytes_total{repo="payments",direction="out"} 7`,
 		`kissmirror_tunnel_duration_seconds_count{repo="payments"} 1`,
+		// Tunnels last minutes to hours: buckets up to a day (spec §18.8).
+		`kissmirror_tunnel_duration_seconds_bucket{repo="payments",le="60"} 1`,
+		`kissmirror_tunnel_duration_seconds_bucket{repo="payments",le="300"} 1`,
+		`kissmirror_tunnel_duration_seconds_bucket{repo="payments",le="900"} 1`,
+		`kissmirror_tunnel_duration_seconds_bucket{repo="payments",le="3600"} 1`,
+		`kissmirror_tunnel_duration_seconds_bucket{repo="payments",le="14400"} 1`,
+		`kissmirror_tunnel_duration_seconds_bucket{repo="payments",le="86400"} 1`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %s in\n%s", want, text)
@@ -736,7 +750,7 @@ func (p panicAz) Authenticate(ctx context.Context, h, ip string) (auth.Principal
 }
 
 // A panic on the tunnel path is the connection's, not the process's, which
-// also serves the mirrors (ruling T7f).
+// also serves the mirrors (tunnel spec §5, the listener inside serve).
 func TestServePanicIsContained(t *testing.T) {
 	h := newHarness(t, harnessOpts{az: panicAz{}})
 	c := h.dial()
@@ -755,6 +769,25 @@ func TestServePanicIsContained(t *testing.T) {
 
 // CloseAll during a dial ends it as a shutdown: not a dial_error, nothing
 // written, nothing audited.
+// A dial that succeeds after CloseAll has run is a shutdown too, not a
+// client that left: the destination conn is closed, nothing is written, and
+// nothing is audited.
+func TestServeCloseAllAfterDial(t *testing.T) {
+	h := newHarness(t, harnessOpts{})
+	c := h.dial()
+	io.WriteString(c, connectReq("closing.test:443", goodAuth))
+	got, _ := io.ReadAll(c)
+	if len(got) != 0 {
+		t.Fatalf("written %q", got)
+	}
+	if r := h.records(1)[0]; r.Result != "shutdown" || r.Status != 0 {
+		t.Fatalf("record %+v", r)
+	}
+	if refused, _ := h.audit.snapshot(); len(refused) != 0 {
+		t.Errorf("audited: %v", refused)
+	}
+}
+
 func TestServeCloseAllDuringDial(t *testing.T) {
 	h := newHarness(t, harnessOpts{})
 	c := h.dial()

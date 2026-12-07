@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -90,6 +91,11 @@ const (
 	maxWatched = 16 << 10
 )
 
+// durationBuckets are the request buckets and then up to a day (spec
+// §18.8): tunnels last minutes to hours, which the request buckets, ending at
+// a minute, would put in +Inf.
+var durationBuckets = append(slices.Clone(metrics.DurationBuckets), 300, 900, 3600, 14400, 86400)
+
 // Server is the tunnel listener (spec §5): it reads a CONNECT's request
 // line and headers itself, decides (§6), dials (§7) and relays (§5.4), and
 // logs, counts and audits each tunnel and each refusal (§9). It is not an
@@ -159,7 +165,7 @@ func New(o Options) *Server {
 		requests: o.Registry.Counter("kissmirror_tunnel_requests_total", "CONNECT requests on the tunnel listener, by the repo they were attributed to and their result.", "repo", "result"),
 		open:     o.Registry.Gauge("kissmirror_tunnels_open", "Tunnels relaying now.", "repo"),
 		bytes:    o.Registry.Counter("kissmirror_tunnel_bytes_total", "Bytes relayed by ended tunnels; in is client to destination.", "repo", "direction"),
-		duration: o.Registry.Histogram("kissmirror_tunnel_duration_seconds", "How long ended tunnels lasted.", metrics.DurationBuckets, "repo"),
+		duration: o.Registry.Histogram("kissmirror_tunnel_duration_seconds", "How long ended tunnels lasted.", durationBuckets, "repo"),
 	}
 	for _, r := range o.Config.TunnelRepos() {
 		s.requests.Add(0, r.Name, "tunnel")
@@ -284,8 +290,9 @@ func (s *Server) dropConn(c net.Conn, client bool) {
 func (s *Server) handle(conn net.Conn) {
 	// Registered first, so it runs last: a panic on the tunnel path ends
 	// this connection, not the process, which also serves the mirrors
-	// (ruling T7f). The deferred calls below have run by then: the conn is
-	// closed, its slot released, its tunnel untracked.
+	// (tunnel spec §5, the listener inside serve). The deferred calls below
+	// have run by then: the conn is closed, its slot released, its tunnel
+	// untracked.
 	defer func() {
 		if v := recover(); v != nil {
 			s.o.Logger.Error("tunnel listener: panic serving a connection", "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
@@ -482,12 +489,16 @@ func (s *Server) handle(conn net.Conn) {
 		}
 		return
 	}
+	// Closed on every path from here, the early returns included.
+	defer dest.Close()
 	if !s.addConn(dest, false) {
-		done(0, "client_gone")
+		// Only CloseAll makes addConn refuse: the dial won a race the drain
+		// had already ended (§8.3), which is a shutdown, not a client that
+		// left.
+		done(0, "shutdown")
 		return
 	}
 	defer s.dropConn(dest, false)
-	defer dest.Close()
 	if gone {
 		done(0, "client_gone")
 		return
