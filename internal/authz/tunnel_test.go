@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -170,39 +171,92 @@ func TestAnonymousTunnelGrants(t *testing.T) {
 
 func TestTunnelRefusedAggregates(t *testing.T) {
 	h := newHarness(t)
+	repo := withTunnel(t, h, "payments")
 	c := Caller{Principal: auth.Principal{Name: "ci", Kind: auth.KindServiceAccount, TokenID: "3f9a0c21b7e4"}, Via: audit.ViaAPI, IP: "10.0.0.5"}
 	for range 3 {
-		h.s.TunnelRefused(c, "payments", "api.example.com:443", "denied_client")
+		h.s.TunnelRefused(c, repo, "payments.example.com", 443, "denied_client")
 	}
-	h.s.TunnelRefused(c, "payments", "api.example.com:443", "denied_actor")
-	tunnelRecords := func() []audit.Record {
-		var out []audit.Record
-		for _, r := range h.records(t) {
-			if r.Action == audit.ActionTunnelRefused {
-				out = append(out, r)
-			}
-		}
-		return out
-	}
-	recs := tunnelRecords()
+	h.s.TunnelRefused(c, repo, "payments.example.com", 443, "denied_actor")
+	recs := tunnelRecords(t, h)
 	if len(recs) != 2 {
 		t.Fatalf("one record per key at first: %+v", recs)
 	}
 	r := recs[0]
-	checkRecord(t, r, "ci", audit.ActionTunnelRefused, "tunnel:api.example.com:443", audit.ResultRefused)
-	if r.Detail["result"] != "denied_client" || r.Detail["repo"] != "payments" || r.Detail["token"] != "3f9a0c21b7e4" || r.Count != 1 {
+	checkRecord(t, r, "ci", audit.ActionTunnelRefused, "tunnel:payments.example.com:443", audit.ResultRefused)
+	if r.Detail["result"] != "denied_client" || r.Detail["repo"] != "payments" || r.Detail["host"] != "payments.example.com:443" ||
+		r.Detail["token"] != "3f9a0c21b7e4" || r.Count != 1 {
 		t.Errorf("record: %+v", r)
 	}
-	// The next minute's first write flushes the counts of the last one.
+	if got := flushedCounts(t, h); !slices.Equal(got, []int{1, 1, 2}) {
+		t.Errorf("counts after the minute: %v, want 1 1 2 (the three repeats are one first record and one aggregate of 2)", got)
+	}
+}
+
+// What a client invents freely is never part of the grouping (tunnel spec
+// §18.7): fifty invented names from one address in one minute are one
+// denied_host key under the target "tunnel:", the first name in the detail;
+// two names under one wildcard entry are one key, the entry's.
+func TestTunnelRefusedGroupsInventedNames(t *testing.T) {
+	h := newHarness(t)
+	anon := Caller{Principal: auth.Anonymous, Via: audit.ViaAPI, IP: "10.0.0.9"}
+	for i := range 50 {
+		h.s.TunnelRefused(anon, nil, fmt.Sprintf("n%d.invented.test", i), 443, "denied_host")
+	}
+	recs := tunnelRecords(t, h)
+	if len(recs) != 1 {
+		t.Fatalf("records within the minute: %+v", recs)
+	}
+	checkRecord(t, recs[0], "anonymous", audit.ActionTunnelRefused, "tunnel:", audit.ResultRefused)
+	if recs[0].Detail["host"] != "n0.invented.test:443" || recs[0].Detail["result"] != "denied_host" || recs[0].Detail["repo"] != nil {
+		t.Errorf("record: %+v", recs[0])
+	}
+	if got := flushedCounts(t, h); !slices.Equal(got, []int{1, 49}) {
+		t.Errorf("counts after the minute: %v, want 1 49", got)
+	}
+
+	h = newHarness(t)
+	s3 := &config.Repo{Name: "s3", Format: config.FormatTunnel}
+	must(t, s3.SetTunnel([]string{"api.example.com", "*.s3.example.com"}, nil))
+	h.cfg.Repos = append(h.cfg.Repos, s3)
+	c := Caller{Principal: princ("stranger"), Via: audit.ViaAPI, IP: "10.0.0.9"}
+	h.s.TunnelRefused(c, s3, "a.s3.example.com", 443, "denied_actor")
+	h.s.TunnelRefused(c, s3, "b.c.s3.example.com", 443, "denied_actor")
+	recs = tunnelRecords(t, h)
+	if len(recs) != 1 {
+		t.Fatalf("records within the minute: %+v", recs)
+	}
+	checkRecord(t, recs[0], "stranger", audit.ActionTunnelRefused, "tunnel:*.s3.example.com:443", audit.ResultRefused)
+	if recs[0].Detail["host"] != "a.s3.example.com:443" || recs[0].Detail["repo"] != "s3" {
+		t.Errorf("record: %+v", recs[0])
+	}
+	if got := flushedCounts(t, h); !slices.Equal(got, []int{1, 1}) {
+		t.Errorf("counts after the minute: %v, want 1 1", got)
+	}
+}
+
+func tunnelRecords(t *testing.T, h *harness) []audit.Record {
+	t.Helper()
+	var out []audit.Record
+	for _, r := range h.records(t) {
+		if r.Action == audit.ActionTunnelRefused {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// flushedCounts ends the minute (the next minute's first write flushes the
+// counts of the last one) and returns the count of every tunnel.refused
+// record.
+func flushedCounts(t *testing.T, h *harness) []int {
+	t.Helper()
 	h.clock.Add(time.Minute)
 	must(t, h.log.Write(ctx, audit.Record{Actor: "system", ActorKind: "system", Via: audit.ViaSystem, Action: audit.ActionLogin, Result: audit.ResultOK}))
 	var counts []int
-	for _, r := range tunnelRecords() {
+	for _, r := range tunnelRecords(t, h) {
 		counts = append(counts, r.Count)
 	}
-	if !slices.Equal(counts, []int{1, 1, 2}) {
-		t.Errorf("counts after the minute: %v, want 1 1 2 (the three repeats are one first record and one aggregate of 2)", counts)
-	}
+	return counts
 }
 
 func TestPurgeInvalidateTunnelRefused(t *testing.T) {

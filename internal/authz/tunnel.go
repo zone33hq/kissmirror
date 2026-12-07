@@ -3,6 +3,7 @@ package authz
 import (
 	"net/netip"
 	"slices"
+	"strconv"
 
 	"github.com/zone33hq/kissmirror/internal/audit"
 	"github.com/zone33hq/kissmirror/internal/auth"
@@ -89,11 +90,26 @@ func (s *Service) AnonymousTunnelGrants() []string {
 }
 
 // TunnelRefused records a CONNECT refused for a reason of authorisation or of
-// the client's address (tunnel.refused, §9.2). It aggregates per minute like
-// auth.refused, by address, actor, token, host and port, and result, so that
-// a client in a retry loop writes a line a minute; only the repo is the first
-// occurrence's.
-func (s *Service) TunnelRefused(c Caller, repo, hostport, result string) {
-	s.log.Failure(s.record(c, audit.ActionTunnelRefused, "tunnel:"+hostport, audit.ResultRefused,
-		map[string]any{"result": result, "repo": repo}), c.Principal.TokenID+"/"+result)
+// the client's address (tunnel.refused, §9.2). repo is the repo the refusal
+// is attributed to, nil for denied_host. It aggregates per minute like
+// auth.refused, by address, actor, token, result and target; the target is
+// never what the client invents freely (tunnel spec §18.7), or one client
+// could write a record per name it makes up: "tunnel:" for every denied_host,
+// and for a listed host the repo's entry that matched it (the wildcard
+// "*.s3.fr-par.scw.cloud:443", not the name under it). The requested host and
+// port are in the detail, the first occurrence's of the minute, as the repo.
+func (s *Service) TunnelRefused(c Caller, repo *config.Repo, host string, port int, result string) {
+	target := "tunnel:"
+	detail := map[string]any{"result": result, "host": host + ":" + strconv.Itoa(port)}
+	if repo != nil {
+		detail["repo"] = repo.Name
+		for _, h := range repo.TunnelHosts() {
+			if h.Matches(host, port) {
+				target += h.String()
+				break
+			}
+		}
+	}
+	s.log.Failure(s.record(c, audit.ActionTunnelRefused, target, audit.ResultRefused, detail),
+		c.Principal.TokenID+"/"+result)
 }

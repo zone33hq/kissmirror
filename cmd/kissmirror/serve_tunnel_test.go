@@ -544,13 +544,15 @@ func TestServeTunnelLogAndAudit(t *testing.T) {
 		if json.Unmarshal([]byte(line), &r) != nil {
 			continue
 		}
-		got = append(got, fmt.Sprintf("%s %s %v", r.Actor, r.Target, r.Detail["result"]))
+		got = append(got, fmt.Sprintf("%s %s %v %v", r.Actor, r.Target, r.Detail["result"], r.Detail["host"]))
 	}
 	slices.Sort(got)
 	// The host is checked before the credentials (§6.2, ruling 11): a
 	// denied_host is refused before anyone is authenticated, so its record
-	// names no account.
-	want := []string{"anonymous tunnel:other.test:443 denied_host", "stranger tunnel:api.test:443 denied_actor"}
+	// names no account. Its target is "tunnel:" alone, the host the
+	// client chose in the detail; a listed host's is the matching entry
+	// (tunnel spec §18.7).
+	want := []string{"anonymous tunnel: denied_host other.test:443", "stranger tunnel:api.test:443 denied_actor api.test:443"}
 	if !slices.Equal(got, want) {
 		t.Errorf("audit %q, want %q\n%s%s", got, want, out, errs)
 	}

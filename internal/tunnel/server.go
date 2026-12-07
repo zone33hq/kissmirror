@@ -28,7 +28,7 @@ import (
 // Auditor is what the server records in the audit log; *authz.Service
 // satisfies it.
 type Auditor interface {
-	TunnelRefused(c authz.Caller, repo, hostport, result string)
+	TunnelRefused(c authz.Caller, repo *config.Repo, host string, port int, result string)
 	AuthFailed(c authz.Caller, repo string, err error)
 }
 
@@ -366,13 +366,19 @@ func (s *Server) handle(conn net.Conn) {
 	if d.Principal.Name != "" {
 		rec.Actor, rec.Token = d.Principal.Name, d.Principal.TokenID
 	}
+	// The repo a refusal is attributed to: nil for denied_host, otherwise
+	// the chosen repo or, for a refusal of a listed host, the first
+	// candidate, in the logs and the audit record alike. The metric label
+	// is a repo name from the configuration, never client text, and the
+	// audit record is keyed on that repo's matching entry (spec §18.7).
+	var attributed *config.Repo
 	if d.Repo != nil {
-		rec.Repo = d.Repo.Name
+		attributed = d.Repo
 	} else if d.Result != "denied_host" && len(d.Candidates) > 0 {
-		// A refusal of a listed host is attributed to the first candidate
-		// in the logs and the audit detail; the metric label is a repo name
-		// from the configuration, never client text.
-		rec.Repo = d.Candidates[0].Name
+		attributed = d.Candidates[0]
+	}
+	if attributed != nil {
+		rec.Repo = attributed.Name
 	}
 	caller := authz.Caller{Principal: d.Principal, Via: audit.ViaAPI, IP: rec.Client.String()}
 	if caller.Principal.Name == "" {
@@ -381,7 +387,7 @@ func (s *Server) handle(conn net.Conn) {
 	refuse := func(status int, result, msg string, hdr []string) {
 		answer(status, msg, hdr)
 		if s.o.Audit != nil {
-			s.o.Audit.TunnelRefused(caller, rec.Repo, hostPort, result)
+			s.o.Audit.TunnelRefused(caller, attributed, host, port, result)
 		}
 		done(status, result)
 	}

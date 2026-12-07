@@ -65,14 +65,18 @@ func (serverAz) TunnelAllowed(p auth.Principal, repo *config.Repo, _ netip.Addr)
 // fakeAudit records what the server audits.
 type fakeAudit struct {
 	mu      sync.Mutex
-	refused []string // result of each TunnelRefused, with its hostport
+	refused []string // result of each TunnelRefused, with its host:port and repo
 	failed  int
 }
 
-func (f *fakeAudit) TunnelRefused(c authz.Caller, repo, hostport, result string) {
+func (f *fakeAudit) TunnelRefused(c authz.Caller, repo *config.Repo, host string, port int, result string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.refused = append(f.refused, result+" "+hostport)
+	name := "-"
+	if repo != nil {
+		name = repo.Name
+	}
+	f.refused = append(f.refused, fmt.Sprintf("%s %s:%d %s", result, host, port, name))
 }
 
 func (f *fakeAudit) AuthFailed(authz.Caller, string, error) {
@@ -499,6 +503,11 @@ func TestServeAnswers(t *testing.T) {
 			if tc.audited {
 				if len(refused) != 1 || !strings.HasPrefix(refused[0], tc.result+" ") {
 					t.Errorf("audit %v, want one %s", refused, tc.result)
+				}
+				// denied_host has no repo to key its record on; every
+				// other refusal is attributed to one (spec §18.7).
+				if len(refused) == 1 && strings.HasSuffix(refused[0], " -") != (tc.result == "denied_host") {
+					t.Errorf("audit %v: repo attribution", refused)
 				}
 			} else if len(refused) != 0 {
 				t.Errorf("audit %v, want none", refused)
