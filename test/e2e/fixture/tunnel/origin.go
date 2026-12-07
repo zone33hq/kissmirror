@@ -59,7 +59,9 @@ func Zone(host netip.Addr) map[string][]netip.Addr {
 // loopback nor link-local (Docker Desktop publishes ports on every one).
 func HostAddress() (netip.Addr, error) {
 	if runtime.GOOS == "linux" {
-		if ifc, err := net.InterfaceByName("docker0"); err == nil {
+		// A docker0 that is down (Docker stopped, or a rootless daemon
+		// with no bridge of its own) reaches no container.
+		if ifc, err := net.InterfaceByName("docker0"); err == nil && ifc.Flags&net.FlagUp != 0 {
 			if a, ok := firstIPv4(ifc); ok {
 				return a, nil
 			}

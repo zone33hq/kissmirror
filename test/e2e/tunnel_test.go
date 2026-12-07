@@ -58,6 +58,11 @@ func (r *Row) normaliseTunnel() error {
 	if r.Repo != "" || r.Registry != "" || len(r.SnippetRepos) > 0 || r.MoveTag != nil {
 		return fmt.Errorf("repo, registry, snippet_repos and move_tag are for oci rows")
 	}
+	for _, res := range r.Assert.TunnelResults {
+		if _, ok := resultHosts[res]; !ok {
+			return fmt.Errorf("tunnel_results: no host is known for result %q", res)
+		}
+	}
 	return nil
 }
 
@@ -161,20 +166,35 @@ func (v *vars) tunnelVars(in *instance, host string) {
 	}
 }
 
+// evilName is the host the curl rows ask for that no tunnel repo lists.
+const evilName = "evil.tunnel.test"
+
+// resultHosts is the host whose request line each result is looked for on:
+// a refusal of the address rules is the loopback name's, one of the host
+// rules the unlisted name's (tunnel spec §6.2, §7.3), so that a line of
+// another row on the same listener cannot stand in for it.
+var resultHosts = map[string]string{
+	"tunnel":         tunnelfix.OriginName,
+	"denied_address": tunnelfix.LoopbackName,
+	"denied_host":    evilName,
+}
+
 // assertTunnelResults finds a request line of the tunnel listener for each
-// result the row expects (tunnel spec §9.1). A line is written when its
-// tunnel ends or its refusal is sent, which may be after the client printed
-// what it got, so each is waited for. The instance is shared by the rows of
-// its listener: what is the row's own is its client's output.
+// result the row expects (tunnel spec §9.1), on the host that result is
+// for. A line is written when its tunnel ends or its refusal is sent, which
+// may be after the client printed what it got, so each is waited for. The
+// instance is shared by the rows of its listener: what is the row's own is
+// its client's output.
 func (in *instance) assertTunnelResults(t *testing.T, r *Row) {
 	t.Helper()
 	for _, want := range r.Assert.TunnelResults {
-		in.waitLog(t, "a tunnel request line with result "+want, func(l map[string]any) bool {
-			if l["msg"] != "request" || l["result"] != want {
+		host := resultHosts[want]
+		in.waitLog(t, "a tunnel request line with result "+want+" for "+host, func(l map[string]any) bool {
+			if l["msg"] != "request" || l["result"] != want || l["host"] != host {
 				return false
 			}
-			// An opened tunnel names the repo and the origin it reached.
-			return want != "tunnel" || l["repo"] == tunnelRepo && l["host"] == tunnelfix.OriginName
+			// An opened tunnel names the repo it went through.
+			return want != "tunnel" || l["repo"] == tunnelRepo
 		})
 	}
 }

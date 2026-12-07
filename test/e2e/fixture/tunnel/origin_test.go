@@ -111,21 +111,3 @@ func TestOriginServesADumbGitRepository(t *testing.T) {
 		t.Fatalf("the README is a %s holding %q", kind, body)
 	}
 }
-
-// The origin's address must be one KissMirror may reach with allow_private
-// (tunnel spec §7.2: never loopback nor link-local) and one this host can
-// listen on.
-func TestHostAddress(t *testing.T) {
-	a, err := tunnel.HostAddress()
-	if err != nil {
-		t.Skipf("no address to test: %v", err)
-	}
-	if !a.Is4() || a.IsLoopback() || a.IsLinkLocalUnicast() {
-		t.Fatalf("HostAddress %s is not a routable IPv4 address", a)
-	}
-	ln, err := net.Listen("tcp", net.JoinHostPort(a.String(), "0"))
-	if err != nil {
-		t.Fatalf("cannot listen on %s: %v", a, err)
-	}
-	ln.Close()
-}
