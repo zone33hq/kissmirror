@@ -53,10 +53,21 @@ func NewBounds(max, perClient int) *Bounds {
 // destination is dialled (§8.2), so that a flood of CONNECTs to a black hole
 // cannot pile up dials. release gives the slot back; calling it twice is safe.
 func (b *Bounds) Admit(client netip.Addr) (release func(), ok bool) {
+	release, bound := b.admit(client)
+	return release, bound == ""
+}
+
+// admit is Admit that also names the bound that refused, "max_tunnels" or
+// "max_tunnels_per_client", for the server's event (§8.2): read under the
+// same lock as the decision, so that it is the bound that really refused.
+func (b *Bounds) admit(client netip.Addr) (release func(), bound string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.total >= b.max || b.perAddr[client] >= b.perClient {
-		return nil, false
+	switch {
+	case b.total >= b.max:
+		return nil, "max_tunnels"
+	case b.perAddr[client] >= b.perClient:
+		return nil, "max_tunnels_per_client"
 	}
 	b.total++
 	b.perAddr[client]++
@@ -70,7 +81,7 @@ func (b *Bounds) Admit(client netip.Addr) (release func(), ok bool) {
 				delete(b.perAddr, client)
 			}
 		})
-	}, true
+	}, ""
 }
 
 // Track registers an open tunnel, gives it its ID, and returns the func that
