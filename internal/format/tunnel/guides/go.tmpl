@@ -12,7 +12,7 @@ export NO_PROXY="${NO_PROXY:-}"
 # On the KissMirror host: the tunnel is listed while it is open, and each
 # CONNECT has a request line in the log.
 kissmirror tunnel ls
-# A host outside the repo answers the §6.2 403 line (the text is below):
+# A host outside the repo answers the 403 line (the text is below):
 # "{{.Probe}}:443 is not in any tunnel repo of this instance"; net/http reports the status in its
 # error, "Forbidden":
 d=$(mktemp -d) && printf 'package main\nimport "net/http"\nfunc main() { _, err := http.Get("https://{{.Probe}}/"); println(err.Error()) }\n' > "$d/main.go" && (cd "$d" && go mod init probe >/dev/null 2>&1 && go run .) 2>&1 | grep -i 'forbidden'

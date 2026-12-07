@@ -77,10 +77,6 @@ func (d data) TLS() bool { return strings.HasPrefix(d.TunnelURL, "https://") }
 // $KISSMIRROR_TOKEN, expanded by the shell that runs the snippet.
 func (d data) Creds() string { return d.scheme() + "://token:$KISSMIRROR_TOKEN@" + d.ProxyAddr + "/" }
 
-// PlainCreds is Creds over plain HTTP: wget cannot speak TLS to its proxy
-// (spec §5.2), so its guide never prints https://, whatever tls says.
-func (d data) PlainCreds() string { return "http://token:$KISSMIRROR_TOKEN@" + d.ProxyAddr + "/" }
-
 func (d data) scheme() string {
 	if d.TLS() {
 		return "https"
@@ -119,6 +115,11 @@ func (g *guide) Render(d guides.Data) (guides.Guide, error) {
 		body, err := g.block(s.id, td)
 		if err != nil {
 			return guides.Guide{}, err
+		}
+		if body == "" {
+			// A snippet with nothing to run on this instance is left out:
+			// wget's on a tls instance (spec §19.1).
+			continue
 		}
 		out.Snippets = append(out.Snippets, guides.Snippet{ID: s.id, Title: s.title, Lang: s.lang, Body: body})
 	}

@@ -21,7 +21,7 @@ curl --proxy {{.TunnelURL}} --proxy-user "token:$KISSMIRROR_TOKEN" https://{{.Ho
 # CONNECT has a request line in the log with the repo and the result.
 kissmirror tunnel ls
 # A host outside the repo is refused before any credential is asked: prints
-# 403, and the answer's text is the §6.2 line:
+# 403, and the answer's text is:
 # "{{.Probe}}:443 is not in any tunnel repo of this instance".
 curl -sS -o /dev/null -w '%{http_connect}\n' --proxy {{.TunnelURL}} --proxy-user "token:$KISSMIRROR_TOKEN" https://{{.Probe}}/ || true
 {{- end}}

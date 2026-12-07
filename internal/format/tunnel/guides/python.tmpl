@@ -12,7 +12,7 @@ export NO_PROXY="${NO_PROXY:-}"
 # On the KissMirror host: the tunnel is listed while it is open, and each
 # CONNECT has a request line in the log.
 kissmirror tunnel ls
-# A host outside the repo answers the §6.2 403 line (the text is below):
+# A host outside the repo answers the 403 line (the text is below):
 # "{{.Probe}}:443 is not in any tunnel repo of this instance"; requests raises ProxyError with the
 # status, "Tunnel connection failed: 403 Forbidden":
 python3 -c "import requests; requests.get('https://{{.Probe}}/')" 2>&1 | grep -i '403'

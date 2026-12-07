@@ -61,45 +61,60 @@ func snippets(g guides.Guide) map[string]string {
 }
 
 func TestTunnelGuidesRender(t *testing.T) {
-	d := dataFor(t, true, "api.stripe.com")
 	if len(Templates()) != len(wantSnippets) {
 		t.Fatalf("%d guides", len(Templates()))
 	}
-	for env, ids := range wantSnippets {
-		g := render(t, env, d)
-		got := snippets(g)
-		for _, id := range ids {
-			body, ok := got[id]
-			if !ok {
-				t.Errorf("%s: no snippet %s", env, id)
-				continue
-			}
-			// With the token in the URL the host follows the "@"; the
-			// scheme is the listener's, http for wget whatever tls says.
-			want := "https://"
-			if env == "wget" {
-				want = "http://"
-			}
-			if !strings.Contains(body, want) || !strings.Contains(body, "km.example:3128") {
-				t.Errorf("%s/%s: no %s in\n%s", env, id, want, body)
-			}
+	for _, tls := range []bool{true, false} {
+		d := dataFor(t, tls, "api.stripe.com")
+		for env, ids := range wantSnippets {
+			testGuideRender(t, env, ids, tls, render(t, env, d))
 		}
-		if g.Purpose == "" || len(g.Pitfalls) == 0 {
-			t.Errorf("%s: purpose %q, %d pitfalls", env, g.Purpose, len(g.Pitfalls))
+	}
+}
+
+func testGuideRender(t *testing.T, env string, ids []string, tls bool, g guides.Guide) {
+	t.Helper()
+	got := snippets(g)
+	// wget has no snippet on a tls instance (tunnel spec §19.1).
+	if env == "wget" && tls {
+		ids = nil
+		if len(got) != 0 {
+			t.Errorf("wget on tls: snippets %v", got)
 		}
-		if !strings.Contains(g.Check, "kissmirror tunnel ls") || !strings.Contains(g.Check, "is not in any tunnel repo of this instance") {
-			t.Errorf("%s: the check does not prove the tunnel and the 403:\n%s", env, g.Check)
+	}
+	for _, id := range ids {
+		body, ok := got[id]
+		if !ok {
+			t.Errorf("%s: no snippet %s", env, id)
+			continue
 		}
-		// §12: the five limits, each on its own line.
-		for _, limit := range []string{"carry data out", "hide another destination", "not required to carry TLS", "does not close", "load balancer"} {
-			if !anyContains(g.Pitfalls, limit) {
-				t.Errorf("%s: no pitfall on %q", env, limit)
-			}
+		// With the token in the URL the host follows the "@"; the scheme
+		// is the listener's.
+		want := "http://"
+		if tls {
+			want = "https://"
 		}
-		for name, body := range got {
-			if strings.Contains(body, "<no value>") || strings.Contains(body, "{{") {
-				t.Errorf("%s/%s: a hole in\n%s", env, name, body)
-			}
+		if !strings.Contains(body, want) || !strings.Contains(body, "km.example:3128") {
+			t.Errorf("%s/%s: no %s in\n%s", env, id, want, body)
+		}
+	}
+	if g.Purpose == "" || len(g.Pitfalls) == 0 {
+		t.Errorf("%s: purpose %q, %d pitfalls", env, g.Purpose, len(g.Pitfalls))
+	}
+	if env == "wget" && tls {
+		// Nothing for wget to run against a TLS-only listener (§19.1).
+	} else if !strings.Contains(g.Check, "kissmirror tunnel ls") || !strings.Contains(g.Check, "is not in any tunnel repo of this instance") {
+		t.Errorf("%s: the check does not prove the tunnel and the 403:\n%s", env, g.Check)
+	}
+	// §12: the five limits, each on its own line.
+	for _, limit := range []string{"carry data out", "hide another destination", "not required to carry TLS", "does not close", "load balancer"} {
+		if !anyContains(g.Pitfalls, limit) {
+			t.Errorf("%s: no pitfall on %q", env, limit)
+		}
+	}
+	for name, body := range got {
+		if strings.Contains(body, "<no value>") || strings.Contains(body, "{{") {
+			t.Errorf("%s/%s: a hole in\n%s", env, name, body)
 		}
 	}
 }
@@ -113,12 +128,15 @@ func anyContains(l []string, s string) bool {
 	return false
 }
 
-// The snippets the matrix runs verbatim (Plan W task 5).
+// The snippets the matrix runs verbatim (Plan W task 5). wget's is the
+// plain instance's: on a tls instance it has none (tunnel spec §19.1).
 func TestTunnelSnippetsAreFixed(t *testing.T) {
 	d := dataFor(t, true, "api.stripe.com")
+	if body := snippets(render(t, "wget", dataFor(t, false, "api.stripe.com")))["wget.env"]; body != `export https_proxy=http://token:$KISSMIRROR_TOKEN@km.example:3128/` {
+		t.Errorf("wget on a plain instance: %q", body)
+	}
 	for env, want := range map[string]string{
 		"curl":   `curl --proxy https://km.example:3128 --proxy-user "token:$KISSMIRROR_TOKEN" https://api.stripe.com/`,
-		"wget":   `export https_proxy=http://token:$KISSMIRROR_TOKEN@km.example:3128/`,
 		"python": `export HTTPS_PROXY=https://token:$KISSMIRROR_TOKEN@km.example:3128/`,
 		"go":     `export HTTPS_PROXY=https://token:$KISSMIRROR_TOKEN@km.example:3128/`,
 		"git":    `git config --global http.https://api.stripe.com/.proxy https://token:$KISSMIRROR_TOKEN@km.example:3128/`,
@@ -143,16 +161,57 @@ func TestTunnelGuideAnyHostBind(t *testing.T) {
 	}
 }
 
-// Spec §5.2: wget cannot speak TLS to its proxy, so its guide never prints an
-// https:// proxy, whatever tls says, and names the trusted network.
-func TestTunnelWgetNeverHTTPSProxy(t *testing.T) {
+// Spec §19.1: with tls set the tunnel listener speaks TLS only, which wget
+// cannot speak to its proxy: the guide says so, names the clients that can,
+// and prints no proxy URL at all.
+func TestTunnelWgetOnTLSInstance(t *testing.T) {
 	g := render(t, "wget", dataFor(t, true, "api.stripe.com"))
-	all := g.Purpose + g.Check + strings.Join(g.Pitfalls, "\n") + snippets(g)["wget.env"]
-	if strings.Contains(all, "https://km.example") || strings.Contains(all, "https://token") {
-		t.Errorf("wget prints an https proxy:\n%s", all)
+	all := g.Purpose + g.Check + strings.Join(g.Pitfalls, "\n") + strings.Join(func() []string {
+		var b []string
+		for _, s := range g.Snippets {
+			b = append(b, s.Body)
+		}
+		return b
+	}(), "\n")
+	if len(g.Snippets) != 0 || strings.Contains(all, "km.example:3128") || strings.Contains(all, "_proxy=") {
+		t.Errorf("wget on tls prints a proxy URL:\n%s", all)
 	}
+	if !strings.Contains(g.Purpose, "cannot reach this instance's tunnel listener") ||
+		!strings.Contains(g.Purpose, "curl") || !strings.Contains(g.Purpose, "wget2") {
+		t.Errorf("purpose: %q", g.Purpose)
+	}
+	if strings.Contains(all, "even when this instance has tls set") {
+		t.Errorf("the old pitfall is still there:\n%s", all)
+	}
+}
+
+// On a plain instance the wget guide warns that the token is in clear and
+// names the trusted network and clients.
+func TestTunnelWgetPlainInstance(t *testing.T) {
+	g := render(t, "wget", dataFor(t, false, "api.stripe.com"))
 	if !anyContains(g.Pitfalls, "network you trust") || !anyContains(g.Pitfalls, "clients") {
 		t.Errorf("the pitfalls do not name the trusted network or clients: %v", g.Pitfalls)
+	}
+	if anyContains(g.Pitfalls, "tls set") {
+		t.Errorf("a plain instance's pitfalls talk of tls: %v", g.Pitfalls)
+	}
+}
+
+// Guide text shown to users never cites spec sections: they are for the
+// templates' comments.
+func TestTunnelGuidesCiteNoSpec(t *testing.T) {
+	for _, tls := range []bool{true, false} {
+		d := dataFor(t, tls, "api.stripe.com")
+		for env := range wantSnippets {
+			g := render(t, env, d)
+			text := g.Purpose + g.Check + strings.Join(g.Pitfalls, "\n")
+			for _, s := range g.Snippets {
+				text += s.Body
+			}
+			if strings.Contains(text, "§") || strings.Contains(text, "tunnel spec") {
+				t.Errorf("%s (tls %v) cites the spec:\n%s", env, tls, text)
+			}
+		}
 	}
 }
 
@@ -205,7 +264,7 @@ func TestTunnelGuideNoListener(t *testing.T) {
 // working setup from breaking.
 func TestTunnelGuidesClientSpecifics(t *testing.T) {
 	d := dataFor(t, true, "api.stripe.com")
-	w := render(t, "wget", d)
+	w := render(t, "wget", dataFor(t, false, "api.stripe.com"))
 	if !strings.Contains(w.Check, "grep -iE 'forbidden|403'") || !strings.Contains(w.Check, "Proxy tunneling failed: Forbidden") {
 		t.Errorf("wget check:\n%s", w.Check)
 	}
