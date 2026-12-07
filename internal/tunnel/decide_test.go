@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/zone33hq/kissmirror/internal/auth"
@@ -93,7 +94,7 @@ func TestDecideBadCredentials(t *testing.T) {
 	az := &fakeAz{} // anonymous would be allowed everywhere
 	d := decide(t, az, "api.stripe.com", "Bearer km_revoked")
 	want(t, d, 407, "auth_failed")
-	if d.CredErr == nil || d.Message != "proxy authentication required" {
+	if d.CredErr == nil || d.Principal.Name != auth.Anonymous.Name || d.Message != "proxy authentication required" {
 		t.Fatalf("%+v", d)
 	}
 	n := len(az.seen)
@@ -151,4 +152,37 @@ func TestDecideFirstAllowedInNameOrder(t *testing.T) {
 	if d.Repo == nil || d.Repo.Name != "b-pay" {
 		t.Fatalf("%+v", d)
 	}
+}
+
+func TestDecideBadTarget(t *testing.T) {
+	az := &fakeAz{}
+	for _, c := range []struct {
+		host string
+		port int
+	}{
+		{"x\r\ny.example.com", 443}, {strings.Repeat("a", 300), 443}, {"a b.example.com", 443},
+		{"1.2.3.4", 443}, {"api.stripe.com", 0}, {"api.stripe.com", 65536},
+	} {
+		d := Decide(context.Background(), decideCfg(t), az, Request{
+			Host: c.host, Port: c.port, ProxyAuthorization: []string{"Bearer km_good"}, Client: netip.MustParseAddr("10.9.9.9"),
+		})
+		want(t, d, 400, "bad_request")
+		if d.Message != "the CONNECT target must be a host name and a port" || len(az.seen) != 0 {
+			t.Fatalf("%q: %q, %d Authenticate calls", c.host, d.Message, len(az.seen))
+		}
+	}
+}
+
+func TestDecideUnmapsClient(t *testing.T) {
+	d := Decide(context.Background(), decideCfg(t), &fakeAz{verdict: map[string]string{"object-storage": "denied_client"}}, Request{
+		Host: "s3.example.com", Port: 443, ProxyAuthorization: []string{"Bearer km_good"}, Client: netip.MustParseAddr("::ffff:10.9.9.9"),
+	})
+	if d.Message != "10.9.9.9 is not in the clients of object-storage" {
+		t.Fatal(d.Message)
+	}
+}
+
+func TestDecideAuthRequiredBeatsDeniedClient(t *testing.T) {
+	d := decide(t, &fakeAz{verdict: map[string]string{"a-pay": "denied_client", "b-pay": "auth_required"}}, "api.stripe.com")
+	want(t, d, 407, "auth_required")
 }

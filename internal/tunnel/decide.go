@@ -49,6 +49,14 @@ const challenge = "proxy authentication required"
 // it a 407 for a host nobody may reach (ruling 11); then the credentials;
 // then the grants.
 func Decide(ctx context.Context, cfg *config.Config, az Authorizer, req Request) Decision {
+	// The target is client text and is echoed in messages: a CONNECT that
+	// is not a name and a port is refused before anything reads it, with a
+	// message of ours (the tunnel server's 400).
+	if !config.ValidTunnelName(req.Host) || req.Port < 1 || req.Port > 65535 {
+		return Decision{}.refuse(400, "bad_request", "the CONNECT target must be a host name and a port")
+	}
+	// An IPv4 peer arrives as ::ffff:a.b.c.d on a dual-stack listener.
+	req.Client = req.Client.Unmap()
 	hostPort := req.Host + ":" + strconv.Itoa(req.Port)
 	var d Decision
 	for _, r := range cfg.TunnelRepos() {

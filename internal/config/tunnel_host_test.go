@@ -95,3 +95,18 @@ func FuzzTunnelHost(f *testing.F) {
 		}
 	})
 }
+
+func TestValidTunnelName(t *testing.T) {
+	long := strings.Repeat("a", 64) + ".test"
+	for s, ok := range map[string]bool{
+		"api.stripe.com": true, "API.Stripe.com.": true, "a": true, "xn--bcher-kva.example": true,
+		"": false, ".": false, "x\r\ny.example.com": false, "a b.example.com": false,
+		"1.2.3.4": false, "::1": false, "[::1]": false, "-a.test": false, "a..test": false,
+		"*.example.com": false, "bücher.example": false, long: false,
+		strings.Repeat("a.", 127) + "a": false,
+	} {
+		if got := ValidTunnelName(s); got != ok {
+			t.Errorf("ValidTunnelName(%q) = %v, want %v", s, got, ok)
+		}
+	}
+}

@@ -57,6 +57,19 @@ func ParseTunnelHost(s string) (TunnelHost, error) {
 	return TunnelHost{Name: name, Wildcard: wild, Port: port}, nil
 }
 
+// ValidTunnelName reports whether s is a DNS name of the grammar an entry of
+// `hosts` uses, after the lower-casing and the one trailing dot Matches
+// ignores: at most 253 bytes, LDH labels of 1 to 63, no IP literal. The
+// tunnel listener checks a CONNECT target with it before anything else, so
+// that client text never reaches a message or a log line (tunnel spec §6.2).
+func ValidTunnelName(s string) bool {
+	s = strings.ToLower(strings.TrimSuffix(s, "."))
+	if _, err := netip.ParseAddr(s); err == nil {
+		return false
+	}
+	return tunnelNameProblem(s) == ""
+}
+
 func tunnelNameProblem(name string) string {
 	if name == "" {
 		return "empty name"
