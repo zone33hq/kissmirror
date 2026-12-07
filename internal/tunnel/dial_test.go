@@ -249,6 +249,26 @@ func TestDialErrors(t *testing.T) {
 	}
 }
 
+// A NAT64 answer is judged by the IPv4 address it embeds (spec §18.6): the
+// metadata address behind 64:ff9b:: is refused even with allow_private, and a
+// private one is refused without it.
+func TestDialNAT64(t *testing.T) {
+	f := &fakeDial{}
+	d := &Dialer{Resolver: fakeResolver{"a.test": addrs("64:ff9b::a9fe:a9fe"), "b.test": addrs("64:ff9b::a00:1")}, Dial: f.dial}
+	_, _, err := d.DialChecked(context.Background(), "a.test", 443, true)
+	var ae *AddressError
+	if !errors.As(err, &ae) || ae.Class != "link-local" {
+		t.Fatalf("a.test: got %v, want link-local AddressError", err)
+	}
+	_, _, err = d.DialChecked(context.Background(), "b.test", 443, false)
+	if !errors.As(err, &ae) || ae.Class != "private" {
+		t.Fatalf("b.test: got %v, want private AddressError", err)
+	}
+	if len(f.calls()) != 0 {
+		t.Fatalf("dialled %v", f.calls())
+	}
+}
+
 // An IPv4-mapped answer is judged, and dialled, as the IPv4 address it
 // carries (spec §7.2).
 func TestDialIPv4Mapped(t *testing.T) {

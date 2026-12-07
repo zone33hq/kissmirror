@@ -30,6 +30,25 @@ func TestClassify(t *testing.T) {
 		{"::ffff:10.0.0.1", "private", true},
 		{"1.1.1.1", "", false},
 		{"2606:4700::1111", "", false},
+		// Addresses that carry an IPv4 address are judged by it (spec
+		// §18.6): NAT64's well-known and local prefixes, the last 32 bits,
+		// and 6to4, bits 16 to 47.
+		{"64:ff9b::a9fe:a9fe", "link-local", false},
+		{"64:ff9b::7f00:1", "loopback", false},
+		{"64:ff9b::a00:1", "private", true},
+		{"64:ff9b::101:101", "", false},
+		{"64:ff9b:1::a9fe:a9fe", "link-local", false},
+		{"64:ff9b:1:ab::a00:1", "private", true},
+		{"2002:7f00:1::1", "loopback", false},
+		{"2002:a9fe:a9fe:1::1", "link-local", false},
+		{"2002:c0a8:101::1", "private", true},
+		{"2002:101:101::1", "", false},
+		// IPv4-compatible is refused; :: and ::1 keep their own classes.
+		{"::7f00:1", "ipv4-compatible", false},
+		{"::101:101", "ipv4-compatible", false},
+		{"::2", "ipv4-compatible", false},
+		{"fec0::1", "site-local", true},
+		{"feff::1", "site-local", true},
 	} {
 		class, private := Classify(netip.MustParseAddr(tc.addr))
 		if class != tc.class || private != tc.private {
