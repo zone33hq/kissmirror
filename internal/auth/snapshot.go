@@ -351,7 +351,7 @@ func (r Rights) NamedSource(repo string) (Level, string) {
 // NamedSourceNoAnonymous is NamedSource without the anonymous group's
 // grants, which every user and service account carries: the level on a
 // tunnel repo that sets no clients, where a grant of anonymous grants nothing
-// to anyone (tunnel spec §6.3, controller ruling T3c).
+// to anyone (tunnel spec §6.3, §18.3).
 func (r Rights) NamedSourceNoAnonymous(repo string) (Level, string) {
 	return r.namedSource(repo, r.reposNamed)
 }

@@ -379,7 +379,7 @@ func TestFilterHidesTheEventsOfAnUnconfiguredRepoFromNonAdmins(t *testing.T) {
 	}
 }
 
-// Visibility is not egress (ruling T3e revised): an admin sees a tunnel
+// Visibility is not egress (tunnel spec §18.4): an admin sees a tunnel
 // repo, its card and its events, though it opens no tunnel without a grant
 // by name; a viewer reading every repo through '*' does not see it, and a
 // viewer granted it by name does (tunnel spec §9.4).

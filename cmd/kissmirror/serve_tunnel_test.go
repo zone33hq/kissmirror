@@ -746,8 +746,8 @@ func TestServeTunnelRepoInert(t *testing.T) {
 	if code != 0 {
 		t.Errorf("admin cleanup: %d\n%s%s", code, out, errs)
 	}
-	// The admin socket acts as root: visibility is not egress (ruling T3e
-	// revised), so its status lists the tunnel repo, which root still
+	// The admin socket acts as root: visibility is not egress (tunnel
+	// spec §18.4), so its status lists the tunnel repo, which root still
 	// cannot open a tunnel through.
 	if code, out, errs := runCLI("admin", "status", "--admin", "http://"+in.adminAddr); code != 0 ||
 		!strings.Contains(out, `"name": "tools"`) || !strings.Contains(out, `"name": "payments"`) {

@@ -27,8 +27,8 @@ func Filter(doc StatusDoc, az *authz.Service, p auth.Principal, now time.Time) (
 		// hosted repo, its figures or its events. A tunnel repo is read only
 		// through a grant that names it (tunnel spec §6.3), but visibility
 		// is not egress: an admin sees it, its card and its events, and
-		// still opens no tunnel through it without that grant (ruling T3e
-		// revised). Anyone else sees it only with the grant (§9.4).
+		// still opens no tunnel through it without that grant (tunnel spec
+		// §18.4). Anyone else sees it only with the grant (§9.4).
 		if az.LevelIn(rights, rd.Name) >= auth.Read || (rights.Admin() && az.Tunnel(rd.Name)) {
 			if rd.HostedBytes > 0 && rights.Level(rd.Name, true) < auth.Read {
 				// The hosted bytes a proxy repo still holds (it was
