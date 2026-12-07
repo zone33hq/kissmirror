@@ -18,7 +18,8 @@ YAML file. Humans: [CONTRIBUTING.md](./CONTRIBUTING.md) is the full version.
 - Go 1.26, standard library first. No new dependency without an issue that
   argues for it. `CGO_ENABLED=0` must keep building: SQLite is modernc's, pure
   Go.
-- No telemetry, no outbound connection except to configured upstreams.
+- No telemetry, no outbound connection except to configured upstreams and
+  the hosts of tunnel repos (tunnel spec §11).
 - Configuration is YAML kept in git; the UI does not configure repositories.
 - The admin listener stays loopback-only and unauthenticated.
 
