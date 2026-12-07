@@ -171,6 +171,15 @@ type pageRepo struct {
 	// of a repo with a bad upstream or gone from the configuration.
 	LastUsed string
 	Warn     bool
+	// Tunnel is set for a tunnel repo, whose card shows it in place of the
+	// store, the traffic and the sparklines (tunnel spec §9.4).
+	Tunnel *pageTunnel
+}
+
+type pageTunnel struct {
+	Hosts                 string
+	Open, Opened, Refused string
+	In, Out               string
 }
 
 type pageUpstream struct {
@@ -267,6 +276,20 @@ func build(d Deps, doc StatusDoc, r *http.Request) pageData {
 			Day: countersLine(rd.Day), Total: countersLine(rd.Total), Top: rd.TopPackages,
 			Platforms: platformsLine(rd.Platforms),
 			LastUsed:  lastUsedString(rd.LastUsed, doc.LastUseKnown, now), Warn: !rd.Configured,
+		}
+		if t := rd.Tunnel; t != nil {
+			pr.Tunnel = &pageTunnel{
+				Hosts: strings.Join(t.Hosts, ", "), Open: count(int64(t.Open)), Opened: count(int64(t.Opened24h)),
+				Refused: count(int64(t.Refused24h)), In: humanBytes(t.BytesIn24h), Out: humanBytes(t.BytesOut24h),
+			}
+			pr.Size, pr.Objects, pr.Packages, pr.LastUsed = "", "", "", ""
+			pr.Guide, pr.Links = guideFor(d, rd.Name, host)
+			if p.Operator != nil {
+				pr.GuidesURL = "/_admin/guides#repo-" + rd.Name
+			}
+			p.Repos = append(p.Repos, pr)
+			p.Cards = append(p.Cards, pr)
+			continue
 		}
 		for _, up := range rd.Upstreams {
 			// "up" is the state, and a past failure is said as a past failure.

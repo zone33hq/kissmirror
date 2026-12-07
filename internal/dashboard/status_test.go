@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/config"
 	"github.com/zone33hq/kissmirror/internal/index"
 	"github.com/zone33hq/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/tunnel"
 )
 
 func TestBuildHeader(t *testing.T) {
@@ -433,5 +435,35 @@ func TestStatusCarriesLastUsedAndIdle(t *testing.T) {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("the repos lack %s:\n%s", want, b)
 		}
+	}
+}
+
+// A tunnel repo's entry holds tunnel figures only (tunnel spec §9.4, §18):
+// no store, no upstreams, no cleanup, and none of the request tallies the
+// stub format's 404s feed.
+func TestStatusTunnelRepo(t *testing.T) {
+	deps, _ := testDeps(t)
+	deps.Config.Repos = append(deps.Config.Repos, &config.Repo{Name: "payments", Format: config.FormatTunnel})
+	if err := deps.Config.Repos[2].SetTunnel([]string{"api.stripe.com:443"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	deps.Tunnels = func(repo string) tunnel.Figures {
+		if repo != "payments" {
+			t.Errorf("figures asked for %q", repo)
+		}
+		return tunnel.Figures{Open: 1, Opened: 3, Refused: 2, In: 100, Out: 200}
+	}
+	var got RepoDoc
+	for _, rd := range Build(deps).Repos {
+		if rd.Name == "payments" {
+			got = rd
+		}
+	}
+	want := RepoDoc{
+		Name: "payments", Format: config.FormatTunnel, Type: "tunnel", Configured: true,
+		Tunnel: &TunnelDoc{Hosts: []string{"api.stripe.com:443"}, Open: 1, Opened24h: 3, Refused24h: 2, BytesIn24h: 100, BytesOut24h: 200},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
 	}
 }

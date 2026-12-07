@@ -257,6 +257,11 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		}
 	}()
 
+	// The tunnel listener's tallies and server (tunnel spec §9.4): the
+	// dashboard's closure reads tunnelSrv when a page is built, which is after
+	// the listener below exists. Nil with no tunnel listener.
+	var tunnelSrv *tunnel.Server
+	tunnelTallies := tunnel.NewTallies(time.Now)
 	deps := dashboard.Deps{
 		Config: cfg, Source: work, Engine: eng, Events: events, Tallies: tallies, Guides: guideReg,
 		IndexReady: ix.Ready, Trusted: cfg.TrustsProxy, Started: time.Now(), Now: time.Now,
@@ -265,6 +270,13 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		Catalogue: config.Catalogue(),
 		// The repos each viewer can read (auth spec §6.5).
 		Authz: az,
+		Tunnels: func(repo string) tunnel.Figures {
+			f := tunnelTallies.Figures(repo)
+			if tunnelSrv != nil {
+				f.Open = tunnelSrv.OpenCount(repo)
+			}
+			return f
+		},
 	}
 
 	// One service under the admin API and the admin UI (step-3 spec §7): a
@@ -348,7 +360,6 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	// 1). It shares the limiter, so that a token tried on the tunnel
 	// listener and one tried on a repo add up (§6.2), and the registry, the
 	// events, the authorisation and the log of every other listener.
-	var tunnelSrv *tunnel.Server
 	if cfg.Tunnel.Listen != "" {
 		dialer := hooks.tunnelDialer
 		if dialer == nil {
@@ -357,6 +368,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		tunnelSrv = tunnel.New(tunnel.Options{
 			Config: cfg, Authz: az, Audit: az, Limiter: failures, Dialer: dialer,
 			Registry: reg, Events: events, Logger: log, Now: time.Now,
+			Observe: tunnelTallies.Observe,
 		})
 	}
 

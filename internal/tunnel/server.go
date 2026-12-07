@@ -258,6 +258,9 @@ func (s *Server) Wait(ctx context.Context) error {
 // Open lists the tunnels relaying now, oldest first (`tunnel ls`, §9.4).
 func (s *Server) Open() []Open { return s.bounds.List() }
 
+// OpenCount is the number of tunnels open through repo (the dashboard's).
+func (s *Server) OpenCount(repo string) int { return s.bounds.Count(repo) }
+
 // addConn registers a conn for CloseAll, and a client conn for Wait too;
 // false, with the conn closed, once CloseAll has run.
 func (s *Server) addConn(c net.Conn, client bool) bool {
