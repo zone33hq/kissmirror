@@ -22,3 +22,8 @@ may break what a major one would, and its "Upgrade notes" say how to move.
   open now, since revoking a token does not close one. `kissmirror tunnel
   check <host> --as <account> --from <address>` explains, without
   connecting, why a host is or is not reachable.
+  `kissmirror presets --config <file>` lists the hosts of the tunnel repos
+  under the catalogue's, for the outbound rule, and `kissmirror init
+  --formats tunnel` prints a gateway instance: the tunnel listener and one
+  placeholder tunnel repo, no mirror. The MCP `repos` tool lists tunnel repos
+  with their hosts, to whoever may see them.

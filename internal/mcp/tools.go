@@ -34,7 +34,7 @@ type tools struct {
 // read tools with read on at least one configured repo, access and audit
 // with the admin right, which a read-only token never has.
 func (t *tools) register(s *sdk.Server) {
-	if slices.ContainsFunc(t.d.Config.Repos, func(r *config.Repo) bool { return t.readable(r.Name) }) {
+	if slices.ContainsFunc(t.d.Config.Repos, func(r *config.Repo) bool { return t.visible(r.Name) }) {
 		add(t, s, "status", "The instance: version, uptime, disk and store totals, dedup, and each readable repo's upstreams with their breaker, last error and pull budget.", t.status)
 		add(t, s, "events", "The recent events (upstream errors, breakers, hash mismatches), newest first, for the readable repos and the instance.", t.events)
 		add(t, s, "repos", "Each readable repo's format and figures: hits, misses, bytes, hit ratio, last 24 hours, most downloaded packages, idle, platforms.", t.repos)
@@ -77,6 +77,14 @@ func (t *tools) log(tool string, err error) {
 // ruling R6): anonymous's '*' never reaches a hosted repo.
 func (t *tools) readable(repo string) bool { return t.d.Authz.LevelIn(t.rights, repo) >= auth.Read }
 
+// visible is readable, and for an admin every tunnel repo too, as on the
+// dashboard (tunnel spec §18.4): seeing a tunnel repo is not opening a tunnel
+// through it, which takes a grant that names it. Only the tools that list
+// repos use it; the ones that read objects stay with readable.
+func (t *tools) visible(repo string) bool {
+	return t.readable(repo) || t.rights.Admin() && t.d.Authz.Tunnel(repo)
+}
+
 // repo is a configured repo the caller can read. One it cannot read is
 // answered exactly as one that does not exist, so that asking by name
 // does not reveal it.
@@ -106,7 +114,7 @@ func (t *tools) status(_ context.Context, _ StatusIn) (StatusOut, error) {
 		Store: doc.Store, Repos: []RepoState{},
 	}
 	for _, r := range doc.Repos {
-		if t.readable(r.Name) {
+		if t.visible(r.Name) {
 			ups := r.Upstreams
 			if ups == nil {
 				ups = []dashboard.UpstreamDoc{}
@@ -132,7 +140,7 @@ func (t *tools) events(_ context.Context, in EventsIn) (EventsOut, error) {
 		// An event of the instance names no repo; one of a repo is the
 		// caller's only if the repo is; one about tokens (their ids and
 		// owners) is an admin's alone, as on the dashboard (auth spec §6.5).
-		if e.Time.Before(since) || e.Repo != "" && !t.readable(e.Repo) || e.AdminOnly && !t.rights.Admin() {
+		if e.Time.Before(since) || e.Repo != "" && !t.visible(e.Repo) || e.AdminOnly && !t.rights.Admin() {
 			continue
 		}
 		out.Events = append(out.Events, dashboard.EventDoc{Time: e.Time, Level: e.Level, Repo: e.Repo, Upstream: e.Upstream, Message: e.Message})
@@ -150,10 +158,16 @@ func (t *tools) repos(_ context.Context, in ReposIn) (ReposOut, error) {
 	if err != nil {
 		return ReposOut{}, err
 	}
-	var readable []dashboard.RepoDoc
+	var readable []RepoEntry
 	for _, r := range t.d.Status().Repos {
-		if t.readable(r.Name) {
-			readable = append(readable, r)
+		if t.visible(r.Name) {
+			e := RepoEntry{RepoDoc: r}
+			if cr := t.d.Config.Repo(r.Name); cr != nil && cr.Tunnel() {
+				for _, h := range cr.TunnelHosts() {
+					e.Hosts = append(e.Hosts, h.String())
+				}
+			}
+			readable = append(readable, e)
 		}
 	}
 	var out ReposOut

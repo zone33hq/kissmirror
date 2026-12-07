@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -534,5 +535,49 @@ func TestToolsAreHostedAwareAndScoped(t *testing.T) {
 	}
 	if names := toolNames(t, s); slices.Contains(names, "access") || slices.Contains(names, "audit") {
 		t.Errorf("a scoped admin token has the admin tools: %v", names)
+	}
+}
+
+// A tunnel repo follows tunnel spec §18.4: an admin sees it, anyone else only
+// through a grant that names it, and a '*: read' reader never; its entry
+// carries the hosts as written.
+func TestMCPReposTunnel(t *testing.T) {
+	h := newHarness(t)
+	repo := &config.Repo{Name: "payments", Format: config.FormatTunnel}
+	must(t, repo.SetTunnel([]string{"api.stripe.com"}, nil))
+	h.cfg.Repos = append(h.cfg.Repos, repo)
+	must(t, h.authz.CreateGroup(ctx, root, "payers", "named grant"))
+	must(t, h.authz.Grant(ctx, root, "payers", "payments", auth.Read))
+	must(t, h.authz.CreateServiceAccount(ctx, root, "payer", "", "", []string{"payers"}))
+	h.token(t, "payer", "payer", false)
+	must(t, h.authz.CreateGroup(ctx, root, "star", "reads everything"))
+	must(t, h.authz.Grant(ctx, root, "star", auth.AllRepos, auth.Read))
+	must(t, h.authz.CreateServiceAccount(ctx, root, "starry", "", "", []string{"star"}))
+	h.token(t, "starry", "starry", false)
+
+	entry := func(who string) *RepoEntry {
+		var out ReposOut
+		must(t, call(t, h.connect(t, who), "repos", nil, &out))
+		for i := range out.Repos {
+			if out.Repos[i].Name == "payments" {
+				return &out.Repos[i]
+			}
+		}
+		return nil
+	}
+	for _, who := range []string{"alice", "payer"} {
+		e := entry(who)
+		if e == nil || e.Format != "tunnel" || !reflect.DeepEqual(e.Hosts, []string{"api.stripe.com:443"}) {
+			t.Errorf("%s: %+v", who, e)
+		}
+	}
+	if e := entry("starry"); e != nil {
+		t.Errorf("a '*: read' reader sees %+v", e)
+	}
+	// A proxy repo's entry has no hosts.
+	var out ReposOut
+	must(t, call(t, h.connect(t, "alice"), "repos", nil, &out))
+	if out.Repos[0].Name != "npm" || out.Repos[0].Hosts != nil {
+		t.Errorf("npm: %+v", out.Repos[0])
 	}
 }
