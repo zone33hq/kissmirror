@@ -75,7 +75,9 @@ func runTunnel(args []string, stdout, stderr io.Writer) int {
 		tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(tw, "REPO\tHOST\tACTOR\tCLIENT\tAGE\tIN\tOUT")
 		for _, t := range res.Tunnels {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", t.Repo, t.Host, t.Actor, t.Client,
+			// host:port, as the admin UI's page writes the target: a repo may
+			// list one host on several ports.
+			fmt.Fprintf(tw, "%s\t%s:%d\t%s\t%s\t%s\t%s\t%s\n", t.Repo, t.Host, t.Port, t.Actor, t.Client,
 				tunnelAge(t.AgeSeconds), humanBytes(t.BytesIn), humanBytes(t.BytesOut))
 		}
 		tw.Flush()

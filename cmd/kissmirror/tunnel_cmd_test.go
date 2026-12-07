@@ -30,13 +30,13 @@ func socketAnswering(t *testing.T, res authapi.TunnelsResult) string {
 
 // `tunnel ls` prints one line per open tunnel (tunnel spec §9.4): the columns
 // an operator looks at when a token has been revoked, ages as 1h2m and bytes
-// as `admin ls` writes them. A tunnel of anonymous with no byte moved is a
-// line like the others.
+// as `admin ls` writes them, the target as host:port like the admin UI's
+// page. A tunnel of anonymous with no byte moved is a line like the others.
 func TestTunnelLs(t *testing.T) {
 	url := socketAnswering(t, authapi.TunnelsResult{Listener: true, Tunnels: []authapi.TunnelDoc{
 		{ID: 3, Repo: "egress", Host: "github.com", Port: 443, Actor: "ci", Token: "t_abc", Client: "10.0.0.2",
 			AgeSeconds: 3720, BytesIn: 1 << 20, BytesOut: 3 << 19},
-		{ID: 8, Repo: "egress", Host: "acme.test", Port: 443, Actor: "anonymous", Client: "10.0.0.7", AgeSeconds: 5},
+		{ID: 8, Repo: "egress", Host: "acme.test", Port: 14000, Actor: "anonymous", Client: "10.0.0.7", AgeSeconds: 5},
 	}})
 	code, out, errs := runCLI("tunnel", "ls", "--admin", url)
 	if code != 0 {
@@ -49,10 +49,10 @@ func TestTunnelLs(t *testing.T) {
 	if got := strings.Fields(lines[0]); strings.Join(got, " ") != "REPO HOST ACTOR CLIENT AGE IN OUT" {
 		t.Errorf("header: %q", lines[0])
 	}
-	if got := strings.Join(strings.Fields(lines[1]), " "); got != "egress github.com ci 10.0.0.2 1h2m 1.0 MiB 1.5 MiB" {
+	if got := strings.Join(strings.Fields(lines[1]), " "); got != "egress github.com:443 ci 10.0.0.2 1h2m 1.0 MiB 1.5 MiB" {
 		t.Errorf("first line: %q", got)
 	}
-	if got := strings.Join(strings.Fields(lines[2]), " "); got != "egress acme.test anonymous 10.0.0.7 5s 0 B 0 B" {
+	if got := strings.Join(strings.Fields(lines[2]), " "); got != "egress acme.test:14000 anonymous 10.0.0.7 5s 0 B 0 B" {
 		t.Errorf("anonymous line: %q", got)
 	}
 }

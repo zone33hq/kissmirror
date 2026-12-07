@@ -20,7 +20,6 @@ const pathTunnels = "/_admin/tunnels"
 
 type tunnelRow struct {
 	Repo, Target, Actor, Token, Client, Address, Age, In, Out string
-	Anonymous                                                 bool
 }
 
 type tunnelsPage struct {
@@ -49,8 +48,7 @@ func (u *UI) tunnels(w http.ResponseWriter, r *http.Request, v *visit) {
 	p := tunnelsPage{Rows: make([]tunnelRow, 0, len(open))}
 	for _, o := range open {
 		row := tunnelRow{Repo: o.Repo, Target: o.Host + ":" + strconv.Itoa(o.Port), Actor: o.Actor, Token: o.Token,
-			Client: o.Client.String(), Address: o.Addr.String(), Age: tunnelAge(now.Sub(o.Since)),
-			Anonymous: o.Token == ""}
+			Client: o.Client.String(), Address: o.Addr.String(), Age: tunnelAge(now.Sub(o.Since))}
 		var in, out int64
 		if o.Counters != nil {
 			in, out = o.Counters.In.Load(), o.Counters.Out.Load()
