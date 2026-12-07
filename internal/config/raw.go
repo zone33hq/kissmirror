@@ -136,9 +136,11 @@ type rawAuth struct {
 
 // rawTunnel is the `tunnel` block of the tunnel spec §4.1.
 type rawTunnel struct {
-	Listen              string   `yaml:"listen"`
-	IdleTimeout         Duration `yaml:"idle_timeout"`
-	MaxTunnels          int      `yaml:"max_tunnels"`
-	MaxTunnelsPerClient int      `yaml:"max_tunnels_per_client"`
-	Resolver            string   `yaml:"resolver"`
+	Listen      string   `yaml:"listen"`
+	IdleTimeout Duration `yaml:"idle_timeout"`
+	MaxTunnels  int      `yaml:"max_tunnels"`
+	// MaxTunnelsPerClient is nil when unset, which defaults it from
+	// max_tunnels; a 0 written in the file is refused, not defaulted.
+	MaxTunnelsPerClient *int   `yaml:"max_tunnels_per_client"`
+	Resolver            string `yaml:"resolver"`
 }

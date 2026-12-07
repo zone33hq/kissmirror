@@ -28,12 +28,21 @@ const (
 	minTunnelIdle   = 10 * time.Second
 	maxTunnelIdle   = 24 * time.Hour
 	maxTunnelsLimit = 100000
+	// defaultTunnelsPerClient is max_tunnels_per_client's default, unless
+	// max_tunnels is lower.
+	defaultTunnelsPerClient = 100
 )
 
 // resolveTunnel validates the block's ranges (tunnel spec §4.1).
 func resolveTunnel(raw rawTunnel) (Tunnel, error) {
-	t := Tunnel{Listen: raw.Listen, IdleTimeout: raw.IdleTimeout, MaxTunnels: raw.MaxTunnels,
-		MaxTunnelsPerClient: raw.MaxTunnelsPerClient, Resolver: raw.Resolver}
+	t := Tunnel{Listen: raw.Listen, IdleTimeout: raw.IdleTimeout, MaxTunnels: raw.MaxTunnels, Resolver: raw.Resolver}
+	// Unset, the per-client bound is the smaller of 100 and max_tunnels
+	// (tunnel spec §18.8): `max_tunnels: 50` alone must load, and a fixed
+	// default of 100 would be refused as above it.
+	t.MaxTunnelsPerClient = min(defaultTunnelsPerClient, t.MaxTunnels)
+	if raw.MaxTunnelsPerClient != nil {
+		t.MaxTunnelsPerClient = *raw.MaxTunnelsPerClient
+	}
 	if t.Listen != "" {
 		if err := checkListen("tunnel.listen", t.Listen); err != nil {
 			return Tunnel{}, err

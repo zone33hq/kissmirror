@@ -47,6 +47,33 @@ func TestTunnelDefaults(t *testing.T) {
 	}
 }
 
+// max_tunnels_per_client defaults to the smaller of 100 and max_tunnels
+// (tunnel spec §18.8), so that lowering max_tunnels alone loads; a value
+// given is still checked against max_tunnels.
+func TestTunnelPerClientDefault(t *testing.T) {
+	for text, want := range map[string]Tunnel{
+		"data: /d\ntunnel: { max_tunnels: 50 }\n":                            {MaxTunnels: 50, MaxTunnelsPerClient: 50},
+		"data: /d\ntunnel: { max_tunnels: 500 }\n":                           {MaxTunnels: 500, MaxTunnelsPerClient: 100},
+		"data: /d\ntunnel: { max_tunnels: 50, max_tunnels_per_client: 7 }\n": {MaxTunnels: 50, MaxTunnelsPerClient: 7},
+	} {
+		cfg, err := loadString(t, text, nil)
+		if err != nil {
+			t.Fatalf("%q: %v", text, err)
+		}
+		if got := cfg.Tunnel; got.MaxTunnels != want.MaxTunnels || got.MaxTunnelsPerClient != want.MaxTunnelsPerClient {
+			t.Errorf("%q: %d %d, want %d %d", text, got.MaxTunnels, got.MaxTunnelsPerClient, want.MaxTunnels, want.MaxTunnelsPerClient)
+		}
+	}
+	for text, msg := range map[string]string{
+		"data: /d\ntunnel: { max_tunnels: 50, max_tunnels_per_client: 51 }\n": "tunnel.max_tunnels_per_client: 51 is not between 1 and 50",
+		"data: /d\ntunnel: { max_tunnels_per_client: 0 }\n":                   "tunnel.max_tunnels_per_client: 0 is not between 1 and 1000",
+	} {
+		if _, err := loadString(t, text, nil); err == nil || !strings.Contains(err.Error(), msg) {
+			t.Errorf("%q: %v, want %q", text, err, msg)
+		}
+	}
+}
+
 func TestTunnelRepoLoads(t *testing.T) {
 	cfg, err := loadString(t, tunnelFile, nil)
 	if err != nil {
