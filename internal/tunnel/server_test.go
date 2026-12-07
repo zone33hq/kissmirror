@@ -184,6 +184,7 @@ type harnessOpts struct {
 	yaml    string // the tunnel block's extra keys and log.requests
 	tlsAddr string
 	header  time.Duration
+	az      Authorizer // nil: serverAz
 }
 
 func newHarness(t *testing.T, ho harnessOpts) *harness {
@@ -237,8 +238,12 @@ repos:
 			return nd.DialContext(ctx, network, echo)
 		},
 	}
+	var az Authorizer = serverAz{}
+	if ho.az != nil {
+		az = ho.az
+	}
 	h.srv = New(Options{
-		Config: cfg, Authz: serverAz{}, Audit: h.audit, Limiter: h.lim, Dialer: d,
+		Config: cfg, Authz: az, Audit: h.audit, Limiter: h.lim, Dialer: d,
 		Registry: h.reg, Events: h.events,
 		Logger:  slog.New(slog.NewJSONHandler(h.logs, nil)),
 		Observe: func(r Record) { h.mu.Lock(); h.recs = append(h.recs, r); h.mu.Unlock() },
@@ -508,19 +513,30 @@ func TestServeAnswers(t *testing.T) {
 func TestServeHeaderLimits(t *testing.T) {
 	h := newHarness(t, harnessOpts{header: 100 * time.Millisecond})
 
+	// Both are answered 400 with a sentence of ours and recorded as
+	// bad_request; neither opens anything.
+	check := func(what string, got []byte, n int) {
+		t.Helper()
+		resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(got)), nil)
+		if err != nil || resp.StatusCode != 400 {
+			t.Fatalf("%s: answer %q, %v", what, got, err)
+		}
+		if r := h.records(n)[n-1]; r.Status != 400 || r.Result != "bad_request" || r.Host != "" {
+			t.Fatalf("%s: record %+v", what, r)
+		}
+	}
 	c := h.dial()
 	io.WriteString(c, "CONNECT api.test:443 HTTP/1.1\r\n"+goodAuth+"\r\nX-Pad: "+strings.Repeat("a", 17<<10)+"\r\n\r\n")
 	got, _ := io.ReadAll(c)
-	if bytes.Contains(got, []byte("200")) {
-		t.Fatalf("oversized headers answered %q", got)
-	}
+	check("oversized headers", got, 1)
 
 	c = h.dial()
 	start := time.Now()
 	got, _ = io.ReadAll(c)
-	if bytes.Contains(got, []byte("200")) || time.Since(start) > 3*time.Second {
-		t.Fatalf("silent client: %q after %s", got, time.Since(start))
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("silent client closed after %s", time.Since(start))
 	}
+	check("silent client", got, 2)
 }
 
 func TestServeLimiter(t *testing.T) {
@@ -698,4 +714,52 @@ func TestServeClientGoneDuringDial(t *testing.T) {
 		t.Errorf("audited: %v", refused)
 	}
 	echoes(t, h.openTunnel(), "slot freed")
+}
+
+// panicAz panics on one token, as a bug deep in authz would.
+type panicAz struct{ serverAz }
+
+func (p panicAz) Authenticate(ctx context.Context, h, ip string) (auth.Principal, error) {
+	if h == "Bearer km_panic" {
+		panic("authz bug")
+	}
+	return p.serverAz.Authenticate(ctx, h, ip)
+}
+
+// A panic on the tunnel path is the connection's, not the process's, which
+// also serves the mirrors (ruling T7f).
+func TestServePanicIsContained(t *testing.T) {
+	h := newHarness(t, harnessOpts{az: panicAz{}})
+	c := h.dial()
+	io.WriteString(c, connectReq("api.test:443", "Proxy-Authorization: Bearer km_panic"))
+	if got, _ := io.ReadAll(c); bytes.Contains(got, []byte("200")) {
+		t.Fatalf("answered %q", got)
+	}
+	echoes(t, h.openTunnel(), "still serving")
+	h.logs.mu.Lock()
+	logged := h.logs.b.String()
+	h.logs.mu.Unlock()
+	if !strings.Contains(logged, `"level":"ERROR"`) || !strings.Contains(logged, "authz bug") || !strings.Contains(logged, "goroutine") {
+		t.Fatalf("panic not logged with its stack:\n%s", logged)
+	}
+}
+
+// CloseAll during a dial ends it as a shutdown: not a dial_error, nothing
+// written, nothing audited.
+func TestServeCloseAllDuringDial(t *testing.T) {
+	h := newHarness(t, harnessOpts{})
+	c := h.dial()
+	io.WriteString(c, connectReq("hang.test:443", goodAuth))
+	time.Sleep(50 * time.Millisecond)
+	h.srv.CloseAll()
+	got, _ := io.ReadAll(c)
+	if len(got) != 0 {
+		t.Fatalf("written %q", got)
+	}
+	if r := h.records(1)[0]; r.Result != "shutdown" || r.Status != 0 {
+		t.Fatalf("record %+v", r)
+	}
+	if refused, _ := h.audit.snapshot(); len(refused) != 0 {
+		t.Errorf("audited: %v", refused)
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,7 +37,8 @@ type Auditor interface {
 // no repo was chosen (denied_host, a request that was not a CONNECT); Host
 // and Port are empty when the target was not a valid host and port, since
 // that text is the client's. Addr is the address connected to. Status 0 is
-// a client that left before it was answered.
+// a connection left unanswered: client_gone, or shutdown when CloseAll
+// ended it.
 type Record struct {
 	Repo, Host   string
 	Port         int
@@ -280,6 +282,15 @@ func (s *Server) dropConn(c net.Conn, client bool) {
 
 // handle serves one connection: one CONNECT, then a tunnel or a refusal.
 func (s *Server) handle(conn net.Conn) {
+	// Registered first, so it runs last: a panic on the tunnel path ends
+	// this connection, not the process, which also serves the mirrors
+	// (ruling T7f). The deferred calls below have run by then: the conn is
+	// closed, its slot released, its tunnel untracked.
+	defer func() {
+		if v := recover(); v != nil {
+			s.o.Logger.Error("tunnel listener: panic serving a connection", "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
+		}
+	}()
 	defer s.dropConn(conn, true)
 	defer conn.Close()
 	// A refused connection is drained a moment before it is closed, after
@@ -387,11 +398,16 @@ func (s *Server) handle(conn net.Conn) {
 			w := s.watch(conn)
 			err := s.o.Limiter.Hold(w.ctx, caller.IP)
 			s.o.Limiter.Failed(caller.IP)
+			// What the client sent while it waited is dropped: this path
+			// always ends in a refusal, so there is no tunnel to forward it to.
 			w.stop()
 			switch {
 			case errors.Is(err, limiter.ErrTooManyAttempts):
 				answer(429, "too many failed credentials from this address; retry later", []string{"Retry-After: 10"})
 				done(429, "auth_limited")
+				return
+			case err != nil && s.ctx.Err() != nil:
+				done(0, "shutdown")
 				return
 			case err != nil:
 				// The client left while it waited: nobody reads the answer.
@@ -434,6 +450,13 @@ func (s *Server) handle(conn net.Conn) {
 	dest, addr, err := s.o.Dialer.DialChecked(w.ctx, host, port, d.Repo.AllowPrivate)
 	sent, gone := w.stop()
 	if err != nil {
+		// CloseAll cancelled the dial (§8.3): the destination did not fail,
+		// so this is neither answered nor audited as a dial_error. Checked
+		// first, since CloseAll also closes the client, which looks gone.
+		if s.ctx.Err() != nil {
+			done(0, "shutdown")
+			return
+		}
 		if gone {
 			done(0, "client_gone")
 			return
@@ -479,6 +502,10 @@ func (s *Server) handle(conn net.Conn) {
 		Client: rec.Client, Since: s.o.Now(), Counters: counters,
 	})
 	s.open.Add(1, rec.Repo)
+	// Once, and deferred too: a panic in the relay must not leave the
+	// tunnel listed nor the gauge up.
+	closed := sync.OnceFunc(func() { untrack(); s.open.Add(-1, rec.Repo) })
+	defer closed()
 	early := append(pre, sent...)
 	if len(early) > 0 {
 		n, err := dest.Write(early)
@@ -492,8 +519,7 @@ func (s *Server) handle(conn net.Conn) {
 	if errors.Is(err, ErrIdle) {
 		s.o.Logger.Debug("tunnel idle", "repo", rec.Repo, "host", host, "client", rec.Client.String())
 	}
-	untrack()
-	s.open.Add(-1, rec.Repo)
+	closed()
 	rec.In, rec.Out = counters.In.Load(), counters.Out.Load()
 	done(200, "tunnel")
 }
