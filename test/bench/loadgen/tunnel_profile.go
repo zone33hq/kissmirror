@@ -133,11 +133,6 @@ func measureLeg(d dialer, n int, total int64) (legResult, error) {
 		}()
 	}
 	wg.Wait()
-	if n == 1 {
-		// The sequential samples were the connects; the one held open
-		// carries the throughput, and counts as the leg's connection.
-		r.Failed = 0
-	}
 	if r.Opened == 0 {
 		return r, fmt.Errorf("loadgen: tunnel: no connection opened (%d failed: %v)", r.Failed, r.Errors)
 	}
@@ -212,9 +207,12 @@ func (r *tunnelResults) Markdown() string {
 			d.Failed, t.Failed)
 	}
 	for _, l := range r.Legs {
-		for name, x := range map[string]legResult{"direct": l.Direct, "tunnel": l.Tunnel} {
-			for _, e := range x.Errors {
-				fmt.Fprintf(&b, "- %d connections, %s: %s\n", l.Conns, name, e)
+		for _, x := range []struct {
+			name string
+			r    legResult
+		}{{"direct", l.Direct}, {"tunnel", l.Tunnel}} {
+			for _, e := range x.r.Errors {
+				fmt.Fprintf(&b, "- %d connections, %s: %s\n", l.Conns, x.name, e)
 			}
 		}
 	}

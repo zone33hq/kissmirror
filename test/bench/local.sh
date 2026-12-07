@@ -110,6 +110,7 @@ case "$SCENARIO" in
   tunnel) ;;
   *) die "SCENARIO=$SCENARIO: the scenarios are raw, oci, npm, pypi, apt and tunnel" ;;
 esac
+[ "$SCENARIO$TOKEN" != tunnel1 ] || die "TOKEN=1 does not apply to SCENARIO=tunnel: a tunnel always carries the token of its own service account"
 [ -x "$BIN" ] || die "$BIN is missing: run 'make build' first"
 [ -x "$LOADGEN" ] || die "$LOADGEN is missing: run 'make bench' (it builds it)"
 

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zone33hq/kissmirror/internal/tunnel"
 )
 
 // fakeProxy is the smallest CONNECT proxy: it checks the Basic credential,
@@ -29,7 +31,6 @@ func fakeProxy(t *testing.T, token string) string {
 				return
 			}
 			go func() {
-				defer c.Close()
 				br := bufio.NewReader(c)
 				req, err := http.ReadRequest(br)
 				if err != nil || req.Method != http.MethodConnect || req.Header.Get("Proxy-Authorization") != want {
@@ -41,10 +42,10 @@ func fakeProxy(t *testing.T, token string) string {
 					io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
 					return
 				}
-				defer up.Close()
 				io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n")
-				go io.Copy(up, br)
-				io.Copy(c, up)
+				// The real relay, not a copy loop: what the scenario
+				// measures is internal/tunnel's.
+				tunnel.Relay(&bufferedConn{Conn: c, r: br}, up, time.Minute, nil)
 			}()
 		}
 	}()
@@ -115,5 +116,26 @@ func TestTunnelProfileRefused(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("a refused CONNECT hung")
+	}
+}
+
+// A dialer that fails on some of the samples shows them in the failed column,
+// for one connection as for many.
+func TestTunnelProfileCountsSampleFailures(t *testing.T) {
+	origin := echoOrigin(t)
+	calls := 0
+	d := func() (net.Conn, error) {
+		calls++
+		if calls%3 == 0 && calls <= singleSamples {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return dialDirect(origin)()
+	}
+	r, err := measureLeg(d, 1, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Failed != singleSamples/3 || len(r.Errors) == 0 {
+		t.Fatalf("failed = %d (%v), want %d", r.Failed, r.Errors, singleSamples/3)
 	}
 }

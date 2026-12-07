@@ -129,5 +129,5 @@ func dispatch(args []string, stdout, stderr io.Writer) error {
 		return nil
 	}
 	fmt.Fprintln(stderr, usage)
-	return fmt.Errorf("loadgen: %q is not a phase (seed, cold, run) or repo-config", args[0])
+	return fmt.Errorf("loadgen: %q is not a phase (seed, cold, run, tunnel, tunnel-origin) or repo-config", args[0])
 }
