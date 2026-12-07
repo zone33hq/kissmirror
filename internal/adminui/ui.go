@@ -24,6 +24,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/guides"
 	"github.com/zone33hq/kissmirror/internal/limiter"
 	"github.com/zone33hq/kissmirror/internal/metrics"
+	"github.com/zone33hq/kissmirror/internal/tunnel"
 )
 
 // Paths of the UI (§5, and auth spec §7.2). The server mounts the handler at
@@ -119,6 +120,9 @@ type Deps struct {
 	// Hosted is the operations of hosted repos, for the retention pages
 	// (retention.go); nil, or no hosted repo configured: there are none.
 	Hosted Hosted
+	// Tunnels lists the tunnels open now, for the page of §9.4 of the tunnel
+	// spec; nil when the instance has no tunnel listener: no page, no link.
+	Tunnels func() []tunnel.Open
 }
 
 // UI is the admin web UI. It implements dashboard.Operator, so that the
@@ -311,7 +315,7 @@ var rightOf = map[string]right{
 	pathUsers: adminRight, pathServiceAccounts: adminRight, pathGroups: adminRight,
 	pathTokens: adminRight, pathAccess: adminRight, pathAudit: adminRight,
 	pathAccount: anyone, pathConfirm: reader, dashboard.LogoutPath: anyone,
-	pathRetention: adminRight,
+	pathRetention: adminRight, pathTunnels: adminRight,
 }
 
 // allows reports whether a visit has a right.
@@ -367,6 +371,10 @@ func (u *UI) nav(v *visit) []dashboard.NavLink {
 	// The retention pages exist once a hosted repo does (hosted spec §9.4).
 	if u.hostedRepos() {
 		links = append(links, dashboard.NavLink{Name: "retention", URL: pathRetention})
+	}
+	// The tunnel page exists once a tunnel listener does (tunnel spec §9.4).
+	if u.hasTunnels() {
+		links = append(links, dashboard.NavLink{Name: "tunnels", URL: pathTunnels})
 	}
 	for _, l := range append(links, identityNav...) {
 		if v.mustChange && l.URL != pathAccount {
@@ -465,6 +473,8 @@ func (u *UI) serve(w http.ResponseWriter, r *http.Request) {
 		u.operator(w, r, path, http.MethodGet, true, u.auditPage)
 	case pathRetention:
 		u.operator(w, r, path, http.MethodGet, true, u.retention)
+	case pathTunnels:
+		u.operator(w, r, path, http.MethodGet, true, u.tunnels)
 	default:
 		// One record's page: /_admin/users/<name> and the like, with the
 		// right of its list. The page looks the name up in the store: a
@@ -584,7 +594,7 @@ var pageNames = []string{
 	"blobs", "events", "cleanup", "config", "guides",
 	"account", "users", "user", "serviceaccounts", "serviceaccount", "groups", "group",
 	"tokens", "tokencreated", "access", "audit", "delete",
-	"retention", "retentionrepo", "retentionrun",
+	"retention", "retentionrepo", "retentionrun", "tunnels",
 }
 
 var funcs = template.FuncMap{

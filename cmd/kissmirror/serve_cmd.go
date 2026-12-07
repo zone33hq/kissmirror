@@ -262,6 +262,13 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	// the listener below exists. Nil with no tunnel listener.
 	var tunnelSrv *tunnel.Server
 	tunnelTallies := tunnel.NewTallies(time.Now)
+	// What is open now, for `tunnel ls` and the admin UI's page (§9.4). Nil
+	// with no tunnel listener, which both then say; otherwise it reads
+	// tunnelSrv when asked, after the listener below exists.
+	var tunnelOpen func() []tunnel.Open
+	if cfg.Tunnel.Listen != "" {
+		tunnelOpen = func() []tunnel.Open { return tunnelSrv.Open() }
+	}
 	deps := dashboard.Deps{
 		Config: cfg, Source: work, Engine: eng, Events: events, Tallies: tallies, Guides: guideReg,
 		IndexReady: ix.Ready, Trusted: cfg.TrustsProxy, Started: time.Now(), Now: time.Now,
@@ -335,6 +342,8 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 			Limiter: failures,
 			// The retention pages (hosted spec §9.4, §9.5).
 			Hosted: hostedOps,
+			// The open-tunnel page (tunnel spec §9.4).
+			Tunnels: tunnelOpen,
 		})
 		deps.Operator = ui
 	}
@@ -352,7 +361,8 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	// CLI is audited like one from the UI.
 	adminHandler := authapi.Handler(authapi.Options{
 		Authz: az, Audit: auditLog, Store: authStore, Admin: svc, Config: cfg, Status: statusHandler, Data: st.Root(),
-		Hosted: hostedOps,
+		Hosted:  hostedOps,
+		Tunnels: tunnelOpen,
 	})
 
 	// The tunnel listener (tunnel spec §5), only when tunnel.listen is set:

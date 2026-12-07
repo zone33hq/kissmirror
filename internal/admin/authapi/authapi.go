@@ -40,6 +40,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/auth"
 	"github.com/zone33hq/kissmirror/internal/authz"
 	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/tunnel"
 )
 
 // Paths of the endpoints. They are constants because the CLI and the tests
@@ -105,6 +106,9 @@ type Options struct {
 	// retention, holds, tombstones and reconcile, served at
 	// hostedapi.Paths(). Nil: those paths are unknown, like any other.
 	Hosted *hostedapi.Ops
+	// Tunnels lists the tunnels open now (tunnel spec §9.4); nil when the
+	// instance has no tunnel listener, which the endpoint then says.
+	Tunnels func() []tunnel.Open
 }
 
 // Handler is the whole admin socket: the endpoints of this package, and
@@ -148,6 +152,7 @@ func Handler(o Options) http.Handler {
 	route(PathTokenRevoke, http.MethodPost, a.tokenRevoke)
 
 	route(PathAccess, http.MethodGet, a.access)
+	route(PathTunnels, http.MethodGet, a.tunnels)
 	route(PathAudit, http.MethodGet, a.audit)
 	route(PathVerify, http.MethodGet, a.verify)
 	route(PathExport, http.MethodGet, a.export)

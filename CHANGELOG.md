@@ -18,3 +18,5 @@ may break what a major one would, and its "Upgrade notes" say how to move.
   name, so that an isolated network needs one way out. Off unless
   `tunnel.listen` and a tunnel repo are configured. With a tunnel repo
   configured, `/_metrics` also requires read on every tunnel repo by name.
+  `kissmirror tunnel ls` and the admin UI's Tunnels page list the tunnels
+  open now, since revoking a token does not close one.

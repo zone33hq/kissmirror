@@ -1,0 +1,15 @@
+{{define "content"}}{{with .Page}}
+<h1>Tunnels</h1>
+<p class="muted">The tunnels open now, oldest first. Revoking a token or removing a grant does not close a tunnel that is already open; a restart does.</p>
+<section class="panel">
+{{if .Rows}}
+<div class="scroll">
+<table>
+  <tr><th>repo</th><th>host</th><th>actor</th><th>token</th><th>client</th><th>connected to</th><th class="n">age</th><th class="n">in</th><th class="n">out</th></tr>
+  {{range .Rows}}<tr><td>{{.Repo}}</td><td>{{.Target}}</td><td>{{.Actor}}</td><td>{{if .Token}}{{.Token}}{{else}}<span class="muted">none</span>{{end}}</td><td>{{.Client}}</td><td>{{.Address}}</td><td class="n">{{.Age}}</td><td class="n">{{.In}}</td><td class="n">{{.Out}}</td></tr>
+  {{end}}
+</table>
+</div>
+{{else}}<p class="muted">No tunnel is open.</p>{{end}}
+</section>
+{{end}}{{end}}
