@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zone33hq/kissmirror/internal/dashboard"
 	"github.com/zone33hq/kissmirror/internal/metrics"
 	"github.com/zone33hq/kissmirror/internal/server"
 	"github.com/zone33hq/kissmirror/internal/tunnel"
@@ -811,4 +812,53 @@ func TestServeTunnelRepoInert(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// The card's figures are wired through serve (tunnel spec §9.4, §19.2): once
+// one CONNECT went through the tunnel listener, an admin's /_status shows
+// the tunnel open and opened while it relays, and opened still once it has
+// ended, with its bytes.
+func TestServeTunnelStatusFigures(t *testing.T) {
+	pw := filepath.Join(t.TempDir(), "admin-password")
+	if err := os.WriteFile(pw, []byte(uiPassword+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rig := newTunnelRig(t)
+	data := t.TempDir()
+	in := startTunnel(t, data, tunnelYAML(data, fmt.Sprintf("admin_ui: { password_file: %q }", pw), paymentsRepo), rig)
+	secret := serviceToken(t, in.instance, "ci", "payers", "payments", "read")
+	b := newBrowser(t, in.instance)
+	wantRedirect(t, "sign-in", b.signIn(uiPassword), "/")
+	figures := func() *dashboard.TunnelDoc {
+		t.Helper()
+		resp, body := b.get("/_status")
+		var doc dashboard.StatusDoc
+		if resp.StatusCode != 200 || json.Unmarshal([]byte(body), &doc) != nil {
+			t.Fatalf("/_status: %d %s", resp.StatusCode, body)
+		}
+		for _, r := range doc.Repos {
+			if r.Name == "payments" {
+				if r.Type != "tunnel" || r.Tunnel == nil {
+					t.Fatalf("payments in /_status: %+v", r)
+				}
+				return r.Tunnel
+			}
+		}
+		t.Fatalf("no payments in /_status:\n%s", body)
+		return nil
+	}
+
+	a := rawConnect(t, in.tunnelAddr, "echo.test:443", secret, nil)
+	if a.status != http.StatusOK || !echoes(a) {
+		t.Fatalf("CONNECT echo.test: %d %q", a.status, a.body)
+	}
+	if f := figures(); f.Open != 1 || f.Opened24h != 1 {
+		t.Errorf("while the tunnel is open: %+v", f)
+	}
+	a.conn.Close()
+	var f *dashboard.TunnelDoc
+	eventually(t, "the tunnel to end", func() bool { f = figures(); return f.Open == 0 })
+	if f.Opened24h != 1 || f.BytesIn24h == 0 || f.BytesOut24h == 0 {
+		t.Errorf("after the tunnel ended: %+v", f)
+	}
 }
