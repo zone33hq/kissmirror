@@ -7822,13 +7822,14 @@ rows:
       # No other route: Pebble's own address, which a container on the
       # default network reaches (the harness checks it), is unreachable here.
       addr={{.PebbleAddr}}
+      command -v nc >/dev/null || echo KM-NO-NC
       if nc -z -w 3 "${addr%:*}" "${addr##*:}"; then echo KM-DIRECT-ROUTE; else echo KM-NO-DIRECT-ROUTE; fi
       . ./snippets/acme.env
       /lego run --server https://{{.PebbleHost}}/dir --email a@example.test --domains app.example.test --http --accept-tos 2>&1 | tee lego.out
       grep -q 'Server responded with a certificate' lego.out && echo KM-ACME-CERT-OK
     assert:
       stdout_contains: [KM-NO-DIRECT-ROUTE, KM-ACME-CERT-OK]
-      stdout_absent: [KM-DIRECT-ROUTE]
+      stdout_absent: [KM-DIRECT-ROUTE, KM-NO-NC]
       tunnel_results: [tunnel]
 
   - id: tunnel-acme-tls
@@ -7848,7 +7849,7 @@ rows:
     script: *tunnel-acme-script
     assert:
       stdout_contains: [KM-NO-DIRECT-ROUTE, KM-ACME-CERT-OK]
-      stdout_absent: [KM-DIRECT-ROUTE]
+      stdout_absent: [KM-DIRECT-ROUTE, KM-NO-NC]
       tunnel_results: [tunnel]
 
   # The gateway row (tunnel spec §13.1): an instance whose configuration is

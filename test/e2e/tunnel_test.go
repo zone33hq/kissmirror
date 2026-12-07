@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"bytes"
 	"fmt"
 	"net"
 	"os"
@@ -205,9 +206,12 @@ repos:
 // worked around.
 func (tu *tunnels) launchGateway(t *testing.T) *instance {
 	t.Helper()
-	out, err := exec.Command(binary(t), "init", "--formats", "tunnel").Output()
+	initCmd := exec.Command(binary(t), "init", "--formats", "tunnel")
+	var initErr bytes.Buffer
+	initCmd.Stderr = &initErr
+	out, err := initCmd.Output()
 	if err != nil {
-		t.Fatalf("kissmirror init --formats tunnel: %v", err)
+		t.Fatalf("kissmirror init --formats tunnel: %v\n%s", err, initErr.String())
 	}
 	in, dir := tu.newTunnelInstance(t)
 	body := string(out)
