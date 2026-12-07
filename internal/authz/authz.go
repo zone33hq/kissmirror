@@ -266,13 +266,23 @@ func (s *Service) Level(p auth.Principal, repo string) auth.Level {
 
 // LevelIn is Level from rights already read, for a page or a tool that
 // answers one request from one snapshot.
+//
+// A tunnel repo is reached only through a grant that names it (tunnel spec
+// §6.3, rulings 2 and 10): the routing is here so that Allowed, Level, the
+// Access report, MCP, the dashboard and the admin UI inherit it.
 func (s *Service) LevelIn(r auth.Rights, repo string) auth.Level {
+	if s.Tunnel(repo) {
+		return r.NamedLevel(repo)
+	}
 	return r.Level(repo, s.Hosted(repo))
 }
 
 // SourceIn is LevelIn with the group that grants the level, for the Access
 // and account pages.
 func (s *Service) SourceIn(r auth.Rights, repo string) (auth.Level, string) {
+	if s.Tunnel(repo) {
+		return r.NamedSource(repo)
+	}
 	return r.Source(repo, s.Hosted(repo))
 }
 

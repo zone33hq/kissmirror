@@ -100,6 +100,10 @@ const (
 	ActionAuthFailed  = "auth.failed"
 	ActionAuthRefused = "auth.refused"
 
+	// ActionTunnelRefused is a CONNECT the tunnel listener refused for a
+	// reason of authorisation or of the client's address (tunnel spec §9.2).
+	ActionTunnelRefused = "tunnel.refused"
+
 	ActionPurge        = "purge"
 	ActionInvalidate   = "invalidate"
 	ActionCleanupRun   = "cleanup.run"

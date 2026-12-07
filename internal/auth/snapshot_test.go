@@ -255,3 +255,59 @@ func TestSnapshotAccessorsCopy(t *testing.T) {
 		}
 	}
 }
+
+// A tunnel repo is reached by a grant that names it: NamedLevel reads the
+// repo's own grant only, never a group's '*' (anonymous's included), never
+// root's everything, and keeps a read-only cap and a token's scope (tunnel
+// spec §6.3, rulings 2 and 10).
+func TestNamedLevel(t *testing.T) {
+	r := newRecords()
+	for _, g := range []Group{
+		{Name: AnonymousGroup, Grants: map[string]Level{AllRepos: Read}},
+		{Name: AdminsGroup, Admin: true, Grants: map[string]Level{AllRepos: Delete}},
+		{Name: "ci", Grants: map[string]Level{AllRepos: Read}},
+		{Name: "pay", Grants: map[string]Level{"payments": Read}},
+	} {
+		g.CreatedAt, g.UpdatedAt = t0, t0
+		r.groups[g.Name] = g
+	}
+	for _, u := range []User{
+		{Name: "cia", Groups: []string{"ci"}},
+		{Name: "paula", Groups: []string{"pay"}},
+		{Name: "adam", Groups: []string{AdminsGroup}},
+	} {
+		u.PasswordHash = testHash
+		u.CreatedAt, u.UpdatedAt, u.PasswordChangedAt = t0, t0, t0
+		r.users[u.Name] = u
+	}
+	s := newSnapshot(r)
+
+	if got := s.Rights(Root).NamedLevel("payments"); got != None {
+		t.Errorf("root: %v", got)
+	}
+	if got := s.Rights(Root).Level("payments", false); got != Delete {
+		t.Errorf("root keeps everything on the other repos: %v", got)
+	}
+	if lvl, group := s.Rights(Root).NamedSource("payments"); lvl != None || group != "" {
+		t.Errorf("root's source: %v %q", lvl, group)
+	}
+	paula := user("paula")
+	for _, tc := range []struct {
+		name string
+		p    Principal
+		want Level
+	}{
+		{"a '*' group", user("cia"), None},
+		{"the group that names it", paula, Read},
+		{"admins' '*'", user("adam"), None},
+		{"anonymous's '*'", Anonymous, None},
+		{"a read-only token", Principal{Name: "paula", Kind: KindUser, TokenID: "t1", ReadOnly: true}, Read},
+		{"a token scoped elsewhere", Principal{Name: "paula", Kind: KindUser, TokenID: "t2", Repos: []string{"pypi"}}, None},
+		{"a token scoped to it", Principal{Name: "paula", Kind: KindUser, TokenID: "t3", Repos: []string{"payments"}}, Read},
+		{"a scope names it but the owner has no grant", Principal{Name: "cia", Kind: KindUser, TokenID: "t4", Repos: []string{"payments"}}, None},
+	} {
+		if got := s.Rights(tc.p).NamedLevel("payments"); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

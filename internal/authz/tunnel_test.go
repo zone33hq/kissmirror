@@ -1,0 +1,232 @@
+package authz
+
+import (
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zone33hq/kissmirror/internal/admin"
+	"github.com/zone33hq/kissmirror/internal/audit"
+	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/config"
+)
+
+// withTunnel adds a tunnel repo to the harness's configuration. clients may
+// be nil.
+func withTunnel(t *testing.T, h *harness, name string, clients ...string) *config.Repo {
+	t.Helper()
+	r := &config.Repo{Name: name, Format: config.FormatTunnel}
+	if err := r.SetTunnel([]string{name + ".example.com"}, clients); err != nil {
+		t.Fatal(err)
+	}
+	h.cfg.Repos = append(h.cfg.Repos, r)
+	return r
+}
+
+// grantTunnelGroups makes groups: ci reads '*', pay reads payments, admins
+// delete '*' (the built-in one), and returns after creating the users.
+func grantTunnelGroups(t *testing.T, h *harness) {
+	t.Helper()
+	must(t, h.s.CreateGroup(ctx, root, "ci", ""))
+	must(t, h.s.Grant(ctx, root, "ci", auth.AllRepos, auth.Read))
+	must(t, h.s.CreateGroup(ctx, root, "pay", ""))
+	must(t, h.s.Grant(ctx, root, "pay", "payments", auth.Read))
+	h.users(t, map[string][]string{"cia": {"ci"}, "paula": {"pay"}, "adam": {auth.AdminsGroup}, "nobody": nil})
+}
+
+func princ(name string) auth.Principal { return auth.Principal{Name: name, Kind: auth.KindUser} }
+
+// A tunnel repo is routed through the named grant, so that every consumer of
+// LevelIn inherits it: Allowed, the Access report, MCP, the dashboard.
+func TestTunnelLevelRouting(t *testing.T) {
+	h := newHarness(t)
+	withTunnel(t, h, "payments")
+	grantTunnelGroups(t, h)
+
+	if !h.s.Tunnel("payments") || h.s.Tunnel("pypi") || h.s.Tunnel("nope") {
+		t.Fatal("Tunnel")
+	}
+	rights := h.s.Rights(princ("cia"))
+	if got := h.s.LevelIn(rights, "pypi"); got != auth.Read {
+		t.Errorf("pypi: %v", got)
+	}
+	if got := h.s.LevelIn(rights, "payments"); got != auth.None {
+		t.Errorf("payments through '*': %v", got)
+	}
+	if lvl, group := h.s.SourceIn(rights, "payments"); lvl != auth.None || group != "" {
+		t.Errorf("source: %v %q", lvl, group)
+	}
+	if got := h.s.Level(princ("adam"), "payments"); got != auth.None {
+		t.Errorf("admins' '*': %v", got)
+	}
+	if got := h.s.Level(princ("paula"), "payments"); got != auth.Read {
+		t.Errorf("the named grant: %v", got)
+	}
+	if h.s.Allowed(auth.Root, "payments", auth.Read) {
+		t.Error("root reaches a tunnel repo")
+	}
+	if !h.s.Allowed(auth.Root, "pypi", auth.Delete) {
+		t.Error("root lost a proxy repo")
+	}
+	rep, err := h.s.Access(root, "cia")
+	must(t, err)
+	found := false
+	for _, ra := range rep.Repos {
+		if ra.Repo == "payments" {
+			found = true
+			if ra.Level != auth.None || ra.Group != "" {
+				t.Errorf("access row: %+v", ra)
+			}
+		}
+	}
+	if !found {
+		t.Error("the Access report does not list payments")
+	}
+}
+
+func TestTunnelAllowed(t *testing.T) {
+	h := newHarness(t)
+	open := withTunnel(t, h, "payments")
+	gated := withTunnel(t, h, "object-storage", "10.1.0.0/16")
+	grantTunnelGroups(t, h)
+	must(t, h.s.Grant(ctx, root, "pay", "object-storage", auth.Read))
+	must(t, h.s.Grant(ctx, root, auth.AnonymousGroup, "object-storage", auth.Read))
+	// A repo anonymous is granted though it sets no clients (a dead grant
+	// for anonymous), and one nobody but pay is granted.
+	dead := withTunnel(t, h, "dead")
+	must(t, h.s.Grant(ctx, root, auth.AnonymousGroup, "dead", auth.Read))
+	private := withTunnel(t, h, "private")
+	must(t, h.s.Grant(ctx, root, "pay", "private", auth.Read))
+
+	in, out := netip.MustParseAddr("10.1.2.3"), netip.MustParseAddr("192.0.2.9")
+	cases := []struct {
+		name string
+		p    auth.Principal
+		repo *config.Repo
+		addr netip.Addr
+		want string
+	}{
+		{"granted user, no clients", princ("paula"), open, out, ""},
+		{"ungranted user", princ("nobody"), private, in, "denied_actor"},
+		{"a '*' group is not a grant", princ("cia"), private, in, "denied_actor"},
+		{"admins are not a grant", princ("adam"), private, in, "denied_actor"},
+		{"root is not a principal of the listener", auth.Root, private, in, "denied_actor"},
+		{"granted user, address outside clients", princ("paula"), gated, out, "denied_client"},
+		{"granted user, address inside clients", princ("paula"), gated, in, ""},
+		{"anonymous granted, repo without clients", auth.Anonymous, dead, in, "auth_required"},
+		// Every user carries the anonymous group's grants, a named one
+		// included, and the repo's clients still apply to them.
+		{"user inheriting anonymous's grant, address in clients", princ("nobody"), gated, in, ""},
+		{"user inheriting anonymous's grant, address outside", princ("nobody"), gated, out, "denied_client"},
+		{"anonymous granted, address in clients", auth.Anonymous, gated, in, ""},
+		{"anonymous granted, address outside", auth.Anonymous, gated, out, "denied_client"},
+		{"anonymous not granted", auth.Anonymous, private, in, "auth_required"},
+	}
+	for _, tc := range cases {
+		if got := h.s.TunnelAllowed(tc.p, tc.repo, tc.addr); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// The token's limits hold.
+	must(t, h.s.CreateServiceAccount(ctx, root, "gw", "", "", []string{"pay"}))
+	for _, tc := range []struct {
+		name string
+		spec TokenSpec
+		want string
+	}{
+		{"read-only token", TokenSpec{ReadOnly: true}, ""},
+		{"token scoped to it", TokenSpec{Repos: []string{"payments"}}, ""},
+		{"token scoped elsewhere", TokenSpec{Repos: []string{"pypi"}}, "denied_actor"},
+	} {
+		secret, _, err := h.s.CreateToken(ctx, root, "gw", tc.spec)
+		must(t, err)
+		p, err := h.s.Authenticate(ctx, "Bearer "+secret, "")
+		must(t, err)
+		if got := h.s.TunnelAllowed(p, open, in); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestAnonymousTunnelGrants(t *testing.T) {
+	h := newHarness(t)
+	withTunnel(t, h, "payments")
+	withTunnel(t, h, "object-storage", "10.1.0.0/16")
+	withTunnel(t, h, "ungranted")
+	if got := h.s.AnonymousTunnelGrants(); len(got) != 0 {
+		t.Fatalf("no grant: %v", got)
+	}
+	must(t, h.s.Grant(ctx, root, auth.AnonymousGroup, "payments", auth.Read))
+	must(t, h.s.Grant(ctx, root, auth.AnonymousGroup, "object-storage", auth.Read))
+	if got := h.s.AnonymousTunnelGrants(); !slices.Equal(got, []string{"payments"}) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestTunnelRefusedAggregates(t *testing.T) {
+	h := newHarness(t)
+	c := Caller{Principal: auth.Principal{Name: "ci", Kind: auth.KindServiceAccount, TokenID: "3f9a0c21b7e4"}, Via: audit.ViaAPI, IP: "10.0.0.5"}
+	for range 3 {
+		h.s.TunnelRefused(c, "payments", "api.example.com:443", "denied_client")
+	}
+	h.s.TunnelRefused(c, "payments", "api.example.com:443", "denied_actor")
+	tunnelRecords := func() []audit.Record {
+		var out []audit.Record
+		for _, r := range h.records(t) {
+			if r.Action == audit.ActionTunnelRefused {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+	recs := tunnelRecords()
+	if len(recs) != 2 {
+		t.Fatalf("one record per key at first: %+v", recs)
+	}
+	r := recs[0]
+	checkRecord(t, r, "ci", audit.ActionTunnelRefused, "tunnel:api.example.com:443", audit.ResultRefused)
+	if r.Detail["result"] != "denied_client" || r.Detail["repo"] != "payments" || r.Detail["token"] != "3f9a0c21b7e4" || r.Count != 1 {
+		t.Errorf("record: %+v", r)
+	}
+	// The next minute's first write flushes the counts of the last one.
+	h.clock.Add(time.Minute)
+	must(t, h.log.Write(ctx, audit.Record{Actor: "system", ActorKind: "system", Via: audit.ViaSystem, Action: audit.ActionLogin, Result: audit.ResultOK}))
+	var counts []int
+	for _, r := range tunnelRecords() {
+		counts = append(counts, r.Count)
+	}
+	if !slices.Equal(counts, []int{1, 1, 2}) {
+		t.Errorf("counts after the minute: %v, want 1 1 2 (the three repeats are one first record and one aggregate of 2)", counts)
+	}
+}
+
+func TestPurgeInvalidateTunnelRefused(t *testing.T) {
+	h := newHarness(t)
+	withTunnel(t, h, "payments")
+	inner := &fakeAdmin{}
+	rs := h.s.Admin(inner, root)
+	want := "purge does not apply to tunnel repo payments: it holds no object"
+	_, err := rs.Purge(ctx, admin.PurgeRequest{Repo: "payments", All: true})
+	wantErr(t, err, admin.ErrInvalid)
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("purge: %v", err)
+	}
+	_, err = rs.Invalidate(ctx, admin.InvalidateRequest{Repo: "payments"})
+	wantErr(t, err, admin.ErrInvalid)
+	if !strings.Contains(err.Error(), "invalidate does not apply to tunnel repo payments: it holds no object") {
+		t.Errorf("invalidate: %v", err)
+	}
+	if len(inner.calls) != 0 {
+		t.Fatalf("calls: %v", inner.calls)
+	}
+	// An administrator reaches the refusal too, whom the named level leaves
+	// with none; a caller without the admin right or the level does not.
+	h.users(t, map[string][]string{"adam": {auth.AdminsGroup}, "alice": nil})
+	_, err = h.s.Admin(inner, session("adam")).Purge(ctx, admin.PurgeRequest{Repo: "payments", All: true})
+	wantErr(t, err, admin.ErrInvalid)
+	_, err = h.s.Admin(inner, session("alice")).Purge(ctx, admin.PurgeRequest{Repo: "payments", All: true})
+	wantErr(t, err, ErrForbidden)
+}

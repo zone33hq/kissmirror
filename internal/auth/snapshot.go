@@ -332,6 +332,29 @@ func (r Rights) Source(repo string, hosted bool) (Level, string) {
 	return r.capped(best.Level), best.Group
 }
 
+// NamedSource is the level a principal has on a tunnel repo, with the group
+// that grants it: the repo's own grant and nothing else, so that no '*' of
+// any group, anonymous's and admins' included, reaches it (tunnel spec §6.3,
+// ruling 2), and root, which holds every right without a grant, has none
+// (ruling 10). A read-only cap and a token's scope apply as everywhere: a
+// repo outside the scope has no level.
+func (r Rights) NamedSource(repo string) (Level, string) {
+	if r.all {
+		return None, ""
+	}
+	if r.scope != nil && !slices.Contains(r.scope, repo) {
+		return None, ""
+	}
+	g := r.repos[repo]
+	return r.capped(g.Level), g.Group
+}
+
+// NamedLevel is NamedSource without the group.
+func (r Rights) NamedLevel(repo string) Level {
+	l, _ := r.NamedSource(repo)
+	return l
+}
+
 func (r Rights) capped(l Level) Level {
 	if r.cap != None && l > r.cap {
 		return r.cap
