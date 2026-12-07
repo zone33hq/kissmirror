@@ -1,0 +1,27 @@
+{{define "purpose" -}}
+Clone and fetch over HTTPS from {{.Host}} through the {{.Repo.Name}} tunnel of this instance, for that host only: git hands the proxy to libcurl, which opens the CONNECT.
+{{- end}}
+
+{{define "git.config" -}}
+git config --global http.https://{{.HostPort}}/.proxy {{.Creds}}
+{{- end}}
+
+{{define "check" -}}
+# On the KissMirror host: the tunnel is listed while it is open, and each
+# CONNECT has a request line in the log.
+kissmirror tunnel ls
+# A host outside the repo answers the §6.2 403 line (the text is below):
+# "{{.Probe}}:443 is not in any tunnel repo of this instance"; git reports "CONNECT tunnel failed,
+# response 403":
+git -c http.proxy={{.Creds}} ls-remote https://{{.Probe}}/x.git 2>&1 | grep -i '403'
+{{- end}}
+
+{{define "pitfalls" -}}
+The setting is per URL (http.<url>.proxy): only {{.HostPort}} goes through the tunnel, and every other host keeps its own route; repeat the command for another host of the repo.
+The token is written in clear in ~/.gitconfig, which anyone who reads that file can use: prefer a token scoped to this repo, or set the variable for one command with git -c.
+{{if .TLS}}If the tunnel listener's certificate is issued by a private CA, point http.proxySSLCAInfo at it, and http.sslCAInfo (or SSL_CERT_FILE) at the target's CA if that is private too; never set http.sslVerify=false.{{else}}If the target's certificate is issued by a private CA, point http.sslCAInfo at it; never set http.sslVerify=false.{{end}}
+{{template "tokenenv" .}}
+{{template "plain" .}}
+{{template "answers" .}}
+{{template "limits" .}}
+{{- end}}

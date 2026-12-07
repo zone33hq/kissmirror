@@ -1,0 +1,25 @@
+{{define "purpose" -}}
+Reach {{.Host}} with GNU wget through the {{.Repo.Name}} tunnel of this instance, from the environment: wget takes its proxy from https_proxy.
+{{- end}}
+
+{{define "wget.env" -}}
+export https_proxy={{.PlainCreds}}
+{{- end}}
+
+{{define "check" -}}
+# On the KissMirror host: the tunnel is listed while it is open, and each
+# CONNECT has a request line in the log.
+kissmirror tunnel ls
+# A host outside the repo answers the §6.2 403 line (the text is below):
+# "{{.Probe}}:443 is not in any tunnel repo of this instance"; wget reports the status:
+wget -S -O /dev/null https://{{.Probe}}/ 2>&1 | grep -i '403'
+{{- end}}
+
+{{define "pitfalls" -}}
+GNU wget cannot speak TLS to its proxy, so this guide always uses http:// for the proxy, even when this instance has tls set: the token crosses the network to the tunnel listener in clear, so reach it over a network you trust, or restrict the repo with clients (and grant it to anonymous, so that no token is needed).
+{{template "tokenenv" .}}
+Set https_proxy in lower case: wget reads that name, and only that one.
+Never pass --no-check-certificate to work around a private certificate authority at the target: give wget the CA instead (--ca-certificate=/path/ca.crt).
+{{template "answers" .}}
+{{template "limits" .}}
+{{- end}}

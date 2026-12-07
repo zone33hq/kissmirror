@@ -1,0 +1,36 @@
+{{define "purpose" -}}
+Reach {{.Host}} from a network that has no other way out, through the {{.Repo.Name}} tunnel of this instance: curl opens a CONNECT to the host, and the TLS session runs end to end between curl and the host.
+{{- end}}
+
+{{define "curl" -}}
+{{- if .Wild}}
+# The repo lists a wildcard entry for this host: any name below it works.
+{{- end}}
+curl --proxy {{.TunnelURL}} --proxy-user "token:$KISSMIRROR_TOKEN" https://{{.HostPort}}/
+{{- end}}
+
+{{define "curl.token" -}}
+# The token from KISSMIRROR_TOKEN, or pasted here: it travels in the
+# Proxy-Authorization header of the CONNECT, never in the URL.
+KISSMIRROR_TOKEN="${KISSMIRROR_TOKEN:-{{.Secret}}}"
+curl --proxy {{.TunnelURL}} --proxy-user "token:$KISSMIRROR_TOKEN" https://{{.HostPort}}/
+{{- end}}
+
+{{define "check" -}}
+# On the KissMirror host: the tunnel is listed while it is open, and each
+# CONNECT has a request line in the log with the repo and the result.
+kissmirror tunnel ls
+# A host outside the repo is refused before any credential is asked: prints
+# 403, and the answer's text is the §6.2 line:
+# "{{.Probe}}:443 is not in any tunnel repo of this instance".
+curl -sS -o /dev/null -w '%{http_connect}\n' --proxy {{.TunnelURL}} --proxy-user "token:$KISSMIRROR_TOKEN" https://{{.Probe}}/ || true
+{{- end}}
+
+{{define "pitfalls" -}}
+--proxy takes the proxy URL; --proxy-user sends the token as the password of Basic authentication in Proxy-Authorization, never in the URL, which logs and process lists print.
+Use https:// in the target URL: the tunnel is a CONNECT, and curl given http:// would send a plain request to the proxy instead, which the tunnel listener refuses.
+{{if .TLS}}If the tunnel listener's certificate is issued by a private CA, give curl the CA for the proxy (--proxy-cacert ca.crt), and the target's own CA (--cacert, or the CA bundle) if that is private too; do not use -k.{{end}}
+{{template "plain" .}}
+{{template "answers" .}}
+{{template "limits" .}}
+{{- end}}

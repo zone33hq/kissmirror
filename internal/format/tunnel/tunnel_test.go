@@ -19,7 +19,7 @@ func TestHandler404(t *testing.T) {
 	if f.Name() != config.FormatTunnel {
 		t.Errorf("Name %q", f.Name())
 	}
-	if f.PackageName("x") != "" || f.Guides() != nil {
+	if f.PackageName("x") != "" || len(f.Guides()) != 6 {
 		t.Errorf("PackageName %q, Guides %v", f.PackageName("x"), f.Guides())
 	}
 	h := f.Handler(&config.Repo{Name: "payments", Format: config.FormatTunnel})
