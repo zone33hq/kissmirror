@@ -376,3 +376,16 @@ Ruled by the architect on 2026-12-07: rulings 1 to 8 as drafted, 9 to 11 added b
 - Clients can be given a proxy URL and honour it for HTTPS. A client that cannot use an HTTP proxy at all is out of reach of this design.
 - The host running KissMirror has outbound access to the tunnel hosts and to a resolver the operator trusts: a resolver an attacker controls can still point an allowed name at any public address. `tunnel.resolver` names that resolver when it is not the system's.
 - The number of tunnel repos and hosts is small (tens, not thousands); the matcher is a scan.
+
+## 18. Amendments from Plan V's execution
+
+Decisions taken while implementing Plan V, each reviewed; they change or complete the sections they name. Code comments cite these items.
+
+1. **Results** (§9.1). Besides the values of §6.2, §7.3 and §8.2, a line's `result` can be `bad_request` (a request line, method or target that is not a `CONNECT host:port` with a DNS name; a `405` included; the answer never echoes what the client sent), `auth_limited` (the auth spec §6.2 limiter: `429`, `Retry-After: 10`), `client_gone` (the client left before the tunnel opened; nothing is written) and `shutdown` (a tunnel the drain ended before it opened). None of these four is audited.
+2. **HTTP/1.0** (§5.1). A `CONNECT` sent as HTTP/1.0 is served like an HTTP/1.1 one: nothing after the request line is HTTP, and older clients send it. "HTTP/1.1 only" means that HTTP/2 and HTTP/3 `CONNECT` are not offered.
+3. **The `anonymous` grant on a repo without `clients`** (§6.3). Every account carries the `anonymous` group's grants. Such a grant on a tunnel repo that sets no `clients` therefore gives nothing to anyone, signed in or not; otherwise every token would gain egress through a grant the start warning calls refused.
+4. **Who sees a tunnel repo** (§9.4). Seeing is not opening: a principal with the admin right (root, an admin group) sees every tunnel repo on the dashboard, in `/_status` and in `admin status`; anyone else sees one only when granted it by name. Opening a tunnel always takes a grant by name.
+5. **`/_metrics`** (§9.3). The tunnel series name tunnel repos, so "reads every repo" for `/_metrics` also requires `read` on every tunnel repo by name; the admin right still opens it. Searching objects and the Access report keep the meaning they had: a tunnel repo holds no object.
+6. **Addresses that carry an IPv4 address** (§7.2). `64:ff9b::/96`, `64:ff9b:1::/48` (NAT64) and `2002::/16` (6to4) are judged by the IPv4 address they embed; IPv4-compatible `::/96` is refused; site-local `fec0::/10` is private. On a host behind NAT64, a name whose AAAA record embeds a private or metadata address would otherwise reach it.
+7. **Audit grouping** (§9.2). A `denied_host` refusal is audited under the one target `tunnel:`, with the requested host and port in the record's detail; a refusal on a listed host is keyed on the matching entry of the repo (`*.s3.fr-par.scw.cloud:443`), the requested host in the detail. What a client invents freely is never part of the grouping, or one client could write a record per name it makes up.
+8. **Bounds and figures** (§4.1, §9.3). `max_tunnels_per_client` defaults to the smaller of 100 and `max_tunnels`. The tunnel duration histogram has buckets up to a day (300 s, 900 s, 1 h, 4 h, 24 h added), since tunnels last minutes to hours.
