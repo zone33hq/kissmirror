@@ -301,14 +301,14 @@ func TestFilterIsHostedAware(t *testing.T) {
 		}
 		return strings.Join(s, ",")
 	}
-	got, ok := Filter(doc, az, auth.Anonymous, testTime)
+	got, ok := Filter(doc, az, auth.Anonymous, testTime, ViewStandard)
 	if !ok || names(got) != "pypi,event pypi" {
 		t.Fatalf("anonymous sees %q", names(got))
 	}
 	if err := az.Grant(context.Background(), rootCaller, auth.AnonymousGroup, "tools", auth.Read); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := Filter(doc, az, auth.Anonymous, testTime); names(got) != "pypi,tools,event tools,event pypi" {
+	if got, _ := Filter(doc, az, auth.Anonymous, testTime, ViewStandard); names(got) != "pypi,tools,event tools,event pypi" {
 		t.Fatalf("anonymous with tools named sees %q", names(got))
 	}
 }
@@ -333,11 +333,11 @@ func TestFilterHidesLeftoverHostedBytesFromAnonymous(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := StatusDoc{Repos: []RepoDoc{{Name: "pypi"}, {Name: "tools", HostedBytes: 4096}}}
-	got, ok := Filter(doc, az, auth.Anonymous, testTime)
+	got, ok := Filter(doc, az, auth.Anonymous, testTime, ViewStandard)
 	if !ok || len(got.Repos) != 2 || got.Repos[1].HostedBytes != 0 || got.Store.HostedBytes != 0 {
 		t.Fatalf("anonymous sees %+v", got)
 	}
-	got, _ = Filter(doc, az, auth.Root, testTime)
+	got, _ = Filter(doc, az, auth.Root, testTime, ViewStandard)
 	if got.Repos[1].HostedBytes != 4096 || got.Store.HostedBytes != 4096 {
 		t.Fatalf("root sees %+v", got)
 	}
@@ -370,11 +370,11 @@ func TestFilterHidesTheEventsOfAnUnconfiguredRepoFromNonAdmins(t *testing.T) {
 			{Repo: "pypi", Level: "info", Message: "pypi event"},
 		},
 	}
-	got, ok := Filter(doc, az, auth.Anonymous, testTime)
+	got, ok := Filter(doc, az, auth.Anonymous, testTime, ViewStandard)
 	if !ok || len(got.Events) != 1 || got.Events[0].Repo != "pypi" {
 		t.Fatalf("anonymous sees %+v", got.Events)
 	}
-	got, _ = Filter(doc, az, auth.Root, testTime)
+	got, _ = Filter(doc, az, auth.Root, testTime, ViewStandard)
 	if len(got.Events) != 2 {
 		t.Fatalf("root sees %+v", got.Events)
 	}
@@ -429,7 +429,7 @@ func TestFilterShowsTunnelReposToAdmins(t *testing.T) {
 		{"a '*: read' viewer", sa("star"), false},
 		{"a viewer granted payments by name", sa("payer"), true},
 	} {
-		got, _ := Filter(doc, az, c.p, testTime)
+		got, _ := Filter(doc, az, c.p, testTime, ViewStandard)
 		sees := slices.ContainsFunc(got.Repos, func(r RepoDoc) bool { return r.Name == "payments" })
 		event := slices.ContainsFunc(got.Events, func(e EventDoc) bool { return e.Repo == "payments" })
 		if sees != c.want || event != c.want {
@@ -479,7 +479,7 @@ func TestFilterHidesTunnelFromStar(t *testing.T) {
 		Events: []EventDoc{{Repo: "payments", Message: "tunnel warning"}},
 	}
 	sa := func(name string) auth.Principal { return auth.Principal{Name: name, Kind: auth.KindServiceAccount} }
-	star, _ := Filter(doc, az, sa("star"), testTime)
+	star, _ := Filter(doc, az, sa("star"), testTime, ViewStandard)
 	for _, r := range star.Repos {
 		if r.Name == "payments" || r.Tunnel != nil {
 			t.Errorf("a '*: read' viewer sees %+v", r)
@@ -488,7 +488,7 @@ func TestFilterHidesTunnelFromStar(t *testing.T) {
 	if len(star.Events) != 0 {
 		t.Errorf("a '*: read' viewer sees events %+v", star.Events)
 	}
-	payer, _ := Filter(doc, az, sa("payer"), testTime)
+	payer, _ := Filter(doc, az, sa("payer"), testTime, ViewStandard)
 	i := slices.IndexFunc(payer.Repos, func(r RepoDoc) bool { return r.Name == "payments" })
 	if i < 0 || payer.Repos[i].Tunnel == nil || len(payer.Events) != 1 {
 		t.Errorf("a viewer granted payments sees %+v, events %+v", payer.Repos, payer.Events)

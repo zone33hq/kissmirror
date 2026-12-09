@@ -38,7 +38,11 @@ func Handler(d Deps) http.Handler {
 		if !allowGetHead(w, r) {
 			return
 		}
-		doc, viewer, ok := docFor(d, r)
+		view := ViewStandard
+		if d.Config != nil && d.Config.Dashboard.Public() {
+			view = ViewPublic
+		}
+		doc, viewer, ok := docFor(d, r, view)
 		var p pageData
 		switch {
 		case ok:

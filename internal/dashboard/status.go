@@ -253,6 +253,10 @@ type RepoDoc struct {
 	// Tunnel is the figures of a tunnel repo (Type "tunnel") and absent from
 	// every other (tunnel spec §9.4); added under the same version.
 	Tunnel *TunnelDoc `json:"tunnel,omitempty"`
+	// Public marks the card of a repo the viewer cannot read, shown under
+	// `dashboard: public`: figures only (public dashboard spec §5). Never in
+	// the JSON: /_status is never public.
+	Public bool `json:"-"`
 }
 
 // TypeTunnel is RepoDoc.Type of a tunnel repo.
@@ -634,7 +638,7 @@ func StatusHandler(d Deps) http.Handler {
 		if !allowGetHead(w, r) {
 			return
 		}
-		doc, p, ok := docFor(d, r)
+		doc, p, ok := docFor(d, r, ViewStandard)
 		if !ok {
 			refuse(w, p)
 			return
