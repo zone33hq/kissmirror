@@ -91,7 +91,7 @@
 <footer>
   {{if .Operator}}Signed in: the operator's pages are in the bar at the top, and each repo links to its objects.{{else}}Read-only; every change goes through the admin listener on loopback.{{end}}
   This page refreshes every {{.RefreshSeconds}} seconds.
-  <a href="{{.GuidesURL}}">Integration guides</a> · <a href="/_status">/_status</a> · <a href="/_metrics">/_metrics</a>
+  <a href="{{.GuidesURL}}">Integration guides</a>{{if .StatusLink}} · <a href="/_status">/_status</a>{{end}}{{if .MetricsLink}} · <a href="/_metrics">/_metrics</a>{{end}}
 </footer>
 
 </main>

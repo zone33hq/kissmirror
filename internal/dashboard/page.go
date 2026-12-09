@@ -104,6 +104,9 @@ type pageData struct {
 	FiguresAt       string
 	RefreshSeconds  int
 	GuidesURL       string
+	// StatusLink and MetricsLink: the footer links only what the viewer
+	// can open (public dashboard spec §5).
+	StatusLink, MetricsLink bool
 	// Repos is every repo in the order of the document: the rows of the
 	// summary table (defaults first-run spec §5.1). Cards are the ones drawn
 	// in full, Idle the ones folded into one closed <details> after them,
@@ -269,6 +272,7 @@ func build(d Deps, doc StatusDoc, r *http.Request) pageData {
 	if r != nil {
 		p.SignIn, p.Operator = operatorOf(d, r)
 	}
+	p.StatusLink, p.MetricsLink = footerLinks(d, r, doc)
 
 	// Before the last uses are known, "never" would be a claim the page
 	// cannot make; Build decides when they are, for /_status as for here.
@@ -338,8 +342,10 @@ func build(d Deps, doc StatusDoc, r *http.Request) pageData {
 		pr.Ratio = sparkline(ratios, 1, true)
 		pr.PeakRequests = count(int64(peak))
 		pr.HoursShown = strconv.Itoa(len(rd.Hourly))
-		pr.Guide, pr.Links = guideFor(d, rd.Name, host)
-		if p.Operator != nil {
+		if !rd.Public || PresetOnly(d.Config.Repo(rd.Name)) {
+			pr.Guide, pr.Links = guideFor(d, rd.Name, host)
+		}
+		if p.Operator != nil && !rd.Public {
 			pr.ObjectsURL = "/_admin/objects?" + url.Values{"repo": {rd.Name}}.Encode()
 			pr.GuidesURL = "/_admin/guides#repo-" + rd.Name
 		}
@@ -478,6 +484,43 @@ func operatorOf(d Deps, r *http.Request) (string, *pageOperator) {
 		links = nav.NavLinks(r)
 	}
 	return "", &pageOperator{Links: links, Logout: LogoutPath, Token: token}
+}
+
+// PresetOnly reports whether every upstream of r is a preset: its guides
+// then name only public registries, and may be shown to a public viewer.
+// An operator's own upstream (an internal registry) would appear in them
+// (public dashboard spec §5).
+func PresetOnly(r *config.Repo) bool {
+	if r == nil || len(r.Upstreams) == 0 {
+		return false
+	}
+	for _, up := range r.Upstreams {
+		if up.Preset == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// footerLinks reports whether r's viewer can open /_status (it reads a repo
+// or is an admin) and /_metrics (admin, or read on every repo and tunnel),
+// as the server decides them.
+func footerLinks(d Deps, r *http.Request, doc StatusDoc) (status, metrics bool) {
+	if d.Authz == nil {
+		return true, true
+	}
+	if r == nil {
+		return false, false
+	}
+	rights := d.Authz.Rights(viewer(d, r))
+	for _, rd := range doc.Repos {
+		if !rd.Public {
+			status = true
+			break
+		}
+	}
+	metrics = rights.Admin() || d.Authz.LevelIn(rights, auth.AllRepos) >= auth.Read && d.Authz.ReadsEveryTunnelRepo(rights)
+	return status || rights.Admin(), metrics
 }
 
 // readsRepo is /_guides/'s own rule for r's viewer: read on repo.

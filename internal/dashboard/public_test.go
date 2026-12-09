@@ -3,10 +3,14 @@ package dashboard
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/zone33hq/kissmirror/internal/auth"
+	"github.com/zone33hq/kissmirror/internal/authz"
 	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/index"
 )
 
 // publicDeps is authDeps with `dashboard: public`.
@@ -135,5 +139,88 @@ func TestPublicFilterWithAnonymousOpen(t *testing.T) {
 	doc, _ := filtered(t, deps, "", ViewPublic)
 	if py := repoNamed(doc, "pypi"); py == nil || py.Public || len(py.TopPackages) == 0 {
 		t.Errorf("an open instance should show anonymous full cards: %+v", py)
+	}
+}
+
+// publicPageDeps seeds what must never reach a public viewer: a top package
+// name, an upstream error text carrying a URL and a path, a repo whose
+// upstream is an internal registry (not a preset), and a tunnel repo's host.
+func publicPageDeps(t *testing.T) (Deps, map[string]string) {
+	t.Helper()
+	deps, secrets := publicDeps(t)
+	deps.Config.Repos[0].Upstreams[0].Preset = "pypi.org"
+	deps.Config.Repos[1].Upstreams[0].URL = "https://harbor.corp.internal/"
+	src := deps.Source.(*fakeSource)
+	src.snap.Repos[0].Top = []index.NameHits{{Name: "secret-package-name", Hits: 9}}
+	eng := deps.Engine.(fakeEngine)
+	eng.st.Repos[0].Upstreams[0].LastError = "GET https://upstream.example/pkg/secret-path: 500"
+	deps.Engine = eng
+	return deps, secrets
+}
+
+func publicPage(t *testing.T, deps Deps, secret string) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	Handler(deps).ServeHTTP(w, request(t, deps, "/", secret))
+	return w
+}
+
+func TestPublicPageWithoutCredentials(t *testing.T) {
+	deps, _ := publicPageDeps(t)
+	w := publicPage(t, deps, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d", w.Code)
+	}
+	body := w.Body.String()
+	for _, name := range []string{"pypi", "tools"} {
+		if !strings.Contains(body, name) {
+			t.Errorf("%s missing from the public page", name)
+		}
+	}
+	for _, secret := range []string{"secret-package-name", "secret-path", "upstream.example", "harbor.corp.internal", "/_admin/objects", `href="/_status"`, `href="/_metrics"`} {
+		if strings.Contains(body, secret) {
+			t.Errorf("the public page shows %q", secret)
+		}
+	}
+}
+
+func TestPublicPageGuideOnlyForPresetRepos(t *testing.T) {
+	deps, _ := publicPageDeps(t)
+	body := publicPage(t, deps, "").Body.String()
+	if !strings.Contains(body, "/_guides/pypi/") {
+		t.Error("the preset repo's guide is missing")
+	}
+	if strings.Contains(body, "/_guides/tools/") {
+		t.Error("the non-preset repo's guide is shown publicly")
+	}
+}
+
+func TestPublicPageForATokenThatReadsNothing(t *testing.T) {
+	deps, _ := publicPageDeps(t)
+	if err := deps.Authz.CreateServiceAccount(context.Background(), rootCaller, "nobody", "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := deps.Authz.CreateToken(context.Background(), rootCaller, "nobody", authz.TokenSpec{Name: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := publicPage(t, deps, s); w.Code != http.StatusOK {
+		t.Errorf("a token that reads nothing gets %d, not the public page", w.Code)
+	}
+}
+
+func TestPublicPageForAReaderLinksStatus(t *testing.T) {
+	deps, secrets := publicPageDeps(t)
+	body := publicPage(t, deps, secrets["ci"]).Body.String()
+	if !strings.Contains(body, `href="/_status"`) || !strings.Contains(body, "secret-package-name") {
+		t.Error("ci reads pypi: its full card and the /_status link")
+	}
+}
+
+func TestTruePageUnchanged(t *testing.T) {
+	deps, _ := publicPageDeps(t)
+	deps.Config.Dashboard = config.DashboardOn
+	if w := publicPage(t, deps, ""); w.Code == http.StatusOK {
+		t.Errorf("dashboard: true shows a closed instance to anonymous: %d", w.Code)
 	}
 }
