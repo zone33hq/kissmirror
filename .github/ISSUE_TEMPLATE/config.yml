@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A security vulnerability
+    url: https://github.com/zone33hq/kissmirror/blob/main/SECURITY.md
+    about: Do not open a public issue. Email security@zone33.fr, as SECURITY.md says.
+  - name: Support, SLA and licences
+    url: https://kissmirror.io/licences/
+    about: Paid support with response times, for teams that need one.
