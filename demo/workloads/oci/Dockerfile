@@ -16,11 +16,11 @@ ARG EXTRAS=extras-full
 
 # python:3.13-slim — the same base as the pypi and raw workloads (one pull per
 # act for the three of them).
-FROM python:3.13-slim@sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0 AS hub
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS hub
 # ghcr.io/astral-sh/uv:0.12.19
 FROM ghcr.io/astral-sh/uv:0.12.19@sha256:04d046b13e60d6bcec73cbc5e1cad25d680dea90c8573340950a0ac2d1aef424 AS uv
 # quay.io/prometheus/busybox:latest
-FROM quay.io/prometheus/busybox:latest@sha256:f07fff1d7544464a1041fc2b6be79873a335a3af8f0b747b82fa630287968d4d AS busybox
+FROM quay.io/prometheus/busybox:latest@sha256:77cb5ce2b059b97b574c6b2e861be24b45b0d50c5787f2ccf5e609dd964ed1dc AS busybox
 # gcr.io/go-containerregistry/crane:v0.22.1
 FROM gcr.io/go-containerregistry/crane:v0.22.1@sha256:1f968817b95790bed063f71175aa6b8ff879fa17064020415f3e18bb6e6a36e1 AS crane
 
@@ -38,7 +38,7 @@ COPY --from=crane /ko-app/crane /opt/extras/crane
 # crane is a separate client with its own download, as a second CI job
 # pulling the ECR copy would be.
 RUN /opt/extras/crane pull --insecure --platform "$TARGETPLATFORM" \
-      "$MIRROR_HOST/ecr-public/docker/library/python@sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0" \
+      "$MIRROR_HOST/ecr-public/docker/library/python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7" \
       /tmp/ecr-python.tar \
  && ls -l /tmp/ecr-python.tar && rm /tmp/ecr-python.tar
 
