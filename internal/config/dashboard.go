@@ -30,8 +30,10 @@ func (m *DashboardMode) UnmarshalYAML(n *yaml.Node) error {
 			*m = DashboardPublic
 			return nil
 		}
+		// yaml.v3 decodes the YAML 1.1 words (yes, no, on, off) into a
+		// bool, as it did for the bool field of earlier versions.
 		var b bool
-		if n.Tag == "!!bool" && n.Decode(&b) == nil {
+		if n.Decode(&b) == nil {
 			*m = DashboardOff
 			if b {
 				*m = DashboardOn

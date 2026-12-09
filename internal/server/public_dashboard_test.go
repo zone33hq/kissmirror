@@ -19,8 +19,9 @@ func TestPublicDashboardOpensPresetGuidesOnly(t *testing.T) {
 			o.Configure = func(c *config.Config) {
 				c.Dashboard = mode
 				c.Repo("tools").Upstreams[0].Preset = "a-preset"
+				// files: a preset pointed at an internal registry.
 				c.Repos = append(c.Repos, &config.Repo{Name: "files", Format: config.FormatRaw,
-					Upstreams: []*config.Upstream{{Name: "up", URL: "https://harbor.corp.internal/"}}})
+					Upstreams: []*config.Upstream{{Name: "up", Preset: "a-preset", URL: "https://harbor.corp.internal/", URLOverridden: true}}})
 			}
 		})
 		g.closeAnonymous()

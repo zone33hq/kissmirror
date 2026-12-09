@@ -168,9 +168,12 @@ type pageRepo struct {
 	Requests, Ratio          template.HTML
 	PeakRequests, HoursShown string
 	Top                      []PackageDoc
-	Platforms                string // "" for a repo that holds no image manifest
-	Guide                    *pageGuide
-	Links                    []pageLink
+	// Public is a card shown under `dashboard: public` to a viewer that
+	// cannot read the repo: it says that pulls need a token.
+	Public    bool
+	Platforms string // "" for a repo that holds no image manifest
+	Guide     *pageGuide
+	Links     []pageLink
 	// ObjectsURL and GuidesURL are the repo's links on the signed-in page:
 	// its objects in the admin UI, and its entry of the guides index there.
 	// Both are "" on the public page.
@@ -282,7 +285,7 @@ func build(d Deps, doc StatusDoc, r *http.Request) pageData {
 		pr := pageRepo{
 			Name: rd.Name, Format: rd.Format, Unconfigured: !rd.Configured, Downloads: rd.DownloadsInFlight,
 			Size: humanBytes(rd.Bytes), Objects: count(rd.Objects), Packages: count(rd.Packages),
-			Day: countersLine(rd.Day), Total: countersLine(rd.Total), Top: rd.TopPackages,
+			Day: countersLine(rd.Day), Total: countersLine(rd.Total), Top: rd.TopPackages, Public: rd.Public,
 			Platforms: platformsLine(rd.Platforms),
 			LastUsed:  lastUsedString(rd.LastUsed, doc.LastUseKnown, now), Warn: !rd.Configured,
 		}
@@ -302,7 +305,10 @@ func build(d Deps, doc StatusDoc, r *http.Request) pageData {
 			p.Cards = append(p.Cards, pr)
 			continue
 		}
-		for _, up := range rd.Upstreams {
+		for i, up := range rd.Upstreams {
+			if rd.Public {
+				up.Name = publicUpstreamName(d, rd.Name, up.Name, i)
+			}
 			// "up" is the state, and a past failure is said as a past failure.
 			// An upstream that refused one connection and has not been asked
 			// since is not "recovered": nothing recovered, nobody tried. The
@@ -495,11 +501,33 @@ func PresetOnly(r *config.Repo) bool {
 		return false
 	}
 	for _, up := range r.Upstreams {
-		if up.Preset == "" {
+		if !publicUpstream(up) {
 			return false
 		}
 	}
 	return true
+}
+
+// publicUpstream: a preset left at its own URL, whose name and host are
+// public knowledge.
+func publicUpstream(up *config.Upstream) bool {
+	return up != nil && up.Preset != "" && !up.URLOverridden
+}
+
+// publicUpstreamName is how a public card names an upstream: its own name
+// for a preset, a neutral label otherwise, since operators name upstreams
+// after their hosts (an internal registry's included).
+func publicUpstreamName(d Deps, repo, name string, i int) string {
+	if d.Config != nil {
+		if r := d.Config.Repo(repo); r != nil {
+			for _, up := range r.Upstreams {
+				if up.Name == name && publicUpstream(up) {
+					return name
+				}
+			}
+		}
+	}
+	return "upstream " + strconv.Itoa(i+1)
 }
 
 // footerLinks reports whether r's viewer can open /_status (it reads a repo

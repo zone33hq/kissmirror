@@ -282,13 +282,17 @@ type OCI struct {
 
 // Upstream is one source of a repo. URL always ends in "/".
 type Upstream struct {
-	Preset      string   `yaml:"preset,omitempty"`
-	Name        string   `yaml:"name"`
-	URL         string   `yaml:"url"`
-	Auth        *Auth    `yaml:"auth,omitempty"`
-	Names       []string `yaml:"names,omitempty"`
-	TTL         TTL      `yaml:"ttl"`
-	NotFoundTTL Duration `yaml:"not_found_ttl"`
+	Preset string `yaml:"preset,omitempty"`
+	// URLOverridden: the configuration gives the preset another URL (an
+	// internal pull-through registry). Its guides then name that URL, so
+	// they are not public under `dashboard: public` (public dashboard spec §5).
+	URLOverridden bool     `yaml:"-"`
+	Name          string   `yaml:"name"`
+	URL           string   `yaml:"url"`
+	Auth          *Auth    `yaml:"auth,omitempty"`
+	Names         []string `yaml:"names,omitempty"`
+	TTL           TTL      `yaml:"ttl"`
+	NotFoundTTL   Duration `yaml:"not_found_ttl"`
 	// FileHosts has no omitempty: an explicit `file_hosts: []` narrows a
 	// preset, and Show must write it, or a reload of its own output would
 	// widen the upstream back to the preset's hosts.

@@ -15,6 +15,11 @@ func TestDashboardModeParses(t *testing.T) {
 		{"dashboard: false\n", DashboardOff},
 		{"dashboard: public\n", DashboardPublic},
 		{"", DashboardOn}, // the embedded default
+		// YAML 1.1 booleans, which the bool field of earlier versions took.
+		{"dashboard: off\n", DashboardOff},
+		{"dashboard: no\n", DashboardOff},
+		{"dashboard: on\n", DashboardOn},
+		{"dashboard: yes\n", DashboardOn},
 	} {
 		cfg, err := loadString(t, "data: /d\n"+c.line, nil)
 		if err != nil {
@@ -55,6 +60,24 @@ func TestDashboardModeShowRoundTrips(t *testing.T) {
 		}
 		if again.Dashboard != cfg.Dashboard {
 			t.Errorf("%s: reload got %q", v, again.Dashboard)
+		}
+	}
+}
+
+func TestPresetURLOverrideIsRecorded(t *testing.T) {
+	cfg, err := loadString(t, `
+data: /d
+repos:
+  plain: { format: pypi, upstreams: [{ preset: pypi.org }] }
+  same: { format: pypi, upstreams: [{ preset: pypi.org, url: "https://pypi.org/simple/" }] }
+  harbor: { format: pypi, upstreams: [{ preset: pypi.org, url: "https://harbor.corp.internal/simple/" }] }
+`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"plain": false, "same": false, "harbor": true} {
+		if got := cfg.Repo(name).Upstreams[0].URLOverridden; got != want {
+			t.Errorf("%s: URLOverridden %v, want %v", name, got, want)
 		}
 	}
 }

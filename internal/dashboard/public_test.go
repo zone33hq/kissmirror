@@ -149,7 +149,12 @@ func publicPageDeps(t *testing.T) (Deps, map[string]string) {
 	t.Helper()
 	deps, secrets := publicDeps(t)
 	deps.Config.Repos[0].Upstreams[0].Preset = "pypi.org"
+	// tools: an internal registry, named after its host, as the presets do.
 	deps.Config.Repos[1].Upstreams[0].URL = "https://harbor.corp.internal/"
+	deps.Config.Repos[1].Upstreams[0].Name = "harbor.corp.internal"
+	eng0 := deps.Engine.(fakeEngine)
+	eng0.st.Repos[1].Upstreams[0].Name = "harbor.corp.internal"
+	deps.Engine = eng0
 	src := deps.Source.(*fakeSource)
 	src.snap.Repos[0].Top = []index.NameHits{{Name: "secret-package-name", Hits: 9}}
 	eng := deps.Engine.(fakeEngine)
@@ -222,5 +227,29 @@ func TestTruePageUnchanged(t *testing.T) {
 	deps.Config.Dashboard = config.DashboardOn
 	if w := publicPage(t, deps, ""); w.Code == http.StatusOK {
 		t.Errorf("dashboard: true shows a closed instance to anonymous: %d", w.Code)
+	}
+}
+
+func TestPublicPageSaysPullsNeedAToken(t *testing.T) {
+	deps, _ := publicPageDeps(t)
+	if body := publicPage(t, deps, "").Body.String(); !strings.Contains(body, "pulls need a token") {
+		t.Error("a public card does not say that pulls need a token")
+	}
+}
+
+func TestPublicPageForAnAdminShowsEverything(t *testing.T) {
+	deps, secrets := publicPageDeps(t)
+	body := publicPage(t, deps, secrets["ops"]).Body.String()
+	for _, s := range []string{"secret-package-name", "harbor.corp.internal", `href="/_status"`} {
+		if !strings.Contains(body, s) {
+			t.Errorf("an admin does not see %q", s)
+		}
+	}
+}
+
+func TestPresetWithOverriddenURLIsNotPresetOnly(t *testing.T) {
+	r := &config.Repo{Upstreams: []*config.Upstream{{Preset: "docker.io", URL: "https://harbor.corp.internal/", URLOverridden: true}}}
+	if PresetOnly(r) {
+		t.Error("a preset pointed at another URL is treated as public")
 	}
 }

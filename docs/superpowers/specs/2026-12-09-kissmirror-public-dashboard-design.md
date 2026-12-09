@@ -83,7 +83,7 @@ repo, exactly as today.
 (their objects are originals), tunnel repos (their hosts are egress policy), repos no longer
 configured.
 
-**The public card** carries: repo name, format, type; per upstream its name, health (ok / open
+**The public card** carries: repo name, format, type; per upstream its name (a preset's own name; any other upstream is shown as "upstream N", since operators name upstreams after their hosts), health (ok / open
 breaker) and Docker Hub's announced pull budget; objects, packages and bytes; day and total
 counters and the hit ratio; the hourly series; platforms; last used and idle. It omits: top
 packages, `UpstreamDoc.LastError` and its time (an error text can carry a URL or a path),
@@ -101,7 +101,7 @@ nothing.
 **Guides**: the guides index, a repo's guide and the card's "point a client at this repo" snippet
 are served publicly only for an eligible repo **whose upstreams are all presets**: a guide prints
 its upstream's registry host (OCI `registryOf`, the rpm rewrite), which for a preset is public and
-for an operator's own upstream (an internal Harbor) is not. A public viewer of any other eligible
+for an operator's own upstream (an internal Harbor), or a preset given another `url`, is not. A public viewer of any other eligible
 repo gets its card without a guide. For a viewer without credentials guides render with the token
 placeholder, as they do today for a signed-out reader, and say that pulls need a token.
 
