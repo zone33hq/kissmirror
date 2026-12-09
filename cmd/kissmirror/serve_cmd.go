@@ -353,7 +353,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	// page; /_status is not a page and stays either way, because it is what
 	// `admin status` and any monitoring read (spec §11.1, §11.3).
 	var pageHandler http.Handler
-	if cfg.Dashboard {
+	if cfg.Dashboard.Enabled() {
 		pageHandler = dashboard.Handler(deps)
 	}
 	// The admin socket acts as root (auth spec §6.6): the identity
@@ -417,7 +417,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	}
 	log.Info("listening", "addr", srv.Addr(), "url", srv.URL(), "admin", srv.AdminAddr(),
 		"version", buildinfo.Version, "repos", len(cfg.Repos), "data", st.Root(),
-		"tls", cfg.TLS.Enabled(), "dashboard", cfg.Dashboard)
+		"tls", cfg.TLS.Enabled(), "dashboard", string(cfg.Dashboard))
 	// One more line per repo with a listener of its own (OCI spec §4.4), so
 	// that the port each one took is in the log beside the public one's.
 	for _, repo := range cfg.Repos {

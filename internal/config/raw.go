@@ -4,12 +4,12 @@ package config
 // that presets and defaults can fill the gaps in resolve.go.
 
 type rawConfig struct {
-	Listen        string   `yaml:"listen"`
-	AdminListen   string   `yaml:"admin_listen"`
-	Data          string   `yaml:"data"`
-	TLS           TLS      `yaml:"tls"`
-	Dashboard     bool     `yaml:"dashboard"`
-	ShutdownDrain Duration `yaml:"shutdown_drain"`
+	Listen        string        `yaml:"listen"`
+	AdminListen   string        `yaml:"admin_listen"`
+	Data          string        `yaml:"data"`
+	TLS           TLS           `yaml:"tls"`
+	Dashboard     DashboardMode `yaml:"dashboard"`
+	ShutdownDrain Duration      `yaml:"shutdown_drain"`
 	// TrustedProxies replaces whole, like every list: an operator who names
 	// one proxy is not adding to a default set, because there is none.
 	TrustedProxies []string             `yaml:"trusted_proxies"`

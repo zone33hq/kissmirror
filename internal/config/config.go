@@ -31,7 +31,7 @@ type Config struct {
 	AdminListen   string
 	Data          string // absolute
 	TLS           TLS
-	Dashboard     bool
+	Dashboard     DashboardMode
 	ShutdownDrain Duration
 	Log           Log
 	Egress        Egress
