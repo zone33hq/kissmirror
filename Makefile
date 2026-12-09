@@ -81,6 +81,7 @@ edge-image:
 	rm -rf dist/edge && mkdir -p dist/edge/linux/amd64 dist/edge/linux/arm64
 	cp dist/kissmirror_linux_amd64*/kissmirror dist/edge/linux/amd64/
 	cp dist/kissmirror_linux_arm64*/kissmirror dist/edge/linux/arm64/
+	mkdir -p dist/edge/packaging && cp LICENSE NOTICE dist/edge/ && cp packaging/THIRD_PARTY_LICENSES dist/edge/packaging/
 	docker buildx build --platform linux/amd64,linux/arm64 -f contrib/docker/Dockerfile.release \
 		--build-arg VERSION=$$(packaging/version.sh) --build-arg REVISION=$$(git rev-parse HEAD) \
 		--build-arg CREATED=$$(git show -s --format=%cI HEAD) \
@@ -91,6 +92,7 @@ edge-image:
 # The tests of the release workflow's shell functions.
 scripts-test:
 	sh .github/scripts/release-lib_test.sh
+	sh packaging/third-party-licenses_test.sh
 
 # The release and packaging scripts; the runners have shellcheck.
 shellcheck:

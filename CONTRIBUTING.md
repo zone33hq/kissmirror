@@ -8,6 +8,9 @@ git commit -s -m "your change"
 
 The `-s` matters. Everything else is ordinary.
 
+Everyone taking part, in issues, pull requests and anywhere else the project
+meets people, follows the [Code of Conduct](./CODE_OF_CONDUCT.md).
+
 ## Sign your commits off (DCO)
 
 KissMirror is licensed under the [Apache License 2.0](./LICENSE), and so is

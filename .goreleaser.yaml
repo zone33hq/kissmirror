@@ -22,6 +22,9 @@ before:
     # /etc/kissmirror/kissmirror.yaml (§5.1); it is generated, never kept.
     # Its header names the release, as the packaged binary's version does.
     - sh -c 'go run -ldflags "-X github.com/zone33hq/kissmirror/internal/buildinfo.Version={{ .Version }}" ./cmd/kissmirror init > packaging/kissmirror.yaml'
+    # The licences of Go and of every linked module, which a binary
+    # distribution must carry; generated, never kept.
+    - sh -c 'sh packaging/third-party-licenses.sh > packaging/THIRD_PARTY_LICENSES'
 
 builds:
   - id: kissmirror
@@ -53,6 +56,9 @@ archives:
           mtime: "{{ .CommitDate }}"
       - src: NOTICE
         info: *committime
+      - src: packaging/THIRD_PARTY_LICENSES
+        strip_parent: true
+        info: *committime
       - src: README.md
         info: *committime
       - src: CHANGELOG.md
@@ -77,6 +83,18 @@ nfpms:
     contents:
       - src: contrib/systemd/kissmirror.service
         dst: /usr/lib/systemd/system/kissmirror.service
+        file_info:
+          mode: 0644
+      - src: LICENSE
+        dst: /usr/share/doc/kissmirror/LICENSE
+        file_info:
+          mode: 0644
+      - src: NOTICE
+        dst: /usr/share/doc/kissmirror/NOTICE
+        file_info:
+          mode: 0644
+      - src: packaging/THIRD_PARTY_LICENSES
+        dst: /usr/share/doc/kissmirror/THIRD_PARTY_LICENSES
         file_info:
           mode: 0644
       - src: packaging/kissmirror.yaml
@@ -114,6 +132,7 @@ dockers_v2:
   - id: release
     ids: [kissmirror]
     dockerfile: contrib/docker/Dockerfile.release
+    extra_files: [LICENSE, NOTICE, packaging/THIRD_PARTY_LICENSES]
     images: [ghcr.io/zone33hq/kissmirror]
     platforms: [linux/amd64, linux/arm64]
     tags:
