@@ -244,7 +244,7 @@ func (in *instance) assertCredentialsKept(t *testing.T) {
 	fixtures := map[string]sent{
 		"the public index": in.public, "the internal index": in.internal,
 		"the public npm registry": in.npmPublic, "the internal npm registry": in.npmInternal,
-		"registry 1": in.registries["1"], "registry 2": in.registries["2"], "the apt archive": in.apt,
+		"registry 1": in.registries["1"], "registry 2": in.registries["2"], "registry 3": in.registries["3"], "the apt archive": in.apt,
 		"the maven repositories": in.maven,
 		"the Hugging Face Hub":   in.hub,
 	}

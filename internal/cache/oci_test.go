@@ -382,9 +382,10 @@ func TestABlobHeldThroughAnotherRepoIsLinked(t *testing.T) {
 // A blob the store holds for another repo is not this repo's until its own
 // registry says so (auth spec §16, amendment C1): a reader of one repo must
 // not get, by digest, a layer only a closed repo brought in. A registry that
-// answers 404, 410, 401 or 403 to the HEAD makes the blob not found here, with no
+// answers 404, 410 or 403 to the HEAD makes the blob not found here, with no
 // download and no reference; one that fails is asked again the ordinary
-// way, by the fill, which fails as it would for any miss.
+// way, by the fill, which fails as it would for any miss. A 401 is no answer
+// (auth spec §18): TestARegistryThatRefusesEveryHEADStillServesItsBlobs.
 func TestABlobHeldThroughAnotherRepoIsNotLinkedWithoutItsRegistry(t *testing.T) {
 	g := newRigOf(t,
 		repoSpec{name: "closed", ups: []upstreamSpec{{name: "private"}}},
@@ -398,7 +399,7 @@ func TestABlobHeldThroughAnotherRepoIsNotLinkedWithoutItsRegistry(t *testing.T) 
 	path := blobPath("corp/app", hex)
 	openID := blobID("open", "public", hex)
 
-	for _, status := range []int{http.StatusNotFound, http.StatusGone, http.StatusUnauthorized, http.StatusForbidden} {
+	for _, status := range []int{http.StatusNotFound, http.StatusGone, http.StatusForbidden} {
 		g.ups["public"].handle(path, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) })
 		resp, got := g.mustGet("/blob/open/public/" + hex + "?name=corp/app")
 		if resp.StatusCode != http.StatusNotFound || got == body {
@@ -408,8 +409,8 @@ func TestABlobHeldThroughAnotherRepoIsNotLinkedWithoutItsRegistry(t *testing.T) 
 			t.Fatalf("registry %d: the reference was linked", status)
 		}
 	}
-	if heads, gets := g.ups["public"].requestsOf(http.MethodHead, path), g.ups["public"].requestsOf(http.MethodGet, path); heads != 4 || gets != 0 {
-		t.Errorf("the open repo's registry saw %d HEAD and %d GET, want four HEAD", heads, gets)
+	if heads, gets := g.ups["public"].requestsOf(http.MethodHead, path), g.ups["public"].requestsOf(http.MethodGet, path); heads != 3 || gets != 0 {
+		t.Errorf("the open repo's registry saw %d HEAD and %d GET, want three HEAD", heads, gets)
 	}
 	if resp, _, err := g.do(http.MethodHead, "/blob/open/public/"+hex+"?name=corp/app"); err != nil || resp.StatusCode != http.StatusNotFound {
 		t.Errorf("a client's HEAD: %v %v", resp, err)
@@ -421,6 +422,55 @@ func TestABlobHeldThroughAnotherRepoIsNotLinkedWithoutItsRegistry(t *testing.T) 
 	}
 	if g.held(openID) || len(linker.linkCalls()) != 0 {
 		t.Errorf("a registry that failed confirmed nothing: held %v, %d links", g.held(openID), len(linker.linkCalls()))
+	}
+}
+
+// ECR Public answers 401 to every HEAD on a blob, with or without a token,
+// and serves the GET (seen on 2026-12-09). Its 401 to the confirmation is no
+// answer, not a refusal (auth spec §18): the blob is downloaded the ordinary
+// way, so an image another registry already brought in is still served. The
+// download meets the same registry with the same credentials, so a registry
+// that refuses the GET too still gets nothing served: the closed repo's
+// layer stays out of reach.
+func TestARegistryThatRefusesEveryHEADStillServesItsBlobs(t *testing.T) {
+	g := newRigOf(t,
+		repoSpec{name: "docker", ups: []upstreamSpec{{name: "hub"}}},
+		repoSpec{name: "ecr", ups: []upstreamSpec{{name: "ecrpublic"}}},
+	)
+	body := strings.Repeat("python base layer ", 3000)
+	hex := g.ups["hub"].serveBlob("library/python", body)
+	g.prime("/blob/docker/hub/"+hex+"?name=library/python", blobID("docker", "hub", hex))
+	path := blobPath("docker/library/python", hex)
+	refuseHEAD := func(get http.HandlerFunc) {
+		g.ups["ecrpublic"].handle(path, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			get(w, r)
+		})
+	}
+
+	refuseHEAD(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+	if resp, got := g.mustGet("/blob/ecr/ecrpublic/" + hex + "?name=docker/library/python"); resp.StatusCode == http.StatusOK || got == body {
+		t.Errorf("a registry that refuses the GET too: status %d, %d bytes", resp.StatusCode, len(got))
+	}
+	if g.held(blobID("ecr", "ecrpublic", hex)) {
+		t.Fatal("a registry that refuses the GET too: the reference was linked")
+	}
+
+	refuseHEAD(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Docker-Content-Digest", "sha256:"+hex)
+		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(body))
+	})
+	// prime waits for the fill to commit, and fails unless the reference is held.
+	resp, got := g.prime("/blob/ecr/ecrpublic/"+hex+"?name=docker/library/python", blobID("ecr", "ecrpublic", hex))
+	if resp.StatusCode != http.StatusOK || got != body {
+		t.Fatalf("status %d, %d bytes, want the blob", resp.StatusCode, len(got))
+	}
+	if gets := g.ups["ecrpublic"].requestsOf(http.MethodGet, path); gets != 2 {
+		t.Errorf("the registry saw %d GET, want one per request: its 401 to the HEAD is no answer", gets)
 	}
 }
 

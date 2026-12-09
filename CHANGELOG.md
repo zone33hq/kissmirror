@@ -30,3 +30,10 @@ may break what a major one would, and its "Upgrade notes" say how to move.
   open and their volume, and `/_status` entries for tunnel repos carry
   `"type": "tunnel"` and a `tunnel` object with those figures. Each tunnel
   repo's guide has snippets for curl, wget, Python, Go, git and ACME clients.
+
+### Fixed
+
+- An image pulled through one container repo, then through `ecr-public`, is
+  served again: ECR Public answers 401 to every HEAD of a blob, which
+  KissMirror took for a refusal, so the second pull failed with "unknown
+  blob". The blob is now downloaded through `ecr-public` instead.

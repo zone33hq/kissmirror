@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -87,8 +88,23 @@ func (in *instance) countsFor(r *Row) snapshotter {
 	return in.fixtureFor(r)
 }
 
+// ecrConfig is the ecr-public repo on registry 3, ECR Public as the preset
+// knows it.
+func (in *instance) ecrConfig() string {
+	return fmt.Sprintf(`  ecr-public:
+    format: oci
+    upstreams:
+      - preset: public.ecr.aws
+        url: %q
+        ttl: 10m
+`, in.registries["3"].URL())
+}
+
 // otherRegistry is the registry an oci row's assertions are not about.
 func (in *instance) otherRegistry(r *Row) *fixture.Registry {
+	if r.OtherRegistry != "" {
+		return in.registries[r.OtherRegistry]
+	}
 	if r.Registry == "1" {
 		return in.registries["2"]
 	}
@@ -327,6 +343,19 @@ func (in *instance) assertRegistry(t *testing.T, r *Row, first, last, total, oth
 		}
 		if n != *a.OtherRegistryBlobs {
 			t.Errorf("the other registry served %d blobs of the family, want %d (%v)", n, *a.OtherRegistryBlobs, otherTotal.Paths())
+		}
+	}
+	if a.OtherRegistryBlobsLikeFirst {
+		// Every blob the row's registry served, the other served once too:
+		// the second repo downloaded instead of linking (auth spec §18).
+		other := familyOf(in.otherRegistry(r), r.Family).blobGets(otherTotal)
+		if len(other) != len(gets) || len(gets) == 0 {
+			t.Errorf("the other registry served %d blobs of the family, the row's %d (%v)", len(other), len(gets), otherTotal.Paths())
+		}
+		for d, n := range other {
+			if n != 1 {
+				t.Errorf("blob %s was downloaded %d times from the other registry, want once", d, n)
+			}
 		}
 	}
 	if a.References > 0 {

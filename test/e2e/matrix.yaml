@@ -1060,6 +1060,35 @@ rows:
         references: 2
         other_registry_blobs: 0
 
+  - id: dedup-head-refused
+    title: "Docker Engine 27.5.1: one image through the docker repo, then through ecr-public, whose registry answers 401 to every blob HEAD as ECR Public does: downloaded, not refused"
+    image: docker
+    tag: 27-dind
+    digest: sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    privileged: true
+    format: oci
+    guide: dockerd
+    snippets: [daemon.json, docker.pull]
+    snippet_repos:
+      docker.pull: ecr-public
+    place:
+      daemon.json: /etc/docker/daemon.json
+    setup: *dockerd
+    other_registry: "3"
+    script: |
+      docker pull {{.Image}}
+      docker rmi {{.Image}}
+      export IMAGE={{.Image}}:latest
+      sh -e {{.Work}}/snippets/docker.pull
+      echo KM-OK
+    assert:
+      stdout_contains: ["KM-OK"]
+      registry:
+        blob_requests_per_layer: 1
+        platforms: [native]
+        references: 2
+        other_registry_blobs_like_first: true
+
   - id: tag-moves
     title: "Docker Engine 27.5.1: a tag moved on the registry is served at its new digest after one HEAD"
     image: docker
