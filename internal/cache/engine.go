@@ -295,10 +295,13 @@ const (
 // closed repo, or another registry, brought in. The bytes are still never
 // downloaded twice; only the reference waits for the registry's word.
 //
-// 200 confirms. 404, 410, 401 and 403 are the registry saying no to this
-// repo, whatever it holds elsewhere: not found here. Anything else, the
-// breaker, a network failure, a 5xx, a client that left, is no answer, and
-// the request goes the ordinary way, whose fill meets the same registry.
+// 200 confirms. 404, 410 and 403 are the registry saying no to this repo,
+// whatever it holds elsewhere: not found here. Anything else, the breaker, a
+// network failure, a 5xx, a client that left, is no answer, and the request
+// goes the ordinary way, whose fill meets the same registry. So is a 401
+// (auth spec §18): ECR Public answers 401 to every HEAD on a blob, token or
+// not, and serves the GET; the fill's GET carries the same credentials, so a
+// registry that does refuse this repo refuses the download too.
 //
 // Concurrent confirmations of one reference share one HEAD, as concurrent
 // misses share one download (step-1 spec §6.6): the HEAD is a flight, like
@@ -360,7 +363,7 @@ func (e *Engine) confirmBlob(ctx context.Context, c *upstream.Client, id store.I
 	switch fl.status {
 	case http.StatusOK:
 		return blobConfirmed
-	case http.StatusNotFound, http.StatusGone, http.StatusUnauthorized, http.StatusForbidden:
+	case http.StatusNotFound, http.StatusGone, http.StatusForbidden:
 		return blobRefused
 	}
 	return blobUnknown
@@ -386,7 +389,9 @@ func (e *Engine) askBlob(fl *flight, c *upstream.Client, id store.ID, rawurl str
 	}
 	resp.Body.Close()
 	switch resp.StatusCode {
-	case http.StatusNotFound, http.StatusGone, http.StatusUnauthorized, http.StatusForbidden:
+	case http.StatusUnauthorized:
+		e.log.Debug("blob confirmation: the registry answered 401 to the HEAD, the fill decides", "id", id.String())
+	case http.StatusNotFound, http.StatusGone, http.StatusForbidden:
 		if !c.OwnHost(resp.Request.URL) {
 			e.log.Debug("blob confirmation: a redirect target refused the HEAD, the fill decides", "id", id.String(), "status", resp.StatusCode)
 			return

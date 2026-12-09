@@ -75,6 +75,9 @@ type RegistryOptions struct {
 	// RateLimit, when set, is sent on every manifest answer the way Docker
 	// Hub sends it (OCI spec §7.3).
 	RateLimit *RateLimit
+	// RefuseBlobHEAD answers every HEAD of a blob 401, token or not, and
+	// serves its GET, as ECR Public does (seen on 2026-12-09; auth spec §18).
+	RefuseBlobHEAD bool
 }
 
 // RateLimit is Docker Hub's pull budget as its headers state it.
@@ -481,6 +484,10 @@ func (r *Registry) serveBlob(w http.ResponseWriter, req *http.Request, name stri
 	r.mu.Unlock()
 	if !known {
 		registryError(w, http.StatusNotFound, "BLOB_UNKNOWN", "blob unknown to registry", map[string]string{"digest": digest})
+		return
+	}
+	if r.opts.RefuseBlobHEAD && req.Method == http.MethodHead {
+		registryError(w, http.StatusUnauthorized, "DENIED", "Not Authorized", nil)
 		return
 	}
 	if r.cdn != nil {

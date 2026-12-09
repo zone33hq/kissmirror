@@ -183,6 +183,11 @@ func start(t *testing.T, m *Matrix) *instance {
 		"2": fixture.StartRegistry(t, fixture.RegistryOptions{
 			Families: images, Username: registryUser, Password: registryPassword,
 		}),
+		// Registry 3 is ECR Public: anonymous Bearer tokens, and a 401 to
+		// every HEAD of a blob while the GET serves it (auth spec §18).
+		"3": fixture.StartRegistry(t, fixture.RegistryOptions{
+			Families: images, Bearer: true, RefuseBlobHEAD: true,
+		}),
 	}
 
 	in.aptRows = aptRows(m)
@@ -380,7 +385,7 @@ repos:
           username: %q
           password_env: %s
 `, data, in.internal.SimpleURL(), internalUser, passwordEnv, in.public.SimpleURL(), in.public.RawURL(),
-		in.registries["1"].URL(), in.registries["2"].URL(), registryUser, registryEnv) + in.npmRepoConfig() + in.aptConfig() +
+		in.registries["1"].URL(), in.registries["2"].URL(), registryUser, registryEnv) + in.ecrConfig() + in.npmRepoConfig() + in.aptConfig() +
 		in.apkConfig() + in.rpmConfig() + in.mavenConfig() + in.hostedConfig() + in.hfConfig()
 }
 

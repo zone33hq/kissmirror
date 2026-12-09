@@ -113,6 +113,9 @@ type Row struct {
 	// "1" (the default), the Docker-Hub-like one behind the docker repo, or
 	// "2", the private one behind the ghcr repo. Both serve every family.
 	Registry string `yaml:"registry"`
+	// OtherRegistry is the registry other_registry_* assertions read; by
+	// default the other of 1 and 2.
+	OtherRegistry string `yaml:"other_registry"`
 	// MoveTag moves a tag of the row's family on its registry after the first
 	// run, and invalidates the mirror's copy of it through the admin API:
 	// the tag-freshness row of OCI spec §6.3.
@@ -320,6 +323,9 @@ type RegistryAssert struct {
 	// OtherRegistryBlobs is how many blobs of the family the other registry
 	// served: zero when the store already held them (dedup, OCI spec §6.1).
 	OtherRegistryBlobs *int `yaml:"other_registry_blobs"`
+	// OtherRegistryBlobsLikeFirst: the other registry served each blob the
+	// row's registry served, once: a download, not a link (auth spec §18).
+	OtherRegistryBlobsLikeFirst bool `yaml:"other_registry_blobs_like_first"`
 }
 
 // MetricAssert is one series of /_metrics: the family and label fragments
