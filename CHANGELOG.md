@@ -13,6 +13,9 @@ may break what a major one would, and its "Upgrade notes" say how to move.
 - Release builds: Linux amd64 and arm64 archives, `.deb` and `.rpm`
   packages, and a multi-arch image at `ghcr.io/zone33hq/kissmirror`, each
   signed, with provenance and an SBOM. `SECURITY.md` says how to verify them.
+  Each carries `THIRD_PARTY_LICENSES`, the licences of Go and of every
+  module built into the binary, beside `LICENSE` and `NOTICE` (in
+  `/usr/share/doc/kissmirror/` in the packages and the image).
 - Tunnel repos: KissMirror can open HTTPS tunnels (CONNECT) to an allowlist
   of hosts written in the configuration, for the accounts granted the repo by
   name, so that an isolated network needs one way out. Off unless

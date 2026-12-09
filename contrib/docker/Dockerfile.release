@@ -25,6 +25,8 @@ LABEL org.opencontainers.image.title="KissMirror" \
       org.opencontainers.image.created="$CREATED"
 COPY --from=prep /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY $TARGETPLATFORM/kissmirror /kissmirror
+# The licences a binary distribution carries (packaging/third-party-licenses.sh).
+COPY LICENSE NOTICE packaging/THIRD_PARTY_LICENSES /usr/share/doc/kissmirror/
 COPY --from=prep --chown=65532:65532 /data /data
 VOLUME ["/data"]
 EXPOSE 8080
