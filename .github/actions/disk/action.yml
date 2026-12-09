@@ -1,0 +1,61 @@
+name: Disk
+description: >
+  Frees the runner's disk before an end-to-end suite and reports its free
+  space. `phase: start` records the free space, removes the toolchains the
+  suites never use and the preloaded Docker images, and records it again;
+  `phase: end`, in a step with `if: always()`, records it at the end of the
+  job and writes the three figures to the log and to the run's summary.
+inputs:
+  phase:
+    description: start (before the suite) or end (last step, if always()).
+    required: true
+  label:
+    description: Names the job in the summary when a matrix runs it several times.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Disk (${{ inputs.phase }})
+      shell: bash
+      env:
+        PHASE: ${{ inputs.phase }}
+        LABEL: ${{ inputs.label }}
+      run: |
+        # Free space on the filesystem Docker and the suites write to, in GiB.
+        free() { df -BG --output=avail / | tail -1 | tr -dc 0-9; }
+        show() { echo "== disk, $1"; df -h / /mnt 2>/dev/null || df -h /; }
+        case "$PHASE" in
+          start)
+            show "at the start of the job"
+            before=$(free)
+            # Preinstalled on the hosted image and used by no suite here:
+            # Android SDK, .NET, Haskell, CodeQL, Swift, PowerShell, Chromium.
+            started=$(date +%s)
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+              /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell \
+              /usr/local/share/chromium
+            sudo docker image prune --all --force >/dev/null
+            show "after the clean-up ($(($(date +%s) - started))s)"
+            after=$(free)
+            { echo "DISK_FREE_BEFORE=$before"; echo "DISK_FREE_AFTER_CLEANUP=$after"; } >> "$GITHUB_ENV"
+            echo "Free on /: ${before} GiB at the start, ${after} GiB after the clean-up."
+            ;;
+          end)
+            show "at the end of the job"
+            end=$(free)
+            before=${DISK_FREE_BEFORE:-?} after=${DISK_FREE_AFTER_CLEANUP:-?}
+            used="?"; [ "$after" != "?" ] && used=$((after - end))
+            echo "Free on /: ${before} GiB at the start, ${after} GiB after the clean-up, ${end} GiB at the end (the job used ${used} GiB)."
+            {
+              echo "### Disk, $GITHUB_JOB${LABEL:+ ($LABEL)}"
+              echo
+              echo "| Free on / | GiB |"
+              echo "|---|---:|"
+              echo "| at the start | $before |"
+              echo "| after the clean-up | $after |"
+              echo "| at the end of the job | $end |"
+              echo "| used by the job | $used |"
+            } >> "$GITHUB_STEP_SUMMARY"
+            ;;
+          *) echo "::error::phase is start or end, not '$PHASE'"; exit 1 ;;
+        esac
