@@ -1,6 +1,6 @@
 # KissMirror: a public dashboard (`dashboard: public`)
 
-Status: draft, 2026-12-09.
+Status: validated by J on 2026-12-09.
 
 Related: the CI and release spec `2026-09-28-kissmirror-ci-release-design.md` (§8, the demo
 instance, which names this change as its own bounded step before launch), the auth spec
