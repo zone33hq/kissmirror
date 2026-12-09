@@ -91,7 +91,7 @@
 <footer>
   {{if .Operator}}Signed in: the operator's pages are in the bar at the top, and each repo links to its objects.{{else}}Read-only; every change goes through the admin listener on loopback.{{end}}
   This page refreshes every {{.RefreshSeconds}} seconds.
-  <a href="{{.GuidesURL}}">Integration guides</a> · <a href="/_status">/_status</a> · <a href="/_metrics">/_metrics</a>
+  <a href="{{.GuidesURL}}">Integration guides</a>{{if .StatusLink}} · <a href="/_status">/_status</a>{{end}}{{if .MetricsLink}} · <a href="/_metrics">/_metrics</a>{{end}}
 </footer>
 
 </main>
@@ -106,7 +106,7 @@
     <h2>{{.Name}}</h2>
     {{if .Format}}<span class="badge">{{.Format}}</span>{{end}}
     {{if .Unconfigured}}<span class="badge warn">no longer configured</span>{{end}}
-    {{range .Upstreams}}<span class="badge{{if .Bad}} warn{{end}}"{{with .Detail}} title="{{.}}"{{end}}>{{.Name}}: {{.State}}</span>{{end}}
+    {{range .Upstreams}}<span class="badge{{if .Bad}} warn{{end}}"{{with .Detail}} title="{{.}}"{{end}}>{{.Name}}: {{.State}}</span>{{end}}{{if .Public}} <span class="badge">figures only: pulls need a token</span>{{end}}
     {{if gt .Downloads 0}}<span class="badge">{{.Downloads}} downloading</span>{{end}}
     {{- if .ObjectsURL}}<span class="links"><a href="{{.ObjectsURL}}">objects</a><a href="{{.GuidesURL}}">guides</a></span>{{end}}
   </div>

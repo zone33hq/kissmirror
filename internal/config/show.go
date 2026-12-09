@@ -9,12 +9,12 @@ import (
 
 // showDoc is the shape of the configuration file.
 type showDoc struct {
-	Listen        string   `yaml:"listen"`
-	AdminListen   string   `yaml:"admin_listen"`
-	Data          string   `yaml:"data"`
-	TLS           TLS      `yaml:"tls"`
-	Dashboard     bool     `yaml:"dashboard"`
-	ShutdownDrain Duration `yaml:"shutdown_drain"`
+	Listen        string        `yaml:"listen"`
+	AdminListen   string        `yaml:"admin_listen"`
+	Data          string        `yaml:"data"`
+	TLS           TLS           `yaml:"tls"`
+	Dashboard     DashboardMode `yaml:"dashboard"`
+	ShutdownDrain Duration      `yaml:"shutdown_drain"`
 	// TrustedProxies has no omitempty: an explicit empty list is the
 	// default and must be written, so that a reload of Show's own output
 	// keeps trusting nobody whatever a later version defaults to.

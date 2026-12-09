@@ -237,14 +237,14 @@ One public instance, `demo.<domain>`, is both the showcase and CI's image cache.
 
 | Who | Sees or does |
 |---|---|
-| Anyone | the dashboard — figures and events per repo — and the guides |
+| Anyone | the dashboard's figures per repo (no events, no package names) and the guides of preset repos |
 | A token holder | pulls, per the token's grants; `github-ci` reads the image repos |
 | A signed-in administrator | the admin UI; sign-in is already limited per address |
 | Nobody from outside | the admin listener, which stays loopback-only |
 
 The `anonymous` group holds no grants, so the instance is not an open proxy. Every nightly run shows on the public dashboard as misses, then hits: our own CI, live.
 
-This needs one product change that does not exist yet: today the dashboard shows each caller only the repos they can read, so with `anonymous` closed a visitor gets the sign-in page (auth spec §6). A **public dashboard** setting (`dashboard: public` beside today's `true`/`false`) shows every repo's figures and events and the guides index to anyone, while object listings and pulls keep following read rights — a company that shows it on a screen publishes no package names. It is its own bounded step, before launch, not part of this spec.
+The product change this needs, `dashboard: public`, is specified in `2026-12-09-kissmirror-public-dashboard-design.md`.
 
 The instance itself — its public HTTPS endpoint, the closed `anonymous` group, the `github-ci` service account, `docker` as its default oci repo (so Docker Hub images take the bare form, §3.4), the `redhat` and `cgr` oci repos (candidates for the catalogue too) — is described in `KissMirror-infra`. The domain is not registered yet (on 2026-09-28 neither `kissmirror.io` nor `kissmirror.com` was taken); CI reads the host from `KISSMIRROR_CI_MIRROR`, so nothing here names it.
 

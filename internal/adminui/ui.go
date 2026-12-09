@@ -579,7 +579,7 @@ func (u *UI) status(v *visit) dashboard.StatusDoc {
 	if u.d.Status == nil {
 		return dashboard.StatusDoc{}
 	}
-	doc, _ := dashboard.Filter(u.d.Status(), u.az, v.caller.Principal, u.now())
+	doc, _ := dashboard.Filter(u.d.Status(), u.az, v.caller.Principal, u.now(), dashboard.ViewStandard)
 	return doc
 }
 

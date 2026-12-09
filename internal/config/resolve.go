@@ -382,6 +382,7 @@ func resolveUpstream(where string, ru *rawUpstream, format string, presets map[s
 		if u.URL == "" {
 			u.URL = p.URL
 		}
+		u.URLOverridden = strings.TrimSuffix(u.URL, "/") != strings.TrimSuffix(p.URL, "/")
 		if u.FileHosts == nil {
 			u.FileHosts = p.FileHosts
 		}

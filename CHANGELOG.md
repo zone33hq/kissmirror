@@ -10,6 +10,8 @@ may break what a major one would, and its "Upgrade notes" say how to move.
 
 ### Added
 
+- `dashboard: public`: anyone can watch the dashboard's figures while pulls
+  keep needing a token; no package name is shown.
 - Release builds: Linux amd64 and arm64 archives, `.deb` and `.rpm`
   packages, and a multi-arch image at `ghcr.io/zone33hq/kissmirror`, each
   signed, with provenance and an SBOM. `SECURITY.md` says how to verify them.

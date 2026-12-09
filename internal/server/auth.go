@@ -13,6 +13,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/auth"
 	"github.com/zone33hq/kissmirror/internal/authz"
 	"github.com/zone33hq/kissmirror/internal/config"
+	"github.com/zone33hq/kissmirror/internal/dashboard"
 	"github.com/zone33hq/kissmirror/internal/format/oci"
 	"github.com/zone33hq/kissmirror/internal/limiter"
 )
@@ -476,7 +477,12 @@ func (a guideAccess) viewer(r *http.Request) auth.Principal {
 }
 
 func (a guideAccess) Readable(r *http.Request, repo string) bool {
-	return a.s.authz.Allowed(a.viewer(r), repo, auth.Read)
+	if a.s.authz.Allowed(a.viewer(r), repo, auth.Read) {
+		return true
+	}
+	// `dashboard: public` opens the guides of an eligible repo whose
+	// upstreams are all presets, never a pull (public dashboard spec §5).
+	return a.s.cfg.Dashboard.Public() && dashboard.Eligible(a.s.authz, repo) && dashboard.PresetOnly(a.s.cfg.Repo(repo))
 }
 
 // Refuse answers as the repo would: a challenge to a viewer with no

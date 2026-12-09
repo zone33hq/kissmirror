@@ -46,7 +46,7 @@ func TestDefaultsOnly(t *testing.T) {
 	if cfg.Listen != ":8080" || cfg.AdminListen != "127.0.0.1:8081" || cfg.Data != "/srv/kissmirror" {
 		t.Errorf("listeners or data: %+v", cfg)
 	}
-	if !cfg.Dashboard || cfg.TLS.Enabled() || cfg.ShutdownDrain != Duration(10*time.Second) {
+	if cfg.Dashboard != DashboardOn || cfg.TLS.Enabled() || cfg.ShutdownDrain != Duration(10*time.Second) {
 		t.Errorf("flags: %+v", cfg)
 	}
 	if cfg.Log != (Log{Level: "info", Format: "json", Requests: LogRequestsAll}) {
@@ -177,7 +177,7 @@ repos:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Dashboard || cfg.ShutdownDrain != 0 {
+	if cfg.Dashboard != DashboardOff || cfg.ShutdownDrain != 0 {
 		t.Errorf("dashboard %v, drain %v", cfg.Dashboard, cfg.ShutdownDrain)
 	}
 	names := make([]string, 0, len(cfg.Repos))
