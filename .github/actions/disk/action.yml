@@ -23,7 +23,7 @@ runs:
       run: |
         # Free space on the filesystem Docker and the suites write to, in GiB.
         free() { df -BG --output=avail / | tail -1 | tr -dc 0-9; }
-        show() { echo "== disk, $1"; df -h / /mnt 2>/dev/null || df -h /; }
+        show() { echo "== disk, $1"; df -h /; }
         case "$PHASE" in
           start)
             show "at the start of the job"
