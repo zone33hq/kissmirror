@@ -116,6 +116,13 @@ repository's own path.
   through a second listener that is loopback-only and unauthenticated on
   purpose. A signed-in administrator gets the admin UI at `/_admin/`. Every
   write is in a hash-chained audit log that `kissmirror audit verify` checks.
+- **A public dashboard.** `dashboard: public` (beside `true` and `false`)
+  shows anyone each proxy repo's figures (sizes, counters, hit ratio, the
+  hourly curve, upstream health) and the guides of repos whose upstreams are
+  all presets, while pulls, listings, search, `/_status` and `/_metrics` keep
+  following read rights. No package name, upstream error or event is shown
+  to a viewer who cannot read the repo; hosted and tunnel repos are never
+  shown. For a screen in an office or a public demo.
 - **Space.** `cleanup.max_size`, `unused_days` and `min_free` bound the cache;
   hosted repositories have retention rules (`kissmirror retention plan`).
   When the disk is full the mirror passes requests through instead of failing

@@ -52,6 +52,9 @@ var shutdownGrace = 30 * time.Second
 // seconds.
 var adminLimiterWait time.Duration
 
+// dashboardPublic is the start event and log line of `dashboard: public`.
+const dashboardPublic = "the dashboard is public: anyone sees each repo's figures; pulls still follow read rights"
+
 // credentialsWait is the limiter's wait after five failures from one
 // address: ten seconds (step-3 spec §6, auth spec §6.2), or adminLimiterWait
 // when a test has shortened it.
@@ -168,6 +171,11 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	registerBuildInfo(reg)
 	if hooks.events != nil {
 		hooks.events(events)
+	}
+	if cfg.Dashboard.Public() {
+		// Public dashboard spec §4: said once, where the operator looks.
+		events.Add(metrics.Event{Level: "info", Message: dashboardPublic})
+		log.Info(dashboardPublic)
 	}
 
 	// The identities and the audit log (auth spec §5, §8), opened after the
