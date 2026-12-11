@@ -197,7 +197,7 @@ func candidateLine(p auth.Principal, rights auth.Rights, r *config.Repo, grant s
 	}
 	switch {
 	case p.Kind == auth.KindRoot:
-		return "root never opens a tunnel (ruling 10): it holds every right, but no token"
+		return "root never opens a tunnel: it holds every right, but no token"
 	case !r.HasClients() && rights.NamedLevel(r.Name) >= auth.Read:
 		return "the anonymous group's grant on " + r.Name + " counts for nobody: " + r.Name +
 			" sets no clients (§6.3, §18.3)"

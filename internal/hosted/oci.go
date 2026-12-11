@@ -30,7 +30,7 @@ import (
 // of an image name, so no other image's keys start there), with its image as
 // its record's package and its digest, sha256:<hex>, as its version. A tag
 // is a pointer of the kind store.RecordTags, whose scope is the image and
-// whose target is the digest (R's pointer API).
+// whose target is the digest (the pointer API).
 //
 // Only sha256 is stored (the store's blob tree is sha256 only): a digest of
 // another algorithm is refused as invalid. Nothing that
