@@ -2,3 +2,8 @@ KissMirror
 Copyright 2026 Zone33 Technologies SASU
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes a patched copy of github.com/xi2/xz (XZ decompression
+in Go, by Michael Cross, from XZ Embedded by Lasse Collin and Igor Pavlov) in
+internal/xz. That code has been placed in the public domain; see
+internal/xz/LICENSE and internal/xz/README.md.
