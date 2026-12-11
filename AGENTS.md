@@ -1,8 +1,8 @@
 # Notes for coding agents
 
 KissMirror is a pull-through cache and artifact repository for raw, PyPI, npm,
-OCI, apt, RPM, apk and Maven: one static Go binary, one data directory, one
-YAML file. Humans: [CONTRIBUTING.md](./CONTRIBUTING.md) is the full version.
+OCI, apt, RPM, apk, Maven and, experimental, the Hugging Face Hub: one static
+Go binary, one data directory, one YAML file. Humans: [CONTRIBUTING.md](./CONTRIBUTING.md) is the full version.
 
 ## Before you write code
 
