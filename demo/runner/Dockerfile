@@ -9,7 +9,7 @@
 # golang:1.26.8-alpine
 FROM golang:1.26.8-alpine@sha256:8ac98ca534ac3f51e1f420a1dd2c15e74c75cfa0f23f3ad27eb5d7236c349a0c AS build
 WORKDIR /src
-# The runner is a package of the main module and imports gopkg.in/yaml.v3 from
+# The runner is a package of the main module and imports go.yaml.in/yaml/v3 from
 # it, so the module files come first (their download is cached apart from a
 # change to the source), then the runner's source alone.
 COPY go.mod go.sum ./

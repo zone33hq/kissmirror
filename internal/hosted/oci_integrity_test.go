@@ -102,7 +102,7 @@ func TestOCIDeletesAskIndexReadyUnderTheLock(t *testing.T) {
 			unlock := g.eng.PackageLock("tools", "app")
 			done := make(chan error, 1)
 			go func() { done <- del(g, child) }()
-			time.Sleep(100 * time.Millisecond) // the delete waits for the lock
+			waitForLock(t)
 			// The PUT that held it: the index committed to the store, its row
 			// lost, the hosted index marked stale (HostedIndexFailed).
 			if err := g.ix.Delete("tools", store.HostedUpstream, OCIManifestKey("app", hexOf(pub))); err != nil {
@@ -120,6 +120,19 @@ func TestOCIDeletesAskIndexReadyUnderTheLock(t *testing.T) {
 			}
 		})
 	}
+}
+
+// waitForLock returns once a goroutine waits for a package lock: the
+// stacks are the only place a test outside the cache package sees it.
+func waitForLock(t *testing.T) {
+	t.Helper()
+	buf := make([]byte, 1<<20)
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if strings.Contains(string(buf[:runtime.Stack(buf, true)]), "internal/cache.(*lockMap[...]).Lock") {
+			return
+		}
+	}
+	t.Fatal("nothing waited for the lock")
 }
 
 // A client's delete by digest reads the immutable tags from their records,

@@ -14,7 +14,6 @@ import (
 // duration is up, which is the case the measurement has to get right.
 type heldMirror struct {
 	chunk  []byte
-	size   int64
 	closed chan struct{}
 }
 

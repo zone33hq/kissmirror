@@ -236,22 +236,46 @@ func (c *Client) do(ctx context.Context, method, path string, values url.Values,
 		return fmt.Errorf("admin: %s: %w", u, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		msg := strings.TrimSpace(string(b))
 		var doc errorDoc
-		if json.Unmarshal(b, &doc) == nil && doc.Error != "" {
-			msg = doc.Error
+		if json.Unmarshal(b, &doc) != nil || doc.Error == "" {
+			if !isJSON(resp) {
+				return foreign(u, resp, b)
+			}
+			doc.Error = strings.TrimSpace(string(b))
 		}
-		if msg == "" {
-			msg = resp.Status
+		if doc.Error == "" {
+			doc.Error = resp.Status
 		}
-		return &Error{Status: resp.StatusCode, Message: "admin: " + msg,
+		return &Error{Status: resp.StatusCode, Message: "admin: " + doc.Error,
 			Deleted: doc.Deleted, Bytes: doc.Bytes}
 	}
 	if out == nil {
 		return nil
 	}
 	if err := json.Unmarshal(b, out); err != nil {
+		if !isJSON(resp) {
+			return foreign(u, resp, b)
+		}
 		return fmt.Errorf("admin: %s answered something that is not the expected JSON: %w", u, err)
 	}
 	return nil
+}
+
+func isJSON(resp *http.Response) bool {
+	return strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json")
+}
+
+// foreign is the error of an answer that is not the admin API's: something
+// else listens on the admin address (another service took 127.0.0.1:8081),
+// or a proxy answered for it. Its page is cut to its first line, at most
+// 200 bytes: a whole HTML page is no message for a terminal. It is not an
+// *Error, whose status is the instance's own.
+func foreign(u string, resp *http.Response, b []byte) error {
+	first, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+	first = strings.TrimSpace(first)
+	if len(first) > 200 {
+		first = strings.ToValidUTF8(first[:200], "") + "..."
+	}
+	return fmt.Errorf("admin: %s answered %s (%s), and the admin listener there does not look like KissMirror's: %q",
+		u, resp.Status, resp.Header.Get("Content-Type"), first)
 }

@@ -188,7 +188,7 @@ func TestReleaseFilesAreRevalidated(t *testing.T) {
 	}
 
 	g.want(indexPath("Release"), http.StatusOK, files[indexPath("Release")], cache.Miss)
-	resp = g.want(indexPath("Release.gpg"), http.StatusOK, files[indexPath("Release.gpg")], cache.Miss)
+	g.want(indexPath("Release.gpg"), http.StatusOK, files[indexPath("Release.gpg")], cache.Miss)
 	g.want(indexPath("Release.gpg"), http.StatusOK, "", cache.Hit)
 	for _, k := range []string{in, indexPath("Release"), indexPath("Release.gpg")} {
 		if !g.held("up", k) {

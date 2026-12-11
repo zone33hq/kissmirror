@@ -109,7 +109,10 @@ func TestRegistryByDir(t *testing.T) {
 func TestConcurrentMarks(t *testing.T) {
 	g := newRegistry()
 	k := genKey{repo: "alpine", upstream: "up", dir: "d"}
-	if !g.mark(k) || !g.mark(k) {
+	if !g.mark(k) {
+		t.Fatal("the first mark of an unknown entry was not made")
+	}
+	if !g.mark(k) {
 		t.Fatal("a second mark of an unconfirmed entry was not made")
 	}
 	g.unmark(k) // the first serve failed

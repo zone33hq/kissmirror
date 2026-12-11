@@ -953,14 +953,25 @@ func TestHostedPyPIStalledBody(t *testing.T) {
 	src := sdist(t, "demo-1.0", "Name: demo\n")
 	ct, form := buildForm(t, append(uploadFields("demo", "1.0", "sdist", src), formField{name: "content", value: string(src), file: "demo-1.0.tar.gz"})...)
 	pr, pw := io.Pipe()
+	answered := make(chan struct{})
 	go func() {
-		pw.Write(form[:len(form)/2])
-		time.Sleep(2 * time.Second)
+		_, _ = pw.Write(form[:len(form)/2])
+		// The body stalls until the server answers; past a bound far above
+		// the idle deadline it ends, and the test fails on the time taken.
+		select {
+		case <-answered:
+		case <-time.After(30 * time.Second):
+		}
 		pw.Close()
 	}()
 	req, _ := http.NewRequest(http.MethodPost, g.front.URL+"/libs/", pr)
 	req.Header.Set("Content-Type", ct)
+	start := time.Now()
 	resp, err := http.DefaultClient.Do(req)
+	close(answered)
+	if took := time.Since(start); took > 20*time.Second {
+		t.Fatalf("the idle deadline did not cut the stalled body: answered after %s", took)
+	}
 	if err == nil {
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()

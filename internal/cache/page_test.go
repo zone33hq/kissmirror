@@ -615,6 +615,62 @@ func TestAPageThatFindsNoRoomSwitchesToPassThrough(t *testing.T) {
 	}
 }
 
+// slowStat is a store whose Stat of one object blocks, from its nth call
+// on, until released: a slow disk under one key.
+type slowStat struct {
+	store.Store
+	id      store.ID
+	from    int32
+	calls   atomic.Int32
+	blocked chan struct{} // closed when a Stat blocks
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *slowStat) Stat(ctx context.Context, id store.ID) (*store.Meta, error) {
+	if id == s.id && s.calls.Add(1) >= s.from {
+		s.once.Do(func() { close(s.blocked) })
+		<-s.release
+	}
+	return s.Store.Stat(ctx, id)
+}
+
+// The look at the store a new flight makes is the object's business, not the
+// engine's: a slow read under one key does not hold up the misses of others.
+func TestASlowStatDoesNotHoldUpOtherPages(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	g.ups["up"].serve("/simple/slow/", "slow")
+	g.ups["up"].serve("/simple/fast/", "fast")
+	// The lookup's own Stat is the first; the flight's is the second.
+	st := &slowStat{Store: g.eng.store, id: rawID("up", "simple/slow/page"), from: 2,
+		blocked: make(chan struct{}), release: make(chan struct{})}
+	g.eng.store = st
+	slow := make(chan error, 1)
+	go func() {
+		_, err := g.eng.Page(ctx, pageRequest(g, "slow"), nil)
+		slow <- err
+	}()
+	<-st.blocked
+	fast := make(chan error, 1)
+	go func() {
+		_, err := g.eng.Page(ctx, pageRequest(g, "fast"), nil)
+		fast <- err
+	}()
+	select {
+	case err := <-fast:
+		if err != nil {
+			t.Errorf("the other page: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a Stat blocked under one key held up the page of another")
+		defer func() { <-fast }()
+	}
+	close(st.release)
+	if err := <-slow; err != nil {
+		t.Fatalf("the slow page: %v", err)
+	}
+}
+
 // Once the engine is closed no new flight starts.
 func TestPageAfterClose(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})

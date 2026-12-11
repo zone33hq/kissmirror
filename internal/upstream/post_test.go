@@ -43,7 +43,7 @@ func newPostServer(t *testing.T, answer func(w http.ResponseWriter, r *http.Requ
 			ps.answer(w, r, string(b))
 			return
 		}
-		io.WriteString(w, string(b))
+		_, _ = w.Write(b)
 	}))
 	t.Cleanup(ps.Close)
 	return ps
@@ -226,8 +226,7 @@ func TestPostIsCountedAndBreaksLikeAFetch(t *testing.T) {
 // whole body again: the first attempt consumed its reader.
 func TestPostAnswersABearerChallengeWithTheBodyAgain(t *testing.T) {
 	ts := newTokenServer(t, "tok-1")
-	var ps *postServer
-	ps = newPostServer(t, func(w http.ResponseWriter, r *http.Request, b string) {
+	ps := newPostServer(t, func(w http.ResponseWriter, r *http.Request, b string) {
 		if r.Header.Get("Authorization") != "Bearer tok-1" {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="`+ts.URL+`/token",service="registry.test"`)
 			w.WriteHeader(http.StatusUnauthorized)

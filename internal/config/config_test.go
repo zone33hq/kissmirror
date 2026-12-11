@@ -24,8 +24,8 @@ func TestAuthNeverPrintsItsSecret(t *testing.T) {
 	up := cfg.Repo("pypi").Upstreams[0]
 	a := up.Auth
 	printed := []string{
-		fmt.Sprintf("%v", a), fmt.Sprintf("%+v", a), fmt.Sprintf("%#v", a), fmt.Sprintf("%s", a),
-		fmt.Sprintf("%v", *a), fmt.Sprintf("%+v", *a), fmt.Sprintf("%#v", *a), fmt.Sprintf("%s", *a),
+		fmt.Sprintf("%v", a), fmt.Sprintf("%+v", a), fmt.Sprintf("%#v", a), fmt.Sprintf("%s", a), //nolint:staticcheck // what %s prints is the test
+		fmt.Sprintf("%v", *a), fmt.Sprintf("%+v", *a), fmt.Sprintf("%#v", *a), fmt.Sprintf("%s", *a), //nolint:staticcheck // what %s prints is the test
 		fmt.Sprintf("%v", up), fmt.Sprintf("%+v", *up), fmt.Sprintf("%#v", *up),
 		fmt.Sprintf("%v", cfg), fmt.Sprintf("%+v", *cfg),
 	}

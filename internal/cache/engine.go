@@ -204,6 +204,24 @@ func (e *Engine) Close() {
 	}
 }
 
+// Go runs fn in the background on the engine's context, and Close cancels
+// it and waits for it: work a request starts and does not wait for, such as
+// a format's whole-file fill behind a Range, ends with the engine instead of
+// outliving it. Once the engine is closed it runs nothing and reports false.
+func (e *Engine) Go(fn func(ctx context.Context)) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return false
+	}
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		fn(e.ctx)
+	}()
+	return true
+}
+
 // Repo returns the enabled repo of that name, or nil.
 func (e *Engine) Repo(name string) *config.Repo { return e.cfg.Repo(name) }
 

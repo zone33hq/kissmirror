@@ -3,11 +3,27 @@ export CGO_ENABLED = 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -X github.com/zone33hq/kissmirror/internal/buildinfo.Version=$(VERSION)
 
-.PHONY: build test vet fuzz fuzz-list tidy release-snapshot package-test edge-image scripts-test shellcheck actionlint e2e e2e-quick e2e-edge e2e-upgrade e2e-live demo e2e-demo crash bench loadgen \
+.PHONY: build help test vet lint fuzz fuzz-list tidy release-snapshot package-test edge-image scripts-test shellcheck actionlint e2e e2e-quick e2e-edge e2e-upgrade e2e-live demo e2e-demo crash bench loadgen \
 	bench-cloud bench-cloud-up bench-cloud-down
 
 build:
 	$(GO) build -ldflags "$(LDFLAGS)" -o bin/kissmirror ./cmd/kissmirror
+
+# The common targets; `make` alone builds. The comments above each target
+# below say more.
+help:
+	@echo 'make build             bin/kissmirror (the default)'
+	@echo 'make test              the unit suite, with the race detector'
+	@echo 'make vet               go vet on every build tag, and gofmt'
+	@echo 'make lint              golangci-lint (.golangci.yml) on every build tag'
+	@echo 'make fuzz              each fuzz target for FUZZTIME (20s)'
+	@echo 'make e2e-quick         the client matrix rows every pull request runs (Docker)'
+	@echo 'make e2e               every row of the client matrix (Docker)'
+	@echo 'make crash             kill -9 during fills, a deleted index, and what comes back'
+	@echo 'make tidy              go mod tidy'
+	@echo 'make release-snapshot  a whole release in dist/, published nowhere'
+	@echo 'make actionlint        the workflows, at the version CI pins'
+	@echo 'make bench             a 30-second local load run (SCENARIO=raw|oci|npm|pypi|apt|tunnel)'
 
 # The race detector needs cgo on Linux; the binary itself never does.
 test:
@@ -20,6 +36,17 @@ vet:
 	$(GO) vet -tags crash ./test/...
 	$(GO) vet -tags bench ./test/...
 	gofmt -l . | tee /dev/stderr | test -z "$$(cat)"
+
+# golangci-lint at the version CI pins, with .golangci.yml: what go vet does
+# not check (unchecked errors, staticcheck, dead code), on every build tag.
+GOLANGCI_LINT_VERSION = v2.16.0
+GOLANGCI_LINT ?= $(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+lint:
+	$(GOLANGCI_LINT) run ./...
+	$(GOLANGCI_LINT) run --build-tags e2e ./test/...
+	$(GOLANGCI_LINT) run --build-tags live ./test/...
+	$(GOLANGCI_LINT) run --build-tags crash ./test/...
+	$(GOLANGCI_LINT) run --build-tags bench ./test/...
 
 # Every fuzz target under cmd/ and internal/, as ./<package>:<Fuzz function>.
 # The list is derived, not kept by hand: a target nobody added to a list never

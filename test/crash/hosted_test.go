@@ -298,8 +298,8 @@ func TestAKillInsideTheCommitIsAnUnansweredUpload(t *testing.T) {
 // served, never under the old sha256; the client's retry replaces the pair,
 // audited as an overwrite of what the sidecar described (Plan P ruling R25).
 func TestAKillInsideAnOverwriteNeverServesTheOldBytes(t *testing.T) {
-	in, token := newHostedInstance(t)
-	token = strings.TrimSpace(in.cli("token", "create", "ci-tools", "--repos", "tools-ow"))
+	in, _ := newHostedInstance(t)
+	token := strings.TrimSpace(in.cli("token", "create", "ci-tools", "--repos", "tools-ow"))
 	const key = "app/latest.bin"
 	v1, v2 := fillBytes('1', 64<<10), fillBytes('2', 64<<10) // the same size: the stamp's time decides
 	in.expect(http.StatusCreated, http.MethodPut, "/tools-ow/"+key, token, v1)

@@ -177,6 +177,45 @@ func TestLinksAndDirectoriesAreSkipped(t *testing.T) {
 	wantRefusal(t, err, "has no package/package.json")
 }
 
+// An entry of the pre-POSIX regular-file type, '\x00', which old packers
+// wrote and tar.Writer no longer does, is a file like any other.
+func TestALegacyRegularFileIsAFile(t *testing.T) {
+	doc := `{"name":"a","version":"1.0.0"}`
+	var b bytes.Buffer
+	tw := tar.NewWriter(&b)
+	if err := tw.WriteHeader(&tar.Header{Name: "package/package.json", Mode: 0o644, Size: int64(len(doc)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(tw, doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw := b.Bytes()
+	// The typeflag is byte 156 of the header; the checksum, bytes 148 to
+	// 155, is the sum of the header's bytes with its own counted as spaces.
+	raw[156] = 0
+	copy(raw[148:156], "        ")
+	var sum int
+	for _, c := range raw[:512] {
+		sum += int(c)
+	}
+	copy(raw[148:156], fmt.Sprintf("%06o\x00 ", sum))
+	var tgz bytes.Buffer
+	zw := gzip.NewWriter(&tgz)
+	if _, err := zw.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f, err := parseTar(t, tgz.Bytes())
+	if err != nil || f.FileCount != 1 || f.UnpackedSize != int64(len(doc)) {
+		t.Fatalf("%+v, %v", f, err)
+	}
+}
+
 func wantRefusal(t *testing.T, err error, want string) {
 	t.Helper()
 	var r *Refusal

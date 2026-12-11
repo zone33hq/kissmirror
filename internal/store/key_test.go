@@ -58,7 +58,7 @@ func TestValidateKey(t *testing.T) {
 		"a\\b", "a\x00b", "a\nb", "a\x7fb", "bad\xffutf8",
 		// C1 controls, which arrive as two UTF-8 bytes: U+0085 (NEL) and
 		// U+009F, invisible in a file name and refused like the C0 ones.
-		"ab", "ab", "",
+		"a\u0085b", "a\u009fb", "\u0080",
 		strings.Repeat("a", MaxSegment+1),
 		strings.Repeat("ab/", MaxKey/3+1) + "x",
 	}

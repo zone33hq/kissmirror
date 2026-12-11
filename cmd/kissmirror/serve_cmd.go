@@ -483,7 +483,11 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		}
 	}()
 	err = srv.Shutdown(skip, time.Duration(cfg.ShutdownDrain), shutdownGrace)
-	<-served
+	// Serve returns nil once Shutdown has stopped it: an error is a listener
+	// that failed on its own, which the stop reports when Shutdown has none.
+	if serr := <-served; err == nil {
+		err = serr
+	}
 	if err != nil {
 		// Handlers cut after the grace go on running (net/http does not
 		// stop them), and a hosted commit one makes once the index is

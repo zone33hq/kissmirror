@@ -940,22 +940,27 @@ func (h *repoHandler) head(w http.ResponseWriter, r *http.Request, rt route, res
 // store does not hold (survey U13): the range is relayed as step 1 relays
 // it, and the next request is a hit. At most backgroundFills run per repo;
 // the engine's single flight makes the ranges of one file one download, and
-// its low-disk rule keeps a full disk from filling further.
+// its low-disk rule keeps a full disk from filling further. The fill
+// belongs to the engine, not to the request that started it: it runs on the
+// engine's context and shutdown waits for it.
 func (h *repoHandler) fillLater(q cache.FileRequest) {
 	select {
 	case h.background <- struct{}{}:
 	default:
 		return
 	}
-	go func() {
+	started := h.f.deps.Engine.Go(func(ctx context.Context) {
 		defer func() { <-h.background }()
-		obj, _, err := h.f.deps.Engine.OpenFile(context.Background(), q)
+		obj, _, err := h.f.deps.Engine.OpenFile(ctx, q)
 		if err != nil {
 			h.f.log.Debug("hf: background fill", "repo", h.repo.Name, "key", q.Key, "err", err)
 			return
 		}
 		obj.Close()
-	}()
+	})
+	if !started {
+		<-h.background
+	}
 }
 
 // refuse answers a file whose class refuse lists and no allow lifts (AI

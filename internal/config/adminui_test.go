@@ -132,7 +132,7 @@ func TestAdminUINeverPrintsItsPassword(t *testing.T) {
 	cfg := adminUIFixture(t)
 	a := cfg.AdminUI
 	printed := []string{
-		fmt.Sprintf("%v", a), fmt.Sprintf("%+v", a), fmt.Sprintf("%#v", a), fmt.Sprintf("%s", a),
+		fmt.Sprintf("%v", a), fmt.Sprintf("%+v", a), fmt.Sprintf("%#v", a), fmt.Sprintf("%s", a), //nolint:staticcheck // what %s prints is the test
 		fmt.Sprintf("%v", &a), fmt.Sprintf("%+v", &a), fmt.Sprintf("%#v", &a),
 		fmt.Sprintf("%v", cfg), fmt.Sprintf("%+v", *cfg), fmt.Sprintf("%#v", *cfg),
 	}

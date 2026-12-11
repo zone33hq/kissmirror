@@ -406,7 +406,7 @@ func (s *Service) DeletePackage(ctx context.Context, c authz.Caller, repo *confi
 		return 0, ErrIndexNotReady
 	}
 	defer s.d.Engine.PackageLock(repo.Name, pkg)()
-	rows, err := packageRows(s.d.Index, repo.Name, prefix, "the package "+pkg, maxProjectFiles)
+	rows, err := packageRows(ctx, s.d.Index, repo.Name, prefix, "the package "+pkg, maxProjectFiles)
 	if err != nil {
 		return 0, err
 	}

@@ -118,8 +118,6 @@ type testIndex struct {
 	getErrKey    string
 	fills        int
 	fillBusy     bool
-	fillEntered  chan struct{}
-	fillRelease  chan struct{}
 	fillsAtOnce  atomic.Int32
 	fillsRunning atomic.Int32
 	// applyEntered and applyRelease hold the next ApplyAccess open, once.
@@ -205,12 +203,8 @@ func (t *testIndex) Fill(ctx context.Context) bool {
 	defer t.fillsRunning.Add(-1)
 	t.mu.Lock()
 	t.fills++
-	entered, release, ran := t.fillEntered, t.fillRelease, !t.fillBusy
+	ran := !t.fillBusy
 	t.mu.Unlock()
-	if entered != nil {
-		entered <- struct{}{}
-		<-release
-	}
 	return ran
 }
 
@@ -225,14 +219,6 @@ func (t *testIndex) fillCount() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.fills
-}
-
-// setFillHooks installs, or removes, the pair of channels that hold a Fill
-// open. It goes through the mutex Fill reads them under.
-func (t *testIndex) setFillHooks(entered, release chan struct{}) {
-	t.mu.Lock()
-	t.fillEntered, t.fillRelease = entered, release
-	t.mu.Unlock()
 }
 
 func (t *testIndex) setApplyErr(err error) {

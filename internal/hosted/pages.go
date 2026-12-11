@@ -129,7 +129,7 @@ func (s *Service) Rows(ctx context.Context, repo, project string) ([]index.Row, 
 	if err != nil {
 		return nil, err
 	}
-	return packageRows(s.d.Index, r.Name, prefix, what, maxProjectFiles)
+	return packageRows(ctx, s.d.Index, r.Name, prefix, what, maxProjectFiles)
 }
 
 // packageOfRows checks a request for a package's rows: the repo, a hosted

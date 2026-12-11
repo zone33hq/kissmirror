@@ -99,16 +99,16 @@ var ErrTooManyFiles = fmt.Errorf("hosted: more than %d files", maxProjectFiles)
 
 // projectRows returns the index rows of one project of a hosted pypi repo,
 // ordered by key, at most max of them (ErrTooManyFiles past it).
-func projectRows(ix Index, repo, project string, max int) ([]index.Row, error) {
-	return packageRows(ix, repo, pypiFiles+project+"/", "the project "+project, max)
+func projectRows(ctx context.Context, ix Index, repo, project string, max int) ([]index.Row, error) {
+	return packageRows(ctx, ix, repo, pypiFiles+project+"/", "the project "+project, max)
 }
 
 // packageRows returns the index rows of the keys that start with prefix, one
 // package's (packagePrefix), ordered by key, at most max of them
 // (ErrTooManyFiles past it, which names what).
-func packageRows(ix Index, repo, prefix, what string, max int) ([]index.Row, error) {
+func packageRows(ctx context.Context, ix Index, repo, prefix, what string, max int) ([]index.Row, error) {
 	var out []index.Row
-	err := eachPackageRow(context.Background(), ix, repo, prefix, func(row index.Row) error {
+	err := eachPackageRow(ctx, ix, repo, prefix, func(row index.Row) error {
 		if len(out) == max {
 			return fmt.Errorf("%w: %s", ErrTooManyFiles, what)
 		}

@@ -10,8 +10,6 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/zone33hq/kissmirror/internal/upstream"
 )
 
 // xetKey is the member every JSON answer loses (AI spec §5.3, survey U24):
@@ -322,7 +320,3 @@ func gatedValue(v json.RawMessage) bool {
 // repo un-gated since stays refused at the commits whose info says gated,
 // which is the info's frozen answer (the review of Plan U, U-I1).
 func gatedEither(ref json.RawMessage, info bool) bool { return gatedValue(ref) || info }
-
-// pageBound is what a page may hold: the engine's own bound, restated so
-// that the format's tests can name it.
-const pageBound = upstream.MaxPage

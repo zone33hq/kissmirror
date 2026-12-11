@@ -174,8 +174,9 @@ func ParsePackageTar(r io.Reader, size int64) (*TarFacts, error) {
 		if h.Typeflag == tar.TypeGNUSparse || hasSparseRecords(h) {
 			return nil, badTarball("has a sparse entry, %.100q", h.Name)
 		}
+		// tar.Reader reports the legacy regular-file type '\x00' as TypeReg.
 		switch h.Typeflag {
-		case tar.TypeReg, tar.TypeRegA, tar.TypeCont:
+		case tar.TypeReg, tar.TypeCont:
 		case tar.TypeDir, tar.TypeLink, tar.TypeSymlink:
 			continue
 		default:

@@ -546,9 +546,10 @@ func TestServeAnswers(t *testing.T) {
 			if !resp.Close || resp.Header.Get("Content-Type") != "text/plain; charset=utf-8" {
 				t.Errorf("headers %v", resp.Header)
 			}
-			recs := h.records(1)
+			// One record arrives; a moment later it is still the only one.
+			h.records(1)
 			time.Sleep(20 * time.Millisecond)
-			if recs = h.records(1); len(recs) != 1 || recs[0].Result != tc.result || recs[0].Status != tc.status {
+			if recs := h.records(1); len(recs) != 1 || recs[0].Result != tc.result || recs[0].Status != tc.status {
 				t.Fatalf("records %+v", recs)
 			}
 			lines := h.logs.requestLines(t)

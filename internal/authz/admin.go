@@ -220,7 +220,7 @@ func audited[R any](ctx context.Context, g *guarded, action, target string, deta
 			d[k] = v
 		}
 		d["error"] = err.Error()
-		g.s.log.Write(context.WithoutCancel(ctx), g.s.record(g.c, action, target, audit.ResultFailed, d))
+		_ = g.s.log.Write(context.WithoutCancel(ctx), g.s.record(g.c, action, target, audit.ResultFailed, d))
 	}
 	return res, err
 }
