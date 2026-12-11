@@ -38,6 +38,10 @@ may break what a major one would, and its "Upgrade notes" say how to move.
 
 ### Fixed
 
+- `kissmirror presets` lists `auth.docker.io` among Docker Hub's hosts: a
+  firewall built from the list let the registry through but not its token
+  realm, so no image could be pulled.
+
 - `kissmirror audit verify` fails on an audit log with no record, which is
   what a wiped log looks like, instead of answering "ok: 0 records"; pass
   `--allow-empty` when an empty log is expected. `serve` logs `audit log

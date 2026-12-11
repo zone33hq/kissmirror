@@ -260,8 +260,9 @@ func (e CatalogueEntry) EgressHosts() []string {
 }
 
 // EgressHosts is what the upstream reaches: its URL's host, then its
-// file_hosts and blob_hosts, without repeats, in that order. It is the list
-// an operator hands to whoever runs the firewall.
+// file_hosts, blob_hosts and token_realms, without repeats, in that order.
+// It is the list an operator hands to whoever runs the firewall, so a realm
+// on another host (auth.docker.io) is in it: without it, no token, no pull.
 func (u *Upstream) EgressHosts() []string {
 	var out []string
 	add := func(h string) {
@@ -276,6 +277,9 @@ func (u *Upstream) EgressHosts() []string {
 		add(h)
 	}
 	for _, h := range u.BlobHosts {
+		add(h)
+	}
+	for _, h := range u.TokenRealms {
 		add(h)
 	}
 	return out
