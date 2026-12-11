@@ -2,7 +2,7 @@
 
 Status: design approved in conversation on 2026-09-24; this document is the spec for the plan that follows.
 
-Related: the step-1 spec `2026-09-18-kissmirror-core-raw-pypi-design.md` (the store, the engine, the workers, the guides and the matrix, which this step extends and does not repeat) and the HA design `2026-09-18-kissmirror-ha-design.md` (the S3 tier, which the blob tree must fit).
+Related: the step-1 spec `2026-09-18-kissmirror-core-raw-pypi-design.md` (the store, the engine, the workers, the guides and the matrix, which this step extends and does not repeat) and the HA design (the S3 tier, which the blob tree must fit; multi-node operation is a design in progress, not yet published).
 
 ---
 
