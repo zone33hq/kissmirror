@@ -8,16 +8,51 @@ may break what a major one would, and its "Upgrade notes" say how to move.
 
 ## [Unreleased]
 
+The first public release. Everything below is new.
+
 ### Added
 
-- `dashboard: public`: anyone can watch the dashboard's figures while pulls
-  keep needing a token; no package name is shown.
-- Release builds: Linux amd64 and arm64 archives, `.deb` and `.rpm`
-  packages, and a multi-arch image at `ghcr.io/zone33hq/kissmirror`, each
-  signed, with provenance and an SBOM. `SECURITY.md` says how to verify them.
-  Each carries `THIRD_PARTY_LICENSES`, the licences of Go and of every
-  module built into the binary, beside `LICENSE` and `NOTICE` (in
-  `/usr/share/doc/kissmirror/` in the packages and the image).
+- Pull-through caches for raw files, PyPI, npm, Docker/OCI, apt, RPM, apk
+  and Maven, from a catalogue of built-in repositories (Docker Hub, GHCR,
+  ECR Public, Debian, Ubuntu, the RPM distributions, Alpine, Maven Central
+  and more) that `kissmirror init` lists and `kissmirror presets` describes
+  with the hosts each reaches. Fifty requests for one file cost one
+  download, and every reader streams it while it arrives. When an upstream
+  fails, the copy held is served. OCI layers are stored once, whatever
+  registry they came through.
+- Hugging Face Hub pull-through, experimental: huggingface_hub, transformers,
+  datasets, the hf CLI, vLLM and Ollama run through it in the client matrix.
+- Hosted repositories for raw, PyPI, npm and OCI: publishing with the
+  ordinary clients (twine, uv, poetry, npm, pnpm, yarn, docker, podman,
+  buildx, crane, ORAS, Helm, cosign), immutable versions unless a repo
+  allows overwrite, tombstones for deleted keys, PyPI yank, and retention
+  rules with holds (`kissmirror retention`, `hold`, `release`).
+- Client guides on the dashboard, at `/_guides/` and from
+  `kissmirror client-config`: the configuration for each client, with a
+  token variant and a check that traffic goes through the mirror. Each
+  snippet is run verbatim by a row of the client matrix. Nexus's
+  `/repository/<name>/` URLs are accepted for PyPI, npm and Maven.
+- Users, service accounts, groups with per-repo grants, and tokens that can
+  be capped at read, limited to some repos and given an expiry. They are
+  managed with `kissmirror user`, `sa`, `group` and `token` through an
+  admin listener that is loopback-only, and moved between instances with
+  `kissmirror auth export` and `import`. `kissmirror access` shows anyone's
+  effective rights.
+- The admin UI at `/_admin/`, for a signed-in administrator: identities,
+  tokens, cached and hosted objects, the audit log.
+- A hash-chained audit log of every write under `audit/`, copied to the
+  server's log for a SIEM; `kissmirror audit verify` checks the chain.
+- The dashboard, with per-repo figures, upstream health and an hourly curve;
+  `/_status` as JSON, `/_metrics` for Prometheus and a Grafana board in
+  `contrib/grafana/`. `dashboard: public`: anyone can watch the dashboard's
+  figures while pulls keep needing a token; no package name is shown.
+- A read-only MCP endpoint at `/_mcp` for agents holding a token: status,
+  events, repos, cached objects and guides, plus rights and audit records
+  for an administrator's token.
+- Space management: `cleanup.max_size`, `unused_days` and `min_free`, and a
+  pass-through mode that keeps builds working when the disk is full.
+  `kissmirror index verify`, `rebuild` and `restamp` check and repair a data
+  directory offline.
 - Tunnel repos: KissMirror can open HTTPS tunnels (CONNECT) to an allowlist
   of hosts written in the configuration, for the accounts granted the repo by
   name, so that an isolated network needs one way out. Off unless
@@ -35,10 +70,13 @@ may break what a major one would, and its "Upgrade notes" say how to move.
   open and their volume, and `/_status` entries for tunnel repos carry
   `"type": "tunnel"` and a `tunnel` object with those figures. Each tunnel
   repo's guide has snippets for curl, wget, Python, Go, git and ACME clients.
-
-### Fixed
-
 - An image pulled through one container repo, then through `ecr-public`, is
-  served again: ECR Public answers 401 to every HEAD of a blob, which
-  KissMirror took for a refusal, so the second pull failed with "unknown
-  blob". The blob is now downloaded through `ecr-public` instead.
+  served: ECR Public answers 401 to every HEAD of a blob, so the blob is
+  downloaded through `ecr-public` rather than taken for refused.
+- Release builds: Linux amd64 and arm64 archives, `.deb` and `.rpm`
+  packages with a systemd unit, and a multi-arch image at
+  `ghcr.io/zone33hq/kissmirror`, each signed, with provenance and an SBOM.
+  `SECURITY.md` says how to verify them. Each carries
+  `THIRD_PARTY_LICENSES`, the licences of Go and of every module built into
+  the binary, beside `LICENSE` and `NOTICE` (in `/usr/share/doc/kissmirror/`
+  in the packages and the image).
