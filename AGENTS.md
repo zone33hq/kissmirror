@@ -1,15 +1,17 @@
 # Notes for coding agents
 
 KissMirror is a pull-through cache and artifact repository for raw, PyPI, npm,
-OCI, apt, RPM, apk and Maven: one static Go binary, one data directory, one
-YAML file. Humans: [CONTRIBUTING.md](./CONTRIBUTING.md) is the full version.
+OCI, apt, RPM, apk, Maven and, experimental, the Hugging Face Hub: one static
+Go binary, one data directory, one YAML file. Humans: [CONTRIBUTING.md](./CONTRIBUTING.md) is the full version.
 
 ## Before you write code
 
 - Read the spec for the area under `docs/superpowers/specs/`. Its numbered
   sections (`§`) are what code comments and commit messages cite.
-- Do not read `docs/superpowers/plans/` as documentation: the code in a plan
-  is the code as it was the day it was written. `internal/` is the truth.
+- The implementation plans are archived on the `archive/plans` branch
+  (https://github.com/zone33hq/kissmirror/tree/archive/plans/docs/superpowers/plans).
+  Do not read them as documentation: the code in a plan is the code as it
+  was the day it was written. `internal/` is the truth.
 - A change of behaviour a spec describes is a spec change first. Say so
   instead of coding around it.
 

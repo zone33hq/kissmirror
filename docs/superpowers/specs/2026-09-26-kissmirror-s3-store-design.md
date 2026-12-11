@@ -2,7 +2,7 @@
 
 Status: design approved in conversation on 2026-09-26; this document is the spec for the plan that follows.
 
-Related: the step-1 spec `2026-09-18-kissmirror-core-raw-pypi-design.md` (§4.5 the commit protocol, §6.6 fills, §9 the index and access stamps, §10 cleanup), the OCI spec `2026-09-24-kissmirror-oci-design.md` (§6 shared blobs and their references), the auth spec `2026-09-25-kissmirror-auth-design.md` (grants and tokens), the HA design `2026-09-18-kissmirror-ha-design.md` (§3 and §5, which this spec replaces for a single node; §6.2, multi-node coordination, stays with the HA step).
+Related: the step-1 spec `2026-09-18-kissmirror-core-raw-pypi-design.md` (§4.5 the commit protocol, §6.6 fills, §9 the index and access stamps, §10 cleanup), the OCI spec `2026-09-24-kissmirror-oci-design.md` (§6 shared blobs and their references), the auth spec `2026-09-25-kissmirror-auth-design.md` (grants and tokens), the HA design, a design in progress for multi-node operation that is not yet published (§3 and §5, which this spec replaces for a single node; §6.2, multi-node coordination, stays with the HA step).
 
 Depends on: **hosted repositories on the local filesystem** (the next step, not yet specified). This spec stores what the hosted step writes; it does not define uploads, records or retention. The hosted step lays out its records so that they map one to one onto the bucket keys of §3.2.
 

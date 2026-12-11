@@ -73,8 +73,8 @@ nfpms:
     package_name: kissmirror
     vendor: Zone33 Technologies SASU
     homepage: https://github.com/zone33hq/kissmirror
-    maintainer: Zone33 Technologies <jonathan@zone33.fr>
-    description: A pull-through cache and artifact repository for PyPI, npm, OCI, apt, RPM, apk, Maven and raw, in one binary.
+    maintainer: KissMirror maintainers <contact@zone33.fr>
+    description: A pull-through cache and artifact repository for PyPI, npm, OCI, apt, RPM, apk, Maven, raw and (experimental) the Hugging Face Hub, in one binary.
     license: Apache-2.0
     formats: [deb, rpm]
     bindir: /usr/bin

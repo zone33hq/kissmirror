@@ -2,7 +2,7 @@
 
 Status: design approved in conversation on 2026-09-25; this document is the spec for the plan that follows.
 
-Related: the step-1 spec `2026-09-18-kissmirror-core-raw-pypi-design.md` (§4.5 the commit protocol, §11 the listeners, admin API, dashboard, logs and guides, §13 the client matrix), the step-2 spec `2026-09-24-kissmirror-oci-design.md` (§4 the `/v2/` routing, §4.4 the repo listeners), the step-3 spec `2026-09-25-kissmirror-admin-ui-design.md` (§6 sign-in, sessions, CSRF, the `Authenticator` seam), the defaults spec `2026-09-25-kissmirror-defaults-first-run-design.md` (repos listed in `repos:`), and the HA design `2026-09-18-kissmirror-ha-design.md` (§7, PostgreSQL later).
+Related: the step-1 spec `2026-09-18-kissmirror-core-raw-pypi-design.md` (§4.5 the commit protocol, §11 the listeners, admin API, dashboard, logs and guides, §13 the client matrix), the step-2 spec `2026-09-24-kissmirror-oci-design.md` (§4 the `/v2/` routing, §4.4 the repo listeners), the step-3 spec `2026-09-25-kissmirror-admin-ui-design.md` (§6 sign-in, sessions, CSRF, the `Authenticator` seam), the defaults spec `2026-09-25-kissmirror-defaults-first-run-design.md` (repos listed in `repos:`), and the HA design (§7, PostgreSQL later; multi-node operation is a design in progress, not yet published).
 
 ---
 

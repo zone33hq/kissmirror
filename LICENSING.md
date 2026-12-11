@@ -7,6 +7,17 @@ SASU.
 One licence, one repository, one binary, everything in it. There is no
 open-core split and no paid edition holding features back.
 
+One exception, in the other direction: `internal/xz` is a patched copy of
+[xi2/xz](https://github.com/xi2/xz), an xz decoder that its authors placed
+in the public domain, and it keeps that status
+([`internal/xz/README.md`](./internal/xz/README.md) says why it is copied
+and what changed). Test fixtures under `testdata/` directories include data
+captured from public sources, such as repository metadata of Linux
+distributions and the manifests of the OCI conformance suite; tests read
+them, and the binary does not contain them. Release archives and packages
+carry `THIRD_PARTY_LICENSES`, the licences of Go and of every module built
+into the binary.
+
 ## What that means for you
 
 Run it, read it, modify it, embed it, ship it, host it — for anything,

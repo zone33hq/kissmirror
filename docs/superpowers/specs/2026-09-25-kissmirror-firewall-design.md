@@ -2,7 +2,7 @@
 
 Status: design approved in conversation on 2026-09-25; this document is the spec for the plans that follow. Amended on 2026-09-28 (§16): an ICAP driver for file scans, content scans for package files, subjects for RPM, apk and Maven, the verdict at sealing.
 
-Related: the step-1 spec `2026-09-18-kissmirror-core-raw-pypi-design.md` (§6 the fill and page flights, §11 the admin API, dashboard and logs, §13 the client matrix), the OCI spec `2026-09-24-kissmirror-oci-design.md` (§6 manifests and blobs, §8 platforms), the npm spec `2026-09-25-kissmirror-npm-design.md`, the apt spec `2026-09-25-kissmirror-apt-design.md`, the auth spec `2026-09-25-kissmirror-auth-design.md` (§4.2 grants, §8 the audit log, §9 MCP), the HA design `2026-09-18-kissmirror-ha-design.md` (§7.1 compliance processing), and VISION.md §4 (no built-in scanning).
+Related: the step-1 spec `2026-09-18-kissmirror-core-raw-pypi-design.md` (§6 the fill and page flights, §11 the admin API, dashboard and logs, §13 the client matrix), the OCI spec `2026-09-24-kissmirror-oci-design.md` (§6 manifests and blobs, §8 platforms), the npm spec `2026-09-25-kissmirror-npm-design.md`, the apt spec `2026-09-25-kissmirror-apt-design.md`, the auth spec `2026-09-25-kissmirror-auth-design.md` (§4.2 grants, §8 the audit log, §9 MCP), the HA design (§7.1 compliance processing; multi-node operation is a design in progress, not yet published), and VISION.md §4 (no built-in scanning).
 
 ---
 

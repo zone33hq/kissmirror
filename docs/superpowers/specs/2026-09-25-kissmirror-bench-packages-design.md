@@ -6,7 +6,7 @@ Date: 2026-09-25. Status: approved; drafted code first as Plan M and amended aft
 
 The load generator measures raw files (step 1) and container images (the OCI
 scenario, `2026-09-25-kissmirror-bench-oci-design.md`, first record
-`bench/results/358c443-dirty-2026-09-25-oci.md`: 9.5 Gbit/s over HTTP and
+`bench/results/archive/358c443-dirty-2026-09-25-oci.md`: 9.5 Gbit/s over HTTP and
 HTTPS, link-bound). The three package formats the mirror also serves have no
 figure. A survey of the code (2026-09-25) found where they differ from raw:
 
