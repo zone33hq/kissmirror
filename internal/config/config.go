@@ -305,6 +305,11 @@ type Upstream struct {
 	// BlobHosts (oci) lists the hosts blob downloads are known to redirect
 	// to. Informational (OCI spec §7.2): blob redirects follow any HTTPS host.
 	BlobHosts []string `yaml:"blob_hosts,omitempty"`
+	// TokenRealms (oci) lists the hosts, other than the upstream's own,
+	// whose token realm is sent the upstream's credentials (OCI spec §17):
+	// auth.docker.io for Docker Hub. A realm on another host is asked for
+	// an anonymous token.
+	TokenRealms []string `yaml:"token_realms,omitempty"`
 	// Services (npm) marks the upstream that audit and search requests are
 	// forwarded to (npm spec §4.5, §5.2): the first upstream with it set. The
 	// public registry's preset sets it; a private registry does not, so that a

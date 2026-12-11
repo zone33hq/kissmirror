@@ -38,6 +38,16 @@ may break what a major one would, and its "Upgrade notes" say how to move.
 
 ### Fixed
 
+- A container registry's credentials go only to a token realm on the
+  registry's own host, or on a host listed in the upstream's new
+  `token_realms` key (the `docker.io` preset lists `auth.docker.io`), and a
+  401 from a file host or a redirect target is no longer answered with a
+  token request: such a host could name a realm and receive the credentials.
+  Upgrade note: a private registry with credentials whose realm is on
+  another host (GitLab's `registry.gitlab.com` uses `gitlab.com`) needs
+  that host in `token_realms`; until then it is asked anonymously, and the
+  error says so.
+
 - Every answer of a repo now carries `Content-Security-Policy: default-src
   'none'; sandbox` and `X-Content-Type-Options: nosniff`: an HTML or SVG file
   fetched through a proxy repo could otherwise run scripts as the admin UI's

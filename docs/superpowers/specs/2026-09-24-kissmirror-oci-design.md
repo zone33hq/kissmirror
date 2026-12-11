@@ -124,6 +124,7 @@ All seven are enabled by default (decision of 2026-09-24): a cache fetches only 
 | `aliases` | any repo | path prefixes, §4.4 |
 | `library_prefix` | preset or upstream | single-segment names get `library/`, §4.2 |
 | `blob_hosts` | preset or upstream | known redirect targets, §7.2 |
+| `token_realms` | preset or upstream | hosts other than the upstream's whose token realm gets its credentials, §17 |
 | `ttl` | upstream | freshness of **tags**; blobs and manifests by digest are immutable. Default `30s` |
 | `not_found_ttl` | upstream | as step 1; applies to manifests and tags. Default `10m` |
 | `oci.default_repo` | top level | the repo that owns bare `/v2/<name>`; must be an enabled oci repo |
@@ -323,3 +324,8 @@ The code of Plan E was drafted, reviewed with a live probe and fixed before this
 
 - **§6.3, Accept (Plan T).** A manifest request forwards every `Accept` line joined with `, ` (the hosted OCI plan's ruling S18), bounded at 8 KiB: a longer value is replaced by the four manifest types the mirror sends for a tag. nvcr.io answers a manifest by digest 404 unless `Accept` lists its type, and dockerd sends one line per type.
 - **§7.1, challenges (Plan U).** A `WWW-Authenticate: Bearer` whose realm is not an absolute http(s) URL is no challenge (the Hugging Face Hub answers every anonymous refusal with `realm="Authentication required"`). A registry that sends such a realm with a 401 has that 401 read as not found: negatively cached, the next candidate asked, the breaker not told. It was a 502. No known registry does this.
+
+## 17. Amendments after the security review (2026-12-11)
+
+- **§7.1, whose challenge.** Only a 401 whose final URL is on the upstream's own host name is a challenge. A file host or a host a redirect led to may answer 401 with a Bearer challenge; it is the answer, as it came, and no token is asked for. Such a host never receives a token anyway (credentials and tokens go to the upstream's host only, §7.2), so answering its challenge bought nothing and let it name the realm the credentials were sent to.
+- **§7.1, whose realm gets the credentials.** The upstream's `auth` goes to a realm on the upstream's own host name (ghcr.io, quay.io, gcr.io and Artifact Registry, public.ecr.aws, nvcr.io, Harbor, Nexus, Artifactory, ACR, the e2e fixtures), or on a host its new key **`token_realms`** lists (oci only, preset or upstream, an explicit `[]` narrows the preset's as `blob_hosts` does, `config show` writes it on every oci upstream). The `docker.io` preset lists `auth.docker.io`. Any other realm is asked for a token anonymously, which is how every public image is pulled, so an untrusted realm changes nothing for anonymous use. When the upstream has credentials and such a realm answers 401 or 403, the answer is an upstream error that names `token_realms`, not a "not found": a registry whose realm is elsewhere (GitLab's `registry.gitlab.com` with its realm on `gitlab.com`, a distribution registry with a separate token server) needs its realm listed, and must say so rather than show every private image as gone.

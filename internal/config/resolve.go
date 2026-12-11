@@ -366,7 +366,7 @@ func resolveRepo(name string, rr *rawRepo, unusedDays int, presets map[string]ra
 }
 
 func resolveUpstream(where string, ru *rawUpstream, format string, presets map[string]rawPreset, getenv func(string) (string, bool)) (*Upstream, error) {
-	u := &Upstream{Preset: ru.Preset, Name: ru.Name, URL: ru.URL, Names: ru.Names, FileHosts: ru.FileHosts, BlobHosts: ru.BlobHosts}
+	u := &Upstream{Preset: ru.Preset, Name: ru.Name, URL: ru.URL, Names: ru.Names, FileHosts: ru.FileHosts, BlobHosts: ru.BlobHosts, TokenRealms: ru.TokenRealms}
 	ttl, notFound, maxDownloads, libraryPrefix, services := ru.TTL, ru.NotFoundTTL, ru.MaxDownloads, ru.LibraryPrefix, ru.Services
 	if ru.Preset != "" {
 		p, ok := presets[ru.Preset]
@@ -400,6 +400,9 @@ func resolveUpstream(where string, ru *rawUpstream, format string, presets map[s
 		}
 		if u.BlobHosts == nil {
 			u.BlobHosts = p.BlobHosts
+		}
+		if u.TokenRealms == nil {
+			u.TokenRealms = p.TokenRealms
 		}
 		if services == nil {
 			services = p.Services
@@ -457,6 +460,9 @@ func resolveUpstream(where string, ru *rawUpstream, format string, presets map[s
 	}
 	if len(u.BlobHosts) > 0 && format != FormatOCI {
 		return nil, fmt.Errorf("%s: blob_hosts only applies to oci repos", where)
+	}
+	if len(u.TokenRealms) > 0 && format != FormatOCI {
+		return nil, fmt.Errorf("%s: token_realms only applies to oci repos", where)
 	}
 	u.Services = services != nil && *services
 	if u.Services && format != FormatNPM {

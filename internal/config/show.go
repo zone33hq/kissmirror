@@ -115,8 +115,8 @@ func (c *Config) Show(w io.Writer) error {
 	return enc.Close()
 }
 
-// showOCIUpstreams writes library_prefix and blob_hosts on every upstream of
-// an oci repo, false and empty included. The Upstream fields omit them when
+// showOCIUpstreams writes library_prefix, blob_hosts and token_realms on
+// every upstream of an oci repo, false and empty included. The Upstream fields omit them when
 // empty, so that pypi and raw upstreams do not carry keys of another format;
 // an oci upstream must carry them, because an explicit false or [] overrides
 // its preset, and a reload of Show's output would otherwise give the preset's
@@ -129,23 +129,30 @@ func showOCIUpstreams(repo *yaml.Node, ups []*Upstream) error {
 	for i, up := range ups {
 		node := list.Content[i]
 		// Removed and written again, so that every oci upstream shows the
-		// two keys in the same order whether or not they were empty.
+		// three keys in the same order whether or not they were empty.
 		mapDelete(node, "library_prefix")
 		mapDelete(node, "blob_hosts")
+		mapDelete(node, "token_realms")
 		var prefix yaml.Node
 		if err := prefix.Encode(up.LibraryPrefix); err != nil {
 			return err
 		}
-		hosts := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
-		if len(up.BlobHosts) == 0 {
-			hosts.Style = yaml.FlowStyle // "[]", as file_hosts shows it
-		}
-		for _, h := range up.BlobHosts {
-			hosts.Content = append(hosts.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: h})
-		}
-		node.Content = append(node.Content, scalarKey("library_prefix"), &prefix, scalarKey("blob_hosts"), hosts)
+		node.Content = append(node.Content, scalarKey("library_prefix"), &prefix,
+			scalarKey("blob_hosts"), hostList(up.BlobHosts), scalarKey("token_realms"), hostList(up.TokenRealms))
 	}
 	return nil
+}
+
+// hostList is a list of host names as Show writes it, "[]" when empty.
+func hostList(hosts []string) *yaml.Node {
+	n := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	if len(hosts) == 0 {
+		n.Style = yaml.FlowStyle // "[]", as file_hosts shows it
+	}
+	for _, h := range hosts {
+		n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: h})
+	}
+	return n
 }
 
 // showNPMUpstreams writes services on every upstream of an npm repo, false

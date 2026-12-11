@@ -395,11 +395,21 @@ func (c *Client) OwnHost(u *url.URL) bool {
 	return u != nil && u.Scheme == c.base.Scheme && strings.EqualFold(u.Host, c.base.Host)
 }
 
+// ownHostName reports whether u is on the upstream's host name, whatever its
+// scheme and port: the hosts checkRedirect keeps the credentials for, whose
+// challenges and token realms speak for the upstream (OCI spec §17).
+func (c *Client) ownHostName(u *url.URL) bool {
+	return u != nil && strings.EqualFold(u.Hostname(), c.base.Hostname())
+}
+
 // do sends one request, and answers a Bearer challenge once (OCI spec
 // §7.1): a 401 that names a token realm fetches a token for its scope, and
 // the request is sent again with it. A token already held for the image the
 // URL names goes with the first attempt, so that a registry challenges once
-// per scope and not once per request. A second 401 is the upstream's answer
+// per scope and not once per request. Only a 401 from the upstream's own
+// host name is a challenge (OCI spec §17): a file host or a redirect target
+// never gets the token anyway, and answering its challenge would let it
+// name the realm the credentials go to. A second 401 is the upstream's answer
 // and is returned as it is; so is a 401 that names no realm, which is the
 // Basic auth of step 1. A realm that refuses the scope (a 403, or a 401 to a
 // request without credentials) leaves the first 401 as the answer, without
@@ -420,7 +430,7 @@ func (c *Client) do(ctx context.Context, method, rawurl string, header http.Head
 		return resp, err
 	}
 	ch, ok := parseChallenge(resp.Header)
-	if !ok {
+	if !ok || resp.Request == nil || !c.ownHostName(resp.Request.URL) {
 		return resp, nil
 	}
 	// The challenge is replaced by the retry: nobody reads its body, and a

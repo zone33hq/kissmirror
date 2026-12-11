@@ -46,6 +46,15 @@ func TestBuiltinOCIRepos(t *testing.T) {
 		if up.LibraryPrefix != w.libraryPrefix || !reflect.DeepEqual(up.BlobHosts, w.blobHosts) {
 			t.Errorf("%s: library_prefix %v, blob_hosts %#v", name, up.LibraryPrefix, up.BlobHosts)
 		}
+		// Only Docker Hub's realm is on another host than its registry
+		// (OCI spec §17).
+		var realms []string
+		if name == "docker" {
+			realms = []string{"auth.docker.io"}
+		}
+		if !reflect.DeepEqual(up.TokenRealms, realms) {
+			t.Errorf("%s: token_realms %#v, want %#v", name, up.TokenRealms, realms)
+		}
 		// Tags are fresh for 30 seconds; manifests and blobs by digest never
 		// change (OCI spec §5.2).
 		if up.TTL != (TTL{D: 30 * time.Second}) || up.NotFoundTTL != Duration(10*time.Minute) || up.MaxDownloads != 32 {
@@ -168,6 +177,7 @@ func TestOCIValidationFailures(t *testing.T) {
 		{"library_prefix on raw", "data: /d\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\", library_prefix: true } ] } }\n", "library_prefix only applies to oci repos"},
 		{"library_prefix on pypi", "data: /d\nrepos: { pypi: { upstreams: [ { preset: pypi.org, library_prefix: true } ] } }\n", "library_prefix only applies to oci repos"},
 		{"blob_hosts on raw", "data: /d\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\", blob_hosts: [cdn] } ] } }\n", "blob_hosts only applies to oci repos"},
+		{"token_realms on raw", "data: /d\nrepos: { tools: { format: raw, upstreams: [ { name: a, url: \"https://x/\", token_realms: [auth] } ] } }\n", "token_realms only applies to oci repos"},
 		{"file_hosts on oci", "data: /d\nrepos: { docker: { upstreams: [ { preset: docker.io, file_hosts: [cdn] } ] } }\n", "file_hosts only applies to pypi, npm, apt, apk, rpm and maven repos"},
 		{"forever on oci", "data: /d\nrepos: { docker: { upstreams: [ { preset: docker.io, ttl: forever } ] } }\n", `"forever" is only allowed for raw`},
 		{"oci preset on pypi", "data: /d\nrepos: { pypi: { upstreams: [ { preset: docker.io } ] } }\n", "is for format"},
@@ -258,7 +268,7 @@ repos:
     format: oci
     listen: ":8082"
     upstreams:
-      - { preset: docker.io, library_prefix: false, blob_hosts: [] }
+      - { preset: docker.io, library_prefix: false, blob_hosts: [], token_realms: [] }
   pypi:
     aliases: ["/repository/pypi-all"]
 `, nil)
@@ -269,8 +279,8 @@ repos:
 	for _, want := range []string{
 		"oci:\n  default_repo: hub\n",
 		"listen: :8082", "- /repository/pypi-all",
-		"library_prefix: false", "blob_hosts: []",
-		"library_prefix: true", "- production.cloudflare.docker.com",
+		"library_prefix: false", "blob_hosts: []", "token_realms: []",
+		"library_prefix: true", "- production.cloudflare.docker.com", "- auth.docker.io",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("Show output lacks %q:\n%s", want, out)
@@ -281,7 +291,7 @@ repos:
 	if end := strings.Index(pypiPart, "  quay:"); end > 0 {
 		pypiPart = pypiPart[:end]
 	}
-	if strings.Contains(pypiPart, "library_prefix") || strings.Contains(pypiPart, "blob_hosts") {
+	if strings.Contains(pypiPart, "library_prefix") || strings.Contains(pypiPart, "blob_hosts") || strings.Contains(pypiPart, "token_realms") {
 		t.Errorf("a pypi upstream shows oci keys:\n%s", pypiPart)
 	}
 	again, err := loadString(t, out, nil)
@@ -292,8 +302,8 @@ repos:
 		t.Fatalf("Show is not stable:\n%s\n---\n%s", out, second)
 	}
 	up := again.Repo("hub").Upstreams[0]
-	if up.LibraryPrefix || up.BlobHosts == nil || len(up.BlobHosts) != 0 {
-		t.Errorf("after a reload: library_prefix %v, blob_hosts %#v", up.LibraryPrefix, up.BlobHosts)
+	if up.LibraryPrefix || up.BlobHosts == nil || len(up.BlobHosts) != 0 || up.TokenRealms == nil || len(up.TokenRealms) != 0 {
+		t.Errorf("after a reload: library_prefix %v, blob_hosts %#v, token_realms %#v", up.LibraryPrefix, up.BlobHosts, up.TokenRealms)
 	}
 	if again.OCI.DefaultRepo != "hub" || again.Repo("hub").Listen != ":8082" {
 		t.Errorf("after a reload: %+v", again.OCI)

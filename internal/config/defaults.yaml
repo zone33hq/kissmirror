@@ -73,6 +73,9 @@ presets:
     # and a client that names nginx alone must reach the same object.
     library_prefix: true
     blob_hosts: [production.cloudflare.docker.com]
+    # Docker Hub's realm is not on the registry's host: an account's
+    # credentials, which raise the pull limit, go to it (OCI spec §17).
+    token_realms: [auth.docker.io]
   ghcr.io:
     format: oci
     url: https://ghcr.io/

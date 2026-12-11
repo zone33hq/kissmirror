@@ -277,6 +277,21 @@ func refusedAnswer(challenged *http.Response) *http.Response {
 	}
 }
 
+// trustedRealm reports whether a realm may be sent the upstream's
+// credentials: on the upstream's host name, or on a host of its
+// token_realms (OCI spec §17).
+func (c *Client) trustedRealm(u *url.URL) bool {
+	if c.ownHostName(u) {
+		return true
+	}
+	for _, h := range c.Upstream.TokenRealms {
+		if strings.EqualFold(h, u.Hostname()) {
+			return true
+		}
+	}
+	return false
+}
+
 // refusedScope reports whether a realm's answer refuses the scope rather
 // than failing (OCI spec §7.1): a 403 always, a 401 only when no credentials
 // went with the request. A 401 to credentials is the realm refusing them
@@ -291,8 +306,12 @@ func refusedScope(status int, sentCredentials bool) bool {
 // registry, which every public registry follows). The realm's host is
 // neither the upstream's nor a file host, and it is allowed all the same:
 // the upstream named it. The upstream's basic credentials go with the
-// request, which is how an account raises Docker Hub's pull limit; an https
-// upstream never sends them to a plain http realm. Neither the credentials,
+// request, which is how an account raises Docker Hub's pull limit, but only
+// to a realm on the upstream's host name or on a host its token_realms lists
+// (OCI spec §17): any other realm is asked anonymously, which is how a
+// public image is pulled, and its refusal is then an error that says so
+// rather than a "not found". An https upstream never sends them to a plain
+// http realm. Neither the credentials,
 // nor the token, nor the query of the request (the scope names an image)
 // reach an error, a log line or an event. A realm that refuses the scope
 // (refusedScope) is a *realmRefusedError, which is not a failure of the
@@ -324,10 +343,14 @@ func (c *Client) fetchToken(ctx context.Context, ch challenge) (string, time.Dur
 		return "", 0, fmt.Errorf("upstream %s/%s: token request: %w", c.Repo, c.Upstream.Name, err)
 	}
 	req.Header.Set("User-Agent", "kissmirror/"+buildinfo.Version)
-	sentCredentials := false
+	sentCredentials, withheld := false, false
 	if a := c.Upstream.Auth; a != nil && a.Password() != "" {
-		req.SetBasicAuth(a.Username, a.Password())
-		sentCredentials = true
+		if c.trustedRealm(u) {
+			req.SetBasicAuth(a.Username, a.Password())
+			sentCredentials = true
+		} else {
+			withheld = true
+		}
 	}
 	start := time.Now()
 	resp, err := c.http.Do(req)
@@ -348,7 +371,10 @@ func (c *Client) fetchToken(ctx context.Context, ch challenge) (string, time.Dur
 	if resp.StatusCode != http.StatusOK {
 		Drain(resp.Body)
 		err := fmt.Errorf("upstream %s/%s: the token realm %s answered %d", c.Repo, c.Upstream.Name, u.Host, resp.StatusCode)
-		if refusedScope(resp.StatusCode, sentCredentials) {
+		if withheld && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+			err = fmt.Errorf("%w without the upstream's credentials, which go only to its own host or to the hosts of its token_realms: list %s there if it is the registry's realm",
+				err, u.Hostname())
+		} else if refusedScope(resp.StatusCode, sentCredentials) {
 			// An answer about the image, not a failure of the upstream:
 			// counted as a request, neither remembered nor announced.
 			c.count(codeClass(resp.StatusCode), false, nil)
