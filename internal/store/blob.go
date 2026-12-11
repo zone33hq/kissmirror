@@ -227,7 +227,7 @@ func (s *FS) commitBlob(id ID, tmp string, m *Meta, sidecar []byte) error {
 	if id.Hosted() {
 		if err := s.syncDirs(filepath.Dir(blob), s.blobs); err != nil {
 			if placed {
-				s.dropUnreferenced(context.Background(), m.SHA256)
+				_ = s.dropUnreferenced(context.Background(), m.SHA256) // an orphan the collection removes
 			}
 			return failed("commit", id, err)
 		}
@@ -238,7 +238,7 @@ func (s *FS) commitBlob(id ID, tmp string, m *Meta, sidecar []byte) error {
 			// The blob this commit placed would otherwise wait an hour as an
 			// orphan. It stays only when another repo's reference was already
 			// waiting for exactly these bytes, which the count finds.
-			s.dropUnreferenced(context.Background(), m.SHA256)
+			_ = s.dropUnreferenced(context.Background(), m.SHA256)
 		}
 		return err
 	}

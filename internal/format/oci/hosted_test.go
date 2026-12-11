@@ -162,7 +162,7 @@ func TestHostedChunkedUpload(t *testing.T) {
 	all := "0123456789"
 	resp, text = g.do(http.MethodPut, first+"?digest="+digestOf([]byte(all)), strings.NewReader("56789"), "Content-Range", "5-9")
 	g.want(resp, text, http.StatusCreated, "")
-	resp, text = g.do(http.MethodGet, "/v2/apps/app/blobs/"+digestOf([]byte(all)), nil)
+	_, text = g.do(http.MethodGet, "/v2/apps/app/blobs/"+digestOf([]byte(all)), nil)
 	if text != all {
 		t.Fatalf("the blob: %q", text)
 	}

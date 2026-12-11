@@ -25,7 +25,7 @@ const DrainLimit = 64 << 10
 
 // Drain reads and discards up to DrainLimit bytes of a body the caller is
 // done with. The caller still closes the body.
-func Drain(body io.Reader) { io.CopyN(io.Discard, body, DrainLimit) }
+func Drain(body io.Reader) { _, _ = io.CopyN(io.Discard, body, DrainLimit) }
 
 // retryDelays are the waits before the second and third attempts of a page
 // request (spec §7.1).

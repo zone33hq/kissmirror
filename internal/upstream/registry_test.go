@@ -523,8 +523,7 @@ func trustTLS(t *testing.T, srv *httptest.Server) config.Egress {
 // basic credentials sent in clear: the realm is refused.
 func TestAPlainHTTPRealmOfAnHTTPSUpstreamIsRefused(t *testing.T) {
 	ts := newTokenServer(t, "tok-1")
-	var reg *httptest.Server
-	reg = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	reg := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="`+ts.URL+`/token",service="registry.test",scope="repository:x:pull"`)
 		w.WriteHeader(http.StatusUnauthorized)
 	}))

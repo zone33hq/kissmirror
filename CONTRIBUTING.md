@@ -46,6 +46,7 @@ Go 1.26, nothing else for the unit tests.
 - `make build` produces `bin/kissmirror`.
 - `make test` runs the whole unit suite with the race detector.
 - `make vet` runs `go vet` on every build tag and checks `gofmt`.
+- `make lint` runs golangci-lint, at the version CI pins, on every build tag.
 - `make fuzz` runs each fuzz target for 20 seconds.
 - `make e2e-quick` runs the subset of the client matrix every pull request
   runs: real clients (pip, npm, docker, apt, …) in containers, against local

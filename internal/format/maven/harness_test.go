@@ -105,12 +105,6 @@ func (u *fakeUpstream) put(p, body string) {
 	u.mu.Unlock()
 }
 
-func (u *fakeUpstream) remove(p string) {
-	u.mu.Lock()
-	delete(u.files, p)
-	u.mu.Unlock()
-}
-
 func (u *fakeUpstream) redirect(p, to string) {
 	u.mu.Lock()
 	u.redirects[p] = to

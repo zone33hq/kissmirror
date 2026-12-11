@@ -578,7 +578,7 @@ func (s *Service) record(c Caller, action, target, result string, detail map[str
 func (s *Service) Login(ctx context.Context, name, password, ip string) (p auth.Principal, mustChange bool, err error) {
 	c := Caller{Principal: auth.Anonymous, Via: audit.ViaUI, IP: ip}
 	fail := func(why string) (auth.Principal, bool, error) {
-		s.log.Write(ctx, s.record(c, audit.ActionLogin, "", audit.ResultFailed,
+		_ = s.log.Write(ctx, s.record(c, audit.ActionLogin, "", audit.ResultFailed,
 			map[string]any{"name": printable(name, 64), "reason": why}))
 		return auth.Principal{}, false, ErrInvalidCredentials
 	}
@@ -615,7 +615,7 @@ func (s *Service) Login(ctx context.Context, name, password, ip string) (p auth.
 // Logout records a sign-out, best effort: the session ends whether or not
 // the record is written.
 func (s *Service) Logout(ctx context.Context, c Caller) {
-	s.log.Write(ctx, s.record(c, audit.ActionLogout, "", audit.ResultOK, nil))
+	_ = s.log.Write(ctx, s.record(c, audit.ActionLogout, "", audit.ResultOK, nil))
 }
 
 // printable cuts s to n runes and replaces control characters, so that what a

@@ -99,7 +99,7 @@ func (h *repoHandler) requestBody(w http.ResponseWriter, r *http.Request, start 
 	if r.ContentLength > maxServiceBody {
 		return tooLarge()
 	}
-	var in io.Reader = io.LimitReader(r.Body, maxServiceBody+1)
+	in := io.LimitReader(r.Body, maxServiceBody+1)
 	gzipped := false
 	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))) {
 	case "", "identity":

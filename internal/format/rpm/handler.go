@@ -306,7 +306,7 @@ func (h *repoHandler) noteServed(ctx context.Context, up *config.Upstream, root 
 	}
 	obj.Close()
 	h.f.gens.note(k, m.SHA256)
-	h.repomdTable(ctx, up, root, m.SHA256)
+	_, _ = h.repomdTable(ctx, up, root, m.SHA256) // a table it cannot read is the next lookup's to report
 }
 
 // maxAnchorAge caps the max-age of a repomd.xml for a long ttl.

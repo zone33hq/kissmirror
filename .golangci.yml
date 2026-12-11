@@ -1,0 +1,63 @@
+# golangci-lint v2, at the version the Makefile pins (make lint). go vet
+# and gofmt stay in make vet; this adds the checks vet does not make.
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+  settings:
+    errcheck:
+      # Errors nobody can act on, each where the codebase writes them:
+      # an answer to a client that left, a deadline or keep-alive on a conn
+      # whose next read or write reports the same failure, a rollback after
+      # a commit (sql.ErrTxDone), and output to the CLI's stdout or to a
+      # ResponseWriter through io.WriteString, like fmt.Fprint* below.
+      exclude-functions:
+        - (net/http.ResponseWriter).Write
+        - (net.Conn).SetDeadline
+        - (net.Conn).SetReadDeadline
+        - (net.Conn).SetWriteDeadline
+        - (*net/http.ResponseController).SetReadDeadline
+        - (*net.TCPConn).SetKeepAlive
+        - (*net.TCPConn).SetKeepAlivePeriod
+        - (*database/sql.Tx).Rollback
+        - io.WriteString
+    staticcheck:
+      checks:
+        - all
+        # Suggestions, not defects: De Morgan, tagged switches, embedded
+        # field selectors.
+        - -QF1001
+        - -QF1002
+        - -QF1003
+        - -QF1008
+        # Style rules the codebase does not follow (package comments,
+        # initialisms, receiver names, error strings).
+        - -ST1000
+        - -ST1003
+        - -ST1005
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
+  exclusions:
+    # Close, Flush, os.Remove and fmt.Fprint* unchecked: the preset's list,
+    # the codebase's pattern for best-effort clean-up and CLI output.
+    presets:
+      - std-error-handling
+    rules:
+      # A test's unchecked error is a test that fails later, on what it
+      # checks.
+      - path: _test\.go$
+        linters: [errcheck]
+      - path: ^test/
+        linters: [errcheck]
+      # A port of github.com/xi2/xz (internal/xz/LICENSE) kept close to its
+      # upstream: its style is not ours to change.
+      - path: ^internal/xz/
+        linters: [staticcheck]

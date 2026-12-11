@@ -288,7 +288,7 @@ func liveHFModel(h *hfClient) {
 
 	// The tree: pages linked by an absolute URL whose query is normalised,
 	// xetHash on the LFS entries, a limit above 1 000 refused.
-	resp, body := h.do("GET", "/api/models/"+hfModel+"/tree/"+sha+"?limit=2")
+	resp, _ = h.do("GET", "/api/models/"+hfModel+"/tree/"+sha+"?limit=2")
 	next := regexp.MustCompile(`^<([^>]+)>; rel="next"$`).FindStringSubmatch(resp.Header.Get("Link"))
 	wantNext := "https://huggingface.co/api/models/" + hfModel + "/tree/" + sha + "?expand=false&recursive=false&limit=2&cursor="
 	if resp.StatusCode != 200 || next == nil || !strings.HasPrefix(next[1], wantNext) {
@@ -296,7 +296,7 @@ func liveHFModel(h *hfClient) {
 	} else if resp, _ = h.do("GET", next[1]); resp.StatusCode != 200 {
 		t.Errorf("the next page: %d", resp.StatusCode)
 	}
-	resp, body = h.do("GET", "/api/models/"+hfModel+"/tree/"+sha+"?recursive=true")
+	_, body := h.do("GET", "/api/models/"+hfModel+"/tree/"+sha+"?recursive=true")
 	var entries []struct {
 		Type    string          `json:"type"`
 		LFS     json.RawMessage `json:"lfs"`

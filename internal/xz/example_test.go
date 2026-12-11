@@ -13,7 +13,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"log"
 	"os"
 	"path/filepath"
@@ -23,7 +22,7 @@ import (
 
 func ExampleNewReader() {
 	// load some XZ data into memory
-	data, err := ioutil.ReadFile(
+	data, err := os.ReadFile(
 		filepath.Join("testdata", "xz-utils", "good-1-check-sha256.xz"))
 	if err != nil {
 		log.Fatal(err)
@@ -45,7 +44,7 @@ func ExampleNewReader() {
 
 func ExampleReader_Multistream() {
 	// load some XZ data into memory
-	data, err := ioutil.ReadFile(
+	data, err := os.ReadFile(
 		filepath.Join("testdata", "xz-utils", "good-1-check-sha256.xz"))
 	if err != nil {
 		log.Fatal(err)

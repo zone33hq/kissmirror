@@ -43,8 +43,6 @@ type fakeUpstream struct {
 	down     bool
 }
 
-func newUpstream(t *testing.T) *fakeUpstream { return newFakeUpstream(t, upstreamSpec{}) }
-
 // newFakeUpstream is newUpstream, over TLS when s.tls is set, and speaking
 // HTTP/2 when s.h2 is also set: the certificate is the one every httptest TLS
 // server shares, which the rig's egress trusts.

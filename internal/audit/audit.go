@@ -567,7 +567,7 @@ func (l *Log) Failure(r Record, group string) {
 	}
 	r.Count = 1
 	l.agg[k] = &aggEntry{first: r, minute: minute}
-	l.append(r, now) // best effort: append has counted and logged a failure
+	_ = l.append(r, now) // best effort: append has counted and logged a failure
 }
 
 // flushDue writes the counts of the minutes that have ended, or of every
@@ -595,7 +595,7 @@ func (l *Log) flushDue(now time.Time, all bool) {
 			r.Detail = map[string]any{}
 		}
 		r.Detail["minute"] = e.minute.Format("2006-01-02T15:04Z")
-		l.append(r, now)
+		_ = l.append(r, now)
 	}
 	if l.overflow > 0 && (all || l.overflowMinute.Before(current)) {
 		// Every failure, auth.failed or auth.refused, that found the minute's
@@ -603,7 +603,7 @@ func (l *Log) flushDue(now time.Time, all bool) {
 		r := Record{Actor: "system", ActorKind: "system", Via: ViaSystem, Action: ActionAuthFailed, Result: ResultFailed,
 			Count: l.overflow, Detail: map[string]any{"overflow": l.overflow, "minute": l.overflowMinute.Format("2006-01-02T15:04Z")}}
 		l.overflow = 0
-		l.append(r, now)
+		_ = l.append(r, now)
 	}
 }
 

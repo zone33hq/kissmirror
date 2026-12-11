@@ -239,16 +239,6 @@ func newRig(t *testing.T, specs ...upstreamSpec) *rig {
 	return g
 }
 
-func (g *rig) upstream(name string) *config.Upstream {
-	for _, up := range g.repo.Upstreams {
-		if up.Name == name {
-			return up
-		}
-	}
-	g.t.Fatalf("no upstream %q", name)
-	return nil
-}
-
 // do performs a request on the front server and reads the whole body.
 func (g *rig) do(method, path string, header ...string) (*http.Response, string, error) {
 	g.t.Helper()

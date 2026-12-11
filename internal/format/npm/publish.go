@@ -545,7 +545,7 @@ func (p *putReader) data() error {
 			return tooLarge("the tarball is larger than the repo's max_upload, %d bytes", p.maxUpload)
 		}
 		p.size += int64(n)
-		sink.Write(out[:n]) // a hash never fails
+		_, _ = sink.Write(out[:n]) // a hash never fails
 		if _, err := p.tarball.Write(out[:n]); err != nil {
 			return fmt.Errorf("%w: %w", ErrTarballWrite, err)
 		}

@@ -216,6 +216,7 @@ func (u *UI) auditFile(w http.ResponseWriter, r *http.Request, v *visit) {
 	h.Set("Content-Type", "application/x-ndjson")
 	h.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="kissmirror-audit-%s%s"`, day, auditExt))
 	// The file is only ever appended to: what is read is a prefix of it,
-	// whole lines but perhaps the last, which verify would say.
-	io.Copy(w, f)
+	// whole lines but perhaps the last, which verify would say. A copy that
+	// fails is a client gone or a truncated download: nobody left to tell.
+	_, _ = io.Copy(w, f)
 }

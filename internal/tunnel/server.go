@@ -589,10 +589,10 @@ func (s *Server) answer(conn net.Conn, status int, line string, hdr []string) bo
 // turn the close into a reset that destroys the answer before it is read.
 func linger(conn net.Conn) {
 	if cw, ok := conn.(closeWriter); ok {
-		cw.CloseWrite()
+		_ = cw.CloseWrite()
 	}
-	conn.SetReadDeadline(time.Now().Add(lingerTime))
-	io.CopyN(io.Discard, conn, 64<<10)
+	_ = conn.SetReadDeadline(time.Now().Add(lingerTime))
+	_, _ = io.CopyN(io.Discard, conn, 64<<10)
 }
 
 // record logs, counts and reports one Record.

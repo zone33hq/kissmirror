@@ -245,7 +245,6 @@ func TestMetadataChecksumOfALargeFile(t *testing.T) {
 	g.up().put(lang3Meta, fits)
 	g.want(lang3Meta, http.StatusOK, "", cache.Miss)
 	g.want(lang3Meta+".sha256", http.StatusOK, computeSum("sha256", []byte(fits)), cache.Hit)
-	fits = ""
 	other := "org/other/lib/maven-metadata.xml"
 	g.up().put(other, strings.Repeat("x", upstream.MaxPage+1))
 	g.want(other, http.StatusOK, "", cache.Miss)

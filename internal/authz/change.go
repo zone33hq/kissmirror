@@ -83,7 +83,7 @@ func (s *Service) refuse(ctx context.Context, c Caller, action, target string, d
 		d[k] = v
 	}
 	d["error"] = err.Error()
-	s.log.Write(ctx, s.record(c, action, target, result, d))
+	_ = s.log.Write(ctx, s.record(c, action, target, result, d))
 	return err
 }
 

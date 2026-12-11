@@ -599,9 +599,8 @@ func TestReconcileKeepsAPublishedHostedObjectThatLostItsSidecar(t *testing.T) {
 	otherBytes := g.putHosted("releases", "a/other-bytes.tgz", 10)
 	stale := g.putHosted("releases", "a/stale-tombstone.tgz", 10)
 	g.index(base)
-	row, _ := g.row(otherBytes)
 	g.putTombstone(otherBytes, strings.Repeat("0", 64), base)
-	row, _ = g.row(stale)
+	row, _ := g.row(stale)
 	g.putTombstone(stale, row.SHA256, base.Add(-time.Hour))
 	kept := []store.ID{noTombstone, otherBytes, stale}
 	objects := map[store.ID]string{}

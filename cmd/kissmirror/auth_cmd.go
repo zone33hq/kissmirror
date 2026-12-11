@@ -349,7 +349,7 @@ func readPassword(stderr io.Writer, name string, fromStdin bool) (string, error)
 		go func() {
 			select {
 			case <-sig:
-				echoTerminal(true)
+				_ = echoTerminal(true)
 				fmt.Fprintln(stderr)
 				os.Exit(130)
 			case <-done:
@@ -360,7 +360,7 @@ func readPassword(stderr io.Writer, name string, fromStdin bool) (string, error)
 		// Restore echo before leaving, ignoring an error: the terminal was left
 		// in -echo by stty before the password was read (if reading failed), and
 		// restoring it is best-effort when one command already failed.
-		defer func() { echoTerminal(true); fmt.Fprintln(stderr) }()
+		defer func() { _ = echoTerminal(true); fmt.Fprintln(stderr) }()
 		line, err := in.ReadString('\n')
 		if err != nil {
 			return "", err
@@ -483,9 +483,7 @@ func runGroup(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(tw, "NAME\tADMIN\tGRANTS\tMEMBERS")
 		for _, g := range res.Groups {
 			var grants, members []string
-			for _, gr := range sortedGrants(g.Grants) {
-				grants = append(grants, gr)
-			}
+			grants = append(grants, sortedGrants(g.Grants)...)
 			for _, m := range g.Members {
 				members = append(members, m.Name)
 			}
@@ -755,7 +753,9 @@ func runAudit(args []string, stdout, stderr io.Writer) int {
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		for _, r := range res.Records {
-			enc.Encode(r)
+			if err := enc.Encode(r); err != nil {
+				return c.finish(err)
+			}
 		}
 	} else {
 		tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
