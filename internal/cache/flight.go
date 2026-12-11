@@ -26,27 +26,18 @@ const pageTimeout = 2 * time.Minute
 // error when ctx ends first.
 func (e *Engine) fetchPage(ctx context.Context, q LookupRequest, up *config.Upstream, header http.Header, held *store.Meta) (*flight, error) {
 	id := q.id(up)
-	e.mu.Lock()
-	if e.closed {
-		e.mu.Unlock()
-		return nil, ErrClosed
-	}
-	fl := e.flights[id]
-	leader := fl == nil
-	if leader {
+	fl, leader, err := e.joinOrLead(id, func() bool {
 		// Nobody is asking: what the caller saw can be one version old,
 		// because the flight that replaced it has just left the table.
-		if m, err := e.store.Stat(e.ctx, id); (err == nil) != (held != nil) || (err == nil && held != nil && !sameCopy(m, held)) {
-			e.mu.Unlock()
-			return nil, errLookAgain
-		}
-		fl = &flight{done: make(chan struct{})}
-		e.flights[id] = fl
-		e.wg.Add(1)
-	} else {
-		e.m.coalesced.Inc(id.Repo)
+		m, err := e.store.Stat(e.ctx, id)
+		return (err == nil) == (held != nil) && (err != nil || held == nil || sameCopy(m, held))
+	})
+	switch {
+	case err != nil:
+		return nil, err
+	case fl == nil:
+		return nil, errLookAgain
 	}
-	e.mu.Unlock()
 
 	if leader {
 		go func() {
@@ -64,6 +55,48 @@ func (e *Engine) fetchPage(ctx context.Context, q LookupRequest, up *config.Upst
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// joinOrLead returns the flight of id, or registers a new one that the
+// caller leads (leader is true; the caller owes e.wg.Done) when still(), the
+// caller's look at the store, finds what it saw. It returns no
+// flight when still() reports a change.
+//
+// still runs outside e.mu, which guards every key's flights: one slow
+// sidecar read must not hold up the misses of other keys. The object's lock
+// keeps it exact instead: a commit of id waits for it, so a flight that
+// committed before the look is seen by it, and one that has not is still in
+// the table when e.mu is taken again, and is joined.
+func (e *Engine) joinOrLead(id store.ID, still func() bool) (fl *flight, leader bool, err error) {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return nil, false, ErrClosed
+	}
+	if fl = e.flights[id]; fl != nil {
+		e.m.coalesced.Inc(id.Repo)
+		e.mu.Unlock()
+		return fl, false, nil
+	}
+	e.mu.Unlock()
+
+	defer e.keys.Lock(id)()
+	ok := still()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	switch {
+	case e.closed:
+		return nil, false, ErrClosed
+	case e.flights[id] != nil:
+		e.m.coalesced.Inc(id.Repo)
+		return e.flights[id], false, nil
+	case !ok:
+		return nil, false, nil
+	}
+	fl = &flight{done: make(chan struct{})}
+	e.flights[id] = fl
+	e.wg.Add(1)
+	return fl, true, nil
 }
 
 // flyPage performs the request of a flight and acts on the answer.
