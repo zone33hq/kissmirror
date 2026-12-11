@@ -281,6 +281,16 @@ func TestPageErrors(t *testing.T) {
 	if _, err := g.eng.Page(ctx, pageRequest(g, "absent"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("got %v", err)
 	}
+	// The upstream holds the page until the caller has been judged: were the
+	// flight's answer ready too, Page's select would pick either at random.
+	release := make(chan struct{})
+	defer close(release)
+	g.ups["up"].handle("/simple/other/", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	if _, err := g.eng.Page(cancelled, pageRequest(g, "other"), nil); !errors.Is(err, context.Canceled) {
