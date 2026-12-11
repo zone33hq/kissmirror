@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -94,6 +95,33 @@ func TestClientReportsTheInstancesMessage(t *testing.T) {
 	res, err := c.Objects(ctx, ObjectsQuery{Repo: "tools", Walk: true})
 	if err != nil || res.Source != "store" {
 		t.Fatalf("%+v, %v", res, err)
+	}
+}
+
+// Something other than KissMirror on the admin port (another service took
+// 127.0.0.1:8081) gets a short error that says so, not its whole page.
+func TestClientNamesAForeignListener(t *testing.T) {
+	page := "<!DOCTYPE html>\n<html><head><title>Some other app</title></head><body>" + strings.Repeat("<p>lorem ipsum</p>", 500) + "</body></html>\n"
+	for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusServiceUnavailable} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(page))
+		}))
+		_, err := New(srv.URL).Status(ctx)
+		srv.Close()
+		if err == nil {
+			t.Fatalf("%d: no error", status)
+		}
+		msg := err.Error()
+		if len(msg) > 400 || !strings.Contains(msg, "does not look like KissMirror") ||
+			!strings.Contains(msg, strconv.Itoa(status)) || !strings.Contains(msg, "<!DOCTYPE html>") {
+			t.Errorf("%d: %d bytes: %s", status, len(msg), msg)
+		}
+		var e *Error
+		if errors.As(err, &e) && e.NotReady() {
+			t.Errorf("%d: a foreign 503 is not an instance that is not ready", status)
+		}
 	}
 }
 
