@@ -38,6 +38,11 @@ may break what a major one would, and its "Upgrade notes" say how to move.
 
 ### Fixed
 
+- Every answer of a repo now carries `Content-Security-Policy: default-src
+  'none'; sandbox` and `X-Content-Type-Options: nosniff`: an HTML or SVG file
+  fetched through a proxy repo could otherwise run scripts as the admin UI's
+  origin in the browser of a signed-in administrator who opened it.
+
 - An image pulled through one container repo, then through `ecr-public`, is
   served again: ECR Public answers 401 to every HEAD of a blob, which
   KissMirror took for a refusal, so the second pull failed with "unknown

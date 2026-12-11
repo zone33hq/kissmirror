@@ -627,3 +627,9 @@ Also deferred: configuration reload without restart, resuming interrupted downlo
 - The company's Nexus hosted PyPI repository serves PEP 503 HTML with relative links and accepts basic authentication. The offline suite imitates this; the real instance is checked during roll-out.
 - The end-to-end suites run the current releases of pip, uv and poetry. HTML rendering keeps older pips working; they are not tested.
 - TTLs use the wall clock.
+
+---
+
+## 17. Amendments after the security review (2026-12-11)
+
+- §6.7, and every answer of every repo of every format (hit, fill, pass-through, page, refusal): **`Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`**, the hosted files' headers (hosted spec §14). A proxy repo serves the upstream's bytes under the upstream's `Content-Type` on the instance's origin, which is the admin UI's (`/_admin/`, a `Path=/` cookie): an HTML or SVG file fetched through a repo would otherwise run as the admin UI's origin and drive it. The server sets both before the format answers, so that no serving path can forget them. Package clients ignore both. `Content-Disposition: attachment` is not added: the sandbox already gives such a page a unique origin, and `curl -J`, `wget --content-disposition` and the Hub's own `Content-Disposition` (AI spec) name files by it.
