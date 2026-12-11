@@ -39,3 +39,21 @@ func TestHelpExitsZero(t *testing.T) {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 }
+
+// Every summary starts in the same column, past the longest command name.
+func TestHelpAlignsTheSummaries(t *testing.T) {
+	_, out, _ := runCLI("help")
+	col := -1
+	for line := range strings.SplitSeq(out, "\n") {
+		if !strings.HasPrefix(line, "  ") {
+			continue
+		}
+		name, rest, _ := strings.Cut(strings.TrimPrefix(line, "  "), " ")
+		at := len(line) - len(strings.TrimLeft(rest, " "))
+		if col == -1 {
+			col = at
+		} else if at != col {
+			t.Errorf("%s: summary at column %d, the first at %d:\n%s", name, at, col, out)
+		}
+	}
+}
