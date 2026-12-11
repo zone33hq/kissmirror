@@ -8,7 +8,7 @@ import (
 	"slices"
 	"sync"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // CatalogueEntry is one built-in repo of the embedded catalogue (defaults
