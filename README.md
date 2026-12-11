@@ -1,13 +1,14 @@
 # KissMirror
 
 A pull-through cache and artifact repository for PyPI, npm, Docker/OCI, apt,
-RPM, apk, Maven and raw files. One static Go binary, one data directory, one
-YAML file kept in git. No quotas, no telemetry, no licence key: Apache-2.0,
-every feature in the one build.
+RPM, apk, Maven, raw files and, experimental, the Hugging Face Hub. One
+static Go binary, one data directory, one YAML file kept in git. No quotas,
+no telemetry, no licence key: Apache-2.0, every feature in the one build.
 
 Point your CI at it and builds keep passing when the upstream is down, fifty
 jobs asking for the same file cost one download, a full disk slows builds
-down but never breaks them, and the cache can be inspected with `ls`.
+down but never breaks them, and the store is plain files on disk, each with
+a JSON sidecar saying where it came from.
 
 ## Quickstart
 
@@ -28,15 +29,23 @@ index-url = http://mirror.example:8080/pypi/simple/
 trusted-host = mirror.example
 ```
 
-That snippet is `kissmirror client-config pypi --env pip`; the same command
-prints the one for uv, poetry, a Dockerfile, GitLab CI, GitHub Actions or
-Jenkins, and Docker Engine is `kissmirror client-config docker --env dockerd`.
+That snippet is part of the pip guide that
+`kissmirror client-config pypi --env pip --host http://mirror.example:8080`
+prints (without `--host`, the guide names the `listen` address). The same
+command prints the guides for uv, poetry, a Dockerfile, GitLab CI, GitHub
+Actions or Jenkins, and Docker Engine's is
+`kissmirror client-config docker --env dockerd`.
 
 Releases ship Linux amd64 and arm64 archives, `.deb` and `.rpm` packages
-with a systemd unit, and the image above; `edge` is the tip of `main`. From
-source: `go build ./cmd/kissmirror && ./kissmirror serve --data ./data`
-(Go 1.26, no C compiler). On macOS the store needs a case-sensitive
-filesystem: use Docker, or add `--allow-case-insensitive-fs` to look around.
+with a systemd unit, and the image above. The `edge` image tag is built from
+the tip of `main` after each passing CI run: it is for testing, not for
+production. From source: `go build ./cmd/kissmirror && ./kissmirror serve
+--data ./data` (Go 1.26, no C compiler).
+
+KissMirror runs on Linux. It also builds and runs on macOS for development;
+there the store needs a case-sensitive filesystem: use Docker, or add
+`--allow-case-insensitive-fs` to look around. Other systems are not
+supported.
 
 ## Formats
 
@@ -45,12 +54,12 @@ filesystem: use Docker, or add `--allow-case-insensitive-fs` to look around.
 | raw | yes | yes | curl, wget, a Dockerfile download step |
 | PyPI | yes | yes | pip, uv, poetry, twine; GitLab CI, GitHub Actions, Jenkins |
 | npm | yes | yes | npm, Yarn 1 and berry, pnpm, Bun |
-| Docker / OCI | yes | yes | Docker Engine, containerd, podman, buildah, skopeo, BuildKit and buildx, kaniko |
+| Docker / OCI | yes | yes | Docker Engine, containerd, podman, skopeo, BuildKit and buildx, kaniko; crane, ORAS, Helm and cosign for hosted repos |
 | apt | yes | later | apt on Debian and Ubuntu; Docker CE, Microsoft, PostgreSQL, NodeSource, Launchpad PPAs, CUDA, the NVIDIA container toolkit, ROCm |
 | RPM | yes | later | dnf on Rocky, AlmaLinux, CentOS Stream, Fedora, Oracle, UBI and Amazon Linux 2023; EPEL, Docker CE, Microsoft, PostgreSQL, NodeSource, HashiCorp |
 | apk | yes | later | apk on Alpine, Wolfi and Chainguard |
 | Maven | yes | later | Maven, Gradle, sbt; Central, Google, the Gradle plugin portal |
-| Hugging Face Hub | yes, experimental | no | huggingface_hub, transformers, datasets, the hf CLI, vLLM |
+| Hugging Face Hub | yes, experimental | no | huggingface_hub, transformers, datasets, the hf CLI, vLLM, Ollama |
 
 Every row above is a real client run against a real KissMirror in
 `test/e2e/matrix.yaml`, and every snippet a guide shows is one of those rows.
@@ -105,9 +114,11 @@ repository's own path.
 
 - **The data directory is the whole state.** Store, sidecars, index,
   identities under `auth/` and the audit log under `audit/`. Copy it with
-  `rsync` or `cp -a`; the index is rebuilt from the store when missing, and
-  `kissmirror index verify` checks one offline. `auth/` and `audit/` are the
-  two parts that cannot be fetched again, so back those up.
+  `rsync -a` or `cp -a`; the index is rebuilt from the store when missing,
+  and `kissmirror index verify` checks one offline. `auth/`, `audit/` and
+  hosted repositories are the parts that cannot be fetched again, so back
+  those up. [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) has the layout,
+  how upgrades work and what to back up.
 - **Endpoints.** `/_health` answers `ok`, and 503 while draining; `/_status`
   is the dashboard as JSON; `/_metrics` is Prometheus (`kissmirror_*`), with
   the Grafana board in `contrib/grafana/`; `/_guides/` are the client guides.
@@ -116,6 +127,11 @@ repository's own path.
   through a second listener that is loopback-only and unauthenticated on
   purpose. A signed-in administrator gets the admin UI at `/_admin/`. Every
   write is in a hash-chained audit log that `kissmirror audit verify` checks.
+- **MCP for agents.** `/_mcp` is a read-only Model Context Protocol endpoint
+  on the main listener, always on and token-only: an agent can ask for the
+  instance's status, events, repos, cached objects and client guides, and an
+  administrator's token also gets effective rights and audit records. It
+  shows only the repos the token may read and changes nothing.
 - **A public dashboard.** `dashboard: public` (beside `true` and `false`)
   shows anyone each proxy repo's figures (sizes, counters, hit ratio, the
   hourly curve, upstream health) and the guides of repos whose upstreams are
@@ -132,6 +148,19 @@ repository's own path.
   `contrib/systemd/` and the Dockerfile in `contrib/docker/` carry the
   hardening.
 - **Logs** are JSON, one line per request, with the actor.
+
+## Tunnel repos
+
+A machine with no route to the internet gets its packages through the
+mirror, but not the rest: a payment API, an object storage endpoint, an ACME
+directory. A tunnel repo is a named list of such hosts in the same YAML
+file. An account granted the repo may open an HTTPS tunnel (`CONNECT`) to
+those hosts through a separate tunnel listener (`tunnel.listen`), and to
+nothing else. KissMirror relays the bytes without reading them, checks the
+address it dials (never loopback or link-local, and private ranges only with
+`allow_private`), and logs who reached what, for how long and how much. Nothing is allowed until it is written: with no tunnel repo
+there is no tunnel listener. `kissmirror tunnel check` explains a decision,
+and `kissmirror init --formats tunnel` prints a gateway configuration.
 
 ## Limits, as of this release
 
@@ -159,10 +188,36 @@ repository's own path.
   listener sees the balancer as its one client: `clients` and
   `max_tunnels_per_client` then apply to everyone at once.
 
+## What KissMirror is not
+
+- Not a vulnerability scanner: it serves what the upstream publishes,
+  checked against the hashes the upstream publishes where there are any.
+- Not a cluster: one process, one disk, no replication.
+- Not configured through a UI: repositories live in the YAML file.
+
+Other tools cover parts of the same ground. In scope only, as we understand
+each project's own description:
+
+| Project | Formats | Shape |
+|---|---|---|
+| KissMirror | the nine above, proxy; four hosted | one Go binary, local disk, SQLite index |
+| Sonatype Nexus Repository | many, proxy, hosted and group | Java server, configured in its UI or REST API |
+| JFrog Artifactory | many, remote, local and virtual | Java server with a database |
+| Harbor | OCI images and artifacts | several services, PostgreSQL and Redis |
+| zot | OCI images and artifacts | one Go binary |
+| devpi | PyPI | Python server |
+| Verdaccio | npm | Node.js server |
+| Pulp | many, as plugins | Python services with PostgreSQL |
+
+There is no benchmark of KissMirror against any of them; its own figures
+are under [bench/results/](./bench/results/README.md).
+
 ## More
 
 - `./demo/run.sh` builds real images three times through one KissMirror:
   cold, warm, and with the internet cut ([demo/README.md](./demo/README.md)).
+- [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md): the store, sidecars, the
+  SQLite index, fills, upgrades and backups.
 - [CONTRIBUTING.md](./CONTRIBUTING.md), [SECURITY.md](./SECURITY.md),
   [LICENSING.md](./LICENSING.md): DCO sign-off, how to report a
   vulnerability, and what Apache-2.0 means here.
