@@ -103,7 +103,7 @@ func (r *runner) preflight(ctx context.Context) (Status, []Workload, []string, e
 	if err != nil {
 		return Status{}, nil, nil, preflightError("%v", err)
 	}
-	// Disk: KissMirror's own figure (R5), because its data volume is on the
+	// Disk: KissMirror's own figure, because its data volume is on the
 	// Docker data root — inside the Docker Desktop VM on a Mac — and that, not
 	// the machine's disk, is what fills.
 	need := uint64(diskNeededFull)

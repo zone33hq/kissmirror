@@ -45,7 +45,7 @@ func FuzzRewrite(f *testing.F) {
 			return
 		}
 		// The rendered copy names no host, and nothing else can look like
-		// the place where the base goes (review 1 C1).
+		// the place where the base goes.
 		if n := bytes.Count(d.body, []byte(sentinel)); n != d.bases {
 			t.Fatalf("%d sentinels in the rendered copy, %d counted", n, d.bases)
 		}
@@ -124,12 +124,11 @@ func FuzzName(f *testing.F) {
 	})
 }
 
-// FuzzStripLegacy holds the audit stripper (review 1 I1, re-review 1 N1)
-// to its promises over any body, legacy or bulk: it never panics; what it
-// makes of JSON is JSON; a body it takes nothing out of goes as it came;
-// and no name to take out is left where it looks, whatever the nesting,
-// the duplicates or the escapes. It reads each body once, so a deep seed
-// takes no longer than a flat one of its size.
+// FuzzStripLegacy holds the audit stripper to its promises over any body,
+// legacy or bulk: it never panics; what it makes of JSON is JSON; a body it
+// takes nothing out of goes as it came; and no name to take out is left where
+// it looks, whatever the nesting, the duplicates or the escapes. It reads each
+// body once, so a deep seed takes no longer than a flat one of its size.
 func FuzzStripLegacy(f *testing.F) {
 	f.Add([]byte(legacyAudit), false)
 	f.Add([]byte(`{"@myco/a":["1"],"lodash":["4.17.20"]}`), true)

@@ -23,7 +23,7 @@ func row(name, version, summary string) index.Row {
 }
 
 // A package is its versions in SemVer order and the tags that name one of
-// them (Plan R rulings R6, R9): a row that is no tarball of its version is
+// them: a row that is no tarball of its version is
 // left out, and so is a tag that names no version; with no latest, latest
 // is the highest release, else the highest prerelease.
 func TestPackageOfRowsAndPointers(t *testing.T) {
@@ -63,8 +63,7 @@ func TestPackageOfRowsAndPointers(t *testing.T) {
 }
 
 // A version whose summary does not render is left out, and said, and no
-// tag names it; the rest of the packument is served, with its spans (Plan R
-// ruling R6).
+// tag names it; the rest of the packument is served, with its spans.
 func TestAVersionThatDoesNotRenderIsLeftOut(t *testing.T) {
 	var skipped []string
 	p := packageOf("x", []index.Row{row("x", "1.0.0", `{"name":"x","version":"1.0.0","dist":{"shasum":"a"}}`), row("x", "1.1.0", `not json`),
@@ -86,7 +85,7 @@ func TestAVersionThatDoesNotRenderIsLeftOut(t *testing.T) {
 }
 
 // One render per package, variant and generation, however many requests
-// ask at once (Plan Q ruling Q35); the next change of the package renders
+// ask at once; the next change of the package renders
 // it again.
 func TestHostedPackumentsRenderOncePerGeneration(t *testing.T) {
 	g := newHostedNPM(t)
@@ -123,8 +122,8 @@ func TestHostedPackumentsRenderOncePerGeneration(t *testing.T) {
 }
 
 // A package of more than 10,000 versions, or whose packument is larger than
-// the cap, is a 500 cached under its generation and said once (Plan R
-// ruling R6): a packument that misses versions is never served. A render
+// the cap, is a 500 cached under its generation and said once:
+// a packument that misses versions is never served. A render
 // that panics is a 500 for everyone waiting, logged, and not cached.
 func TestHostedPackumentFailures(t *testing.T) {
 	g := newHostedNPM(t)
@@ -165,7 +164,7 @@ func TestHostedPackumentFailures(t *testing.T) {
 }
 
 // A packument cached before the hosted part of the index went stale is not
-// served while it is (Plan Q final review I2): 503, as a render would be.
+// served while it is: 503, as a render would be.
 func TestHostedPackumentsWaitForTheIndex(t *testing.T) {
 	g := newHostedNPM(t)
 	g.publish("demo", "1.0.0", "latest")
@@ -181,8 +180,8 @@ func TestHostedPackumentsWaitForTheIndex(t *testing.T) {
 }
 
 // A packument render allocates about what it serves, and a packument past
-// maxDocument is refused before it is built (Plan R ruling R34, review 1
-// I1): 3,000 versions of 60 KiB each once allocated 1.2 GiB to refuse 180
+// maxDocument is refused before it is built:
+// 3,000 versions of 60 KiB each once allocated 1.2 GiB to refuse 180
 // MiB. The size is counted first, a version at a time, and the body is
 // built once in a buffer of its size.
 func TestAPackumentRenderIsBoundedByItsSize(t *testing.T) {

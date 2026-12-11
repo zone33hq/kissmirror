@@ -16,7 +16,7 @@ import (
 )
 
 // A tree page of the Hub, captured 2026-09-28, loses its xetHash members
-// and nothing else (AI spec §5.3, U24).
+// and nothing else (AI spec §5.3).
 func TestStripXetTreePage(t *testing.T) {
 	in := `[{"type":"file","oid":"602b71f15d40ed68c5f96330e3f3175a76a32126","size":445,"path":".gitattributes"},` +
 		`{"type":"file","oid":"9507868d1d16957af2283d2e1f170208941c2c59","size":540217,"lfs":{"oid":"9922e8996d0c7e24c7f4e7a5d9c5b7303549f4ee94de0f1138b103014b51be13","size":540217,"pointerSize":131},"xetHash":"75402e74462600f62ca4a08b91c9218f36075860d5f6d7eb07f4c29ed7fa4ad6","path":"pytorch_model.bin"},` +
@@ -52,7 +52,7 @@ func TestStripXetEverywhere(t *testing.T) {
 }
 
 // The captured Link of a tree page gives its cursor; the stored page keeps
-// it beside the entries (U11).
+// it beside the entries.
 func TestTreePage(t *testing.T) {
 	link, err := os.ReadFile(filepath.Join("testdata", "tree_link.txt"))
 	if err != nil {
@@ -85,7 +85,7 @@ func TestTreePage(t *testing.T) {
 		t.Errorf("two links: %q %v", c, err)
 	}
 	// Every spelling of the next relation is read, and one that cannot be
-	// read fails instead of ending the listing (the final review of Plan U).
+	// read fails instead of ending the listing.
 	for _, l := range []string{
 		`<https://x/a?cursor=def>; rel=next`,
 		`<https://x/a?cursor=def>; REL="NEXT"`,
@@ -131,9 +131,9 @@ func TestReadRef(t *testing.T) {
 	}
 }
 
-// A repo is gated when its ref or its info says so (AI spec §8.1, U18):
+// A repo is gated when its ref or its info says so (AI spec §8.1):
 // a ref that lacks the member, or says false, leaves the decision to the
-// info, and the fail-closed reading wins (the review of Plan U, U-I1).
+// info, and the fail-closed reading wins.
 func TestGatedEither(t *testing.T) {
 	for _, c := range []struct {
 		ref  string
@@ -150,7 +150,7 @@ func TestGatedEither(t *testing.T) {
 	}
 }
 
-// The captured info of tiny-random-bert with blobs=true (survey §8.2)
+// The captured info of tiny-random-bert with blobs=true
 // gives every file's hash and size, the LFS ones by sha256, and its
 // directories.
 func TestParseInfo(t *testing.T) {
@@ -202,7 +202,7 @@ func TestParseInfoRefuses(t *testing.T) {
 	}
 }
 
-// The cache of parsed infos is bounded by bytes (U17): the least recently
+// The cache of parsed infos is bounded by bytes: the least recently
 // used goes first, and an info heavier than the budget is not kept.
 func TestInfoCache(t *testing.T) {
 	c := newInfoCache()
@@ -230,8 +230,8 @@ func TestInfoCache(t *testing.T) {
 
 // Two infos too heavy to be held together, asked in turn by many requests
 // at once, are parsed once per info at a time, not once per request: the
-// requests that find a parse in progress share it (the review of Plan U,
-// U-I4). The byte bound is unchanged: the second evicts the first.
+// requests that find a parse in progress share it.
+// The byte bound is unchanged: the second evicts the first.
 func TestInfoParsedOncePerFlight(t *testing.T) {
 	c := newInfoCache()
 	var reads [2]atomic.Int32
@@ -298,7 +298,7 @@ func TestInfoParsedOncePerFlight(t *testing.T) {
 	}
 }
 
-// The weight the info cache's bound counts is honest (U17): what a parsed
+// The weight the info cache's bound counts is honest: what a parsed
 // info of 100 000 files holds in memory is not far above it (the review of
 // Plan U measured x1.25).
 func TestInfoWeightBoundsItsHeap(t *testing.T) {
@@ -364,8 +364,8 @@ func TestStripXetInvalidUTF8(t *testing.T) {
 	}
 }
 
-// A parse that panics does not leave its flight open (the re-review of Plan
-// U, R-M1): the request that ran it panics on, which the server's recoverer
+// A parse that panics does not leave its flight open:
+// the request that ran it panics on, which the server's recoverer
 // answers as it does any handler's panic, and every request that waited for
 // it, and every later one, is answered instead of blocking for good.
 func TestAPanickingParseReleasesItsFlight(t *testing.T) {

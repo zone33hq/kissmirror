@@ -95,7 +95,7 @@ func (e *Engine) ResolveTag(ctx context.Context, q TagRequest) (TagInfo, error) 
 	return TagInfo{}, ErrNotFound
 }
 
-// tagKey is the key of a tag object (OCI spec §6.3, review 1, F6):
+// tagKey is the key of a tag object (OCI spec §6.3):
 // tags/<name>/-/<tag>. The "-" segment ends the name, which no name segment
 // and no tag can be, so that the tag v1 of org/app and the tags of the image
 // org/app/v1 never need one path as a file and as a directory.
@@ -188,7 +188,7 @@ func (e *Engine) tagFetch(q TagRequest, lq LookupRequest) func(context.Context, 
 }
 
 // imageStatus is the status a lookup acts on for a registry's answer about
-// an image (review 1, F2). A registry that knows the client is who it says
+// an image. A registry that knows the client is who it says
 // and still refuses the image is saying that it has no such image for it:
 // Docker Hub answers 401 for an image that does not exist or is private,
 // even to a token it has just issued for that very scope, and registries

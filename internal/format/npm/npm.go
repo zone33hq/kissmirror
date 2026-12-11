@@ -5,7 +5,7 @@
 // the document's integrity. Audit and search are relayed to one upstream,
 // never stored. Like every format it talks to the engine only (spec §12).
 //
-// What a large document costs in memory (review 1 C1, I3). Most documents
+// What a large document costs in memory. Most documents
 // are kilobytes; a few are tens of megabytes (@types/node's full document
 // is 11 MB, typescript's 16 MB), and a CI fleet asks for them all at once.
 // The stored page is on disk, and in memory only while the upstream sends
@@ -76,7 +76,7 @@ type Format struct {
 	deps   format.Deps
 	events reporter // deduplicated: one line per misconfiguration, not per request
 	// docs holds the rendered copy of each document (§4.2), one for every
-	// client whatever its host (review 1 C1).
+	// client whatever its host.
 	docs *lru[renderKey, *rendered]
 	// mu guards flights, the renders in progress, and rewrite, which the
 	// tests replace.
@@ -101,8 +101,8 @@ func New(d format.Deps) *Format {
 		events = newOnceEvents(d.Events)
 	}
 	if d.Hosted != nil {
-		// Where latest moves when the version it names goes (Plan R rulings
-		// R9, R22, R25): the hosted package keeps no version order, and
+		// Where latest moves when the version it names goes:
+		// the hosted package keeps no version order, and
 		// npm's is node-semver's.
 		d.Hosted.SetLatestOf(config.FormatNPM, semver.Latest)
 	}

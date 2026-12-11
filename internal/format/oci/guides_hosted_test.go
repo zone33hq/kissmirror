@@ -10,7 +10,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/guides"
 )
 
-// The guides of a hosted oci repo (Plan S ruling S20): the seven
+// The guides of a hosted oci repo: the seven
 // environments that push, each snippet an identifier the client matrix
 // runs (test/e2e/matrix.yaml, the hosted-oci rows).
 var wantHostedSnippets = map[string][]string{
@@ -49,7 +49,7 @@ func hostedRegistry() *guides.Registry {
 
 // A hosted repo has the seven push guides and none of the mirror ones, and
 // a proxy repo the reverse: a mirror guide asked for a hosted repo is
-// ErrNotForRepo, which /_guides/ answers 404 (Plan S ruling S20).
+// ErrNotForRepo, which /_guides/ answers 404.
 func TestHostedGuidesAreScoped(t *testing.T) {
 	reg := hostedRegistry()
 	if got := strings.Join(reg.RepoEnvs(appsRepo()), ","); got != "docker-push,buildx-push,crane,oras,helm,cosign,podman-push" {
@@ -116,9 +116,9 @@ func TestHostedGuidesRenderEverySnippet(t *testing.T) {
 	}
 }
 
-// The references: a repo with a port of its own is named by that port alone
-// (Plan S ruling S48), a repo on the main listener by host/<repo>, and the
-// default repo by the host alone.
+// The references: a repo with a port of its own is named by that port alone, a
+// repo on the main listener by host/<repo>, and the default repo by the host
+// alone.
 func TestHostedGuidesNameWhereTheRepoIsPushedTo(t *testing.T) {
 	def := cacheRepo()
 	def.Name = "docker"
@@ -219,7 +219,7 @@ func slicesContains(list []string, s string) bool {
 	return false
 }
 
-// The pitfalls of a hosted repo (Plan S rulings S6, S27, S33, S48, S61):
+// The pitfalls of a hosted repo:
 // what an immutable tag answers and how an admin removes one, no
 // tombstones, the collection's day, sha256 alone, the four manifest types,
 // and the port of its own.

@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-// The OCI distribution-spec conformance suite (Plan S ruling S19): its
+// The OCI distribution-spec conformance suite: its
 // released v1.1.1, built from its tag in a pinned Go image, run against the
 // real binary with a hosted oci repo, its four workflows (pull, push,
 // content discovery, content management). Its namespaces are two images of
@@ -66,7 +66,7 @@ func TestOCIConformance(t *testing.T) {
 	if os.Getenv("KISSMIRROR_E2E_TIER") == "quick" {
 		// The quick tier never needs the network (matrix.yaml), and the
 		// suite's first build clones it and fetches its modules: `make e2e`
-		// and `make conformance` run it, once each (Plan S lane E).
+		// and `make conformance` run it, once each.
 		t.Skip("the quick tier needs no network, and the conformance suite's first build does: make e2e and make conformance run it")
 	}
 	dir := t.TempDir()
@@ -188,8 +188,8 @@ func junitCounts(path string) (passed int, failed []string, skipped int, err err
 }
 
 // startConformance runs the binary on an instance of one hosted oci repo
-// and nothing else: no proxy repo, so no oci.default_repo (Plan S ruling
-// S32). It returns the instance, with its address and its admin listener's.
+// and nothing else: no proxy repo, so no oci.default_repo.
+// It returns the instance, with its address and its admin listener's.
 func startConformance(t *testing.T, dir string) *instance {
 	t.Helper()
 	in := &instance{data: filepath.Join(dir, "data")}

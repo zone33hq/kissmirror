@@ -46,9 +46,9 @@ func tiny(g *rig) (*hubRepo, string, string) {
 	return r, first, second
 }
 
-// hf download's first request (survey §8.5): the info of main, which the
+// hf download's first request: the info of main, which the
 // mirror serves from the info it keeps with blobs=true, then from the
-// store; the ref is asked with expand[]=sha&expand[]=gated (U18).
+// store; the ref is asked with expand[]=sha&expand[]=gated.
 func TestInfo(t *testing.T) {
 	g := newRig(t, nil)
 	_, _, sha := tiny(g)
@@ -75,7 +75,7 @@ func TestInfo(t *testing.T) {
 		t.Errorf("held %v", g.heldKeys())
 	}
 
-	// Warm: from the store, whatever else the query holds (U16).
+	// Warm: from the store, whatever else the query holds.
 	before := len(g.hub.requests(nil))
 	for _, p := range []string{"/hf/api/models/org/tiny/revision/main", "/hf/api/models/org/tiny/revision/main?blobs=true&securityStatus=true", "/hf/api/models/org/tiny/revision/" + sha} {
 		resp, again := g.get(p)
@@ -116,7 +116,7 @@ func TestInfoDefaultBranch(t *testing.T) {
 	}
 }
 
-// A projection by expand[] is relayed, uncached (U16).
+// A projection by expand[] is relayed, uncached.
 func TestInfoExpandRelayed(t *testing.T) {
 	g := newRig(t, nil)
 	tiny(g)
@@ -133,7 +133,7 @@ func TestInfoExpandRelayed(t *testing.T) {
 		t.Errorf("a bad field: %d", resp.StatusCode)
 	}
 	// A HEAD is answered as the GET, with no body: the upstream is asked a
-	// GET, which Forward takes (the review of Plan U, U-M1).
+	// GET, which Forward takes.
 	_, whole := g.get("/hf/api/models/org/tiny?expand[]=sha")
 	resp, body := g.do(http.MethodHead, "/hf/api/models/org/tiny?expand[]=sha", "")
 	if resp.StatusCode != 200 || body != "" || resp.Header.Get("Content-Length") != fmt.Sprint(len(whole)) {
@@ -187,8 +187,8 @@ func TestAuthenticated401IsAFailure(t *testing.T) {
 	}
 }
 
-// HEAD under a branch is a relative 307 to the commit's URL (U6); under a
-// commit it is answered from the info, with no upstream request (U1), with
+// HEAD under a branch is a relative 307 to the commit's URL; under a
+// commit it is answered from the info, with no upstream request, with
 // the headers huggingface_hub reads (§5.3).
 func TestHead(t *testing.T) {
 	g := newRig(t, nil)
@@ -226,7 +226,7 @@ func TestHead(t *testing.T) {
 }
 
 // GET of a file: filled from the commit's resolve URL, verified, kept by
-// hash, and served from the store after (§6.1 to §6.3, U4, U5).
+// hash, and served from the store after (§6.1 to §6.3).
 func TestGetFile(t *testing.T) {
 	g := newRig(t, nil)
 	_, _, sha := tiny(g)
@@ -319,7 +319,7 @@ func TestTamperedFile(t *testing.T) {
 }
 
 // A tree page: xetHash gone, the next page on the mirror, absolute, under
-// the commit, kept under the commit and the query (U11).
+// the commit, kept under the commit and the query.
 func TestTree(t *testing.T) {
 	g := newRig(t, nil)
 	_, _, sha := tiny(g)
@@ -393,7 +393,7 @@ func TestTree(t *testing.T) {
 }
 
 // paths-info is relayed to the commit, uncached, its form canonical, and
-// its answer without xetHash (U9).
+// its answer without xetHash.
 func TestPathsInfo(t *testing.T) {
 	g := newRig(t, nil)
 	_, _, sha := tiny(g)
@@ -424,8 +424,7 @@ func TestPathsInfo(t *testing.T) {
 		t.Errorf("GET: %d", resp.StatusCode)
 	}
 	// A JSON body under the bound whose paths need escaping is a larger
-	// form once re-encoded, up to three times: it is still relayed (the
-	// review of Plan U, U-M8).
+	// form once re-encoded, up to three times: it is still relayed.
 	var paths []string
 	for i := 0; len(paths) < maxPathsInfoPaths; i++ {
 		paths = append(paths, fmt.Sprintf("d/%s%05d", strings.Repeat("é", 45), i))
@@ -438,7 +437,7 @@ func TestPathsInfo(t *testing.T) {
 		t.Errorf("a JSON body near the bound: %d", resp.StatusCode)
 	}
 	// The Hub's error code and message come back with its answer, which
-	// huggingface_hub reads its errors from (the review of Plan U, U-M2).
+	// huggingface_hub reads its errors from.
 	g.hub.pre = func(w http.ResponseWriter, r *http.Request) bool {
 		if strings.Contains(r.URL.Path, "paths-info") {
 			hubError(w, http.StatusBadRequest, "BadRequest", "too many paths", "")
@@ -527,7 +526,7 @@ func TestGated(t *testing.T) {
 
 // A ref whose answer carries no gated member (the Hub dropping the
 // expand, or a Hub-compatible upstream that ignores it) does not open an
-// unlisted gated repo: the info has the last word (AI spec §8.1; U-I1).
+// unlisted gated repo: the info has the last word (AI spec §8.1).
 func TestARefWithoutGatedLeavesItToTheInfo(t *testing.T) {
 	files := map[string]hubFile{"config.json": {body: configV1}, "model.safetensors": {body: weights, lfs: true}}
 	g := newRig(t, func(r *config.Repo) { r.Upstreams[0].Auth = tokenAuth(t, "hub-token") })
@@ -593,7 +592,7 @@ func TestAnOutageOfAGatedRepoIsNoGatedRefusal(t *testing.T) {
 	}
 }
 
-// What reads as the upstream's refusal of a gated file (U-I2).
+// What reads as the upstream's refusal of a gated file.
 func TestUpstreamRefused(t *testing.T) {
 	status := func(s int, code string) error {
 		h := http.Header{}
@@ -613,10 +612,10 @@ func TestUpstreamRefused(t *testing.T) {
 	}
 }
 
-// A Hub answer the mirror cannot read (a document of another shape, an
-// info over 64 MiB, U17) is one event per repo that says why, and is not
+// A Hub answer the mirror cannot read (a document of another shape, an info
+// over 64 MiB) is one event per repo that says why, and is not
 // asked again before the upstream's not_found_ttl: a client cannot make the
-// mirror download it again and again (the review of Plan U, U-I3).
+// mirror download it again and again.
 func TestAnUnreadableAnswerIsRememberedAndSaid(t *testing.T) {
 	g := newRig(t, nil)
 	_, _, sha := tiny(g)
@@ -652,7 +651,7 @@ func TestAnUnreadableAnswerIsRememberedAndSaid(t *testing.T) {
 	}
 }
 
-// What an answer the mirror cannot read tells the operator (U17, U-I3).
+// What an answer the mirror cannot read tells the operator.
 func TestUnreadableSaysWhy(t *testing.T) {
 	for err, want := range map[error]string{
 		fmt.Errorf("%w: %w", cache.ErrUpstream, upstream.ErrPageTooLarge): "larger than 64 MiB",
@@ -667,7 +666,7 @@ func TestUnreadableSaysWhy(t *testing.T) {
 }
 
 // refuse and allow (§8.2): a refused class is 403 PolicyRefused, counted,
-// on HEAD and GET; a missing file of a refused class is a 404 first (U22);
+// on HEAD and GET; a missing file of a refused class is a 404 first;
 // allow lifts it.
 func TestPolicyRefused(t *testing.T) {
 	g := newRig(t, nil)
@@ -698,7 +697,7 @@ func TestPolicyRefused(t *testing.T) {
 	}
 }
 
-// deny matches the id however it is spelled (U7), before anything is asked.
+// deny matches the id however it is spelled, before anything is asked.
 func TestDeny(t *testing.T) {
 	g := newRig(t, func(r *config.Repo) { r.Deny = []string{"Org/*"} })
 	tiny(g)
@@ -713,7 +712,7 @@ func TestDeny(t *testing.T) {
 }
 
 // A legacy id and a case variant are sent to the canonical id, on the
-// mirror, the query kept (U7); keys are the canonical id's only.
+// mirror, the query kept; keys are the canonical id's only.
 func TestCanonicalRedirect(t *testing.T) {
 	g := newRig(t, nil)
 	_, _, sha := tiny(g)
@@ -741,7 +740,7 @@ func TestCanonicalRedirect(t *testing.T) {
 // had (a 429, a 5xx) must not be stored under that id: the info the Hub
 // gives through its redirect names another id, and keyed under the legacy
 // one it would answer every later request with no ref asked, past a deny of
-// the canonical id's org (U7; the review of Plan U, U-C1).
+// the canonical id's org.
 func TestARefFailureNeverOpensADeniedLegacyID(t *testing.T) {
 	g := newRig(t, func(r *config.Repo) { r.Deny = []string{"org/*"} })
 	_, _, sha := tiny(g)
@@ -770,9 +769,9 @@ func TestARefFailureNeverOpensADeniedLegacyID(t *testing.T) {
 	}
 }
 
-// Keys are built from canonical ids only (U7): a commit asked under a case
+// Keys are built from canonical ids only: a commit asked under a case
 // variant while the default branch's ref cannot be had stores nothing under
-// the variant (U-C1).
+// the variant.
 func TestACommitUnderAVariantIsNeverKeyed(t *testing.T) {
 	g := newRig(t, nil)
 	_, _, sha := tiny(g)
@@ -794,7 +793,7 @@ func TestACommitUnderAVariantIsNeverKeyed(t *testing.T) {
 // A commit asked under a case variant after the canonical id's info is held
 // is sent to the canonical id: the variant's info key finds nothing, the
 // store reading a sidecar back only under its own key, and the shared,
-// lowercased ref names the canonical id (U7, U-C1, U-M6).
+// lowercased ref names the canonical id.
 func TestACommitUnderAVariantIsSentToTheCanonicalID(t *testing.T) {
 	g := newRig(t, nil)
 	_, _, sha := tiny(g)
@@ -808,8 +807,7 @@ func TestACommitUnderAVariantIsSentToTheCanonicalID(t *testing.T) {
 }
 
 // A branch git allows whose escaped name does not fit a key segment is
-// kept like any other: its ref is asked once per ttl, not on every request
-// (the review of Plan U, U-M3).
+// kept like any other: its ref is asked once per ttl, not on every request.
 func TestALongRevisionIsKept(t *testing.T) {
 	g := newRig(t, nil)
 	r, _, sha := tiny(g)
@@ -826,7 +824,7 @@ func TestALongRevisionIsKept(t *testing.T) {
 }
 
 // The case variants a client invents share the canonical id's ref: one
-// object and one upstream request per ttl, not one each (U-M6).
+// object and one upstream request per ttl, not one each.
 func TestCaseVariantsShareOneRef(t *testing.T) {
 	g := newRig(t, nil)
 	tiny(g)
@@ -847,7 +845,7 @@ func TestCaseVariantsShareOneRef(t *testing.T) {
 
 // A held info that no longer parses (one kept by an older version, which
 // read less of it) is not a 502 for good: it is fetched once more and
-// replaced (the review of Plan U, U-M7).
+// replaced.
 func TestAHeldInfoThatNoLongerParsesIsFetchedAgain(t *testing.T) {
 	g := newRig(t, nil)
 	_, _, sha := tiny(g)
@@ -873,7 +871,7 @@ func TestAHeldInfoThatNoLongerParsesIsFetchedAgain(t *testing.T) {
 }
 
 // refs/convert/parquet is one revision, one key segment, whichever way it
-// is escaped (U12).
+// is escaped.
 func TestConvertedRevision(t *testing.T) {
 	g := newRig(t, nil)
 	pq := []byte(strings.Repeat("PAR1", 100))
@@ -906,7 +904,7 @@ func TestConvertedRevision(t *testing.T) {
 }
 
 // A Range on a file not held is relayed, with the file's ETag, and the
-// whole file is fetched in the background: the next request is a hit (U13).
+// whole file is fetched in the background: the next request is a hit.
 func TestRangeFillsInBackground(t *testing.T) {
 	g := newRig(t, nil)
 	_, _, sha := tiny(g)
@@ -925,8 +923,7 @@ func TestRangeFillsInBackground(t *testing.T) {
 
 // A relayed range is sent with the file's ETag only when its size is the
 // file's: an error page or another object's bytes from the CDN, which a
-// resumed download would trust under that ETag, is a 502 (the review of
-// Plan U, U-M4).
+// resumed download would trust under that ETag, is a 502.
 func TestARelayOfAnotherSizeIsRefused(t *testing.T) {
 	for name, answer := range map[string]func(w http.ResponseWriter){
 		"a 206 of another size": func(w http.ResponseWriter) {
@@ -936,7 +933,7 @@ func TestARelayOfAnotherSizeIsRefused(t *testing.T) {
 		},
 		"a 200 of another size": func(w http.ResponseWriter) { io.WriteString(w, "<html>an error page</html>") },
 		// A relayed multipart 206 names no total: its size cannot be checked,
-		// so it is refused on purpose (R-M2).
+		// so it is refused on purpose.
 		"a multipart 206": func(w http.ResponseWriter) {
 			w.Header().Set("Content-Type", "multipart/byteranges; boundary=b")
 			w.WriteHeader(http.StatusPartialContent)
@@ -983,8 +980,7 @@ func TestNoXetSignalAnywhere(t *testing.T) {
 
 // A multi-range request of a held file is answered by the store, whose
 // bytes are verified: a 206 multipart/byteranges, which names no total in a
-// Content-Range, is not a relay and is not checked against the file's size
-// (the re-review of Plan U, R-M2).
+// Content-Range, is not a relay and is not checked against the file's size.
 func TestAMultiRangeHitIsServed(t *testing.T) {
 	g := newRig(t, nil)
 	_, _, sha := tiny(g)
@@ -1004,8 +1000,8 @@ func TestAMultiRangeHitIsServed(t *testing.T) {
 // an orphan, on a store that ignores case (the rig's, on APFS) as on any
 // other: the ref, keyed by the id lowercased, lives apart from the id's
 // infos and tree pages, so its directory is never theirs spelled another
-// way (the re-review of Plan U, R-M3). Before, the walk passed over the
-// info, and reconcile removed it as an orphan.
+// way. Before, the walk passed over the info, and reconcile removed it as an
+// orphan.
 func TestAMixedCaseIDKeepsEveryObjectOnTheWalk(t *testing.T) {
 	g := newRig(t, nil)
 	r := g.hub.add(false, "Org/Mixed", "", map[string]hubFile{"config.json": {body: configV1}, "model.safetensors": {body: weights, lfs: true}})
@@ -1040,7 +1036,7 @@ func TestAMixedCaseIDKeepsEveryObjectOnTheWalk(t *testing.T) {
 // An info stored under an id it does not name, which only a version before
 // the Transform's id check could write, is never trusted as that id's: its
 // own id is the canonical one, deny is matched on it and the request is
-// sent to it (U7; the re-review of Plan U, R-M5).
+// sent to it.
 func TestAnInfoHeldUnderAnotherIDNamesTheCanonicalOne(t *testing.T) {
 	for _, deny := range []bool{true, false} {
 		g := newRig(t, func(r *config.Repo) {

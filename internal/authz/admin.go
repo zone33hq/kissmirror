@@ -81,7 +81,7 @@ func verb(l auth.Level) string {
 // hosted can still hold the rows of a hosted one, having left the
 // configuration or changed its type: those are originals, shown only to a
 // principal that reads the repo as a hosted repo, never through anonymous's
-// '*' (Plan P ruling R6), as Search does.
+// '*', as Search does.
 func (g *guarded) Objects(ctx context.Context, q admin.ObjectsQuery) (admin.ObjectsResult, error) {
 	if err := g.need(q.Repo, auth.Read); err != nil {
 		return admin.ObjectsResult{}, err
@@ -114,7 +114,7 @@ const (
 // search of theirs read the whole index or walk the whole store; one that
 // reaches its bound before the page is full says Truncated.
 //
-// Reading every repo is asked hosted-aware (Plan P ruling R6): once a hosted
+// Reading every repo is asked hosted-aware: once a hosted
 // repo is configured, a principal that reaches it only through anonymous's
 // '*' is served the filtered search, and a hosted row is kept only for a
 // principal that reads it as a hosted repo, whether or not its repo is still
@@ -129,7 +129,7 @@ func (g *guarded) Search(ctx context.Context, text string, limit int, walk bool)
 		// No hosted repo is configured, and this reader has every repo
 		// only through anonymous's '*': the rows a hosted repo left behind
 		// (a repo removed from the configuration, or made a proxy) are
-		// originals it does not read (review M3).
+		// originals it does not read.
 		kept := make([]admin.Object, 0, len(res.Objects))
 		for _, o := range res.Objects {
 			if o.Upstream != store.HostedUpstream || rights.Level(o.Repo, true) >= auth.Read {
@@ -169,7 +169,7 @@ func (g *guarded) Blobs(ctx context.Context, after string, limit int, walk bool)
 	return g.inner.Blobs(ctx, after, limit, walk)
 }
 
-// Purge and Invalidate of a hosted repo are refused (Plan P ruling R9),
+// Purge and Invalidate of a hosted repo are refused,
 // after the level check so that a caller without the level learns nothing
 // more, and before the operation's ok record, which would say it ran.
 func (g *guarded) Purge(ctx context.Context, req admin.PurgeRequest) (admin.PurgeResult, error) {

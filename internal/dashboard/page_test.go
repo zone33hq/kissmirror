@@ -328,12 +328,12 @@ func TestPageShowsThePullBudget(t *testing.T) {
 }
 
 // hostedOnlyTemplate is a guide scoped to hosted repos, as raw's upload
-// guide is (Plan P ruling R18).
+// guide is.
 type hostedOnlyTemplate struct{ fakeTemplate }
 
 func (hostedOnlyTemplate) ForRepo(r *config.Repo) bool { return r.Hosted() }
 
-// A repo's card offers the guides that apply to it (Plan P ruling R27): a
+// A repo's card offers the guides that apply to it: a
 // proxy raw repo neither links nor renders the upload guide of hosted ones,
 // even when the format registers it first.
 func TestPageOffersOnlyTheGuidesOfTheRepo(t *testing.T) {

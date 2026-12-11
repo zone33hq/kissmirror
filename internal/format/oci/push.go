@@ -14,7 +14,7 @@ import (
 // ParseDigest returns the hex of a digest a push names: in a URL
 // (manifests/<digest>, ?digest=, ?mount=), in a manifest's descriptor or
 // as its subject. The only spelling accepted is the canonical one,
-// "sha256:" and 64 lower-case hex digits (Plan S rulings S1 and S24):
+// "sha256:" and 64 lower-case hex digits:
 //
 //   - another algorithm (sha512, or any other the OCI grammar allows) is
 //     refused with DIGEST_INVALID "only sha256 digests are supported": the
@@ -38,7 +38,7 @@ func ParseDigest(s string) (string, error) {
 }
 
 // CheckPushName checks the image name of a push, the part of the path
-// after the repo (Plan S ruling S9). It is the proxy's grammar (validName:
+// after the repo. It is the proxy's grammar (validName:
 // lower-case segments of the distribution spec, at most maxName bytes, no
 // empty segment, so no "//" and no trailing "/"), with two differences:
 //
@@ -53,9 +53,9 @@ func ParseDigest(s string) (string, error) {
 // A segment is at most store.MaxSegment (250) bytes, not the name's 255:
 // it is a segment of the image's store keys (manifests/<image>/-/...,
 // records/<repo>/tags/<image>/...), which the store would refuse later
-// with a 500 (Plan S ruling S83); the hosted service's own check says the
+// with a 500; the hosted service's own check says the
 // same. No segment can start with "_", so the repo-wide lock name "_gc"
-// (ruling S5) is never an image. Every refusal is NAME_INVALID.
+// is never an image. Every refusal is NAME_INVALID.
 func CheckPushName(name string) error {
 	if !validName(name) {
 		return &Error{Code: CodeNameInvalid, Message: "invalid image name"}
@@ -72,7 +72,7 @@ func CheckPushName(name string) error {
 }
 
 // maxContentRange is the longest Content-Range header read: two numbers of
-// at most 19 digits and a dash (survey §5).
+// at most 19 digits and a dash.
 const maxContentRange = 64
 
 // ContentRange is the Content-Range of a chunk of a blob upload: the
@@ -87,7 +87,7 @@ func (r ContentRange) Len() int64 { return r.End - r.Start + 1 }
 
 // ParseContentRange reads the Content-Range of a PATCH: "<start>-<end>",
 // decimal, with no "bytes " prefix and no spaces, as the distribution spec
-// writes it and its conformance suite sends it (survey §7), start at most
+// writes it and its conformance suite sends it, start at most
 // end, and end short of the largest int64 so that Len cannot overflow.
 // Anything else is refused: 416 with BLOB_UPLOAD_INVALID, the status the
 // spec gives a chunk out of order, so that a client that sends a range it

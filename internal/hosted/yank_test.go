@@ -11,7 +11,7 @@ import (
 
 // A yank marks every file of a version, in its sidecar and its row, with
 // why, when and by whom; the unit shows it; an unyank clears it (hosted spec
-// §8.2, Plan Q ruling Q13). Each is audited before the change.
+// §8.2). Each is audited before the change.
 func TestYankAndUnyank(t *testing.T) {
 	g := pypiRig(t)
 	g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")

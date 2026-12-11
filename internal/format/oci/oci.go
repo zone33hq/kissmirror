@@ -46,8 +46,8 @@ type Format struct {
 	// from where the tag was found (see upstreamFor).
 	origins *lru
 
-	// deps, cache and hosted serve the hosted oci repos (hosted.go, Plan
-	// S): the engine itself, whose ServeStored answers from the store, and
+	// deps, cache and hosted serve the hosted oci repos (hosted.go):
+	// the engine itself, whose ServeStored answers from the store, and
 	// the hosted service; nil where nothing is served, and a hosted repo
 	// then answers 503.
 	deps   format.Deps

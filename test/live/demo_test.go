@@ -28,7 +28,7 @@ import (
 //     exists (the cut happened, and the stale answer carried the lookups);
 //  4. in the full run, layers shared between registries were stored once
 //     (dedup_saved_bytes above 0 after Act 1);
-//  5. (brief ruling R4) for every row, Act 2 answered at least as many hits
+//  5. for every row, Act 2 answered at least as many hits
 //     as Act 1 had misses: BuildKit kept nothing between the acts, or Act 2
 //     would have asked the mirror for less.
 //

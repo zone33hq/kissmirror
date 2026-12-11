@@ -123,7 +123,7 @@ func TestDefaultRepoIsExemptFromRule1(t *testing.T) {
 
 // With no default repo, bare /v2/<name> has no owner (OCI spec §5.2), and
 // the named repos still answer. The probe is the listener's, answered by
-// the server itself (Plan S ruling S32).
+// the server itself.
 func TestOCIWithoutADefaultRepo(t *testing.T) {
 	g := newRig(t, withOCI(func(c *config.Config) { c.OCI.DefaultRepo = "" }))
 	for _, path := range []string{"/v2/library/nginx/manifests/latest", "/v2/_catalog"} {

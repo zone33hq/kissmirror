@@ -9,7 +9,7 @@ import (
 )
 
 // Every code the distribution spec registers has its status, and so do the
-// reference registry's three (Plan S ruling S17).
+// reference registry's three.
 func TestErrorCodeStatus(t *testing.T) {
 	for code, want := range map[ErrorCode]int{
 		CodeBlobUnknown: 404, CodeBlobUploadInvalid: 400, CodeBlobUploadUnknown: 404,

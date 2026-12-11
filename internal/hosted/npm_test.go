@@ -75,7 +75,7 @@ func (g *rig) mustPublishNPM(pkg, version string, tags ...string) *store.Meta {
 	return m
 }
 
-// The summary bound is the format's (Plan R ruling R5): an npm version's
+// The summary bound is the format's: an npm version's
 // render slice of 60 KiB is published and its index row carries it, and a
 // pypi summary is still held to 1 KiB as the sidecar measures it, escaped.
 func TestTheSummaryBoundIsTheFormats(t *testing.T) {
@@ -114,7 +114,7 @@ func TestTheSummaryBoundIsTheFormats(t *testing.T) {
 }
 
 // An npm tarball's package is its name, the part of its key before "/-/",
-// a scope kept (Plan R ruling R1); a key of no package is its own.
+// a scope kept; a key of no package is its own.
 func TestPackageOfAnNPMKey(t *testing.T) {
 	npm := &config.Repo{Name: "js", Type: config.TypeHosted, Format: config.FormatNPM}
 	for key, want := range map[string]string{
@@ -143,7 +143,7 @@ func TestPackageOfAnNPMKey(t *testing.T) {
 	}
 }
 
-// A unit name splits at its last "@" (Plan R ruling R13).
+// A unit name splits at its last "@".
 func TestSplitNPMUnit(t *testing.T) {
 	for unit, want := range map[string][2]string{
 		"@corp/lib@1.2.3":  {"@corp/lib", "1.2.3"},
@@ -169,8 +169,7 @@ func TestSplitNPMUnit(t *testing.T) {
 }
 
 // Rows of an npm package are its tarballs' rows, a scoped package's too,
-// and nothing of a package whose name only starts the same (Plan R ruling
-// R5).
+// and nothing of a package whose name only starts the same.
 func TestNPMRows(t *testing.T) {
 	g := npmRig(t)
 	g.mustPublishNPM("demo", "1.0.0")
@@ -197,7 +196,7 @@ func TestNPMRows(t *testing.T) {
 }
 
 // A version equal to another of its package under ASCII case folding, live
-// or deleted, is refused as that version (Plan R ruling R3): the tarball
+// or deleted, is refused as that version: the tarball
 // keys would be one file on a case-insensitive filesystem. Publish asks it
 // of every npm upload, of every other key of the package, rows then
 // tombstones, under the package lock: the format passes nothing.
@@ -236,8 +235,8 @@ func TestAVersionThatFoldsToAnotherIsRefused(t *testing.T) {
 	}
 }
 
-// An npm version is deprecated with a message, and undeprecated (Plan R
-// ruling R10): its record and row say so, with who and when; each change is
+// An npm version is deprecated with a message, and undeprecated:
+// its record and row say so, with who and when; each change is
 // audited first, fail closed; a new message replaces the old, whose record
 // names it; a held version is deprecated all the same; a version published
 // later inherits nothing.
@@ -349,8 +348,8 @@ func TestDeprecateWaitsForTheIndexAndTheLock(t *testing.T) {
 	wantErr(t, g.svc.SetState(ctx, ci, g.repo, "demo@1.0.0", "", ""), ErrIndexNotReady)
 }
 
-// npm refuses a version published before, the same bytes too (Plan R
-// ruling R4): with RefuseIdentical a retry is refused as existing, audited
+// npm refuses a version published before, the same bytes too:
+// with RefuseIdentical a retry is refused as existing, audited
 // and counted, where it is otherwise ErrIdentical, unaudited.
 func TestRefuseIdentical(t *testing.T) {
 	g := npmRig(t)
@@ -377,9 +376,9 @@ func TestRefuseIdentical(t *testing.T) {
 }
 
 // An upload whose format's checks read the index says so with NeedsIndex,
-// and is refused before its body while the index cannot answer (survey
-// §1.7), as one with SameFile is; an npm upload always is (its version's
-// identity reads the index, Plan R ruling R3).
+// and is refused before its body while the index cannot answer,
+// as one with SameFile is; an npm upload always is (its version's identity
+// reads the index).
 func TestNeedsIndex(t *testing.T) {
 	g := newRig(t)
 	if err := g.ix.MarkHostedStale(); err != nil {
@@ -409,7 +408,7 @@ func (c *fullRowsCounting) HostedRows(repo, after string, limit int) ([]index.Ro
 }
 
 // What reads an npm package's rows only for their keys, versions and states
-// reads them without their summaries (Plan R ruling R34, review 1 I1), which
+// reads them without their summaries, which
 // may be 64 KiB each: a publish's same-version check, a tag moved off a
 // deleted version, a unit's lookup. BareRows is Rows so, for the format's
 // _rev and deprecations.
@@ -448,8 +447,8 @@ func TestNPMChecksReadRowsWithoutSummaries(t *testing.T) {
 }
 
 // A publish into a package that holds the most an npm package may is
-// refused, audited, before anything is written (Plan R ruling R34, review
-// 1 I1): the 10,001st version, or one whose summary would take the
+// refused, audited, before anything is written:
+// the 10,001st version, or one whose summary would take the
 // package's summaries past 64 MiB, after which every packument and every
 // metadata PUT of the package would fail.
 func TestAnNPMPackageIsBounded(t *testing.T) {
@@ -545,7 +544,7 @@ func (f foldingStore) GetRecord(ctx context.Context, key string) ([]byte, error)
 
 // A dist-tag add naming, or a delete of, a version that equals a stored or
 // deleted version of the package only under ASCII case folding is of no
-// version (Plan R final review M4): ErrNotFound, read from the package's
+// version: ErrNotFound, read from the package's
 // rows and tombstones before the store, never the ErrUnreadable of the
 // other version's sidecar that a case-insensitive filesystem answers.
 func TestAVersionThatFoldsToAnotherIsNotFound(t *testing.T) {

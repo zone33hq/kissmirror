@@ -396,8 +396,8 @@ func (e *Engine) confirmBlob(ctx context.Context, c *upstream.Client, id store.I
 // back end on another host, whose signed URL can well answer 403 to a HEAD
 // it was not signed for. Such a 401, 403, 404 or 410 is not the registry
 // saying no, so only the upstream's own host can refuse; another host's
-// refusal is recorded as no answer, and the fill's GET decides (auth spec
-// §16, C1; task review). A 200 confirms from any host: the registry sent
+// refusal is recorded as no answer, and the fill's GET decides (auth spec §16).
+// A 200 confirms from any host: the registry sent
 // the HEAD there because it has the blob.
 func (e *Engine) askBlob(fl *flight, c *upstream.Client, id store.ID, rawurl string) {
 	ctx, cancel := context.WithTimeout(e.ctx, pageTimeout)
@@ -507,7 +507,7 @@ type source struct {
 	header http.Header // headers of the upstream request: the Accept of a manifest
 	// narrow says that header asks for less than the object can be: a
 	// manifest asked with the client's own Accept, whose 404 can mean "not in
-	// the media types that client lists" (review 1, F7). Such a 404 is not
+	// the media types that client lists". Such a 404 is not
 	// remembered under name; a 200 still clears the entry.
 	narrow bool
 }

@@ -13,14 +13,14 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// The blob collection of a hosted oci repo (Plan S ruling S6). A layer's
+// The blob collection of a hosted oci repo. A layer's
 // reference is per repo, and nothing counts which manifests name it: in the
 // nightly retention pass, every hosted oci repo, with rules or without, is
 // marked and swept. The mark is every digest the record summary of a
-// manifest of the repo in the store names as its config or a layer (Plan S
-// ruling S80: the store, not the index); the sweep removes, without a
+// manifest of the repo in the store names as its config or a layer (the store,
+// not the index); the sweep removes, without a
 // tombstone, each layer the mark did not reach that was published, mounted
-// or last used (Plan S ruling S33) more than OCIBlobGrace ago (a layer goes
+// or last used more than OCIBlobGrace ago (a layer goes
 // at the next nightly pass once unreferenced, a day after its upload at the
 // earliest), and its bytes with its last reference in the store. Both run under the repo's
 // collection lock, which a manifest PUT takes from its check that its
@@ -44,14 +44,13 @@ type ociCandidate struct {
 // ociMark lists the layers of a hosted oci repo that no manifest of the
 // store names and that are older than the grace, the repo's collection lock
 // held. The mark is read from the manifests' records in the store, the
-// truth, not from the index (Plan S ruling S80, review 1 C1): a row that
-// never reached the index (a crash between the commit and the upsert, a
-// power loss that rolled the index back, an index restored from an older
-// backup) must not cost a stored manifest its layers, which only the weekly
-// reconcile would otherwise notice. What ociMarked cannot judge stops it:
-// nothing is swept. It does not run while the hosted index is not ready:
-// the candidates are read from it, and a resync that is owed may be putting
-// rows back.
+// truth, not from the index: a row that never reached the index (a crash
+// between the commit and the upsert, a power loss that rolled the index back,
+// an index restored from an older backup) must not cost a stored manifest its
+// layers, which only the weekly reconcile would otherwise notice. What
+// ociMarked cannot judge stops it: nothing is swept. It does not run while the
+// hosted index is not ready: the candidates are read from it, and a resync that
+// is owed may be putting rows back.
 func (s *Service) ociMark(ctx context.Context, repo *config.Repo) (*ociSweep, error) {
 	if !s.IndexReady() {
 		return nil, ErrIndexNotReady
@@ -72,9 +71,8 @@ func (s *Service) ociMark(ctx context.Context, repo *config.Repo) (*ociSweep, er
 			at = row.FetchedAt
 		}
 		// A layer a client was told is there (a HEAD, a GET, the same bytes
-		// uploaded or mounted again: TouchOCIBlob) is as good as a new one
-		// (Plan S ruling S33): the push that asked goes on to send its
-		// manifest, which must find it.
+		// uploaded or mounted again: TouchOCIBlob) is as good as a new one: the
+		// push that asked goes on to send its manifest, which must find it.
 		if row.LastAccess.After(at) {
 			at = row.LastAccess
 		}
@@ -94,7 +92,7 @@ func (s *Service) ociMark(ctx context.Context, repo *config.Repo) (*ociSweep, er
 // OCIMarkedLayers is ociMarked over every hosted oci repo of the
 // configuration, each hex with the first repo, in the configuration's order,
 // whose manifests name it: what reconcile keeps of the blobs no sidecar
-// references (Plan S final review I1). The first repo it cannot judge stops
+// references. The first repo it cannot judge stops
 // it, the error naming the repo and the key.
 func (s *Service) OCIMarkedLayers(ctx context.Context, settle time.Duration) (map[string]string, error) {
 	out := map[string]string{}
@@ -118,10 +116,10 @@ func (s *Service) OCIMarkedLayers(ctx context.Context, settle time.Duration) (ma
 // ociMarked is the hex of every config and layer the manifest records of a
 // hosted oci repo in the store name. It fails closed, the error naming the
 // key, on what it cannot judge: a record it cannot read, a sidecar under
-// manifests/ whose key is not a manifest's (Plan S final review T6-61),
+// manifests/ whose key is not a manifest's,
 // which would otherwise be passed over with the layers it names, a
 // manifest without its record or its summary, and a manifest whose bytes
-// stand under objects/ while its sidecar is lost (Plan S final review I2):
+// stand under objects/ while its sidecar is lost:
 // the layers it names cannot be read from a record, and reconcile judges
 // it first. A file under manifests/ modified less than settle ago is not
 // judged: a commit in progress writes its bytes before its sidecar, which
@@ -216,15 +214,14 @@ func (s *Service) ociSweepLocked(ctx context.Context, repo *config.Repo, sw *oci
 			if errors.Is(err, store.ErrUnreadable) {
 				// Asked first: ErrUnreadable wraps ErrNotFound, and a
 				// sidecar that is there and cannot be read (garbled, or
-				// written by a later version) is no reference that went
-				// (Plan S ruling S106, re-review 1 M-new-1). Passed over,
-				// as everything the collection cannot read; reconcile
+				// written by a later version) is no reference that went. Passed
+				// over, as everything the collection cannot read; reconcile
 				// reports it.
 				s.log.Warn("the blob collection passed over a layer whose sidecar cannot be read", "repo", repo.Name, "key", key, "err", err)
 				return
 			}
 			if errors.Is(err, store.ErrNotFound) {
-				// A collection a kill cut short (Plan S lane E): the
+				// A collection a kill cut short: the
 				// reference went, and its bytes, its row or both stayed,
 				// since the store removes the reference, then the bytes
 				// nothing else references, and the engine the row. Nothing
@@ -243,7 +240,7 @@ func (s *Service) ociSweepLocked(ctx context.Context, repo *config.Repo, sw *oci
 			if err != nil || m.Record == nil || m.Record.Hold != nil || m.Record.PublishedAt.After(cutoff) {
 				return
 			}
-			// Used since the mark (Plan S ruling S33): the access stamps not
+			// Used since the mark: the access stamps not
 			// yet written to the index, then the index's.
 			if s.d.Engine.Stamps().Peek(id).After(cutoff) {
 				return

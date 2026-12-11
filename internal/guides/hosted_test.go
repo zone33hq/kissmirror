@@ -10,7 +10,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/config"
 )
 
-// The Hosted guide (hosted spec §10, Plan P ruling R23): scoped tokens, the
+// The Hosted guide (hosted spec §10): scoped tokens, the
 // lifecycle layout, retention's dry run, backups and restores, and the
 // metrics token, rendered for this instance.
 func TestHostedGuide(t *testing.T) {
@@ -98,13 +98,13 @@ func TestHostedLayoutLoads(t *testing.T) {
 		!r.Retention[0].Match.MatchString("1.3.0.dev4") || r.Retention[0].Match.MatchString("1.3.0") || r.Retention[0].KeepLast != 5 {
 		t.Errorf("libs: %+v", r)
 	}
-	// An npm repo's rule matches the version (Plan R ruling R13): its
+	// An npm repo's rule matches the version: its
 	// prereleases, never a release.
 	if r := cfg.Repo("js"); r == nil || !r.Hosted() || r.Format != config.FormatNPM || len(r.Retention) != 1 ||
 		!r.Retention[0].Match.MatchString("2.0.0-rc.1") || r.Retention[0].Match.MatchString("2.0.0") || r.Retention[0].KeepLast != 5 {
 		t.Errorf("js: %+v", r)
 	}
-	// The oci repos (hosted spec §10's lifecycle layout, Plan S ruling S20):
+	// The oci repos (hosted spec §10's lifecycle layout):
 	// apps on a port of its own with immutable release tags, whose
 	// untagged manifests go after 30 days; buildcache's after a day.
 	if r := cfg.Repo("apps"); r == nil || !r.Hosted() || r.Format != config.FormatOCI || r.Listen == "" || r.ImmutableTags == nil ||

@@ -22,7 +22,7 @@ import (
 // when they are answered: a success forgives the count, so for a client that
 // waits for each answer the two are the same, and a burst sent at one
 // instant, before any answer, gets five unpenalised checks rather than as
-// many as it has connections (the review's M2).
+// many as it has connections.
 const (
 	failureLimit = 5
 	// accountLimit is the failures on one account, across addresses, before

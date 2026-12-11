@@ -36,7 +36,7 @@ func TestStampsMergeHitsAndKeepTheLatestAccess(t *testing.T) {
 }
 
 // Peek sees a drained batch until the worker says it is in the index, or
-// puts it back (Plan S ruling S87): the blob collection never finds a
+// puts it back: the blob collection never finds a
 // stamp in neither place.
 func TestPeekSeesADrainedBatchUntilApplied(t *testing.T) {
 	at := time.Date(2026, 9, 18, 11, 30, 0, 0, time.UTC)

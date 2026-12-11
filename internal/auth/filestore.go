@@ -27,7 +27,7 @@ type Store interface {
 	// durable before it returns; a refused change writes nothing.
 	Apply(ctx context.Context, ch Change) error
 	// NoteTokenUse records in memory that a token was accepted; it is on the
-	// hot path, so it only takes a small lock (ruling 7).
+	// hot path, so it only takes a small lock.
 	NoteTokenUse(id, ip string, at time.Time)
 	// FlushTokenUses writes the noted uses that are later than the tokens'
 	// records: every minute and at shutdown.
@@ -38,7 +38,7 @@ type Store interface {
 	// built-in groups; everything is validated before anything is written.
 	Import(ctx context.Context, r io.Reader) error
 	// Bootstrapped lists the built-in groups this open created, for authz
-	// to audit once (ruling 13); nil after the first start.
+	// to audit once; nil after the first start.
 	Bootstrapped() []Group
 }
 
@@ -83,7 +83,7 @@ var _ Store = (*FileStore)(nil)
 
 // OpenFileStore opens the store in dir (<data>/auth), creating it and its
 // directories (0700) when they do not exist, and the built-in groups when
-// they are missing: at the first start, both (ruling 13). A record that
+// they are missing: at the first start, both. A record that
 // cannot be read stops the open with its path (spec §5.2): identities are not
 // a cache, and starting without one could silently open or close access.
 // Temporary files an interrupted write left behind are removed. A directory
@@ -122,8 +122,8 @@ func OpenFileStore(dir string, now func() time.Time) (*FileStore, error) {
 	s.snap.Store(newSnapshot(r))
 	var missing []Group
 	at := now().UTC()
-	// A store is "fresh" when load found no record at all (auth spec §5.2,
-	// task review): no users, service accounts, tokens, or groups. On fresh
+	// A store is "fresh" when load found no record at all (auth spec §5.2):
+	// no users, service accounts, tokens, or groups. On fresh
 	// open, both built-in groups are created with their normal grants; on a
 	// store that already holds any records, a missing admins is recreated as
 	// normal, but a missing anonymous is recreated with no grants — closed,
@@ -134,7 +134,7 @@ func OpenFileStore(dir string, now func() time.Time) (*FileStore, error) {
 			missing = append(missing, g)
 		}
 	}
-	// One commit per group, anonymous first (auth spec §5.2, final review):
+	// One commit per group, anonymous first (auth spec §5.2):
 	// one Apply sorts its groups, which wrote admins.json before
 	// anonymous.json, and a crash or a full disk between the two left a
 	// store that the next open found non-fresh and whose anonymous it
@@ -153,8 +153,8 @@ func OpenFileStore(dir string, now func() time.Time) (*FileStore, error) {
 }
 
 // builtinGroups returns the two built-in groups of spec §4.2: admins with the
-// admin right and delete on every repo, and anonymous (auth spec §5.2, task
-// review). On a fresh store (no users, service accounts, or tokens found),
+// admin right and delete on every repo, and anonymous (auth spec §5.2).
+// On a fresh store (no users, service accounts, or tokens found),
 // anonymous reads every repo, so that an upgraded instance changes nothing for
 // its clients (§2). On a store that already holds records, anonymous is created
 // with no grants — closed, never reopening access to all repos when lost and
@@ -166,7 +166,7 @@ func builtinGroups(at time.Time, fresh bool) []Group {
 		anonGrants = map[string]Level{AllRepos: Read}
 	}
 	anon := Group{Name: AnonymousGroup, Description: "requests without credentials", Grants: anonGrants, CreatedAt: at, UpdatedAt: at}
-	// Anonymous first: OpenFileStore writes them in this order (final review).
+	// Anonymous first: OpenFileStore writes them in this order.
 	return []Group{anon, admins}
 }
 
@@ -323,13 +323,13 @@ func (g Group) normal() Group {
 func (s *FileStore) Snapshot() *Snapshot { return s.snap.Load() }
 
 // Bootstrapped lists the built-in groups this open created, for authz to
-// audit once (ruling 13): admins if it was missing, and/or anonymous if it
+// audit once: admins if it was missing, and/or anonymous if it
 // was missing. Anonymous is created with no grants if the store already held
-// records (auth spec §5.2, task review).
+// records (auth spec §5.2).
 func (s *FileStore) Bootstrapped() []Group { return slices.Clone(s.bootstrapped) }
 
 // AnonymousClosed reports whether this open recreated a missing anonymous
-// group with no grants (auth spec §5.2, final review), for the start to warn
+// group with no grants (auth spec §5.2), for the start to warn
 // that every repo now needs a token: an instance that was open is closed
 // until an administrator grants anonymous read again.
 func (s *FileStore) AnonymousClosed() bool { return s.anonClosed }
@@ -585,8 +585,7 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 // Revert is the change that takes the store from after back to before:
-// what authz applies when the audit record of a change cannot be written
-// (ruling 8).
+// what authz applies when the audit record of a change cannot be written.
 func Revert(before, after *Snapshot) Change { return diff(after.r, before.r) }
 
 // write puts one record with the commit protocol. The file is created 0600
@@ -626,7 +625,7 @@ func (s *FileStore) write(kind, key string, v any) error {
 
 // writeHook, when a test sets it, runs before every record is written and
 // fails the write with its error: how the tests prove the order of the
-// bootstrap's writes (auth spec §5.2, final review). Always nil outside tests.
+// bootstrap's writes (auth spec §5.2). Always nil outside tests.
 var writeHook func(kind, key string) error
 
 // remove deletes one record; a record already gone is not an error.

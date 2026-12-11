@@ -45,13 +45,13 @@ var errNoVersion = errors.New("npm: no such version")
 // told about a tarball the mirror would refuse to fetch (npm spec §6).
 type keepFunc func(u *url.URL, file string) bool
 
-// sentinel stands where the base of a tarball URL goes in a rendered copy
-// (review 1 C1). A document is rendered once for every client, whatever
-// host and prefix it came through, and each answer puts its own base in
-// place of the sentinel as it goes out. It holds a raw control character,
-// which JSON text cannot: encoding/json refuses one inside a string, and
-// every document is validated before it is rendered, so no upstream can
-// write the sentinel, and every one found in a copy is the mirror's.
+// sentinel stands where the base of a tarball URL goes in a rendered copy. A
+// document is rendered once for every client, whatever host and prefix it came
+// through, and each answer puts its own base in place of the sentinel as it
+// goes out. It holds a raw control character, which JSON text cannot:
+// encoding/json refuses one inside a string, and every document is validated
+// before it is rendered, so no upstream can write the sentinel, and every one
+// found in a copy is the mirror's.
 const sentinel = "\x00kissmirror-base\x00"
 
 // span is where a value is in a rendered copy.
@@ -71,7 +71,7 @@ type rendered struct {
 	tags     span
 	// status, when set, says the copy is a hosted packument that cannot be
 	// served, cached under its generation as a copy is: body is then the
-	// answer's JSON, {"error": ...} (Plan R ruling R6).
+	// answer's JSON, {"error": ...}.
 	status int
 }
 
@@ -83,7 +83,7 @@ type rendered struct {
 // does not know, a number too large for a float and a key npm adds next
 // year all reach the client as the upstream wrote them.
 //
-// It reads the document without decoding it (review 1 C1): the text is
+// It reads the document without decoding it: the text is
 // validated once, then copied, with only the versions object rebuilt and,
 // inside each version, only the tarball values replaced. What it allocates
 // is the copy and its index of versions, about one document in all, where

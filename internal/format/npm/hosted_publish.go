@@ -16,15 +16,15 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// A hosted npm repo's publish (hosted spec §8.3, Plan R rulings R1 to R5,
-// R15, R16, R21, R26): PUT /<name>, whose body is read once, as it streams,
+// A hosted npm repo's publish (hosted spec §8.3):
+// PUT /<name>, whose body is read once, as it streams,
 // with its tarball decoded into hosted.Publish's staging.
 
 // maxUpload is the repo's max_upload, the largest tarball.
 func (h *hostedHandler) maxUpload() int64 { return int64(h.repo.MaxUpload) }
 
-// put answers PUT /<name> and PUT /<name>/-rev/<rev> (Plan R rulings R8, R10,
-// R11, R15). The body is read as a stream whatever the order of its members
+// put answers PUT /<name> and PUT /<name>/-rev/<rev>.
+// The body is read as a stream whatever the order of its members
 // (ReadPut): a publish's tarball is decoded into hosted.Publish's staging as
 // it arrives, and the rest tells what the PUT is, a publish (it has
 // _attachments), or a metadata PUT, a deprecation without a _rev in the URL,
@@ -87,8 +87,8 @@ func (h *hostedHandler) put(w http.ResponseWriter, r *http.Request, name, rev st
 	}
 	switch {
 	case errors.Is(err, ErrRefused):
-		// Refused before its tarball, and so before it had a key (Plan Q
-		// ruling Q8): audited and counted as a refused publish.
+		// Refused before its tarball, and so before it had a key:
+		// audited and counted as a refused publish.
 		var ref *Refusal
 		errors.As(err, &ref)
 		hs.RefuseUpload(ctx, c, h.repo.Name, name, ref.reason())
@@ -125,12 +125,12 @@ func (noTarball) Write([]byte) (int, error) { return 0, errors.New("npm: no tarb
 // without reading all of it (a refusal before the body, a full disk).
 var errPublishReturned = errors.New("npm: the publish ended before its tarball did")
 
-// publishStream is the tarball writer of a PUT /<name> (Plan R ruling R21):
+// publishStream is the tarball writer of a PUT /<name>:
 // the first byte of the attachment's data starts hosted.Publish on the
 // other end of a pipe, which stages the tarball as ReadPut decodes it, so
 // that there is one copy of it, the staged one. Publish's Resolve waits for
 // the rest of the body: the key needs the version, which yarn sends after
-// the tarball (survey §3.2).
+// the tarball.
 type publishStream struct {
 	h    *hostedHandler
 	ctx  context.Context
@@ -172,8 +172,7 @@ func (s *publishStream) start() {
 			Repo: s.h.repo, Key: s.name, Package: s.name, Name: s.name,
 			Kind: store.KindFile, ContentType: tarballType,
 			Body: pr, Length: -1, Caller: s.c,
-			// npm answers "cannot publish over" to the same bytes again
-			// (Plan R ruling R4).
+			// npm answers "cannot publish over" to the same bytes again.
 			RefuseIdentical: true,
 			Resolve:         s.resolve,
 			Check:           s.check,
@@ -199,11 +198,11 @@ func (s *publishStream) finish(put *Put, err error) (*store.Meta, error) {
 }
 
 // resolve names the publish once its body is read whole (hosted.Upload's
-// Resolve): the key of its version (ruling R1), the package, and the tag
+// Resolve): the key of its version, the package, and the tag
 // the body sets. A body refused after its tarball is refused here, audited
 // by Publish with the Refusal's text. The staged file is what ReadPut
 // decoded, byte for byte through the pipe, so its digests are the body's
-// and are not compared again (Plan R ruling R32).
+// and are not compared again.
 func (s *publishStream) resolve(hosted.Staged) (hosted.Resolved, error) {
 	<-s.parsed
 	switch err := s.readErr; {
@@ -240,10 +239,10 @@ func asAudited(err error) error {
 }
 
 // check is the publish's check, run by Publish on the staged tarball under
-// the package lock (Plan R rulings R5, R7, R16): its package.json against
+// the package lock: its package.json against
 // the body's name and version, then the version's record. A client that
 // leaves while its publish waits for a tarball read is a body that failed,
-// not a refusal (Plan Q ruling Q40).
+// not a refusal.
 func (s *publishStream) check(st hosted.Staged) (hosted.Derived, error) {
 	p := s.put.Publish
 	facts, err := ReadPackageTar(s.ctx, st.Path)
@@ -266,7 +265,7 @@ func (s *publishStream) check(st hosted.Staged) (hosted.Derived, error) {
 }
 
 // published answers what Publish returned for the publish p, nil when its
-// body was not read whole (Plan R rulings R4, R26), with the statuses and
+// body was not read whole, with the statuses and
 // words of the public registry where npm expects them: 403 "You cannot
 // publish over the previously published versions" for a version that exists
 // or existed, whose bytes are the same or not.
@@ -285,7 +284,7 @@ func (h *hostedHandler) published(w http.ResponseWriter, r *http.Request, name s
 		w.Header().Set("ETag", `"`+m.SHA256+`"`)
 		return answerOK(w, cache.Published)
 	case errors.Is(err, hosted.ErrPointerNotSet):
-		// The version is published; its tag is not (ruling R26): a retry
+		// The version is published; its tag is not: a retry
 		// would be refused as existing, so the answer says what to run.
 		h.f.deps.Logger.Warn("npm: a version was published without its dist-tag", "repo", h.repo.Name, "key", m.Key, "err", err)
 		return jsonFail(w, http.StatusInternalServerError, cache.Failed, fmt.Sprintf(
@@ -294,8 +293,8 @@ func (h *hostedHandler) published(w http.ResponseWriter, r *http.Request, name s
 		w.Header().Set("Connection", "close")
 		return jsonFail(w, ref.Status, cache.Refused, ref.Msg)
 	case errors.As(err, &same):
-		// The same version under another case of its prerelease (ruling
-		// R3): one tarball on a case-insensitive filesystem.
+		// The same version under another case of its prerelease:
+		// one tarball on a case-insensitive filesystem.
 		other := versionOfKey(name, same.Other)
 		why := " (it is the version " + other + " under another case)"
 		if same.Deleted {
@@ -323,7 +322,7 @@ func (h *hostedHandler) published(w http.ResponseWriter, r *http.Request, name s
 	case errors.Is(err, hosted.ErrReadOnly):
 		return readOnlyRepo(w)
 	case errors.Is(err, hosted.ErrPackageFull):
-		// The package holds the most a hosted npm package may (ruling R34):
+		// The package holds the most a hosted npm package may:
 		// its packument could not be served whole past it.
 		msg := "the package's metadata would pass 64 MiB, the most a hosted npm package holds: an admin's retention is the remedy"
 		if full := (*hosted.PackageFullError)(nil); errors.As(err, &full) && full.Versions {

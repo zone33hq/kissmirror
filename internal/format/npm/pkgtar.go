@@ -16,8 +16,8 @@ import (
 	"github.com/zone33hq/kissmirror/internal/semver"
 )
 
-// The bounds of reading a published tarball (Plan R ruling R16, survey
-// §5). The tarball is a client's upload, as hostile as upstream data: each
+// The bounds of reading a published tarball.
+// The tarball is a client's upload, as hostile as upstream data: each
 // of these bounds what one publish can make the server inflate, walk or
 // hold.
 const (
@@ -40,8 +40,8 @@ const (
 	maxPackageJSONDepth = 64
 )
 
-// maxTarReads is how many publishes may read a tarball at once (Plan R
-// ruling R16, as pypi's wheel reads): each inflates up to a gigabyte, so
+// maxTarReads is how many publishes may read a tarball at once (as pypi's wheel
+// reads): each inflates up to a gigabyte, so
 // the fifth waits for one of them, as long as its client does.
 const maxTarReads = 4
 
@@ -69,8 +69,8 @@ func badTarball(format string, a ...any) error {
 	return &Refusal{Status: http.StatusBadRequest, Msg: "the tarball " + fmt.Sprintf(format, a...), kind: ErrBadTarball}
 }
 
-// TarFacts are what the server reads from a published tarball (Plan R
-// rulings R5, R7, R16): its package.json's name and version as written,
+// TarFacts are what the server reads from a published tarball:
+// its package.json's name and version as written,
 // and what the registry adds to the version's dist and manifest itself
 // rather than trusting the client for it.
 type TarFacts struct {
@@ -84,7 +84,7 @@ type TarFacts struct {
 	// HasInstallScript is whether installing the package runs a script: a
 	// preinstall, install or postinstall script, or a binding.gyp at the
 	// package's root without "gypfile": false, for which npm runs
-	// node-gyp rebuild. Computed, never trusted (ruling R7), so that
+	// node-gyp rebuild. Computed, never trusted, so that
 	// --ignore-scripts audits see a script the body left out.
 	HasInstallScript bool
 	// HasShrinkwrap is whether the package has an npm-shrinkwrap.json at
@@ -113,8 +113,8 @@ func ReadPackageTar(ctx context.Context, path string) (*TarFacts, error) {
 	return ParsePackageTar(f, st.Size())
 }
 
-// ParsePackageTar reads a published tarball of size bytes (Plan R ruling
-// R16): a gzip stream of a tar archive, which
+// ParsePackageTar reads a published tarball of size bytes:
+// a gzip stream of a tar archive, which
 //
 //   - inflates to at most MaxTarInflated bytes, and at most 16 times size
 //     but for a floor of 64 MiB, counted as gzip produces them, so that
@@ -219,7 +219,7 @@ func inflateLimit(size int64) int64 {
 }
 
 // entryPath is an entry's path under package/, or a refusal: every entry
-// of a tarball npm, pnpm and yarn pack is under package/ (survey §5), and
+// of a tarball npm, pnpm and yarn pack is under package/, and
 // a ".." segment or an absolute path would reach outside it when
 // extracted. The directory package/ itself is "".
 func entryPath(name string) (string, error) {
@@ -299,7 +299,7 @@ func (f *TarFacts) readManifest(b []byte, gyp bool) error {
 
 // Check is the comparison of ruling R7 between a publish and its tarball:
 // the tarball's package.json names the same package, exactly, and the same
-// version once cleaned as npm cleans it when it packs (survey §3.6). Its
+// version once cleaned as npm cleans it when it packs. Its
 // refusals are 400 Refusals wrapping ErrBadTarball.
 func (f *TarFacts) Check(name, version string) error {
 	if f.Name != name {

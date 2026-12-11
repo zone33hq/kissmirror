@@ -32,7 +32,7 @@ const (
 	// only ones cleanup may evict. pointers and tombstones are the tables of
 	// records/, each with its own version.
 	//
-	// objectsVersion 4 is hosted PyPI's (Plan Q ruling Q20): the
+	// objectsVersion 4 is hosted PyPI's: the
 	// state_reason and summary columns, which a hosted page is rendered
 	// from. An objects table of version 3 is dropped, and the rebuild fills
 	// them from the sidecars.
@@ -55,8 +55,8 @@ const (
 	// reconcile.
 	reconciledName = "reconciled_at"
 	// builtName is the row of the schema table that holds when the last
-	// rebuild that finished started, in Unix nanoseconds (Plan P final
-	// review I1). A hosted object without a sidecar and without a row is an
+	// rebuild that finished started, in Unix nanoseconds.
+	// A hosted object without a sidecar and without a row is an
 	// upload that was never answered only if it arrived after the index
 	// knew the store: older bytes may be a published original whose row a
 	// rebuild could not write, its sidecar being gone already. The row goes
@@ -64,13 +64,13 @@ const (
 	builtName = "built_at"
 	// hostedStaleName is the row of the schema table that says whether a
 	// write about a hosted object failed since the last hosted resync
-	// finished: 1 while it is owed, absent or 0 otherwise (Plan Q final
-	// review I2). It survives a restart, so that the resync the process
+	// finished: 1 while it is owed, absent or 0 otherwise.
+	// It survives a restart, so that the resync the process
 	// owed is run by the next one.
 	hostedStaleName = "hosted_stale"
 	// runningName is the row of the schema table that says a serving
-	// process has the index open: 1 from MarkRunning to MarkStopped (Plan S
-	// lane E). A process killed between a hosted object's commit and its
+	// process has the index open: 1 from MarkRunning to MarkStopped.
+	// A process killed between a hosted object's commit and its
 	// row's write leaves it at 1, and the next one learns that the hosted
 	// part of the index may lack a row or keep one too many.
 	runningName = "running"
@@ -166,8 +166,8 @@ type Index struct {
 	replaced error
 
 	// hostedStale says that a write about a hosted object failed, so that
-	// the hosted part of the index no longer describes the store (Plan Q
-	// final review I2): the hosted checks refuse while it is set, and the
+	// the hosted part of the index no longer describes the store:
+	// the hosted checks refuse while it is set, and the
 	// hosted resync clears it. It is kept in the schema table too
 	// (hostedStaleName), so that a restart resyncs. hostedMarks counts the
 	// marks, under completion: a resync that a mark ran across does not
@@ -381,7 +381,7 @@ func (ix *Index) MarkHostedStale() error {
 // HostedStale reports whether a hosted write failed since the last hosted
 // resync finished (MarkHostedStale): the checks that read the hosted rows
 // and tombstones to refuse a publish or to act on a unit wait for it to be
-// false (hosted spec §15, Plan Q final review I2).
+// false (hosted spec §15).
 func (ix *Index) HostedStale() bool { return ix.hostedStale.Load() }
 
 // HostedStaleMarks is the number of MarkHostedStale calls so far, which a
@@ -414,8 +414,8 @@ func (ix *Index) ClearHostedStale(marks uint64) (bool, error) {
 
 // MarkRunning records that a serving process has the index open, and
 // reports whether the process before it had it open and never said it
-// stopped (MarkStopped): it was killed, or its machine went down (Plan S
-// lane E). A hosted object is committed, then its row is written, and a
+// stopped (MarkStopped): it was killed, or its machine went down.
+// A hosted object is committed, then its row is written, and a
 // hosted delete removes the object, then its row: a kill in between leaves
 // the index without the row of a published object, or with the row of one
 // gone, which nothing marks stale. The caller marks the hosted part stale
@@ -468,7 +468,7 @@ func (ix *Index) SetReconciledAt(at time.Time) error {
 // was given), or the zero time when no rebuild of this version ever
 // finished here: reconcile then keeps every hosted object without a sidecar
 // and without a row, since it cannot tell an unanswered upload from an
-// original the index never knew (Plan P final review I1).
+// original the index never knew.
 func (ix *Index) BuiltAt() (time.Time, error) {
 	var at int64
 	err := ix.r.QueryRow(`SELECT version FROM schema WHERE name = ?`, builtName).Scan(&at)

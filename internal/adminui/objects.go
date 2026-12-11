@@ -109,7 +109,7 @@ func (u *UI) search(w http.ResponseWriter, r *http.Request, v *visit) {
 func (p *listing) fill(res admin.ObjectsResult, v *visit) {
 	p.Source = res.Source
 	p.Full = len(res.Objects) >= p.Limit
-	// A hosted repo is never purged or invalidated (Plan P ruling R9), so
+	// A hosted repo is never purged or invalidated, so
 	// its objects offer neither.
 	if p.Repo != "" {
 		p.Invalidate, p.Purge = v.mayChange(p.Repo, auth.Write), v.mayChange(p.Repo, auth.Delete)

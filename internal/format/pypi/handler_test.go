@@ -133,7 +133,7 @@ func TestEtagMatches(t *testing.T) {
 		{"*", `"a"`, true},
 		{`"b"`, `"a"`, false},
 		{"", `"a"`, false},
-		// A hosted page's ETag is weak (Plan Q ruling Q21): a client sends
+		// A hosted page's ETag is weak: a client sends
 		// it back as it was given, or strong.
 		{`W/"g1-html"`, `W/"g1-html"`, true},
 		{`"g1-html"`, `W/"g1-html"`, true},

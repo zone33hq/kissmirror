@@ -205,7 +205,7 @@ func renderTable(b *strings.Builder, s Summary, acts []*ActSummary) {
 	if acts[2] != nil {
 		// A stale answer is how Act 3 is carried: every tag, page and file
 		// was invalidated after the cut, asked for, and served from the
-		// store because the upstream could not be reached (ruling R3).
+		// store because the upstream could not be reached.
 		fmt.Fprintf(b, "   (act 3: %s)", plural(cutStale, "stale answer", "stale answers"))
 	}
 	b.WriteString("\n")

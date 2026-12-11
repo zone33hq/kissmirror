@@ -68,7 +68,7 @@ func wantCalls(t *testing.T, got []string, want ...string) {
 }
 
 // A publish sets its tag to its version, and latest too when the package
-// has none (Plan R ruling R9): a first publish with --tag beta still
+// has none: a first publish with --tag beta still
 // installs. Each is audited tag.set with the old and the new version.
 func TestPublishSetsItsTags(t *testing.T) {
 	g := npmRig(t)
@@ -118,8 +118,8 @@ func (a actionFailing) Audit(ctx context.Context, c authz.Caller, action, repo, 
 	return a.fakeAuditor.Audit(ctx, c, action, repo, key, result, detail)
 }
 
-// A tag's record is written before anything is committed (Plan R ruling
-// R9): when it cannot be, the version is not published, and publish.failed
+// A tag's record is written before anything is committed:
+// when it cannot be, the version is not published, and publish.failed
 // follows the publish record.
 func TestAPublishWhoseTagCannotBeAuditedIsNotMade(t *testing.T) {
 	g := npmRig(t)
@@ -144,7 +144,7 @@ func TestAPublishWhoseTagCannotBeAuditedIsNotMade(t *testing.T) {
 }
 
 // A tag that cannot be written after its version was committed leaves the
-// version published (Plan R ruling R9): Publish returns its sidecar with
+// version published: Publish returns its sidecar with
 // ErrPointerNotSet, and the failure is recorded.
 func TestAPublishWhoseTagCannotBeWrittenIsStillPublished(t *testing.T) {
 	g := npmRig(t)
@@ -162,7 +162,7 @@ func TestAPublishWhoseTagCannotBeWrittenIsStillPublished(t *testing.T) {
 	wantCalls(t, g.tagCalls(), "tag.set demo latest >1.0.0 ok", "tag.set demo latest >1.0.0 failed")
 }
 
-// dist-tag add and rm (Plan R ruling R9): a tag points to a live version,
+// dist-tag add and rm: a tag points to a live version,
 // moves, and goes, each change audited with the old and the new version;
 // latest is only moved; a tag already there changes nothing.
 func TestSetAndDeletePointer(t *testing.T) {
@@ -247,7 +247,7 @@ func TestSetAndDeletePointer(t *testing.T) {
 	}
 }
 
-// Every pointer change is fail closed (Plan R ruling R9): when its record
+// Every pointer change is fail closed: when its record
 // cannot be written, the tag does not change.
 func TestPointerChangesAreAuditedFailClosed(t *testing.T) {
 	g := npmRig(t)
@@ -260,7 +260,7 @@ func TestPointerChangesAreAuditedFailClosed(t *testing.T) {
 	wantTags(t, g.tags("demo"), map[string]string{"latest": "1.0.0", "next": "2.0.0"})
 }
 
-// A pointer is changed under its package's lock (Plan R ruling R9), the lock
+// A pointer is changed under its package's lock, the lock
 // every version of the package is written under: a tag never lands on a
 // version being deleted.
 func TestPointerChangesTakeThePackageLock(t *testing.T) {
@@ -288,9 +288,8 @@ func TestPointerChangesTakeThePackageLock(t *testing.T) {
 	}
 }
 
-// Pointers reads the index, and waits for it as every hosted read does
-// (Plan Q final review I2): not while it is built, nor while its hosted part
-// is stale.
+// Pointers reads the index, and waits for it as every hosted read does: not
+// while it is built, nor while its hosted part is stale.
 func TestPointersWaitForTheIndex(t *testing.T) {
 	g := npmRig(t)
 	g.mustPublishNPM("demo", "1.0.0")
@@ -300,8 +299,8 @@ func TestPointersWaitForTheIndex(t *testing.T) {
 	if _, err := g.svc.Pointers(ctx, "tools", "demo"); !errors.Is(err, ErrIndexNotReady) {
 		t.Errorf("stale: %v", err)
 	}
-	// A tag's change reads the package's tags from the index (Plan R ruling
-	// R37), and waits for it too.
+	// A tag's change reads the package's tags from the index,
+	// and waits for it too.
 	if err := g.svc.SetPointer(ctx, ci, g.repo, "demo", "beta", "1.0.0"); !errors.Is(err, ErrIndexNotReady) {
 		t.Errorf("set while stale: %v", err)
 	}
@@ -324,7 +323,7 @@ func (pointerFailingIndex) PutPointer(index.Pointer) error {
 }
 
 // A pointer row that could not be written marks the hosted part stale like
-// every other failed hosted write (Plan Q final review I2): the record is
+// every other failed hosted write: the record is
 // the truth, and the resync writes the row from it.
 func TestAFailedPointerRowMarksTheHostedIndexStale(t *testing.T) {
 	g := npmRig(t)
@@ -346,8 +345,8 @@ func TestAFailedPointerRowMarksTheHostedIndexStale(t *testing.T) {
 	wantTags(t, g.tags("demo"), map[string]string{"latest": "1.0.0", "next": "2.0.0"})
 }
 
-// When versions go, their tags go with them, and latest moves (Plan R ruling
-// R9): to the highest release left, or with none left to the highest
+// When versions go, their tags go with them, and latest moves:
+// to the highest release left, or with none left to the highest
 // pre-release, and away with the last version. Each change is audited
 // before the versions go.
 func TestDeletingAVersionMovesItsTags(t *testing.T) {
@@ -399,7 +398,7 @@ func TestDeletingAVersionMovesItsTags(t *testing.T) {
 }
 
 // A delete whose tag record cannot be written deletes nothing, and moves no
-// tag (Plan R ruling R9: fail closed).
+// tag (fail closed).
 func TestADeleteWhoseTagCannotBeAuditedChangesNothing(t *testing.T) {
 	g := npmRig(t)
 	g.mustPublishNPM("demo", "1.0.0")
@@ -437,7 +436,7 @@ func TestAnNPMDeleteWaitsForTheIndex(t *testing.T) {
 	}
 }
 
-// A whole package goes under one lock (Plan R ruling R11): every version
+// A whole package goes under one lock: every version
 // gets its tombstone and its delete record, every tag its tag.delete, and
 // nothing of the package is left but tombstones.
 func TestDeletePackage(t *testing.T) {
@@ -489,7 +488,7 @@ func TestDeletePackage(t *testing.T) {
 	}
 }
 
-// A held version keeps its whole package (Plan R ruling R11): nothing goes,
+// A held version keeps its whole package: nothing goes,
 // and the refusal is audited; a read_only repo refuses, audited too.
 func TestDeletePackageRefusals(t *testing.T) {
 	g := npmRig(t)
@@ -525,7 +524,7 @@ func TestDeletePackageRefusals(t *testing.T) {
 }
 
 // A package's delete is not cut short by a client that leaves once every
-// version is checked (Plan Q final review I1): every version goes, and no
+// version is checked: every version goes, and no
 // tag is left.
 func TestAPackageDeleteIsNotCutShortByACancelledRequest(t *testing.T) {
 	g := npmRig(t)
@@ -599,7 +598,7 @@ func TestPointerChangesLeaveTheVersions(t *testing.T) {
 	wantTags(t, g.tags("demo"), map[string]string{"latest": "1.0.0", "old": "1.0.0"})
 }
 
-// npm's units are versions, <package>@<version> (Plan R ruling R13): matched
+// npm's units are versions, <package>@<version>: matched
 // by the version, kept_last per package, deprecated when the record is,
 // protected by a hold first, then by the dist-tags on it, latest first.
 func TestNPMUnits(t *testing.T) {
@@ -654,7 +653,7 @@ func TestNPMUnits(t *testing.T) {
 
 // Retention keeps a dist-tagged version (hosted spec §9.2), and a tag moved
 // onto a planned version before the pass reaches it keeps it too: the pass
-// reads the tags again under the package lock (Plan R ruling R13).
+// reads the tags again under the package lock.
 func TestRetentionKeepsTaggedVersions(t *testing.T) {
 	g := npmRig(t, func(r *config.Repo) {
 		r.Retention = []config.RetentionRule{{Match: pattern(`.*`)}}
@@ -705,7 +704,7 @@ func TestRetentionKeepsTaggedVersions(t *testing.T) {
 	wantErr(t, g.svc.Delete(ctx, system, g.repo, NPMKey("demo", "1.1.0"), store.TombstoneRetention), ErrTagged)
 }
 
-// Hold, release and tombstone rm take an npm unit (Plan R ruling R13); the
+// Hold, release and tombstone rm take an npm unit; the
 // tombstone of a version is named by its unit as well as by its key.
 func TestNPMUnitOperations(t *testing.T) {
 	g := npmRig(t)
@@ -784,8 +783,8 @@ func TestDanglingDistTags(t *testing.T) {
 	}
 }
 
-// latest moves to the version the format's LatestOf picks (Plan R ruling
-// R9): the hosted package knows no version order. Without one, a delete of
+// latest moves to the version the format's LatestOf picks:
+// the hosted package knows no version order. Without one, a delete of
 // latest's version is the format's mistake, refused before anything is
 // audited, and so is a pick of a version the package does not have; a
 // version latest is not on goes without one.
@@ -824,9 +823,9 @@ func TestLatestMovesByTheFormatsOrder(t *testing.T) {
 }
 
 // A client that leaves once the publish record is written does not stop
-// the tags' records (Plan R ruling R38, review 1 M3): they are written
-// under context.WithoutCancel, as the commit is, and the version is
-// published with its tags rather than refused as an unwritable audit log.
+// the tags' records: they are written under context.WithoutCancel, as the
+// commit is, and the version is published with its tags rather than refused as
+// an unwritable audit log.
 func TestAPublishAuditsItsTagsAfterTheClientLeft(t *testing.T) {
 	g := npmRig(t)
 	g.audit.honorCtx = true
@@ -885,10 +884,9 @@ func (g *rig) publishFailedTags() any {
 }
 
 // publish.failed names the tags audited as set to the version that was not
-// published (Plan R ruling R39, review 1 M4), so that the log never shows a
-// tag moved to a version that does not exist without the record that says
-// so: those audited before the one that could not be, or all of them when
-// the commit failed after their records.
+// published, so that the log never shows a tag moved to a version that does not
+// exist without the record that says so: those audited before the one that
+// could not be, or all of them when the commit failed after their records.
 func TestPublishFailedNamesTheAuditedTags(t *testing.T) {
 	g := npmRig(t)
 	svc, err := New(Deps{Config: g.cfg, Store: g.st, Index: g.ix, Engine: g.eng, Audit: oneTagFailing{g.audit, "latest"}, Now: g.clock.now})
@@ -924,8 +922,8 @@ func TestPublishFailedNamesTheAuditedTags(t *testing.T) {
 	}
 }
 
-// A package's delete that stops part way says what went (Plan R ruling
-// R36, review 1 M1): its error is a *PartialError that counts the versions
+// A package's delete that stops part way says what went:
+// its error is a *PartialError that counts the versions
 // deleted and the tags removed, keeps the kind of what stopped it, and says
 // that running it again finishes it; run again, it does.
 func TestAPackageDeleteThatStopsPartWaySaysWhatWent(t *testing.T) {
@@ -988,11 +986,11 @@ func caseInsensitive(t *testing.T) bool {
 }
 
 // A dist-tag that differs from another tag of its package only by ASCII
-// case is refused, audited (Plan R ruling R37, review 1 M2): the index
-// tells LATEST from latest, a case-insensitive filesystem keeps one record
-// for both, and a write-level `npm dist-tag rm demo LATEST` would remove
-// latest's record behind the index's back. A publish that asks for one is
-// refused too, and nothing it names changes.
+// case is refused, audited: the index tells LATEST from latest, a
+// case-insensitive filesystem keeps one record for both, and a write-level `npm
+// dist-tag rm demo LATEST` would remove latest's record behind the index's
+// back. A publish that asks for one is refused too, and nothing it names
+// changes.
 func TestTagsThatDifferOnlyByCaseAreRefused(t *testing.T) {
 	g := npmRig(t)
 	g.mustPublishNPM("demo", "1.0.0")
@@ -1036,9 +1034,9 @@ func TestTagsThatDifferOnlyByCaseAreRefused(t *testing.T) {
 	wantTags(t, g.tags("demo"), map[string]string{"latest": "2.0.0", "beta": "1.0.0"})
 }
 
-// pointerTarget refuses a record whose pointer is not the one asked for
-// (Plan R ruling R37): what a case-insensitive filesystem answers for
-// another spelling of a tag, made here by hand on any filesystem.
+// pointerTarget refuses a record whose pointer is not the one asked for: what a
+// case-insensitive filesystem answers for another spelling of a tag, made here
+// by hand on any filesystem.
 func TestPointerTargetRefusesAnotherTagsRecord(t *testing.T) {
 	g := npmRig(t)
 	g.mustPublishNPM("demo", "1.0.0")
@@ -1062,13 +1060,12 @@ func TestPointerTargetRefusesAnotherTagsRecord(t *testing.T) {
 }
 
 // A tag that is npm's latest under ASCII case folding but is not latest is
-// refused, audited "tag case" (Plan R ruling R43, re-review 1 I1), and so is
-// a publish whose tags differ only by case among themselves: the case check
-// runs over the whole change set, the tags asked for and the automatic
-// latest, not only over the tags the index holds. Before the ruling, a
-// package's first publish tagged LATEST set LATEST and latest together (one
-// record on a case-insensitive filesystem), and every later publish with the
-// default tag latest was refused.
+// refused, audited "tag case", and so is a publish whose tags differ only by
+// case among themselves: the case check runs over the whole change set, the
+// tags asked for and the automatic latest, not only over the tags the index
+// holds. Before the ruling, a package's first publish tagged LATEST set LATEST
+// and latest together (one record on a case-insensitive filesystem), and every
+// later publish with the default tag latest was refused.
 func TestAFirstPublishTaggedLATESTIsRefused(t *testing.T) {
 	g := npmRig(t)
 	sets := [][]string{{"LATEST"}, {"Latest"}, {"lAtEsT"}, {"next", "NEXT"}, {"beta", "latest", "Beta"}}
@@ -1119,9 +1116,8 @@ func TestAFirstPublishTaggedLATESTIsRefused(t *testing.T) {
 	wantTags(t, g.tags("demo"), map[string]string{"latest": "2.0.0", "next": "3.0.0"})
 }
 
-// A retag of an empty or invalid package name is refused with ErrInternal
-// (Plan R review I1): retagPlan and taggedLocked check the package before
-// reading the index.
+// A retag of an empty or invalid package name is refused with ErrInternal:
+// retagPlan and taggedLocked check the package before reading the index.
 func TestRetagRefusesAnInvalidPackage(t *testing.T) {
 	g := npmRig(t)
 	g.mustPublishNPM("demo", "1.0.0")
@@ -1138,7 +1134,7 @@ func TestRetagRefusesAnInvalidPackage(t *testing.T) {
 }
 
 // A delete whose index went stale between its first check and the package
-// lock refuses without changing any tag (Plan R final review M1): the
+// lock refuses without changing any tag: the
 // retag and the retention's tag check read the index under the lock, and
 // ask for it there again, as SetPointer and Publish do.
 func TestARetagWaitsForTheIndexUnderTheLock(t *testing.T) {
@@ -1181,9 +1177,9 @@ func TestARetagWaitsForTheIndexUnderTheLock(t *testing.T) {
 }
 
 // A LatestOf that picks nothing while versions are left is the format's
-// mistake (Plan R Task 8 review, minor): latest would go with versions
-// still there, so the delete is ErrInternal before anything is audited,
-// as an unknown pick is, and nothing changes.
+// mistake: latest would go with versions still there, so the delete is
+// ErrInternal before anything is audited, as an unknown pick is, and nothing
+// changes.
 func TestALatestOfThatPicksNothingIsInternal(t *testing.T) {
 	g := npmRig(t)
 	g.mustPublishNPM("demo", "1.0.0")
@@ -1213,8 +1209,8 @@ func TestALatestOfThatPicksNothingIsInternal(t *testing.T) {
 	wantTags(t, g.tags("demo"), map[string]string{})
 }
 
-// A package holds at most maxPackageTags dist-tags (Plan R final review
-// I1): a new tag past it is refused, audited "too many tags", by a dist-tag
+// A package holds at most maxPackageTags dist-tags:
+// a new tag past it is refused, audited "too many tags", by a dist-tag
 // add and by a publish, whose tag and automatic latest count; a tag that is
 // there already still moves, and a publish that moves one goes through.
 func TestAPackageHoldsAtMostItsTags(t *testing.T) {
@@ -1292,8 +1288,8 @@ func (p pointerReads) PackagePointers(repo, kind, scope string, limit int) ([]in
 }
 
 // The reads of one package's dist-tags that a page, a _rev, a tag change,
-// a retag and retention make are bounded, maxPackageTags+1 rows (Plan R
-// final review I1); a package over the bound, possible only from records
+// a retag and retention make are bounded, maxPackageTags+1 rows;
+// a package over the bound, possible only from records
 // written before it, is given its first maxPackageTags by name, and is
 // logged once.
 func TestAPackagesTagsAreReadBounded(t *testing.T) {

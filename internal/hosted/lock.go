@@ -66,11 +66,11 @@ type lockedUnit struct {
 }
 
 // lockUnit takes the package lock of a unit once, for every change of its
-// objects (Plan P carry-over c, Plan Q ruling Q4): a hold, a release, a yank
-// or a retention delete of a PyPI version changes every file of it under one
-// lock, so that no change of one file lands between the changes of two
-// others (a hold between two deletes left a version half deleted). The lock
-// is not reentrant: what runs under it calls the lock-held variants.
+// objects: a hold, a release, a yank or a retention delete of a PyPI version
+// changes every file of it under one lock, so that no change of one file lands
+// between the changes of two others (a hold between two deletes left a version
+// half deleted). The lock is not reentrant: what runs under it calls the
+// lock-held variants.
 //
 // The unit is looked up by name, then again under the lock, fresh from its
 // source, with its objects' sidecars: a file published into the unit since

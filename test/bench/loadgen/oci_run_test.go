@@ -199,7 +199,7 @@ func TestTheRunSaysWhenTheFigureIsBiased(t *testing.T) {
 // The mirror answers a tag it served stale with X-KissMirror-Cache: hit, so
 // the clients cannot see it; its own counters can. A warm run whose window
 // holds any oci result other than hit is not the pure-hit figure it claims to
-// be (final review I1: a bench repo with the default 30 s tag ttl).
+// be (a bench repo with the default 30 s tag ttl).
 func TestTheRunWarnsWhenTheMirrorDidNotOnlyHit(t *testing.T) {
 	images := []ociImage{{Repository: "warm/a-1", Platforms: []ociPlatform{
 		{Platform: "linux/amd64", Config: ociBlob{Size: 10}, Layers: []ociBlob{{Size: 90}}}}}}

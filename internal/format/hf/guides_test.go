@@ -115,8 +115,7 @@ func TestGuidesEndpointAndExcludes(t *testing.T) {
 // The mirror refuses a class whatever the case of the file name, and
 // huggingface_hub matches ignore_patterns and --exclude with fnmatch, which
 // is case-sensitive on Linux: each pattern matches every case, so that a
-// whole-repo download of MODEL.BIN leaves it out too (the review of Plan U,
-// U-M9).
+// whole-repo download of MODEL.BIN leaves it out too.
 func TestExcludesMatchEveryCase(t *testing.T) {
 	for in, want := range map[string]string{"*.bin": "*.[bB][iI][nN]", "*.h5": "*.[hH]5", "*.py": "*.[pP][yY]"} {
 		if got := caseless(in); got != want {
@@ -130,7 +129,7 @@ func TestExcludesMatchEveryCase(t *testing.T) {
 }
 
 // The vLLM snippet names the image by its release, as its own pitfall asks,
-// and says the client matrix does not run it (U-M9).
+// and says the client matrix does not run it.
 func TestGuidesVLLMPinned(t *testing.T) {
 	g := render(t, guides.Data{Host: "https://m", Repo: hfRepo(nil)})["vllm"]
 	if s := snippet(g, "vllm.docker"); !strings.Contains(s, "vllm/vllm-openai:v0.30.0 ") || strings.Contains(s, ":latest") {
@@ -143,7 +142,7 @@ func TestGuidesVLLMPinned(t *testing.T) {
 
 // The limits guide names the other hosts the Hub was seen redirecting files
 // to, that deny and allow match a dataset under datasets/, and how to see
-// why a file a client calls missing was refused (U-M9, U-M11, survey U23).
+// why a file a client calls missing was refused.
 func TestGuidesLimitsAdditions(t *testing.T) {
 	text := strings.Join(render(t, guides.Data{Host: "https://m", Repo: hfRepo(nil)})["limits"].Pitfalls, "\n")
 	for _, want := range []string{
@@ -172,7 +171,7 @@ func TestGuidesToken(t *testing.T) {
 
 // The shell snippet turns off the two client requests outside HF_ENDPOINT
 // that a setting can turn off, so that an air-gapped site that sources it
-// sees none of them refused (AI spec §9.1; survey U23). The hf CLI snippet
+// sees none of them refused (AI spec §9.1). The hf CLI snippet
 // keeps the bare environment.
 func TestGuidesShellTurnsOffClientEgress(t *testing.T) {
 	g := render(t, guides.Data{Host: "https://m", Repo: hfRepo(nil)})
@@ -188,8 +187,7 @@ func TestGuidesShellTurnsOffClientEgress(t *testing.T) {
 }
 
 // The limits guide says what the repo accepts, refuses and allows, what is
-// not served, the egress hosts, the disk, and why a Hub token (§9.1; survey
-// U14, U17, U23).
+// not served, the egress hosts, the disk, and why a Hub token (§9.1).
 func TestGuidesLimits(t *testing.T) {
 	g := render(t, guides.Data{Host: "https://m", Repo: hfRepo(func(r *config.Repo) {
 		r.Gated = []string{"meta-llama/Llama-3.1-8B"}
@@ -219,7 +217,7 @@ func TestGuidesLimits(t *testing.T) {
 // air-gapped site sees refused, with the setting that turns each off where
 // one exists (checked with a logging proxy against huggingface_hub 1.33 and
 // 2.0 and datasets 5.0.1), and how transformers reports a refused file,
-// which is not with the mirror's reason (survey U23).
+// which is not with the mirror's reason.
 func TestGuidesLimitsClientEgress(t *testing.T) {
 	text := strings.Join(render(t, guides.Data{Host: "https://mirror.example:8443", Repo: hfRepo(nil)})["limits"].Pitfalls, "\n")
 	for _, want := range []string{

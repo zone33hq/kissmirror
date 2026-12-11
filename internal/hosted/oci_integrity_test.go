@@ -23,10 +23,10 @@ import (
 )
 
 // The blob collection marks from the store's manifest records, the truth,
-// not from the index (Plan S ruling S80, review 1 C1): a manifest whose row
-// never reached the index (a crash between the commit and the upsert, a
-// power loss that rolled the index back, an index restored from an older
-// backup), while nothing marked the index stale, keeps its layers.
+// not from the index: a manifest whose row never reached the index (a crash
+// between the commit and the upsert, a power loss that rolled the index back,
+// an index restored from an older backup), while nothing marked the index
+// stale, keeps its layers.
 func TestTheCollectionMarksFromTheRecords(t *testing.T) {
 	g := ociRig(t)
 	d := g.simpleImage("app", "v1", "a")
@@ -54,7 +54,7 @@ func TestTheCollectionMarksFromTheRecords(t *testing.T) {
 
 // A manifest record that cannot be read stops the collection: what it
 // references cannot be told, so nothing goes, and the pass says why
-// (gc_error) and raises an event (Plan S ruling S80).
+// (gc_error) and raises an event.
 func TestAnUnreadableManifestRecordStopsTheCollection(t *testing.T) {
 	g := ociRig(t)
 	d := g.simpleImage("app", "v1", "a")
@@ -75,8 +75,8 @@ func TestAnUnreadableManifestRecordStopsTheCollection(t *testing.T) {
 	}
 }
 
-// Every delete asks IndexReady again once it holds the image's lock (Plan S
-// ruling S81, review 1 I1): a PUT that held the lock while the delete
+// Every delete asks IndexReady again once it holds the image's lock:
+// a PUT that held the lock while the delete
 // waited, and whose index write failed, leaves a graph without its index or
 // its tag, from which the delete would remove a child of a stored index.
 func TestOCIDeletesAskIndexReadyUnderTheLock(t *testing.T) {
@@ -136,7 +136,7 @@ func waitForLock(t *testing.T) {
 }
 
 // A client's delete by digest reads the immutable tags from their records,
-// the truth (Plan S rulings S27, S81): a tag whose row never reached the
+// the truth: a tag whose row never reached the
 // index, while nothing marked it stale, still refuses it.
 func TestDeleteManifestReadsImmutableTagsFromTheRecords(t *testing.T) {
 	g := ociRig(t, func(r *config.Repo) {
@@ -155,8 +155,8 @@ func TestDeleteManifestReadsImmutableTagsFromTheRecords(t *testing.T) {
 	}
 }
 
-// An image holds at most maxOCIImageTags tags (Plan S ruling S84, review 1
-// I4): a new one past it is refused and audited, read from records/ so that
+// An image holds at most maxOCIImageTags tags:
+// a new one past it is refused and audited, read from records/ so that
 // pushes by tag keep the bound while the index is stale; a move of a tag it
 // has is not a new one; tags/list lists them all.
 func TestOCITagsAreBounded(t *testing.T) {
@@ -192,11 +192,11 @@ func TestOCITagsAreBounded(t *testing.T) {
 	}
 }
 
-// npm's dist-tag bound, maxPackageTags (Plan R final review I1), is not an
-// image's (Plan S ruling S84; Plan S integration ruling S120): an image
-// over it takes new tags, Pointers and tags/list give every one, the resync
-// writes every row back, and a delete by digest removes every tag, record
-// and row. Before S120, Pointers cut an oci image's tags at npm's bound.
+// npm's dist-tag bound, maxPackageTags, is not an
+// image's: an image over it takes new tags, Pointers and tags/list give every
+// one, the resync writes every row back, and a delete by digest removes every
+// tag, record and row. Before S120, Pointers cut an oci image's tags at npm's
+// bound.
 func TestOCITagsAreNotHeldToTheDistTagBound(t *testing.T) {
 	defer func(n int) { maxPackageTags = n }(maxPackageTags)
 	maxPackageTags = 2
@@ -251,7 +251,7 @@ func TestOCITagsAreNotHeldToTheDistTagBound(t *testing.T) {
 // oci tag record: a hosted oci repo is a configured hosted repo, so an
 // unreadable tag record keeps the hosted part stale, and what reads the
 // index (tags/list) answers ErrIndexNotReady, while a pull by another tag,
-// read from its record (Plan S ruling S7), still resolves. Once readable,
+// read from its record, still resolves. Once readable,
 // the next resync clears the mark and the row is back.
 func TestAnUnreadableOCITagRecordKeepsTheResyncMark(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -328,9 +328,8 @@ func liveHeap() uint64 {
 }
 
 // The retention graph keeps digests, times and flags of each manifest, not
-// its summary or its annotations (Plan S ruling S85, review 1 I5): at
-// 10,000 manifests with 2 KiB of annotations each, it holds a few MiB, not
-// the 40 MiB of their summaries.
+// its summary or its annotations: at 10,000 manifests with 2 KiB of annotations
+// each, it holds a few MiB, not the 40 MiB of their summaries.
 func TestTheRetentionGraphHoldsNoSummaries(t *testing.T) {
 	if testing.Short() {
 		t.Skip("writes 10,000 index rows")
@@ -370,8 +369,7 @@ func allocated(f func()) uint64 {
 }
 
 // The referrers API looks through at most maxOCIReferrerRows manifests of
-// an image, else ErrTooManyFiles (Plan S rulings S15, S82, S100; review 1
-// I2).
+// an image, else ErrTooManyFiles.
 func TestReferrersLookThroughABoundedImage(t *testing.T) {
 	defer func(n int) { maxOCIReferrerRows = n }(maxOCIReferrerRows)
 	maxOCIReferrerRows = 5
@@ -388,10 +386,10 @@ func TestReferrersLookThroughABoundedImage(t *testing.T) {
 }
 
 // The referrers API reads only the manifests that name the subject, and
-// answers pages of about 4 MiB (Plan S rulings S82, S100; review 1 I2): a
-// request for a digest nothing refers to allocates next to nothing however
-// large the image's summaries are, and one for a digest 600 signatures of
-// 16 KiB of annotations refer to allocates a page's worth, not the lot.
+// answers pages of about 4 MiB: a request for a digest nothing refers to
+// allocates next to nothing however large the image's summaries are, and one
+// for a digest 600 signatures of 16 KiB of annotations refer to allocates a
+// page's worth, not the lot.
 func TestReferrersReadOnlyTheirCandidatesAndPage(t *testing.T) {
 	g := ociRig(t)
 	subject, other := fakeHex(1<<30), fakeHex(1<<29)
@@ -454,7 +452,7 @@ func TestReferrersReadOnlyTheirCandidatesAndPage(t *testing.T) {
 
 // A layer used a moment ago keeps its grace while the statistics worker
 // flushes its stamp: drained and not yet written to the index, the stamp is
-// still what the sweep reads (Plan S ruling S87, review 1 m1).
+// still what the sweep reads.
 func TestADrainedStampKeepsItsLayer(t *testing.T) {
 	g := ociRig(t)
 	d := g.blob("old unreferenced layer")
@@ -474,8 +472,8 @@ func TestADrainedStampKeepsItsLayer(t *testing.T) {
 }
 
 // The same layer uploaded or mounted again is a use, noted under the
-// layer's lock before the push is answered, not after by the format (Plan
-// S ruling S87): a sweep that takes the lock next sees it.
+// layer's lock before the push is answered, not after by the format:
+// a sweep that takes the lock next sees it.
 func TestAnIdenticalLayerIsAUseUnderItsLock(t *testing.T) {
 	g := ociRig(t)
 	other := &config.Repo{Name: "other", Type: config.TypeHosted, Format: config.FormatOCI, MaxUpload: 1 << 20}
@@ -504,11 +502,11 @@ func TestAnIdenticalLayerIsAUseUnderItsLock(t *testing.T) {
 	}
 }
 
-// An oci delete leaves no tombstone (Plan S ruling S2), so a delete a crash
+// An oci delete leaves no tombstone, so a delete a crash
 // cut after the sidecar and the bytes went, before the row, is finished by
-// reconcile from the store alone (Plan S ruling S88, review 1 m2): a row
-// whose sidecar and bytes are both gone goes, and is no loss. One whose
-// sidecar stands over bytes that are gone is still a loss.
+// reconcile from the store alone: a row whose sidecar and bytes are both gone
+// goes, and is no loss. One whose sidecar stands over bytes that are gone is
+// still a loss.
 func TestReconcileFinishesACutOCIDelete(t *testing.T) {
 	g := ociRig(t)
 	layer := g.blob("layer to collect")
@@ -581,9 +579,9 @@ func TestReconcileKeepsAReferencedLayerThatLostItsSidecar(t *testing.T) {
 }
 
 // A tag leaving a manifest whose record cannot take the time it lost it
-// does not leave (Plan S ruling S89, review 1 m3): untagged_days would
-// count from the publish and could delete the manifest at the next pass.
-// Nothing is audited as done, and the tag still points where it did.
+// does not leave: untagged_days would count from the publish and could delete
+// the manifest at the next pass. Nothing is audited as done, and the tag still
+// points where it did.
 func TestATagStaysWhenUntaggedAtCannotBeWritten(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes every directory")
@@ -619,7 +617,7 @@ func TestATagStaysWhenUntaggedAtCannotBeWritten(t *testing.T) {
 
 // A manifest that names one layer many times has it looked at once, under
 // the repo's collection lock, which every manifest PUT of the repo waits
-// for (Plan S ruling S91, review 1 m5).
+// for.
 func TestAManifestsLayersAreLookedAtOnce(t *testing.T) {
 	g := ociRig(t)
 	cfg, layer := g.blob("config"), g.blob("layer")
@@ -644,8 +642,8 @@ func TestAManifestsLayersAreLookedAtOnce(t *testing.T) {
 }
 
 // An admin's delete of a referrer by its digest deletes it, its subject
-// kept or not: naming the digest is the intent (Plan S ruling S93, review
-// 1 m7). A child of a kept index is still refused.
+// kept or not: naming the digest is the intent.
+// A child of a kept index is still refused.
 func TestAnAdminDeletesAReferrerByItsDigest(t *testing.T) {
 	g := ociRig(t)
 	subj := g.simpleImage("app", "v1", "a")
@@ -668,7 +666,7 @@ func TestAnAdminDeletesAReferrerByItsDigest(t *testing.T) {
 }
 
 // An immutable tag whose record does not decode is not taken for no tag:
-// its re-point is refused, audited (Plan S ruling S94, review 1 m8).
+// its re-point is refused, audited.
 func TestAnUndecodableImmutableTagIsNotMoved(t *testing.T) {
 	g := ociRig(t, func(r *config.Repo) {
 		r.ImmutableTags = &config.Pattern{Source: `v.*`, RE: regexp.MustCompile(`^(?:v.*)$`)}
@@ -703,10 +701,10 @@ func TestAnUndecodableImmutableTagIsNotMoved(t *testing.T) {
 }
 
 // A hold by a tag holds the manifest the tag points to when it is placed,
-// and says which (Plan S ruling S96, review 1 m10); its release by the tag
-// releases that manifest while the tag still points there, and once the tag
-// has moved is refused, naming the digest to release by: it never frees the
-// manifest the tag points to now, which another hold may keep.
+// and says which; its release by the tag releases that manifest while the tag
+// still points there, and once the tag has moved is refused, naming the digest
+// to release by: it never frees the manifest the tag points to now, which
+// another hold may keep.
 func TestAHoldByTagIsTheManifestItWasPlacedOn(t *testing.T) {
 	g := ociRig(t)
 	d := g.simpleImage("app", "v1", "a")
@@ -743,7 +741,7 @@ func TestAHoldByTagIsTheManifestItWasPlacedOn(t *testing.T) {
 }
 
 // A delete by digest of a manifest with many tags removes their records in
-// one batch (Plan S ruling S103): one DeleteRecords call, whose directory
+// one batch: one DeleteRecords call, whose directory
 // syncs follow the distinct directories and not the tags
 // (store.TestDeleteRecordsSyncsEachDirectoryOnce), and no DeleteRecord
 // per tag. Every tag.delete is audited before anything changes, then the
@@ -786,8 +784,8 @@ func TestADeleteByDigestRemovesItsTagsInOneBatch(t *testing.T) {
 	}
 }
 
-// A batch that fails part way keeps applyTagsLocked's rule (Plan S ruling
-// S103): the changes before the failing one stand, records and rows; the
+// A batch that fails part way keeps applyTagsLocked's rule:
+// the changes before the failing one stand, records and rows; the
 // failing one is audited failed; the ones after it, and the manifest,
 // stay. Nothing is audited as done that did not happen beyond what was
 // audited before the change, fail closed (hosted spec §9).
@@ -841,7 +839,7 @@ func TestAFailedTagBatchKeepsTheChangesBeforeIt(t *testing.T) {
 }
 
 // Retention and admin deletes of a digest unit with many tags write the
-// manifest's untagged_at once, not once per tag (Plan S ruling S103): the
+// manifest's untagged_at once, not once per tag: the
 // tags all leave the same manifest.
 func TestAnAdminDeleteMarksTheManifestUntaggedOnce(t *testing.T) {
 	g := ociRig(t)
@@ -871,7 +869,7 @@ func TestAnAdminDeleteMarksTheManifestUntaggedOnce(t *testing.T) {
 // TestDeletePackageRefusesAnOCIRepo: an image is not a package whose files
 // go at once. Its manifests go through DeleteManifest, retention or an
 // admin's DeleteUnit, which keep immutable tags, holds and the parents of a
-// kept index (Plan S ruling S121).
+// kept index.
 func TestDeletePackageRefusesAnOCIRepo(t *testing.T) {
 	g := ociRig(t)
 	g.simpleImage("app", "t0", "a")
@@ -915,7 +913,7 @@ func (g *rig) moveManifestSidecar(img, digest, key string) {
 }
 
 // A sidecar under manifests/ whose key is not a manifest's stops the
-// collection, the error naming its key (Plan S final review T6-61): what it
+// collection, the error naming its key: what it
 // references cannot be told, and skipping it would leave the layers its
 // record names unmarked.
 func TestAManifestRecordAtAStrayKeyStopsTheCollection(t *testing.T) {
@@ -939,8 +937,8 @@ func TestAManifestRecordAtAStrayKeyStopsTheCollection(t *testing.T) {
 	}
 }
 
-// The mark does not run while the hosted index is not ready (Plan S final
-// review T6-61, folded in): its candidates are read from the index, and a
+// The mark does not run while the hosted index is not ready:
+// its candidates are read from the index, and a
 // resync that is owed may be putting rows back.
 func TestTheMarkWaitsForTheHostedIndex(t *testing.T) {
 	g := ociRig(t)
@@ -958,7 +956,7 @@ func TestTheMarkWaitsForTheHostedIndex(t *testing.T) {
 }
 
 // A manifest whose sidecar is lost while its bytes stand under objects/
-// stops the collection, the error naming its key (Plan S final review I2):
+// stops the collection, the error naming its key:
 // the mark reads records, and one that is gone would otherwise cost the
 // manifest its layers. Reconcile judges the manifest first.
 func TestAManifestWithoutItsSidecarStopsTheCollection(t *testing.T) {
@@ -987,10 +985,10 @@ func TestAManifestWithoutItsSidecarStopsTheCollection(t *testing.T) {
 }
 
 // An index row whose summary cannot be parsed fails the graph closed, the
-// error naming its key (Plan S final review T6-graphs): read as a manifest
-// that references nothing, it would leave its children without their
-// parent, and retention's untagged_days or a client's delete by digest
-// would remove a platform manifest of a kept, immutably tagged, index.
+// error naming its key: read as a manifest that references nothing, it would
+// leave its children without their parent, and retention's untagged_days or a
+// client's delete by digest would remove a platform manifest of a kept,
+// immutably tagged, index.
 func TestAnIndexRowWhoseSummaryCannotBeReadFailsTheGraphClosed(t *testing.T) {
 	g := ociRig(t, func(r *config.Repo) {
 		r.RetentionMaxFraction = 1

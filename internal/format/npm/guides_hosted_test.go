@@ -12,8 +12,8 @@ import (
 	"github.com/zone33hq/kissmirror/internal/guides"
 )
 
-// hostedSnippets are the snippets of a hosted npm repo's three guides (Plan
-// R ruling R17), in the order shown: the client matrix runs each.
+// hostedSnippets are the snippets of a hosted npm repo's three guides,
+// in the order shown: the client matrix runs each.
 var hostedSnippets = map[string][]string{
 	"npm-publish": {"npmrc.scope", "npm.token", "npm.publish-config", "npm.publish", "npm.install",
 		"npm.dist-tag", "npm.deprecate", "npm.undeprecate", "npm.unpublish", "npm.unpublish-package"},
@@ -34,8 +34,7 @@ func hostedData(host string, repo *config.Repo) guides.Data {
 }
 
 // A proxy repo is offered the six installer environments and a hosted repo
-// the three publishing ones, npm's first, which the dashboard shows (Plan R
-// ruling R17).
+// the three publishing ones, npm's first, which the dashboard shows.
 func TestNPMGuidesAreScopedByRepoType(t *testing.T) {
 	reg := guides.New()
 	for _, tpl := range Guides() {
@@ -59,8 +58,7 @@ func TestNPMGuidesAreScopedByRepoType(t *testing.T) {
 
 // The snippets of a hosted repo point the scope @corp alone at the repo,
 // keep the token in the home's .npmrc, publish through publishConfig, and
-// let the scope past pnpm's and Yarn's release age (Plan R rulings R17,
-// R33).
+// let the scope past pnpm's and Yarn's release age.
 func TestHostedNPMGuidesSnippets(t *testing.T) {
 	gs := renderAll(t, hostedData("http://mirror.example:8080", nil))
 	if len(gs) != len(hostedEnvs) {
@@ -161,8 +159,7 @@ func TestHostedNPMTokenVariants(t *testing.T) {
 
 // Every hosted guide says what a publish meets: the scope and dependency
 // confusion, versions never reused, prereleases' tags, the levels, latest,
-// deprecation, unpublish and its tarball DELETE, npm login (Plan R rulings
-// R4, R9 to R14, R17, R33).
+// deprecation, unpublish and its tarball DELETE, npm login.
 func TestHostedNPMGuidePitfalls(t *testing.T) {
 	for _, env := range hostedEnvs {
 		g := renderAll(t, hostedData("http://mirror.example:8080", nil))[env]

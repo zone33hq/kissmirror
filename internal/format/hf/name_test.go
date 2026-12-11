@@ -10,7 +10,7 @@ import (
 
 const sha1Hex = "f171d7baecaf37b5da5a3616d8833b9969753535"
 
-// The routes of AI spec §5.2 as the clients send them (survey §8.5), read
+// The routes of AI spec §5.2 as the clients send them, read
 // from the escaped path.
 func TestParseRoute(t *testing.T) {
 	for _, c := range []struct {
@@ -53,7 +53,7 @@ func TestParseRoute(t *testing.T) {
 	}
 }
 
-// What cannot name anything the Hub holds is a 400 before any key (U12).
+// What cannot name anything the Hub holds is a 400 before any key.
 func TestParseRouteRefuses(t *testing.T) {
 	for _, p := range []string{
 		"/org/m/resolve/main/..%2Fetc",
@@ -83,7 +83,7 @@ func TestParseRouteRefuses(t *testing.T) {
 	}
 }
 
-// A revision is decoded once and escaped once (U12): every spelling of one
+// A revision is decoded once and escaped once: every spelling of one
 // revision is one key segment.
 func TestRevisionSpellings(t *testing.T) {
 	for _, spellings := range [][]string{
@@ -117,8 +117,7 @@ func TestRevisionSpellings(t *testing.T) {
 	}
 	// A revision whose escaped form does not fit a key segment (84 '!' are
 	// 252 bytes escaped; the FuzzParseRoute crasher) is hashed, as a long
-	// tree path is, and stays apart from every other (the review of Plan U,
-	// U-M3).
+	// tree path is, and stays apart from every other.
 	for _, rev := range []string{strings.Repeat("!", 84), strings.Repeat("é", 50), strings.Repeat("a", maxRevision)} {
 		seg := refSegment(rev)
 		if err := store.ValidateKey(refKey(repoID{id: "o/m"}, rev)); err != nil {
@@ -157,15 +156,15 @@ func TestKeys(t *testing.T) {
 	}
 	// A ref is keyed by the id lowercased, the Hub's ids being
 	// case-insensitive: the case variants a client invents share one ref,
-	// one object and one upstream request (the review of Plan U, U-M6).
+	// one object and one upstream request.
 	if refKey(repoID{id: "ORG/M"}, "main") != refKey(m, "main") || refKey(repoID{id: "GPT2"}, "") != "refs/models/gpt2/-/~default" {
 		t.Errorf("a case variant's ref: %s", refKey(repoID{id: "ORG/M"}, "main"))
 	}
 	if refKey(repoID{id: "gpt2"}, "") == refKey(repoID{id: "gpt2/x"}, "") {
 		t.Error("a legacy id shares a two-segment id's ref")
 	}
-	// The refs live apart from the ids' other keys (the re-review of Plan
-	// U, R-M3): a mixed-case id's ref, keyed lowercased, makes no directory
+	// The refs live apart from the ids' other keys:
+	// a mixed-case id's ref, keyed lowercased, makes no directory
 	// that a store ignoring case would take for the canonical id's, whose
 	// infos and tree pages the walk would then pass over.
 	mixed := repoID{id: "Org/Mixed"}

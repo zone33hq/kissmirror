@@ -72,7 +72,7 @@ func TestHoldIsAuditedFailClosedAndBounded(t *testing.T) {
 	}
 	g.audit.failing(audit.ResultOK, false)
 	// Every control character is refused, a tab and an escape among them,
-	// and the Unicode line separators (Plan P final review F2).
+	// and the Unicode line separators.
 	for _, reason := range []string{"", "   ", "two\nlines", strings.Repeat("x", maxHoldReason+1),
 		"a\tb", "red \x1b[31mhold", "a\u2028b", "a\u2029b", "a\x7fb", "a\u0085b"} {
 		if err := g.svc.Hold(ctx, admin, g.repo, "a.txt", reason); !errors.Is(err, ErrInvalid) {
@@ -135,8 +135,8 @@ func TestRemoveTombstone(t *testing.T) {
 	}
 }
 
-// A hold stands against an overwrite as against a delete (Plan P ruling
-// R28, review C1): on a repo that allows overwriting, other bytes over a
+// A hold stands against an overwrite as against a delete:
+// on a repo that allows overwriting, other bytes over a
 // held file are refused with the hold's reason, audited as an overwrite
 // refused, and the held bytes and the hold stay. The identical retry still
 // answers "no change"; after the release the overwrite goes through.
@@ -199,7 +199,7 @@ func TestAHoldBlocksTheOverwriteOfAnUndescribedObject(t *testing.T) {
 }
 
 // A tombstone is removed under its key's package lock, like every write of
-// the key (review M1): while a publish or a delete of the key holds it, the
+// the key: while a publish or a delete of the key holds it, the
 // removal waits.
 func TestRemoveTombstoneTakesThePackageLock(t *testing.T) {
 	g := newRig(t)
@@ -227,7 +227,7 @@ func TestRemoveTombstoneTakesThePackageLock(t *testing.T) {
 
 // An object that does not carry its sidecar's stamp is held and released
 // like any other: the record changes, the object stays undescribed, and
-// neither answers "not found" (Plan P re-review N4).
+// neither answers "not found".
 func TestHoldAndReleaseOfAnUndescribedObject(t *testing.T) {
 	g := newRig(t)
 	g.mustPublish("d/f", "one")
@@ -263,7 +263,7 @@ func TestHoldAndReleaseOfAnUndescribedObject(t *testing.T) {
 }
 
 // A sidecar that cannot be read can be neither held nor released: 409 with
-// what to do, not 404, and nothing audited as done (Plan P re-review N4).
+// what to do, not 404, and nothing audited as done.
 func TestHoldAndReleaseOfAnUnreadableSidecar(t *testing.T) {
 	g := newRig(t)
 	g.mustPublish("d/f", "one")

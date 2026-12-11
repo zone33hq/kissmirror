@@ -7,8 +7,8 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// An npm unit carries what the operators' listings show of it (Plan R
-// ruling R13): its deprecation with the message (ruling R10), and the
+// An npm unit carries what the operators' listings show of it:
+// its deprecation with the message, and the
 // dist-tags that point to it, latest first then the others in order, even
 // when a hold, not a tag, is what protects it. Unit, the one-unit read,
 // says the same.

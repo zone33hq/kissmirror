@@ -189,7 +189,7 @@ func pullPinnedBase(t *testing.T, tag string, b *Base) bool {
 const runEnv = "KM_E2E_RUN"
 
 // runArgs are the arguments of a row's `docker run`: the networking that
-// lets the container reach the instance (ruling 7), and the privileges of a
+// lets the container reach the instance, and the privileges of a
 // row that starts a daemon of its own.
 func (in *instance) runArgs(r *Row) []string {
 	args := []string{"run", "--rm", "-i"}

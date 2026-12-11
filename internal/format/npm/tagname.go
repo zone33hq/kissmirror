@@ -10,17 +10,17 @@ import (
 	"github.com/zone33hq/kissmirror/internal/semver"
 )
 
-// maxTag is the longest dist-tag name (Plan R ruling R9), in bytes: a tag
+// maxTag is the longest dist-tag name, in bytes: a tag
 // is written into a URL and a record's file name, like a package name.
 const maxTag = maxName
 
-// CheckTagName is the rule for a dist-tag's name (Plan R ruling R9): not
+// CheckTagName is the rule for a dist-tag's name: not
 // empty, at most 214 bytes, only the characters encodeURIComponent leaves
 // as they are (so no "/", which the store's pointer name refuses too), and
 // not a semver range. npm refuses the last itself ("Tag name must not be a
 // valid SemVer range", lib/commands/dist-tag.js): a tag named "1.x" or
 // "v2" could not be told from a range in `npm install name@1.x`. A case of
-// latest that is not latest is refused as well (Plan R ruling R43): every
+// latest that is not latest is refused as well: every
 // package has latest, and a case-insensitive filesystem keeps the two as
 // one record; the refusal is audited "tag case", as the core's is. Its
 // refusals are 400 Refusals.
@@ -46,13 +46,13 @@ func CheckTagName(tag string) error {
 	return nil
 }
 
-// MaxDistTagBody is the largest body of a dist-tag PUT (Plan R ruling R9):
+// MaxDistTagBody is the largest body of a dist-tag PUT:
 // a JSON string naming a version, which is at most semver.MaxLength bytes.
 const MaxDistTagBody = 256
 
 // ReadDistTagBody reads the body of PUT /-/package/<name>/dist-tags/<tag>:
 // the version the tag is set to, as a JSON string (npm, pnpm and yarn send
-// "1.0.0" with Content-Type application/json, survey §3.3). A body of more
+// "1.0.0" with Content-Type application/json). A body of more
 // than MaxDistTagBody bytes is a 413 Refusal, one that is not a JSON string
 // naming a version in its canonical form (the form a packument lists,
 // CheckPublishVersion) a 400; whether the package has that version is

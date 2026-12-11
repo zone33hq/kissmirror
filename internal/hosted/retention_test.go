@@ -324,7 +324,7 @@ func TestRunStopsAtTheSafetyValveUntilConfirmed(t *testing.T) {
 }
 
 // A retention.delete record that cannot be written stops the pass: that unit
-// and every later one stay, with no tombstone (Plan P ruling R17).
+// and every later one stay, with no tombstone.
 func TestRunStopsWhenTheAuditLogFails(t *testing.T) {
 	g := retentionRig(t, config.RetentionRule{KeepDays: 10})
 	g.publishAt("a", 30)
@@ -387,7 +387,7 @@ func TestRunKeepsAUnitHeldAfterThePlan(t *testing.T) {
 	if err := g.svc.Delete(ctx, system, g.repo, "y/b", store.TombstoneRetention); !errors.Is(err, ErrHeld) {
 		t.Errorf("retention delete of a held file: %v", err)
 	}
-	// Nor does a client's DELETE, with the delete level (Plan P ruling R28).
+	// Nor does a client's DELETE, with the delete level.
 	if err := g.svc.Delete(ctx, ci, g.repo, "y/b", store.TombstoneDelete); !errors.Is(err, ErrHeld) {
 		t.Errorf("client delete of a held file: %v", err)
 	}
@@ -475,7 +475,7 @@ func TestKeepLastWithinOneSecond(t *testing.T) {
 	}
 }
 
-// A pass deletes a key only if it is still what its plan saw (review I2): a
+// A pass deletes a key only if it is still what its plan saw: a
 // file published again between the plan and its turn, here while the pass
 // deletes another, is another object, and the pass skips it, counted with
 // its reason, audited in the pass record.
@@ -534,9 +534,9 @@ func TestRunSkipsWhatChangedSinceThePlan(t *testing.T) {
 	}
 }
 
-// An object that does not match its sidecar is never deleted by retention
-// (review M9): it counts as skipped with the reason that says what to run,
-// and one event per pass says it.
+// An object that does not match its sidecar is never deleted by retention: it
+// counts as skipped with the reason that says what to run, and one event per
+// pass says it.
 func TestRunSkipsUndescribedObjects(t *testing.T) {
 	g := retentionRig(t, config.RetentionRule{KeepDays: 1})
 	g.publishAt("a/one", 30)
@@ -580,7 +580,7 @@ func TestSkippedText(t *testing.T) {
 	}
 }
 
-// read_only freezes retention (review I6): the plan keeps every unit and
+// read_only freezes retention: the plan keeps every unit and
 // says why, a pass is refused, and a retention delete of a key is refused
 // like a client's.
 func TestReadOnlyFreezesRetention(t *testing.T) {
@@ -593,7 +593,7 @@ func TestReadOnlyFreezesRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Never downloaded, so never used: a publish is not a use (hosted spec
-	// §9.1, Plan P final review M1).
+	// §9.1).
 	if !p.Frozen || p.Deletes != 0 || p.Units[0].Delete ||
 		p.Units[0].Reason != "kept: the repo is read-only, retention is frozen (delete: rule 1, 30 days old, never used)" {
 		t.Errorf("plan %+v", p)
@@ -611,8 +611,7 @@ func TestReadOnlyFreezesRetention(t *testing.T) {
 }
 
 // A unit whose sidecar cannot be read is never deleted by retention: it is
-// skipped with the reason that says what to do, and both files stay (Plan
-// P final review M3).
+// skipped with the reason that says what to do, and both files stay.
 func TestRunSkipsUnreadableSidecars(t *testing.T) {
 	g := retentionRig(t, config.RetentionRule{KeepDays: 1})
 	g.publishAt("a/one", 30)

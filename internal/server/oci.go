@@ -33,7 +33,7 @@ import (
 func (s *Server) routeOCI(w http.ResponseWriter, r *http.Request, rt routes) {
 	rest := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/v2"), "/")
 	if rest == "_catalog" && rt.catalog != nil && len(rt.hostedOCI) > 0 {
-		// The catalog of the hosted oci repos (Plan S ruling S16): no repo
+		// The catalog of the hosted oci repos: no repo
 		// can be called _catalog, so no rule 1 is lost.
 		s.serveCatalog(w, r, rt)
 		return
@@ -68,7 +68,7 @@ func (s *Server) routeOCI(w http.ResponseWriter, r *http.Request, rt routes) {
 	}
 	if rest == "" && len(rt.ociNames) > 0 {
 		// The probe without a default repo, which an instance of hosted oci
-		// repos alone need not name (Plan S ruling S32): docker login asks
+		// repos alone need not name: docker login asks
 		// it of the host, whatever repo it pushes to.
 		if s.admitProbe(w, r, rt.ociNames) {
 			serveProbe(w, r)
@@ -77,7 +77,7 @@ func (s *Server) routeOCI(w http.ResponseWriter, r *http.Request, rt routes) {
 	}
 	if len(rt.ociNames) > 0 {
 		// A name no repo serves, without a default repo to take it: the
-		// registry's own answer, which a client prints (Plan S ruling S98).
+		// registry's own answer, which a client prints.
 		ociError(w, http.StatusNotFound, string(oci.CodeNameUnknown),
 			"no repo serves this name: prefix it with an oci repo's name (/v2/<repo>/<name>), or set oci.default_repo")
 		return
@@ -99,14 +99,14 @@ func serveProbe(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// ociCatalog is the oci format's catalog of hosted repos (Plan S ruling
-// S16): *oci.Format.
+// ociCatalog is the oci format's catalog of hosted repos:
+// *oci.Format.
 type ociCatalog interface {
 	ServeCatalog(w http.ResponseWriter, r *http.Request, repos []oci.CatalogRepo)
 }
 
-// serveCatalog answers /v2/_catalog of the main listener (Plan S ruling
-// S16): the images of the hosted oci repos the caller may read, each named
+// serveCatalog answers /v2/_catalog of the main listener:
+// the images of the hosted oci repos the caller may read, each named
 // as the client reaches it, by rule 1 with its repo's name before it, or
 // bare in the default repo. Proxy repos have none (OCI spec §3). A caller
 // that may read none of them and sent no token is challenged, so that a

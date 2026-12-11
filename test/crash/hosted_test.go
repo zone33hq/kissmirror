@@ -44,7 +44,7 @@ const hostedRepos = `repos:
 
 // newHostedInstance starts an instance with the hosted repos and a token
 // that may publish to tools, made by running the Hosted guide's
-// hosted.token snippet as it stands (Plan P ruling R23), and grants the
+// hosted.token snippet as it stands, and grants the
 // same service account delete on both repos.
 func newHostedInstance(t *testing.T) (*instance, string) {
 	t.Helper()
@@ -234,8 +234,8 @@ func TestKillDuringAnUploadCommitsNothing(t *testing.T) {
 // microseconds apart, and the commit runs without the request's context, so
 // a client that leaves does not stop it. The worst state a kill leaves is
 // built on disk instead: the publish record, the object renamed into place,
-// and neither its sidecar nor an index row (a hosted commit renames the
-// object first, the sidecar next, the row last: Plan P ruling R24). The
+// and neither its sidecar nor an index row (a hosted commit renames the object
+// first, the sidecar next, the row last). The
 // client got no answer. The restarted instance must serve nothing it was not
 // given whole, the client's retry must publish, and an upload nobody
 // retries is removed by reconcile after the grace, never reported as data
@@ -260,7 +260,7 @@ func TestAKillInsideTheCommitIsAnUnansweredUpload(t *testing.T) {
 	// The abandoned upload is older than the grace of reconcile (core §9.3),
 	// and newer than the index, which knew the store before it arrived: an
 	// index built three hours ago, without the rows the kill never wrote.
-	// Bytes older than the index would be kept (Plan P final review I1).
+	// Bytes older than the index would be kept.
 	abandonedObject, _, _ := hostedPaths(in.data, "tools", abandoned)
 	past := time.Now().Add(-2 * store.OrphanGrace)
 	if err := os.Chtimes(abandonedObject, past, past); err != nil {
@@ -293,10 +293,10 @@ func TestAKillInsideTheCommitIsAnUnansweredUpload(t *testing.T) {
 
 // TestAKillInsideAnOverwriteNeverServesTheOldBytes is the same window for
 // an overwrite (overwrite: true): the new bytes are renamed into place, the
-// old sidecar still describes the old ones (Plan P ruling R24). What the
+// old sidecar still describes the old ones. What the
 // sidecar describes is not what the file holds, so the file must not be
 // served, never under the old sha256; the client's retry replaces the pair,
-// audited as an overwrite of what the sidecar described (Plan P ruling R25).
+// audited as an overwrite of what the sidecar described.
 func TestAKillInsideAnOverwriteNeverServesTheOldBytes(t *testing.T) {
 	in, _ := newHostedInstance(t)
 	token := strings.TrimSpace(in.cli("token", "create", "ci-tools", "--repos", "tools-ow"))
@@ -394,7 +394,7 @@ func TestAKillInsideADeleteLeavesATombstoneOverALiveObject(t *testing.T) {
 }
 
 // TestHostedBackupAndRestore runs the Hosted guide's backup and restore
-// snippets as they stand (Plan P ruling R23), with the data directory and
+// snippets as they stand, with the data directory and
 // the backup's in the variables they read: a published file comes back
 // whole, its tombstone still stands, and the token still works, since
 // auth/ is part of the copy.
@@ -479,7 +479,7 @@ func rebuildIndexAt(t *testing.T, data string, at time.Time, repo string, keys .
 // next start cannot index it, and it has neither sidecar nor row, the shape
 // of an unanswered upload. It is older than the index, so reconcile keeps
 // its bytes and reports it, and a copy of the sidecar from a backup brings
-// it back (Plan P final review I1).
+// it back.
 func TestAPublishedObjectThatLostItsSidecarSurvivesARebuild(t *testing.T) {
 	in, token := newHostedInstance(t)
 	const key = "releases/app-4.0.bin"

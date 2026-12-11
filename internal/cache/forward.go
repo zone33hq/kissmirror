@@ -26,7 +26,7 @@ type ForwardRequest struct {
 	// Headers are the answer's headers relayed besides Content-Type and
 	// Content-Encoding, whatever the status: the Hub's X-Error-Code and
 	// X-Error-Message, which huggingface_hub reads its errors from (AI spec
-	// §5.4; the review of Plan U, U-M2). None for npm.
+	// §5.4). None for npm.
 	Headers []string
 }
 
@@ -97,7 +97,7 @@ func (e *Engine) Forward(w http.ResponseWriter, r *http.Request, q ForwardReques
 		}
 	}
 	if resp.Header.Get("Content-Type") == "" {
-		// None is relayed as none (review 1 M2): the public registry answers
+		// None is relayed as none: the public registry answers
 		// its bulk advisories without one. net/http would sniff the body and
 		// invent one unless the header is present and empty; nosniff tells
 		// the client not to guess either.

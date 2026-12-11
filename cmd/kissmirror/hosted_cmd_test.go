@@ -214,7 +214,7 @@ repos:
 		}
 	}
 	// accept-missing is recorded before (the candidates) and after (what
-	// went) its removals (review M8).
+	// went) its removals.
 	want := "hold ok|release ok|retention.delete ok|retention.pass ok|tombstone.remove ok|reconcile.accept_missing ok|reconcile.accept_missing ok"
 	if strings.Join(got, "|") != want {
 		t.Errorf("audit %q, want %q", strings.Join(got, "|"), want)
@@ -240,7 +240,7 @@ func TestPyPICommandUsage(t *testing.T) {
 }
 
 // Yank and unyank against a running instance, as root through the socket
-// (hosted spec §8.2, Plan Q ruling Q13): the version as a person types it
+// (hosted spec §8.2): the version as a person types it
 // names the unit the plan lists, which the plan then shows yanked; a hold
 // and a release name it the same way; an unyank of a version not yanked, a
 // version not there and a repo that is not a hosted pypi one are refused.
@@ -269,8 +269,8 @@ repos:
 	} {
 		key := "files/demo-pkg/" + f.file
 		body := "bytes of " + f.file
-		// A pypi publish reads the release's files from the index (Plan Q
-		// rulings Q28, Q31), which the instance builds as it starts.
+		// A pypi publish reads the release's files from the index,
+		// which the instance builds as it starts.
 		deadline := time.Now().Add(10 * time.Second)
 		for {
 			_, err := svc.Publish(context.Background(), hosted.Upload{Repo: libs, Key: key, Package: hosted.PackageOf(libs, key),
@@ -339,7 +339,7 @@ repos:
 			t.Errorf("%v: %d %q, want %q", c.args, code, errs, c.want)
 		}
 	}
-	// A release deleted whole (Plan Q ruling Q33): both its files.
+	// A release deleted whole: both its files.
 	code, out, errs = authRun(in, "pypi", "delete", "libs", "Demo.Pkg", "1.0.0")
 	if code != 0 || out != "" || errs != "demo-pkg==1.0 in libs is deleted (2 files): its file names are never published again\n" {
 		t.Fatalf("delete: %d %q %q", code, out, errs)

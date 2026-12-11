@@ -8,19 +8,18 @@ import (
 	"unicode/utf8"
 )
 
-// MaxDeprecation is the longest deprecation message, in bytes (Plan R
-// ruling R10): the record's state_reason holds it, whose bound it is.
+// MaxDeprecation is the longest deprecation message, in bytes:
+// the record's state_reason holds it, whose bound it is.
 const MaxDeprecation = 1024
 
-// MetaPut is a metadata PUT's body (Plan R rulings R10, R11): the
-// packument a client read, sent back with its changes. npm deprecate and
-// undeprecate send it to PUT /<name> with some versions' deprecated
-// changed; npm and pnpm unpublish send it to PUT /<name>/-rev/<rev>
-// without the version they remove (survey §3.4, §3.5). Only what those
+// MetaPut is a metadata PUT's body: the packument a client read, sent back with
+// its changes. npm deprecate and undeprecate send it to PUT /<name> with some
+// versions' deprecated changed; npm and pnpm unpublish send it to PUT
+// /<name>/-rev/<rev> without the version they remove. Only what those
 // change is read: the version keys, their deprecated values and _rev.
 type MetaPut struct {
 	// Rev is the body's _rev; "" when it has none (pnpm sends none). The
-	// server checks the _rev of the URL, never this one (ruling R8).
+	// server checks the _rev of the URL, never this one.
 	Rev string
 	// Versions are the versions the body lists, in its order.
 	Versions []string
@@ -141,10 +140,10 @@ func printable(s string) bool {
 // MetaChange is what a metadata PUT changes, against the package as it is.
 type MetaChange struct {
 	// Removed is the version an unpublish removes: at most one, and only
-	// for a PUT with a _rev in its URL (ruling R11).
+	// for a PUT with a _rev in its URL.
 	Removed []string
 	// Deprecate maps each version whose deprecation changes to its new
-	// message, "" to clear it (ruling R10).
+	// message, "" to clear it.
 	Deprecate map[string]string
 }
 
@@ -152,7 +151,7 @@ type MetaChange struct {
 // mapped to its deprecation message ("" when not deprecated). unpublish
 // says the URL carries a _rev (PUT /<name>/-rev/<rev>): only then may the
 // body leave a version out, which removes it; without one, a version left
-// out is left as it is (ruling R10: only deprecated values change). Its
+// out is left as it is (only deprecated values change). Its
 // refusals are 400 Refusals: a version the package does not have, more
 // than one version removed, or a removal with deprecations changed.
 func (p *MetaPut) Diff(current map[string]string, unpublish bool) (*MetaChange, error) {

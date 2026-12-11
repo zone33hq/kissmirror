@@ -121,7 +121,7 @@ type Row struct {
 	// the tag-freshness row of OCI spec §6.3.
 	MoveTag *MoveTag `yaml:"move_tag"`
 	// Hold is what an admin holds in the row's hosted raw repo between its
-	// first and second runs (hosted spec §9.5, Plan P ruling R28), through
+	// first and second runs (hosted spec §9.5), through
 	// the CLI as an operator would (hosted_test.go).
 	Hold *Hold `yaml:"hold"`
 	// Between are kissmirror commands, templated like the script, that the

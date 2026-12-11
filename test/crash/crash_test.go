@@ -216,8 +216,8 @@ func TestIndexDeletedComesBack(t *testing.T) {
 		}
 	}
 
-	// /_status's index_ready is what says the rebuild is over (plan D ruling
-	// 3); asserting the index's contents before it would be a race.
+	// /_status's index_ready is what says the rebuild is over;
+	// asserting the index's contents before it would be a race.
 	waitIndexReady(t, in)
 
 	in.stop()

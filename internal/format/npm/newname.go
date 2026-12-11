@@ -22,7 +22,7 @@ var coreModules = []string{
 }
 
 // CheckNewName is the rule for the name of a package a hosted repo is
-// published to (Plan R ruling R2): validate-npm-package-name's
+// published to: validate-npm-package-name's
 // validForNewPackages (version 7, the one npm 11 bundles), which the public
 // registry applies, and the proxy's validName besides, which reads the
 // name from a URL and a store key. Existing names are read with validName

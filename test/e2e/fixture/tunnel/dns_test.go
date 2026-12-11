@@ -11,8 +11,8 @@ import (
 	"github.com/zone33hq/kissmirror/test/e2e/fixture/tunnel"
 )
 
-// The resolver is what tunnel.resolver names in the e2e instances (tunnel
-// spec §4.2, ruling 12): it must answer Go's own resolver over UDP and over
+// The resolver is what tunnel.resolver names in the e2e instances (tunnel spec
+// §4.2): it must answer Go's own resolver over UDP and over
 // TCP, which is the client KissMirror resolves tunnel hosts with.
 func TestDNSAnswersGoResolver(t *testing.T) {
 	origin := netip.MustParseAddr("192.0.2.10")

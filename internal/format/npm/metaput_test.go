@@ -31,8 +31,8 @@ func metaDoc(t *testing.T, file, name string) *MetaPut {
 	return m
 }
 
-// TestTheMetadataPutsNPMAndPNPMSend are the captured flows (survey §3.4,
-// §3.5): npm deprecate, undeprecate and unpublish of demo-lib 1.0.0, 1.1.0
+// TestTheMetadataPutsNPMAndPNPMSend are the captured flows:
+// npm deprecate, undeprecate and unpublish of demo-lib 1.0.0, 1.1.0
 // and 2.0.0, and pnpm deprecate and unpublish of @corp/pn 1.0.0 and 1.1.0.
 func TestTheMetadataPutsNPMAndPNPMSend(t *testing.T) {
 	none := map[string]string{"1.0.0": "", "1.1.0": "", "2.0.0": ""}

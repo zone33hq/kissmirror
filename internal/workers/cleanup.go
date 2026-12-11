@@ -101,11 +101,11 @@ func (r *Report) add(rule string, deleted int, bytes int64) {
 // A nightly pass then applies the retention rules of the hosted repos
 // (retention.go), which delete through the hosted service, audited, with
 // their tombstones: that is the only way a pass removes a hosted object. A
-// pass an admin asked for is cleanup only (review M4).
+// pass an admin asked for is cleanup only.
 //
 // No rule ever evicts a hosted object (hosted spec §6.2): hosted repos are
 // skipped by rule 1, rules 2 and 3 read the proxy LRU alone and measure
-// max_size against proxy bytes (Plan P ruling R4), and delete refuses a
+// max_size against proxy bytes, and delete refuses a
 // hosted row whatever query returned it.
 //
 // One pass at a time: two would read the same least recently used rows and
@@ -126,7 +126,7 @@ func (w *Workers) RunCleanup(ctx context.Context, reason string) (Report, error)
 // ErrCleanupBusy is TryCleanup's answer while a pass is running.
 var ErrCleanupBusy = errors.New("workers: a cleanup pass is running")
 
-// TryCleanup is RunCleanup for a caller that must not wait (review I5): an
+// TryCleanup is RunCleanup for a caller that must not wait: an
 // upload short of room asks for a pass for a full disk, and behind a nightly
 // pass that deletes for minutes its client would wait for nothing. It
 // answers ErrCleanupBusy at once while a pass runs; the upload then answers
@@ -215,7 +215,7 @@ func (w *Workers) cleanUnused(ctx context.Context, p *pass) error {
 // cleanOverSize is rule 2: while the store is above max_size, delete the
 // least recently used objects until it is at ninety per cent of it. The
 // margin is what keeps the pass from running again on the next byte
-// committed. The store is its proxy objects (Plan P ruling R4): hosted
+// committed. The store is its proxy objects: hosted
 // bytes are neither counted against max_size nor evicted to meet it.
 //
 // The store is measured again after every batch rather than debited with

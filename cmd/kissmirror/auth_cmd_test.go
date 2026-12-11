@@ -182,7 +182,7 @@ func TestIdentityCommands(t *testing.T) {
 	if code, out, _ := authRun(in, "audit", "verify"); code != 0 || !strings.HasPrefix(out, "ok: ") {
 		t.Fatalf("verify: %d %s", code, out)
 	}
-	// The revocation's confirmation says what changed (final review).
+	// The revocation's confirmation says what changed.
 	if code, out, errs := authRun(in, "group", "revoke", "builders", "gone"); code != 0 || strings.TrimSpace(errs) != "group builders no longer has a grant on gone" {
 		t.Fatalf("group revoke: %d %q %s", code, out, errs)
 	}

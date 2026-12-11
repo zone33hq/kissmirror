@@ -14,14 +14,14 @@ import (
 	"github.com/zone33hq/kissmirror/internal/auth"
 )
 
-// The first start's built-in groups are audited once, by system (ruling 13).
+// The first start's built-in groups are audited once, by system.
 func TestBootstrapAuditsTheBuiltinGroups(t *testing.T) {
 	h := newHarness(t)
 	recs := h.records(t)
 	if len(recs) != 2 {
 		t.Fatalf("%d records", len(recs))
 	}
-	// In the order the store wrote them, anonymous first (final review).
+	// In the order the store wrote them, anonymous first.
 	checkRecord(t, recs[0], "system", audit.ActionGroupCreate, "group:anonymous", audit.ResultOK)
 	checkRecord(t, recs[1], "system", audit.ActionGroupCreate, "group:admins", audit.ResultOK)
 	if recs[0].Via != audit.ViaSystem || recs[0].ActorKind != "system" {
@@ -100,7 +100,7 @@ func TestAuthenticate(t *testing.T) {
 	}
 	// A well-formed header whose credential is not token-shaped, a Nexus
 	// password or another tool's token, is ErrNotToken (auth spec §6.1 as
-	// amended, final review): the server serves it as anonymous where
+	// amended): the server serves it as anonymous where
 	// anonymous may. Anything that carries km_ was meant as a token, and a
 	// header that does not parse is malformed: both stay 401.
 	notTokens := map[string]string{

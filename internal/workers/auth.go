@@ -23,8 +23,8 @@ var (
 	pruneEvery     = time.Minute
 )
 
-// TokenUses writes the last uses a store noted in memory to its records
-// (ruling 7); the auth store satisfies it.
+// TokenUses writes the last uses a store noted in memory to its records; the
+// auth store satisfies it.
 type TokenUses interface {
 	FlushTokenUses(ctx context.Context) error
 }

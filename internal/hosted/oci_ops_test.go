@@ -8,7 +8,7 @@ import (
 )
 
 // The plan and the report of a hosted oci repo say whether the pass
-// collects layers (Plan S rulings S6, S31), so that the operators' tools
+// collects layers, so that the operators' tools
 // say what the plan does not preview and what the pass removed, 0
 // included: the plan of an oci repo says so and that of another format
 // does not; the report says the collection ran with nothing to collect,

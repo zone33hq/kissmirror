@@ -16,7 +16,7 @@ import (
 )
 
 // A new tag past an image's bound is 400 DENIED, in words the client
-// prints (Plan S ruling S84, review 1 I4).
+// prints.
 func TestTooManyTagsIsDenied(t *testing.T) {
 	g := newHostedRig(t)
 	h := g.f.Handler(g.repo).(*hostedHandler)
@@ -29,8 +29,8 @@ func TestTooManyTagsIsDenied(t *testing.T) {
 }
 
 // The referrers API answers pages of about 4 MiB, a Link naming the next
-// by ?last= (Plan S rulings S82, S100; review 1 I2): 300 signatures of 15
-// KiB of annotations take two pages, which list each once.
+// by ?last=: 300 signatures of 15 KiB of annotations take two pages, which list
+// each once.
 func TestHostedReferrersPage(t *testing.T) {
 	g := newHostedRig(t)
 	img := g.image("app", "img", 1)
@@ -80,8 +80,7 @@ func TestHostedReferrersPage(t *testing.T) {
 }
 
 // An image name with a part of 251 to 255 bytes is NAME_INVALID at every
-// endpoint, the write refused and audited, never a 500 or the store's words
-// (Plan S ruling S83, review 1 I3).
+// endpoint, the write refused and audited, never a 500 or the store's words.
 func TestALongNamePartIsNameInvalid(t *testing.T) {
 	g := newHostedRig(t)
 	img := g.image("app", "img", 1)
@@ -107,7 +106,7 @@ func TestALongNamePartIsNameInvalid(t *testing.T) {
 
 // A DELETE of a manifest by a reference that is no tag and no digest is
 // answered as a GET is, 404 MANIFEST_UNKNOWN, and not audited: no tag of
-// that spelling can exist (Plan S ruling S90, review 1 m4).
+// that spelling can exist.
 func TestDeleteByAnInvalidTagIsUnknown(t *testing.T) {
 	g := newHostedRig(t)
 	g.mustPut("app", "v1", g.image("app", "img", 1))
@@ -118,7 +117,7 @@ func TestDeleteByAnInvalidTagIsUnknown(t *testing.T) {
 }
 
 // What a client reads of a refusal carries no internal prefix and no
-// message of the store or the index (Plan S ruling S92, review 1 m6).
+// message of the store or the index.
 func TestClientTextsAreTheClients(t *testing.T) {
 	for in, want := range map[string]string{
 		"hosted: invalid request: invalid digest: \"x\"":                                            "invalid digest: \"x\"",
@@ -143,8 +142,7 @@ func TestClientTextsAreTheClients(t *testing.T) {
 }
 
 // _catalog answers pages of at most catalogPage names, n or no n, a Link
-// naming the next, and never a 500 however many images a repo holds (Plan
-// S ruling S95, review 1 m9).
+// naming the next, and never a 500 however many images a repo holds.
 func TestTheCatalogPages(t *testing.T) {
 	defer func(n int) { catalogPage = n }(catalogPage)
 	catalogPage = 2

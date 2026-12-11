@@ -26,7 +26,7 @@ func refRequest(g *rig, id, rev string) LookupRequest {
 
 // Negative names the negative cache apart from Name: a revision that does
 // not exist says nothing about the other revisions of the repo, whose deny
-// and pin name is the same (survey U3).
+// and pin name is the same.
 func TestNegativeNamesTheNegativeCacheApartFromName(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
 	up := g.ups["up"]
@@ -122,8 +122,8 @@ func TestNegativeOfAServedObject(t *testing.T) {
 }
 
 // An Immutable page, once held, is never asked for again: not past the ttl,
-// not when the caller asks for a revalidation (survey U3; the info of a
-// commit and a tree page under a commit cannot change).
+// not when the caller asks for a revalidation (the info of a commit and a tree
+// page under a commit cannot change).
 func TestAnImmutablePageIsNeverRevalidated(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
 	up := g.ups["up"]
@@ -156,7 +156,7 @@ func TestAnImmutablePageIsNeverRevalidated(t *testing.T) {
 
 // Status remaps the upstream's status before the lookup acts on it: the Hub
 // answers 401 with no error code for a repo that does not exist, which the
-// hf format reads as a 404 (survey U8a). The function sees the headers, so
+// hf format reads as a 404. The function sees the headers, so
 // that a 401 that says something else stays what it is.
 func TestStatusRemapsTheUpstreamAnswer(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
@@ -220,7 +220,7 @@ func TestStatusRemapsTheUpstreamAnswer(t *testing.T) {
 
 // envelope is what the Transform of these tests stores: the upstream's body
 // and the cursor its Link header carried, which a stored object cannot keep
-// otherwise (survey U11).
+// otherwise.
 type envelope struct {
 	Entries json.RawMessage `json:"entries"`
 	Next    string          `json:"next"`

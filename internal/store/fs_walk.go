@@ -73,15 +73,14 @@ func (s *FS) Walk(ctx context.Context, fn func(*Meta) error) error {
 }
 
 // WalkHosted is Walk over the hosted repos' objects only, meta/<repo>/_hosted/
-// of every repo: what the hosted resync reads (Plan Q final review I2),
+// of every repo: what the hosted resync reads,
 // which has no use for the cache's objects. What it cannot examine, a
 // directory or a sidecar it may not read, a sidecar that does not decode or
 // names another object, or an object it cannot look at, it passes over and
-// goes on (Plan R ruling R18, Plan Q re-review R1): once the walk is over it
-// returns an *UnexaminedError that counts them, so that one unreadable file
-// no longer stops the resync of every other, and names the first ones: a
-// directory as Dir, a sidecar by its repo and key, which the resync looks
-// up in the index (Plan R ruling R35). An undescribed object is not
+// goes on: once the walk is over it returns an *UnexaminedError that counts
+// them, so that one unreadable file no longer stops the resync of every other,
+// and names the first ones: a directory as Dir, a sidecar by its repo and key,
+// which the resync looks up in the index. An undescribed object is not
 // counted: it is restamp's, not a read that failed.
 func (s *FS) WalkHosted(ctx context.Context, fn func(*Meta) error) error {
 	repos, err := os.ReadDir(s.meta)
@@ -113,7 +112,7 @@ func (s *FS) WalkHosted(ctx context.Context, fn func(*Meta) error) error {
 
 // WalkHostedSidecars calls fn with the sidecar of every hosted object of a
 // repo whose key starts with dir + "/", whether its object is there or not:
-// what a hosted OCI repo's blob collection marks from (Plan S ruling S80),
+// what a hosted OCI repo's blob collection marks from,
 // the records of its manifests, the truth, never the index, which can miss a
 // row after a crash or a restore. It is strict, as a decision to delete
 // bytes must be (blob.go): a directory it cannot list, a sidecar it cannot
@@ -164,9 +163,8 @@ func (s *FS) WalkHostedSidecars(ctx context.Context, repo, dir string, fn func(*
 // objects/ of a repo's hosted keys whose key starts with dir + "/", its
 // sidecar there or not: what a hosted OCI repo's blob collection reads to
 // find a manifest whose sidecar is lost, whose layers the records alone
-// would not mark (Plan S final review I2). It is strict as
-// WalkHostedSidecars is: a directory it cannot list stops it with an error
-// that names the path.
+// would not mark. It is strict as WalkHostedSidecars is: a directory it cannot
+// list stops it with an error that names the path.
 func (s *FS) WalkHostedObjects(ctx context.Context, repo, dir string, fn func(key string, mod time.Time) error) error {
 	if err := ValidateRepo(repo); err != nil {
 		return err
@@ -247,8 +245,8 @@ func (s *FS) walkMeta(ctx context.Context, root string, fn func(*Meta) error, sk
 var ErrUnexamined = errors.New("store: some entries could not be examined")
 
 // UnexaminedError counts the entries a walk passed over, with the first
-// one's error, and names the first MaxUnexamined of them (Plan R ruling
-// R35): the hosted resync passes over an unreadable sidecar whose index row
+// one's error, and names the first MaxUnexamined of them:
+// the hosted resync passes over an unreadable sidecar whose index row
 // stands, and keeps the hosted part stale for anything else, which it must
 // tell apart. Count past len(Entries) are entries it cannot judge.
 type UnexaminedError struct {
@@ -263,7 +261,7 @@ const MaxUnexamined = 100
 // Unexamined is one entry a walk passed over: a directory whose entries are
 // unknown (Dir), or a file at Path. Repo is the repo whose directory the
 // entry is in, meta/<repo> or records/<repo>, which the hosted resync
-// judges by (Plan R Task 7 review, minor); Key names the hosted object of
+// judges by; Key names the hosted object of
 // a sidecar (WalkHosted) or the record key (WalkRecords). Each is empty
 // when the walk could not tell.
 type Unexamined struct {

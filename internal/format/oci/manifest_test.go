@@ -67,7 +67,7 @@ func digests(ds []Descriptor) []string {
 }
 
 // Every manifest the clients of the survey push parses, with the Content-Type
-// they sent (ruling S8): docker (Docker v2), buildx (OCI index with
+// they sent: docker (Docker v2), buildx (OCI index with
 // attestations, Docker manifest list, the registry cache in both forms),
 // oras (artifactType, subject, the image-spec 1.0 form, the referrers
 // fallback index), cosign (the Sigstore bundle referrer and the legacy
@@ -513,7 +513,7 @@ func TestParseManifestBounds(t *testing.T) {
 	_, err = ParseManifest([]byte(image("", `,"x":`+nest(MaxManifestDepth))), "")
 	wantCode(t, "too deep", err, CodeManifestInvalid, 400)
 	// The conformance suite's large manifest: 3.9 MB, within MaxManifest,
-	// of annotations the record could not keep (proposed ruling S24).
+	// of annotations the record could not keep.
 	var large []string
 	for i := range 390 {
 		large = append(large, fmt.Sprintf(`"large-annotation-%d":"%s"`, i, strings.Repeat("A", 10000)))

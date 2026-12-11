@@ -196,7 +196,7 @@ func (h *repoHandler) unresolved(w http.ResponseWriter, r *http.Request, info ca
 func (h *repoHandler) serveManifest(w http.ResponseWriter, r *http.Request, req request, up *config.Upstream, hex string, tl tagLookup) {
 	platform, _ := h.f.platforms.get(hex)
 	// Every Accept line: skopeo sends one media type a line, six of them,
-	// and nvcr.io answers 404 to the first alone (Plan S ruling S18). A list
+	// and nvcr.io answers 404 to the first alone. A list
 	// longer than maxAccept is replaced by the four manifest types: the
 	// digest fixes the bytes whatever the list says.
 	accept := strings.Join(r.Header.Values("Accept"), ", ")

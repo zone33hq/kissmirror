@@ -68,7 +68,7 @@ func TestParseDistFilename(t *testing.T) {
 		{"../foo-1.0.tar.gz", "", "", 0},
 		{"dir/foo-1.0.tar.gz", "", "", 0},
 		{"", "", "", 0},
-		// A legacy .zip sdist (Plan Q ruling Q28).
+		// A legacy .zip sdist.
 		{"Django-1.0.zip", "", "", 0},
 	} {
 		d, err := ParseDistFilename(tc.name)
@@ -119,8 +119,7 @@ func TestParseDistFilenameBound(t *testing.T) {
 	}
 }
 
-// A legacy .zip sdist is refused in the words PEP 625 gives (Plan Q ruling
-// Q28).
+// A legacy .zip sdist is refused in the words PEP 625 gives.
 func TestParseDistFilenameRefusesZipSdists(t *testing.T) {
 	_, err := ParseDistFilename("Django-1.0.zip")
 	if !errors.Is(err, ErrBadFilename) || !strings.Contains(err.Error(), "sdists are .tar.gz (PEP 625)") {
@@ -128,10 +127,10 @@ func TestParseDistFilenameRefusesZipSdists(t *testing.T) {
 	}
 }
 
-// Two file names have one identity when pip and uv take them for one file
-// (Plan Q ruling Q28): the project normalised, the versions PEP 440 calls
-// equal, the tags in any case and order; a wheel's build tag, its tags, and
-// the kind of file tell files apart.
+// Two file names have one identity when pip and uv take them for one file: the
+// project normalised, the versions PEP 440 calls equal, the tags in any case
+// and order; a wheel's build tag, its tags, and the kind of file tell files
+// apart.
 func TestDistIdentity(t *testing.T) {
 	same := [][]string{
 		{"foo-1.0.tar.gz", "Foo-1.0.tar.gz", "foo-01.0.tar.gz", "foo-1.00.tar.gz", "foo-1.0.0.tar.gz", "FOO-v1.0.tar.gz", "foo-1.tar.gz"},

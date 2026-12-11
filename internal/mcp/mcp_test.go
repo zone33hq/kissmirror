@@ -142,8 +142,8 @@ func TestToolsFollowTheRights(t *testing.T) {
 			t.Errorf("%s: annotations %+v, output schema %v", tool.Name, tool.Annotations, tool.OutputSchema != nil)
 		}
 	}
-	// The list depends on the caller, so no cache may share it (final
-	// review): the SDK's default hint is "public".
+	// The list depends on the caller, so no cache may share it:
+	// the SDK's default hint is "public".
 	if res.CacheScope != "private" {
 		t.Errorf("tools/list cacheScope %q, want private", res.CacheScope)
 	}
@@ -512,7 +512,7 @@ func TestToolCallsAreLogged(t *testing.T) {
 	}
 }
 
-// The tools are hosted-aware (Plan P ruling R6): with anonymous's '*: read'
+// The tools are hosted-aware: with anonymous's '*: read'
 // back, a reader sees every proxy repo but not a hosted one, which only
 // anonymous's '*' would reach; and an admin's token scoped to one repo
 // (hosted spec §7.2) sees that repo alone and has no admin tools.

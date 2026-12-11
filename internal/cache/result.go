@@ -63,7 +63,7 @@ var (
 // It is the cause a failed lookup wraps with ErrUpstream, and the Err of a
 // failed fill's Outcome, so that a format that must tell a refusal from an
 // outage can: the hf format answers a gated repo's 401 as GatedRepo and an
-// unreachable Hub as a 502 (AI spec §8.1; the review of Plan U, U-I2). A
+// unreachable Hub as a 502 (AI spec §8.1). A
 // page's status is the one the format's Status function gave.
 type UpstreamStatusError struct {
 	Upstream string
@@ -78,7 +78,7 @@ func (e *UpstreamStatusError) Error() string {
 
 // upstreamFailed is the error of a lookup that stops with nothing held:
 // ErrUpstream, wrapping what failed when it is known, so that errors.Is
-// finds both (the review of Plan U, U-I3).
+// finds both.
 func upstreamFailed(cause error) error {
 	if cause == nil {
 		return ErrUpstream

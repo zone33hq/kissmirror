@@ -10,7 +10,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/format"
 )
 
-// A tunnel repo has no path on the main listener (ruling V3): whatever is
+// A tunnel repo has no path on the main listener: whatever is
 // asked under /<repo>/ is a 404 that tells the client where tunnels are
 // opened, rather than a bare not-found that would send it looking for a
 // missing file.

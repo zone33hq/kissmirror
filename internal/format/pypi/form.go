@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// The bounds of the legacy upload form (Plan Q ruling Q7). Everything
+// The bounds of the legacy upload form. Everything
 // before the content part is held in memory, so each of these is a bound on
 // what one upload can make the server hold: a field's value, the number of
 // fields, and all their names and values together.
@@ -18,7 +18,7 @@ const (
 	// fields of MaxLongFormField.
 	MaxFormField = 64 << 10
 	// MaxLongFormField is the largest value of the description and license
-	// fields (Plan Q ruling Q17): a project's README and its licence text
+	// fields: a project's README and its licence text
 	// travel in them, and real ones exceed 64 KiB (zope.interface's README
 	// is 45 KB, scipy's licence 58 KB).
 	MaxLongFormField = 1 << 20
@@ -53,7 +53,7 @@ const maxFormTail = 64 << 10
 const maxContentType = 1024
 
 // formError is a refusal of the upload form: the upload is answered 400
-// with its text (Plan Q ruling Q7). Every one of them is also ErrBadForm.
+// with its text. Every one of them is also ErrBadForm.
 type formError struct{ msg string }
 
 func (e *formError) Error() string { return "pypi: " + e.msg }
@@ -77,8 +77,8 @@ var (
 	ErrFieldAfterContent error = &formError{"the content part must be the last one"}
 )
 
-// UploadForm is a legacy upload request (hosted spec §8.2, Plan Q ruling
-// Q7): the fields read before the content part, and the content part itself,
+// UploadForm is a legacy upload request (hosted spec §8.2):
+// the fields read before the content part, and the content part itself,
 // which is streamed and never held.
 type UploadForm struct {
 	// Fields are the form's fields by name, in the order sent; a repeated
@@ -105,10 +105,10 @@ func (f *UploadForm) Value(name string) string {
 	return ""
 }
 
-// ReadUploadForm reads a legacy upload request up to its content part
-// (Plan Q ruling Q7). contentType is the request's Content-Type, body its
-// body. It returns once the part named "content" begins, with the fields
-// before it, which must include ":action" = "file_upload".
+// ReadUploadForm reads a legacy upload request up to its content part.
+// contentType is the request's Content-Type, body its body. It returns once the
+// part named "content" begins, with the fields before it, which must include
+// ":action" = "file_upload".
 //
 // Its refusals are ErrBadForm: ErrNotMultipart (not multipart/form-data, no
 // boundary, a boundary RFC 2046 does not allow), ErrMalformedForm,
@@ -175,8 +175,7 @@ func ReadUploadForm(contentType string, body io.Reader) (*UploadForm, error) {
 // Finish reads what follows the content part, once the caller has read it
 // to its end, and refuses a part after it with ErrFieldAfterContent: a
 // field sent after the file would have to be checked after the file was
-// published (Plan Q ruling Q7). A form that does not close is
-// ErrMalformedForm.
+// published. A form that does not close is ErrMalformedForm.
 func (f *UploadForm) Finish() error {
 	if !f.content.eof {
 		return errors.New("pypi: Finish called before the content part was read to its end")

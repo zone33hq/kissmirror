@@ -33,7 +33,7 @@ func (ix *Index) Unused(repo string, before time.Time, limit int) ([]Row, error)
 
 // ProxyLRU returns the least recently read proxy rows (cleanup rules 2 and
 // 3). Hosted rows are never returned: they are originals, and no cleanup
-// rule evicts them (hosted spec §6.2, Plan P ruling R4).
+// rule evicts them (hosted spec §6.2).
 func (ix *Index) ProxyLRU(limit int) ([]Row, error) {
 	return ix.queryRows(`SELECT `+rowColumns+` FROM objects WHERE upstream <> `+hostedUpstream+`
 		ORDER BY last_access, repo, upstream, key LIMIT ?`, sqlLimit(limit))
@@ -69,8 +69,8 @@ func (ix *Index) TotalSize() (int64, error) {
 	return n, nil
 }
 
-// ProxyTotalSize returns the bytes that max_size is held against (Plan P
-// ruling R4): the proxy objects, and every blob once, but only the blobs no
+// ProxyTotalSize returns the bytes that max_size is held against:
+// the proxy objects, and every blob once, but only the blobs no
 // hosted reference holds. A layer a hosted repo references is not freed by
 // evicting a proxy's reference to it, so counting it would make rule 2 evict
 // the whole proxy cache and still be over its limit.
@@ -87,7 +87,7 @@ func (ix *Index) ProxyTotalSize() (int64, error) {
 }
 
 // HostedTotals returns the bytes each hosted repo holds, by repo, for the
-// kissmirror_hosted_bytes gauge and the dashboard (Plan P ruling R4). A
+// kissmirror_hosted_bytes gauge and the dashboard. A
 // repo with no hosted object is absent. A blob counts once per reference, as
 // in Aggregates: it is what the repo would hold on its own.
 func (ix *Index) HostedTotals() (map[string]int64, error) {

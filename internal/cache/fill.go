@@ -181,7 +181,7 @@ func (e *Engine) download(f *fill) error {
 // fetch sends the request of a fill or of a pass-through: through FetchBlob
 // for a blob, whose download a registry redirects to a CDN (OCI spec §7.2),
 // through Fetch otherwise. The HEAD of a blob that is not held goes the same
-// way as its GET (review 1, F10): the registry redirects it just the same,
+// way as its GET: the registry redirects it just the same,
 // and step 1's rule would follow a redirect from https to plain http.
 func (s source) fetch(ctx context.Context, method string, header http.Header) (*http.Response, error) {
 	if s.blob {

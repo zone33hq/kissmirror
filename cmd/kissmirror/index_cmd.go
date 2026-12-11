@@ -242,10 +242,10 @@ func checkStamp(st *store.FS, m *store.Meta, repair bool) (fault, bool) {
 	}
 	// A hosted object is an original (hosted spec §2): a stamp that does not
 	// match can be an overwrite cut between its two renames, new bytes of the
-	// same size under the old sidecar (Plan P ruling R24). They are hashed
+	// same size under the old sidecar. They are hashed
 	// before anything is stamped, and bytes that are not the ones the sidecar
-	// describes are left undescribed and reported, never blessed (Plan P
-	// ruling R26). A proxy object keeps the size check: the worst a wrong
+	// describes are left undescribed and reported, never blessed.
+	// A proxy object keeps the size check: the worst a wrong
 	// one does is serve what a fresh download would replace.
 	if m.ID().Hosted() {
 		sum, err := fileSHA256(path)

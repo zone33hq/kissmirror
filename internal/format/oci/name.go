@@ -52,7 +52,7 @@ var (
 )
 
 // parseDigest returns the hex of a sha256 digest. Only sha256 is served
-// (drafting brief, amendment to OCI spec §6.1): the OCI spec requires it and
+// (amendment to OCI spec §6.1): the OCI spec requires it and
 // makes sha512 optional, and no public registry uses another. A digest with
 // another algorithm is answered as unsupported rather than malformed, so that
 // a client knows it named something real.

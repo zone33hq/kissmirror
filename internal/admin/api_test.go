@@ -197,7 +197,7 @@ func TestInvalidateRefusesAnUnconfiguredRepo(t *testing.T) {
 
 // While the index is being rebuilt it does not describe the store: a purge
 // run against it would delete a fraction of what was asked for and report
-// success (ruling 2).
+// success.
 func TestPurgeRefusesWhileTheIndexIsRebuilding(t *testing.T) {
 	g := newRig(t, func(d *Deps) { d.Index = notReadyIndex{d.Index} })
 	seed(g)

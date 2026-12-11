@@ -20,7 +20,7 @@ func TestEveryFormatIsRegistered(t *testing.T) {
 		}
 	}
 	// The npm guides of npm spec §9.1, in their order, then the three of a
-	// hosted npm repo (Plan R ruling R17).
+	// hosted npm repo.
 	if got := strings.Join(newGuides(formats).Envs(config.FormatNPM), ","); got != "npm,yarn,yarn-berry,pnpm,bun,docker,npm-publish,pnpm-publish,yarn-publish" {
 		t.Errorf("npm guides: %s", got)
 	}

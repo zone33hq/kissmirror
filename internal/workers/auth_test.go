@@ -83,8 +83,8 @@ func authRig(t *testing.T) (*rig, *fakeAuth) {
 	return g, f
 }
 
-// The last uses are written every minute and once more at Close (spec §4.3,
-// ruling 7), so that a clean shutdown loses none.
+// The last uses are written every minute and once more at Close (spec §4.3),
+// so that a clean shutdown loses none.
 func TestTokenUsesAreFlushed(t *testing.T) {
 	g, f := authRig(t)
 	w := g.start()

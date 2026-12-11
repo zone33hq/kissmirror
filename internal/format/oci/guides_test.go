@@ -383,7 +383,7 @@ func TestBuildKitMirrorHasNoV2(t *testing.T) {
 }
 
 // Image pulls carry no X-KissMirror-Cache header a user sees, so the check
-// is two pulls and the dashboard's counters (drafting brief).
+// is two pulls and the dashboard's counters.
 func TestCheckIsTwoPullsAndTheDashboard(t *testing.T) {
 	for _, tpl := range mirrorGuides() {
 		g, err := tpl.Render(data("https://mirror.example", ghcrRepo()))

@@ -17,7 +17,7 @@ import (
 )
 
 // FuzzHostedNPMRequest sends a hosted npm repo any method, path and body,
-// as hostile clients do (Plan R ruling R20): it never panics, never fails
+// as hostile clients do: it never panics, never fails
 // (500), answers only the statuses of the registry API, and a 200 to a
 // publish stored exactly the tarball the body carried, under the key of
 // its version, which the packument then lists.

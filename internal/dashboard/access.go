@@ -65,7 +65,7 @@ func Filter(doc StatusDoc, az *authz.Service, p auth.Principal, now time.Time, v
 			}
 			continue
 		}
-		// Hosted-aware (Plan P ruling R6): anonymous's '*' never shows a
+		// Hosted-aware: anonymous's '*' never shows a
 		// hosted repo, its figures or its events. A tunnel repo is read only
 		// through a grant that names it (tunnel spec §6.3), but visibility
 		// is not egress: an admin sees it, its card and its events, and
@@ -75,8 +75,8 @@ func Filter(doc StatusDoc, az *authz.Service, p auth.Principal, now time.Time, v
 			if rd.HostedBytes > 0 && rights.Level(rd.Name, true) < auth.Read {
 				// The hosted bytes a proxy repo still holds (it was
 				// hosted once) are originals: not for a viewer that
-				// reads the repo only through anonymous's '*' (review
-				// M3), even when no hosted repo is configured.
+				// reads the repo only through anonymous's '*',
+				// even when no hosted repo is configured.
 				rd.HostedBytes = 0
 			}
 			repos = append(repos, rd)
@@ -106,7 +106,7 @@ func Filter(doc StatusDoc, az *authz.Service, p auth.Principal, now time.Time, v
 		}
 		// The loss events of a hosted repo that has left the
 		// configuration name its originals, and anonymous's '*' reads
-		// every repo it does not know as hosted (Plan P final review M5):
+		// every repo it does not know as hosted:
 		// a repo-scoped event of an unconfigured repo is an admin's only.
 		if e.Repo != "" && !rights.Admin() && !az.Configured(e.Repo) {
 			continue

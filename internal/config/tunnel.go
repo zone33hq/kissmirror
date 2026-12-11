@@ -19,7 +19,7 @@ type Tunnel struct {
 	MaxTunnels          int      `yaml:"max_tunnels"`
 	MaxTunnelsPerClient int      `yaml:"max_tunnels_per_client"`
 	// Resolver is host:port of the DNS server tunnel hosts are resolved
-	// with (spec ruling 12); empty is the system's. Upstreams keep the
+	// with; empty is the system's. Upstreams keep the
 	// system resolver.
 	Resolver string `yaml:"resolver,omitempty"`
 }

@@ -43,7 +43,7 @@ func TestValidTag(t *testing.T) {
 	}
 }
 
-// Only sha256 is served (drafting brief, amendment to OCI spec §6.1): another
+// Only sha256 is served (amendment to OCI spec §6.1): another
 // algorithm is a request this instance cannot answer, not a malformed one.
 func TestParseDigest(t *testing.T) {
 	hex := strings.Repeat("ab", 32)

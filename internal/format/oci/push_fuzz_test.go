@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-// The fuzz targets of the push parsers (Plan S ruling S23). Each checks,
+// The fuzz targets of the push parsers. Each checks,
 // besides its invariants, that the work an input costs is bounded by the
 // input: what it allocates is at most a constant and a small multiple of
 // its size (Plan Q's lesson: a METADATA of 1 KB once cost 3.6 GiB).

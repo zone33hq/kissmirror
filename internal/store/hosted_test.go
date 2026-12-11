@@ -188,9 +188,9 @@ func TestRecordValidation(t *testing.T) {
 	}
 }
 
-// A record's summary (Plan Q ruling Q20) travels with the sidecar, and a
+// A record's summary travels with the sidecar, and a
 // sidecar with the largest format document and summary this version writes
-// is read back whole (Plan Q ruling Q19): the sidecar is written indented,
+// is read back whole: the sidecar is written indented,
 // which indents the documents too, and their bounds are the compacted
 // sizes.
 func TestRecordSummaryAndLargestFormat(t *testing.T) {
@@ -213,7 +213,7 @@ func TestRecordSummaryAndLargestFormat(t *testing.T) {
 	}
 }
 
-// The summary bound is the format's (Plan R ruling R5): a sidecar carries
+// The summary bound is the format's: a sidecar carries
 // npm's render slice of up to 64 KiB, and SummaryOver holds a summary to a
 // format's bound as the sidecar measures it, escaped.
 func TestNPMSummaryAndSummaryOver(t *testing.T) {
@@ -427,10 +427,10 @@ func TestPutRecordConflict(t *testing.T) {
 	}
 }
 
-// The two halves of a file-and-directory pair in records/, in both orders
-// (review I3): RecordConflict names the conflict before anything is written;
-// a directory where a record would be reads as no record, and a delete of
-// it is an error rather than a removal that did not happen.
+// The two halves of a file-and-directory pair in records/, in both orders:
+// RecordConflict names the conflict before anything is written; a directory
+// where a record would be reads as no record, and a delete of it is an error
+// rather than a removal that did not happen.
 func TestRecordConflictBothOrders(t *testing.T) {
 	s := newFS(t)
 	a, ab := TombstoneKey("tools", "a"), TombstoneKey("tools", "a.json/b")
@@ -554,8 +554,8 @@ func TestTombstoneAndPointerDocuments(t *testing.T) {
 	}
 }
 
-// A hosted commit renames the object before the sidecar (Plan P ruling
-// R24): when the sidecar cannot be written, a first publish leaves nothing,
+// A hosted commit renames the object before the sidecar:
+// when the sidecar cannot be written, a first publish leaves nothing,
 // and an overwrite leaves the new bytes under the old sidecar, which does not
 // describe them, even when both uploads have one size and one stamp.
 func TestHostedCommitRenamesTheObjectFirst(t *testing.T) {
@@ -662,8 +662,7 @@ func TestHostedDeleteRemovesTheSidecarFirst(t *testing.T) {
 
 // A sidecar that is there but cannot be read, or names another object, is
 // ErrUnreadable, still an ErrNotFound for every reader that only asks "is
-// this cached?": a hosted upload tells it from a free key (Plan P re-review
-// N1).
+// this cached?": a hosted upload tells it from a free key.
 func TestAnUnreadableSidecarIsNotAMissingOne(t *testing.T) {
 	s := newFS(t)
 	other := ID{Repo: "tools", Upstream: HostedUpstream, Key: "dir/other.txt"}
@@ -690,7 +689,7 @@ func TestAnUnreadableSidecarIsNotAMissingOne(t *testing.T) {
 }
 
 // PointerNames lists the pointers of one scope from records/, a deeper
-// scope's directory not counted, at most limit+1 (Plan S rulings S81, S84).
+// scope's directory not counted, at most limit+1.
 func TestPointerNames(t *testing.T) {
 	s := newFS(t)
 	for _, key := range []string{PointerKey("tools", RecordTags, "app", "v1"), PointerKey("tools", RecordTags, "app", "v2"),
@@ -714,8 +713,8 @@ func TestPointerNames(t *testing.T) {
 }
 
 // DeleteRecords removes a batch of records and syncs each directory they
-// were in, and each parent up to records/, once, not once per record (Plan
-// S ruling S103): a delete by digest of a manifest with 800 tags took 16 s
+// were in, and each parent up to records/, once, not once per record:
+// a delete by digest of a manifest with 800 tags took 16 s
 // of directory syncs under the image lock, four per tag. The count of
 // syncs follows the distinct directories, whatever the number of records.
 func TestDeleteRecordsSyncsEachDirectoryOnce(t *testing.T) {
@@ -762,7 +761,7 @@ func TestDeleteRecordsSyncsEachDirectoryOnce(t *testing.T) {
 }
 
 // A batch stops at the first record it cannot remove, as a loop of
-// DeleteRecord does (Plan S ruling S103): the records before it are gone,
+// DeleteRecord does: the records before it are gone,
 // their directories synced, and n says how many; the ones after it stay.
 // A bad key is refused before anything is removed.
 func TestDeleteRecordsStopsAtTheFirstFailure(t *testing.T) {

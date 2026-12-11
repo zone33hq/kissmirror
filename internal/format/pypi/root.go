@@ -31,7 +31,7 @@ type rootEntry struct {
 	htmlETag       string
 	jsonETag       string
 	// A hosted repo's listing is current while the repo's generation is
-	// gen (Plan Q ruling Q12), whatever its age: byGen says it is one.
+	// gen, whatever its age: byGen says it is one.
 	gen   uint64
 	byGen bool
 }

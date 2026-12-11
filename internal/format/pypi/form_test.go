@@ -143,7 +143,7 @@ func TestReadUploadFormRefusals(t *testing.T) {
 			t.Errorf("%s: %v; want %v", tc.name, err, tc.want)
 		}
 	}
-	// The text the handler answers with (Plan Q ruling Q7).
+	// The text the handler answers with.
 	if ErrFieldAfterContent.Error() != "pypi: the content part must be the last one" {
 		t.Errorf("ErrFieldAfterContent says %q", ErrFieldAfterContent)
 	}
@@ -179,7 +179,7 @@ func TestReadUploadFormContentType(t *testing.T) {
 }
 
 // TestReadUploadFormFieldBounds proves MaxFormField, MaxLongFormField (the
-// description and the license, Plan Q ruling Q17), MaxFormFields and
+// description and the license), MaxFormFields and
 // MaxFormBytes, each at the bound and one past it.
 func TestReadUploadFormFieldBounds(t *testing.T) {
 	action := formField{name: ":action", value: "file_upload"}

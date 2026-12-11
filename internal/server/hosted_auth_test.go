@@ -24,8 +24,8 @@ func hostedRig(t *testing.T) *rig {
 	return g
 }
 
-// The level of each method on a hosted repo (Plan P ruling R7, hosted spec
-// §7.1): read for GET and HEAD, write for PUT, POST and PATCH, delete for
+// The level of each method on a hosted repo (hosted spec §7.1):
+// read for GET and HEAD, write for PUT, POST and PATCH, delete for
 // DELETE. A token without the level is a 403 naming it, audited as
 // auth.refused with that level; anonymous never writes: a 401 with the
 // challenge, so that a client with a token sends it.
@@ -139,7 +139,7 @@ func TestScopedTokenOnTheFrontDoor(t *testing.T) {
 }
 
 // /_metrics is open while anonymous reads every repo; once a hosted repo is
-// configured, anonymous's '*' is no longer every repo (Plan P ruling R6),
+// configured, anonymous's '*' is no longer every repo,
 // and a token with its own '*: read' is what Prometheus sends.
 func TestMetricsCloseWithAHostedRepo(t *testing.T) {
 	g := hostedRig(t)
@@ -152,9 +152,9 @@ func TestMetricsCloseWithAHostedRepo(t *testing.T) {
 	}
 }
 
-// npm's dist-tag removal is a DELETE that needs write on a hosted npm repo
-// (Plan R ruling R12), however the client encodes the scope's "/"; every
-// other DELETE of the repo needs delete.
+// npm's dist-tag removal is a DELETE that needs write on a hosted npm repo,
+// however the client encodes the scope's "/"; every other DELETE of the repo
+// needs delete.
 func TestHostedNPMDistTagRemovalNeedsWrite(t *testing.T) {
 	g := newRig(t, func(o *rigOptions) {
 		o.Auth = true
@@ -181,8 +181,8 @@ func TestHostedNPMDistTagRemovalNeedsWrite(t *testing.T) {
 	}
 }
 
-// npm install's bulk audit and npm search are POSTs that read (Plan R
-// ruling R31): on a hosted npm repo a token with read reaches the format,
+// npm install's bulk audit and npm search are POSTs that read:
+// on a hosted npm repo a token with read reaches the format,
 // which answers them 404, and any other POST there still needs write.
 func TestHostedNPMAuditAndSearchRead(t *testing.T) {
 	g := newRig(t, func(o *rigOptions) {
@@ -233,7 +233,7 @@ func TestNPMRefusalsSayWhyInJSON(t *testing.T) {
 }
 
 // A refusal on an hf repo says why where huggingface_hub reads it, in
-// X-Error-Message (AI spec §5.4, survey U19): the 401 of a request without
+// X-Error-Message (AI spec §5.4): the 401 of a request without
 // credentials, the 401 of a token that is not valid, the 403 of a token
 // without the right. The status is unchanged.
 func TestHFRefusalsSayWhy(t *testing.T) {

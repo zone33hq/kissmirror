@@ -46,10 +46,10 @@ func (g *rig) logged(ix Index) (*Service, *syncBuffer) {
 }
 
 // An unreadable sidecar whose index row stands is what the resync passes
-// over, keeping the row as it is, and counts, once per pass (Plan R rulings
-// R18, R35, Plan Q re-review R1): the identity checks read the row, which
-// is there. Everything else is resynced, and the mark is cleared, so that
-// one unreadable sidecar no longer keeps every upload and page refused.
+// over, keeping the row as it is, and counts, once per pass:
+// the identity checks read the row, which is there. Everything else is
+// resynced, and the mark is cleared, so that one unreadable sidecar no longer
+// keeps every upload and page refused.
 func TestResyncPassesOverAnUnreadableSidecarWithItsRow(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads every file")
@@ -105,13 +105,12 @@ func TestResyncPassesOverAnUnreadableSidecarWithItsRow(t *testing.T) {
 }
 
 // What the identity checks depend on and the resync cannot read keeps the
-// hosted part stale (Plan R ruling R35, review 1 I2): a tombstone record, a
-// sidecar the index has no row for, a directory under meta/<repo>/_hosted or
-// records/<repo> whose contents are unknown, a pointer record. The resync
-// still repairs everything else, does not clear the mark, and returns an
-// error naming the path, which the worker logs once per pass; the uploads
-// whose checks read the index stay refused. Once the entry is readable,
-// the next resync clears the mark.
+// hosted part stale: a tombstone record, a sidecar the index has no row for, a
+// directory under meta/<repo>/_hosted or records/<repo> whose contents are
+// unknown, a pointer record. The resync still repairs everything else, does not
+// clear the mark, and returns an error naming the path, which the worker logs
+// once per pass; the uploads whose checks read the index stay refused. Once the
+// entry is readable, the next resync clears the mark.
 func TestResyncFailsClosedOnWhatIdentityDependsOn(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads every file")
@@ -168,8 +167,8 @@ func TestResyncFailsClosedOnWhatIdentityDependsOn(t *testing.T) {
 			if cleared || err == nil || !strings.Contains(err.Error(), path) {
 				t.Fatalf("resync: cleared %v, %v", cleared, err)
 			}
-			// The error says what stays refused and for how long (Plan R
-			// ruling R44, re-review 1 M1): not only the uploads, and not
+			// The error says what stays refused and for how long:
+			// not only the uploads, and not
 			// until the next resync, but until an admin fixes the file.
 			for _, want := range []string{"uploads", "pages and package documents", "listings", "yanks, holds and releases",
 				"dist-tag adds", "answer 503 until an admin makes the file readable (its owner or permissions) or restores it"} {
@@ -201,8 +200,8 @@ func TestResyncFailsClosedOnWhatIdentityDependsOn(t *testing.T) {
 	}
 }
 
-// An unreadable pointer record keeps the hosted part stale too (Plan R
-// ruling R35): the dist-tag checks read the pointers' rows.
+// An unreadable pointer record keeps the hosted part stale too:
+// the dist-tag checks read the pointers' rows.
 func TestResyncFailsClosedOnAnUnreadablePointerRecord(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads every file")
@@ -225,8 +224,8 @@ func TestResyncFailsClosedOnAnUnreadablePointerRecord(t *testing.T) {
 	}
 }
 
-// A tombstone that the resync cannot read is never passed over (Plan R
-// ruling R35, review 1 I2): were the mark cleared over it, the index would
+// A tombstone that the resync cannot read is never passed over:
+// were the mark cleared over it, the index would
 // lack the tombstone row that the same-file check reads, and a respelling
 // of the deleted file would be published. The mark stays, and the upload is
 // refused while it does, as before the resync.
@@ -271,9 +270,8 @@ func (failingRowsIndex) HostedRows(string, string, int) ([]index.Row, error) {
 	return nil, errors.New("index: disk I/O error")
 }
 
-// A resync that fails is logged once, by the worker that ran it (Plan R
-// ruling R18, Plan Q re-review R2): it returns its error and logs nothing
-// itself, and the mark stays.
+// A resync that fails is logged once, by the worker that ran it:
+// it returns its error and logs nothing itself, and the mark stays.
 func TestAFailedResyncIsLoggedOnce(t *testing.T) {
 	g := newRig(t)
 	g.mustPublish("a", "a")
@@ -292,8 +290,8 @@ func TestAFailedResyncIsLoggedOnce(t *testing.T) {
 	}
 }
 
-// The resync writes a pointer's row under its package's lock (Plan R ruling
-// R18), the lock every write of the pointer holds: it never puts back a tag
+// The resync writes a pointer's row under its package's lock,
+// the lock every write of the pointer holds: it never puts back a tag
 // that a change in progress is removing.
 func TestResyncWritesPointersUnderTheirPackageLock(t *testing.T) {
 	g := npmRig(t)
@@ -325,7 +323,7 @@ func TestResyncWritesPointersUnderTheirPackageLock(t *testing.T) {
 }
 
 // What the resync cannot read of a repo that is not a configured hosted
-// repo keeps nothing stale (Plan R Task 7 review, minor, hosted spec §16):
+// repo keeps nothing stale (hosted spec §16):
 // an unreadable meta/<repo> or records/<repo> of a proxy repo, or of a repo
 // no longer configured, holds no hosted identity. It is passed over, and
 // logged once per pass; the mark is cleared.

@@ -2,7 +2,7 @@
 // that serves no objects, only the allowlist the tunnel listener opens
 // CONNECTs to. It exists so that server.New keeps its rule that every repo
 // has a format, and so that the tunnel guides sit under guides/ like every
-// other format's (ruling V3). The listener itself is internal/tunnel.
+// other format's. The listener itself is internal/tunnel.
 package tunnel
 
 import (

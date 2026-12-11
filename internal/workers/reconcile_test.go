@@ -462,7 +462,7 @@ func TestReconcileClearsADamagedBlobAndItsReferences(t *testing.T) {
 	}
 }
 
-// One reconcile pass at a time (review M5): while one runs, another is
+// One reconcile pass at a time: while one runs, another is
 // refused at once with ErrReconcileRunning, and the weekly tick skips.
 func TestReconcileOnePassAtATime(t *testing.T) {
 	g := newRig(t)

@@ -296,7 +296,7 @@ func TestThePackageFormatsAreRegistered(t *testing.T) {
 	if !strings.Contains(pkgFormatHelp(), "fake") || !strings.Contains(unknownFormat("deb", true).Error(), "raw or oci") {
 		t.Errorf("help %q, error %v", pkgFormatHelp(), unknownFormat("deb", true))
 	}
-	// cold takes no raw, and says so (review 1 M3).
+	// cold takes no raw, and says so.
 	if err := unknownFormat("raw", false); !strings.Contains(err.Error(), `"raw" is not oci, nor`) {
 		t.Errorf("cold's error: %v", err)
 	}
@@ -396,7 +396,7 @@ func TestTheTreeIsDeterministicAndSkipsWhatIsThere(t *testing.T) {
 		t.Error("the copies' files are not one file, or the cold round shares it")
 	}
 	// Each file once: the documents of both copies, one index, one of each
-	// file (review 1 M1).
+	// file.
 	if n := objectsBytes(t2.objectsOf(warmSet)); n != 2*(300+900+120)+int64(len("index of warm"))+5000+70000+10 {
 		t.Errorf("the warm set holds %d bytes", n)
 	}

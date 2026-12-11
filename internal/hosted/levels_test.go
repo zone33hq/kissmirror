@@ -21,8 +21,8 @@ type auditorWithRights struct {
 	fakeRights
 }
 
-// A format checks the level a request needs beyond its method's (Plan R
-// ruling R12): npm's unpublish is a PUT that needs delete. A caller without
+// A format checks the level a request needs beyond its method's:
+// npm's unpublish is a PUT that needs delete. A caller without
 // it is refused with ErrForbidden, audited with the level it needed; with no
 // rights to ask, nothing is allowed; the auditor's rights are taken when
 // none are given.

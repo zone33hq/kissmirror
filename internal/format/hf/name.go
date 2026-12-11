@@ -110,7 +110,7 @@ func wordByte(c byte) bool {
 // (refSegment).
 const maxRevision = 200
 
-// parseRevision decodes a revision from its one raw segment (survey U12):
+// parseRevision decodes a revision from its one raw segment:
 // refs%2Fconvert%2Fparquet is refs/convert/parquet, and m%61in is main.
 func parseRevision(raw string) (string, error) {
 	rev, err := url.PathUnescape(raw)
@@ -166,8 +166,8 @@ func isHex(s string, n int) bool {
 // refSegment is a revision as one key segment: escaped, so that
 // refs/convert/parquet is refs%2Fconvert%2Fparquet whatever the client sent,
 // defaultRef for the default branch, and "~sha256-<hex>" for a revision
-// whose escaped form does not fit a segment, as treeSegment does (the
-// review of Plan U, U-M3): a revision bounded at maxRevision bytes decoded
+// whose escaped form does not fit a segment, as treeSegment does:
+// a revision bounded at maxRevision bytes decoded
 // can be three times longer escaped. No escaped revision starts with '~',
 // which git and validRevision refuse.
 func refSegment(rev string) string {
@@ -189,8 +189,8 @@ const (
 	maxPathSegment = 255
 )
 
-// parsePath decodes a file or directory path from its raw segments (survey
-// U12): each is decoded, %2F included, and they are joined, so that
+// parsePath decodes a file or directory path from its raw segments:
+// each is decoded, %2F included, and they are joined, so that
 // onnx%2Fconfig.json is onnx/config.json. A path with an empty, "." or ".."
 // segment, a backslash or a control character is refused. The empty path,
 // no segment at all, is the root; only a listing asks for it.
@@ -235,27 +235,25 @@ func escapePath(p string) string {
 
 // The keys of AI spec §6.1 as the survey's rulings U2, U4 and U11 fix them.
 // Only a canonical id (the one the Hub's own answer names) is ever passed
-// to infoKey, treeKey and the blob keys (survey U7); refKey takes the id as
+// to infoKey, treeKey and the blob keys; refKey takes the id as
 // the client spelled it, lowercased, since the ref is what finds the
 // canonical one.
 
 // refKey is the key of a ref: refs/<type>/<id>/-/<escaped rev>, the id
-// lowercased (the review of Plan U, U-M6). The Hub's ids are
-// case-insensitive, so the case variants a client can invent share one ref,
-// one object and one upstream request instead of one each; the ref's answer
-// still names the canonical id, which the variant is sent to (U7). Only the
-// ref's key is lowercased: every other key is the canonical id's as the Hub
-// writes it.
+// lowercased. The Hub's ids are case-insensitive, so the case variants a client
+// can invent share one ref, one object and one upstream request instead of one
+// each; the ref's answer still names the canonical id, which the variant is
+// sent to. Only the ref's key is lowercased: every other key is the canonical
+// id's as the Hub writes it.
 //
 // The refs live under their own first segment, apart from the ids' other
-// keys (the re-review of Plan U, R-M3): under <type>/<id>/-/refs/, a
-// mixed-case id's ref would make the directory <type>/<id lowercased>,
-// which a store that ignores case (a development store on APFS) takes for
-// the canonical id's own; its infos and tree pages would go into it, and
-// the store's walk, which reads a sidecar back only under the path its key
-// names, would pass over them and report them as orphans. No key starts
-// with "refs" but a ref's, and every ref key is lowercase, so no two keys
-// spell one directory two ways.
+// keys: under <type>/<id>/-/refs/, a mixed-case id's ref would make the
+// directory <type>/<id lowercased>, which a store that ignores case (a
+// development store on APFS) takes for the canonical id's own; its infos and
+// tree pages would go into it, and the store's walk, which reads a sidecar back
+// only under the path its key names, would pass over them and report them as
+// orphans. No key starts with "refs" but a ref's, and every ref key is
+// lowercase, so no two keys spell one directory two ways.
 func refKey(r repoID, rev string) string {
 	r.id = strings.ToLower(r.id)
 	return refsTop + "/" + r.keyBase() + "/" + refSegment(rev)
@@ -266,7 +264,7 @@ func infoKey(r repoID, sha string) string {
 	return r.keyBase() + "/commits/" + sha + "/info.json"
 }
 
-// treeKey is the key of one tree page (survey U11):
+// treeKey is the key of one tree page:
 // <type>/<id>/-/commits/<sha>/tree/<path segment>/<query hash>. The listing
 // of a directory is never a directory of another's, whatever git allows in
 // a path, since the path is one segment.
@@ -291,7 +289,7 @@ func treeSegment(path string) string {
 	return esc
 }
 
-// The blob keys (survey U4): a file's bytes named by the hash the Hub gives
+// The blob keys: a file's bytes named by the hash the Hub gives
 // for them, shared by every model, dataset, fork and commit of the repo and
 // upstream (AI spec §6.1).
 func sha256Key(hex string) string  { return "blobs/sha256/" + hex }
@@ -317,7 +315,7 @@ type route struct {
 	path string // decoded; the file of a resolve, the directory of a tree
 
 	// before and after are the raw path around the id, so that a redirect to
-	// the canonical id keeps everything else as the client wrote it (U7):
+	// the canonical id keeps everything else as the client wrote it:
 	// "/api/models/" or "/datasets/" or "/", and "/resolve/main/x.json".
 	before, after string
 }
@@ -412,7 +410,7 @@ func parseResolve(segs []string) (route, error) {
 		return route{}, nil
 	}
 	if s[0] == "api" || s[0] == "spaces" || s[0] == "models" || s[0] == "datasets" {
-		return route{}, nil // those prefixes are not ids (U12)
+		return route{}, nil // those prefixes are not ids
 	}
 	rt.repo.id = strings.Join(s[:n], "/")
 	rt.after = joinAfter(s[n:])
@@ -436,7 +434,7 @@ func joinAfter(segs []string) string {
 	return "/" + strings.Join(segs, "/")
 }
 
-// PackageName is the repo a key belongs to (AI spec §6.5, survey U21): the
+// PackageName is the repo a key belongs to (AI spec §6.5): the
 // id of a ref, an info or a tree page, "<org>/<name>" for a model and
 // "datasets/<org>/<name>" for a dataset; a ref's is lowercased, as its key
 // is. A blob is shared by every repo that lists it and has none from its

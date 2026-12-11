@@ -17,7 +17,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// Retention (hosted spec §9, Plan P rulings R16, R17). The planner knows the
+// Retention (hosted spec §9). The planner knows the
 // rules and nothing of the formats: each format lists its repo's units, and
 // the plan decides, unit by unit, with the first rule that matches. Plan is
 // the dry run, and Run is the pass: it plans again and deletes what that
@@ -52,21 +52,21 @@ type Unit struct {
 	// rule matches.
 	Untagged bool `json:"untagged,omitempty"`
 	// State is store.StateYanked when every file of a PyPI version is
-	// yanked (Plan Q ruling Q13), so that a page offers Yank or Unyank;
+	// yanked, so that a page offers Yank or Unyank;
 	// empty otherwise.
 	State string `json:"state,omitempty"`
 	// StateReason is why the state was set: an npm version's deprecation
-	// message (Plan R ruling R10), which the operators' listings show.
+	// message, which the operators' listings show.
 	StateReason string `json:"state_reason,omitempty"`
 	// Tags are the dist-tags that point to an npm version, latest first,
-	// then the others in order (Plan R ruling R13): shown whether a tag or
+	// then the others in order: shown whether a tag or
 	// a hold is what protects the unit.
 	Tags []string `json:"dist_tags,omitempty"`
 }
 
 // UnitKey is one object of a unit as the plan saw it: retention deletes it
 // only if it is still that object, the same bytes published at the same
-// moment (review I2). A file published again since the plan, by an
+// moment. A file published again since the plan, by an
 // overwrite or a delete and a new publish, is another object, and the pass
 // skips it.
 type UnitKey struct {
@@ -82,8 +82,7 @@ type UnitSource interface {
 	// Unit finds one unit by its name (ErrNotFound when there is none),
 	// reading no more of the index than that unit's rows: an operation on
 	// a unit reads it again under its package lock, so that a file
-	// published into it since it was listed is not left out (Plan Q ruling
-	// Q4).
+	// published into it since it was listed is not left out.
 	Unit(ctx context.Context, repo *config.Repo, name string) (Unit, error)
 }
 
@@ -117,11 +116,11 @@ type RetentionPlan struct {
 	MaxFraction float64 `json:"max_fraction"`
 	Stopped     bool    `json:"stopped"`
 	// Frozen says that the repo is read_only: retention is frozen with the
-	// rest of its writes (review I6), every unit is kept, and no pass runs.
+	// rest of its writes, every unit is kept, and no pass runs.
 	Frozen bool `json:"frozen,omitempty"`
 	// GC says that the pass also collects the layers no manifest of the
 	// repo references, 24 h after their upload at the earliest (a hosted oci
-	// repo, Plan S ruling S6): the plan does not preview them, since the
+	// repo): the plan does not preview them, since the
 	// collection marks and sweeps under its own lock when the pass runs.
 	GC bool `json:"gc,omitempty"`
 }
@@ -152,13 +151,13 @@ type RetentionReport struct {
 	Would     int  `json:"would,omitempty"`
 	Confirmed bool `json:"confirmed,omitempty"`
 	// GCBlobs and GCBytes are the layers of a hosted oci repo the blob
-	// collection removed in the pass, and their bytes (Plan S ruling S6).
+	// collection removed in the pass, and their bytes.
 	GCBlobs int   `json:"gc_blobs,omitempty"`
 	GCBytes int64 `json:"gc_bytes,omitempty"`
 	// GC says that the blob collection ran, GCBlobs (0 included) being what
 	// it removed: false when the pass stopped before it (the safety valve,
 	// an unaudited delete), when its mark failed or when its record could
-	// not be written (Plan S ruling S31).
+	// not be written.
 	GC bool `json:"gc,omitempty"`
 }
 
@@ -214,7 +213,7 @@ var (
 	// reason, a repo that is not hosted.
 	ErrInvalid = errors.New("hosted: invalid request")
 	// ErrHeld is a delete of a held object, by a client or by retention
-	// (hosted spec §9.5, Plan P ruling R28): it is kept. Delete returns it
+	// (hosted spec §9.5): it is kept. Delete returns it
 	// as a *HeldError, which names the hold's reason.
 	ErrHeld = errors.New("hosted: the unit is held")
 	// ErrNotHeld is a release of a unit that is not held.
@@ -222,13 +221,13 @@ var (
 	// ErrNoSource is a retention plan of a format whose units no source
 	// lists yet.
 	ErrNoSource = errors.New("hosted: retention does not know this format's units")
-	// ErrFrozen is a retention pass asked of a read_only repo (review I6):
+	// ErrFrozen is a retention pass asked of a read_only repo:
 	// read_only freezes the repo, and retention with it. Run returns it as a
 	// frozenError, which is ErrInvalid too: the operator removes read_only
 	// first.
 	ErrFrozen = errors.New("hosted: retention is frozen")
 	// ErrChanged is a retention delete of a key that is no longer what the
-	// plan saw (review I2): other bytes, or the same published again.
+	// plan saw: other bytes, or the same published again.
 	ErrChanged = errors.New("hosted: changed since the plan")
 )
 
@@ -240,10 +239,10 @@ const (
 	SkipUndescribed = "undescribed: run kissmirror index restamp"
 	SkipConflict    = "its tombstone would collide with another path's"
 	// SkipUnreadable is a unit with a sidecar that cannot be read, which no
-	// delete may take (Plan P final review M3); reconcile reports it.
+	// delete may take; reconcile reports it.
 	SkipUnreadable = "unreadable sidecar: restore it from a backup"
 	// SkipTagged is an npm version a dist-tag was moved onto since the plan
-	// (hosted spec §9.2, Plan R ruling R13): the tag protects it.
+	// (hosted spec §9.2): the tag protects it.
 	SkipTagged = "dist-tagged since the plan"
 )
 
@@ -411,14 +410,14 @@ func plural(n int, unit string) string {
 	return fmt.Sprintf("%d %ss", n, unit)
 }
 
-// Run is one retention pass over a repo (hosted spec §9.4, Plan P ruling
-// R17): it plans, and deletes what the plan says, unit by unit, each key
+// Run is one retention pass over a repo (hosted spec §9.4):
+// it plans, and deletes what the plan says, unit by unit, each key
 // through Delete with the reason retention, which writes its
 // retention.delete record first and its tombstone before the object. A
 // record that cannot be written stops the pass there (ErrUnaudited). A unit
 // held since the plan was made is kept (ErrHeld), one already gone skipped.
 //
-// A read_only repo is frozen, retention included (review I6): ErrFrozen, no
+// A read_only repo is frozen, retention included: ErrFrozen, no
 // record. The safety valve: a plan that would delete more than retention_max_fraction
 // of the repo's units, and more than ten of them, deletes nothing unless
 // confirm is set; retention.stopped is audited and an event raised. Every
@@ -433,7 +432,7 @@ func (s *Service) Run(ctx context.Context, c authz.Caller, repo *config.Repo, co
 		return rep, err
 	}
 	// A hosted oci repo has its blob collection in every pass, rules or
-	// none (Plan S ruling S6).
+	// none.
 	if len(repo.Retention) == 0 && repo.Format != config.FormatOCI {
 		return rep, nil
 	}
@@ -518,7 +517,7 @@ func (s *Service) Run(ctx context.Context, c authz.Caller, repo *config.Repo, co
 	}
 
 	// The blob collection, after the units: a manifest retention deleted
-	// no longer marks its layers (Plan S ruling S6). Its lock is held from
+	// no longer marks its layers. Its lock is held from
 	// the mark to the sweep.
 	var sweep *ociSweep
 	var gcErr error
@@ -582,16 +581,15 @@ func (s *Service) Run(ctx context.Context, c authz.Caller, repo *config.Repo, co
 }
 
 // deleteUnit deletes the objects of one unit, each only if it is still what
-// the plan saw (review I2), and returns how many went. The unit's package
-// lock is taken once for all of them (Plan P carry-over c, Plan Q ruling
-// Q4), and every object is looked at under it before the first goes: a hold
-// on any of them, one changed or published into the unit since the plan, an
-// undescribed object or a tombstone that could not be written skips the
-// whole unit, so that a version is never half deleted by a change of one of
-// its files. An object gone since the plan is passed over; a unit with none
-// left is ErrNotFound. Each object then gets its own retention.delete
-// record, written before it goes (fail closed per key); a failure stops the
-// unit there, and is returned with the count of what went.
+// the plan saw, and returns how many went. The unit's package
+// lock is taken once for all of them, and every object is looked at under it
+// before the first goes: a hold on any of them, one changed or published into
+// the unit since the plan, an undescribed object or a tombstone that could not
+// be written skips the whole unit, so that a version is never half deleted by a
+// change of one of its files. An object gone since the plan is passed over; a
+// unit with none left is ErrNotFound. Each object then gets its own
+// retention.delete record, written before it goes (fail closed per key); a
+// failure stops the unit there, and is returned with the count of what went.
 func (s *Service) deleteUnit(ctx context.Context, c authz.Caller, repo *config.Repo, u Unit) (int, error) {
 	if repo.ReadOnly {
 		return 0, ErrReadOnly
@@ -628,7 +626,7 @@ func (s *Service) deleteUnit(ctx context.Context, c authz.Caller, repo *config.R
 	}
 	// A dist-tag protects its version (hosted spec §9.2), and one moved onto
 	// it since the plan is read here, under the lock every tag is written
-	// under (Plan R ruling R13).
+	// under.
 	switch why, err := s.taggedLocked(repo, lu.pkg, unitVersions(lu.objects)); {
 	case err != nil:
 		return 0, err
@@ -636,7 +634,7 @@ func (s *Service) deleteUnit(ctx context.Context, c authz.Caller, repo *config.R
 		return 0, fmt.Errorf("%w: %s (%s)", ErrTagged, lu.Name, why)
 	}
 	// Every object is checked: the unit goes whole, whatever happens to
-	// the pass's context in the meantime (Plan Q final review I1), as
+	// the pass's context in the meantime, as
 	// DeleteUnit's does.
 	cctx := context.WithoutCancel(ctx)
 	n := 0

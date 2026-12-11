@@ -71,7 +71,7 @@ func (w *Workers) CheckDisk(ctx context.Context) (Disk, error) {
 	// The store figures come from the index, so a rebuild that is still
 	// running hides rule 2 for a while. That is the same wait cleanup makes,
 	// and the disk half of the check works meanwhile. max_size is held
-	// against proxy bytes, as rule 2 holds it (Plan P ruling R4): hosted
+	// against proxy bytes, as rule 2 holds it: hosted
 	// bytes over the limit would otherwise ask for a cleanup every minute
 	// that can free none of them.
 	max := int64(w.deps.Config.Cleanup.MaxSize)
@@ -92,13 +92,13 @@ func (w *Workers) CheckDisk(ctx context.Context) (Disk, error) {
 	return d, nil
 }
 
-// watchHostedRoom is the early warning of hosted spec §6.2 (Plan P ruling
-// R22): when the free space comes within a tenth of the filesystem above
+// watchHostedRoom is the early warning of hosted spec §6.2:
+// when the free space comes within a tenth of the filesystem above
 // min_free while the hosted repos hold more than the cache, cleanup can
 // free too little for long, and uploads will get 507 once the disk is
 // full. One event when that starts, listing the hosted repos by size, and
 // one when it ends, never one per minute. It ends with a margin on both of
-// its conditions (review M10), so that a disk hovering at the line or an
+// its conditions, so that a disk hovering at the line or an
 // upload and a cleanup trading places do not flap: free space back above a
 // fifth of the filesystem over min_free, or the hosted repos down to half
 // the cache. The event is an admin's: it names every hosted repo. The index

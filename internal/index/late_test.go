@@ -303,7 +303,7 @@ func TestCloseStopsTheRetry(t *testing.T) {
 	}
 }
 
-// A process killed with the index open (Plan S lane E): the next one's
+// A process killed with the index open: the next one's
 // Late finds the running mark it left, and marks the hosted part stale, so
 // that the hosted resync repairs a row the kill lost between a hosted
 // commit and its row's write. A process that stopped leaves nothing to
@@ -343,10 +343,9 @@ func TestAKilledProcessLeavesAHostedResync(t *testing.T) {
 }
 
 // A process whose shutdown did not drain every handler abandons the index
-// before closing it (Plan S ruling S107, re-review 1 M-new-2): a handler
-// cut after the grace may commit a hosted object once the index is closed,
-// and its row write goes nowhere, so the stop is not recorded as clean and
-// the next start resyncs the hosted part.
+// before closing it: a handler cut after the grace may commit a hosted object
+// once the index is closed, and its row write goes nowhere, so the stop is not
+// recorded as clean and the next start resyncs the hosted part.
 func TestAnAbandonedIndexLeavesAHostedResync(t *testing.T) {
 	root := t.TempDir()
 	st, err := store.OpenFS(root, store.FSOptions{AllowCaseInsensitive: true})

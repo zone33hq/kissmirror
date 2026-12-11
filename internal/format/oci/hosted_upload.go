@@ -12,8 +12,8 @@ import (
 	"github.com/zone33hq/kissmirror/internal/hosted"
 )
 
-// The blob pushes of a hosted oci repo (hosted spec §8.4, Plan S ruling
-// S4): POST .../blobs/uploads/ with ?digest= and the bytes (monolithic),
+// The blob pushes of a hosted oci repo (hosted spec §8.4):
+// POST .../blobs/uploads/ with ?digest= and the bytes (monolithic),
 // with ?mount=&from= (a cross-repo mount), or with neither (a session);
 // then a session's PATCHes, its status (GET), its end (PUT ?digest=) or its
 // cancel (DELETE). The session lives in the hosted service; this reads the
@@ -56,7 +56,7 @@ func uploadAnswer(w http.ResponseWriter, r *http.Request, image string, u hosted
 
 // blobCreated is the answer of a blob stored, or found stored: 201 with the
 // blob's Location. A blob found stored was used, which the hosted service
-// noted under the layer's lock (Plan S rulings S33, S87).
+// noted under the layer's lock.
 func (h *hostedHandler) blobCreated(w http.ResponseWriter, r *http.Request, image, digest string, identical bool) cache.Outcome {
 	return created(w, base(r, image)+"/blobs/"+digest, digest)
 }
@@ -75,8 +75,8 @@ func (h *hostedHandler) monolithic(w http.ResponseWriter, r *http.Request, c aut
 
 // mount links a layer another oci repo of the store holds (hosted spec
 // §8.4): from names it as the client would pull it, and each repo that
-// name can mean is tried in turn, if the caller may read it (Plan S ruling
-// S45). ok is false when none holds the layer, or the caller may read none
+// name can mean is tried in turn, if the caller may read it.
+// ok is false when none holds the layer, or the caller may read none
 // that does: the POST then opens a session (202), which every client
 // follows with an upload, so that a mount never shows a layer to someone
 // who could not pull it. A mount without from opens a session too: nothing

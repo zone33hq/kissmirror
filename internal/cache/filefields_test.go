@@ -13,7 +13,7 @@ import (
 // /answered/<upstream>/<name>?sha256=<hex>&etag=<quoted>&mutable=1 is an
 // immutable file of the package "pkg" answered with FileRequest.ETag and
 // FileRequest.Mutable as the query gives them: what the hf format asks for
-// a blob under a branch URL (survey U5).
+// a blob under a branch URL.
 func init() {
 	testRoutes["/answered/"] = func(g *rig, w http.ResponseWriter, r *http.Request, rest string) {
 		upName, name, _ := strings.Cut(rest, "/")
@@ -125,7 +125,7 @@ func TestETagOfAPassThrough(t *testing.T) {
 	}
 	// If-Modified-Since must also be stripped so that an upstream 304 on a
 	// date never carries the format's ETag: the client would keep a stale
-	// file under the new validator (Plan U Task 2 review I1).
+	// file under the new validator.
 	up.handle("/files/dated.json", func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, strings.Repeat("cache ", 50))
 	})

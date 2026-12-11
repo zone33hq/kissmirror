@@ -137,7 +137,7 @@ const (
 	ActionRetentionPass          = "retention.pass"
 	ActionRetentionStopped       = "retention.stopped"
 	ActionReconcileAcceptMissing = "reconcile.accept_missing"
-	ActionUndeprecate            = "undeprecate" // clears an npm deprecation, as unyank a yank (Plan R ruling R10)
+	ActionUndeprecate            = "undeprecate" // clears an npm deprecation, as unyank a yank
 )
 
 // secretKeys are detail keys that could only hold what a record must never
@@ -202,10 +202,10 @@ type Log struct {
 	prev string
 	// lastTS is the timestamp of the last record written: new records are
 	// clamped to be no earlier, so a clock step backward never moves a record
-	// to an earlier day (task review I4).
+	// to an earlier day.
 	lastTS time.Time
 	// broken is non-nil if a truncate failed after a write failure: the log is
-	// then unsafe and all future writes are refused (task review I4).
+	// then unsafe and all future writes are refused.
 	broken error
 	agg    map[aggKey]*aggEntry
 	// overflow counts the failures of overflowMinute whose key found the map
@@ -234,7 +234,7 @@ func hashLine(line []byte) string {
 }
 
 // Open opens the log in dir (<data>/audit), creating it 0700. The sequence
-// and the chain continue from the last record on disk (ruling 9). A last
+// and the chain continue from the last record on disk. A last
 // line without its newline is a write a crash cut: it was never
 // acknowledged, so it is removed and the chain goes on from the line before.
 // A last line that is whole but not a record stops the open: the log cannot
@@ -256,7 +256,7 @@ func Open(dir string, o Options) (*Log, error) {
 		return nil, fmt.Errorf("audit: %w", err)
 	}
 	// MkdirAll leaves an existing directory as it is: one open to other
-	// users is made private, like auth/ (auth spec §5.1, final review),
+	// users is made private, like auth/ (auth spec §5.1),
 	// since the trail names every principal and address.
 	fi, err := os.Stat(dir)
 	if err != nil {
@@ -351,7 +351,7 @@ func lastLine(path string, cut bool) ([]byte, error) {
 // error leaves nothing behind: a half-written line is cut, and the sequence
 // and the chain do not move. The caller of an identity change, a purge or a
 // sign-in refuses it on an error (fail closed). If a truncate failed, the log
-// is broken and refuses all future writes (task review I4).
+// is broken and refuses all future writes.
 func (l *Log) Write(ctx context.Context, r Record) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -367,7 +367,7 @@ func (l *Log) Write(ctx context.Context, r Record) error {
 }
 
 // safeDetail returns a clone of detail with secret keys removed, logging
-// any dropped keys at error level (auth spec §8.1, task review I4).
+// any dropped keys at error level (auth spec §8.1).
 func safeDetail(d map[string]any, logger *slog.Logger, action string) map[string]any {
 	if d == nil {
 		return nil
@@ -384,14 +384,14 @@ func safeDetail(d map[string]any, logger *slog.Logger, action string) map[string
 
 // append writes one record; the lock is held. If the log is broken after a
 // truncate failure, append is refused so Failure, Prune, and flushDue never
-// write to a file with a dangling partial line (task review I4).
+// write to a file with a dangling partial line.
 func (l *Log) append(r Record, now time.Time) error {
 	if l.broken != nil {
 		return l.failed(fmt.Errorf("audit: log is broken: %w", l.broken))
 	}
 	r.TS = now.Truncate(time.Millisecond)
 	// Clamp the timestamp to not go earlier than the last record: a clock step
-	// backward across midnight must not fork the chain (task review I4).
+	// backward across midnight must not fork the chain.
 	if !l.lastTS.IsZero() && r.TS.Before(l.lastTS) {
 		r.TS = l.lastTS
 	}
@@ -412,7 +412,7 @@ func (l *Log) append(r Record, now time.Time) error {
 		if n > 0 {
 			// The chain must not hold half a line: the next record would be
 			// chained to bytes nobody can read. If the truncate fails, mark
-			// the log broken so further writes are refused (task review I4).
+			// the log broken so further writes are refused.
 			if terr := l.f.Truncate(l.size); terr != nil {
 				l.broken = terr
 				l.o.Logger.Error("truncate failed; the log is broken", "err", terr)
@@ -443,8 +443,7 @@ func (l *Log) failed(err error) error {
 // kept rather than undone, and the stream is then the one place it is
 // written. The SIEM's copy has it; the file does not, and `audit verify`
 // cannot miss what the chain never held. Write has already counted the
-// failure. Secret detail keys are dropped so they never reach the log stream
-// (task review I4).
+// failure. Secret detail keys are dropped so they never reach the log stream.
 func (l *Log) Unrecorded(r Record, err error) {
 	r.TS = l.o.Now().UTC().Truncate(time.Millisecond)
 	r.Detail = safeDetail(r.Detail, l.o.Logger, r.Action)
@@ -520,7 +519,7 @@ func syncDir(d string) error {
 	return err
 }
 
-// Aggregation of failures (spec §8.3, ruling 10). The key is the address,
+// Aggregation of failures (spec §8.3). The key is the address,
 // the actor, the target, the action, the result and the caller's group: the
 // first occurrence in a UTC minute is written at once with count 1, the
 // others are counted and written as one record with their count once the
@@ -673,5 +672,5 @@ func (l *Log) Head() (seq uint64, hash string) {
 // Tightened reports whether Open found the directory open to other users
 // and made it 0700, for the start to warn about, as the auth store's
 // Tightened does: a sign that the data directory was copied or created by
-// hand with a looser umask (final review).
+// hand with a looser umask.
 func (l *Log) Tightened() bool { return l.tightened }

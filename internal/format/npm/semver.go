@@ -6,10 +6,10 @@ import (
 	"github.com/zone33hq/kissmirror/internal/semver"
 )
 
-// CheckPublishVersion is the rule for the version of a publish (Plan R
-// ruling R3): strict SemVer 2.0, in its canonical form, without build
-// metadata, read as npm reads it (internal/semver, ruling R25). npm, pnpm and
-// yarn clean the version before they send it (survey §3.6), so only a
+// CheckPublishVersion is the rule for the version of a publish:
+// strict SemVer 2.0, in its canonical form, without build
+// metadata, read as npm reads it (internal/semver). npm, pnpm and
+// yarn clean the version before they send it, so only a
 // hand-made request is refused: "v1.0.0", "1.0.0 " or "01.0.0" would be a
 // second spelling of a version, and "1.0.0+b" one that differs from 1.0.0
 // only by what precedence ignores. Its refusals are 400 Refusals.

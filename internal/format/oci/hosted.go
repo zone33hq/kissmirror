@@ -21,7 +21,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// A hosted oci repo (hosted spec §8.4, Plan S): the push side of the
+// A hosted oci repo (hosted spec §8.4): the push side of the
 // distribution API, served from the store. Blobs are pushed monolithic
 // (POST ?digest=), through an upload session (POST, PATCH, PUT ?digest=)
 // or mounted from another oci repo (POST ?mount=&from=); manifests are PUT
@@ -161,11 +161,11 @@ func errorOf(err error, status int, code ErrorCode) *Error {
 	return &Error{Status: status, Code: code, Message: clientText(err)}
 }
 
-// clientText is an error of the hosted service in the words a client reads
-// (Plan S ruling S92): without the packages' prefixes ("hosted: ", "invalid
-// request: "), and without what the store or the index said, which names
-// paths and keys of the server: the text stops before it, and a text that
-// is nothing but that is the generic failure.
+// clientText is an error of the hosted service in the words a client reads:
+// without the packages' prefixes ("hosted: ", "invalid request: "), and without
+// what the store or the index said, which names paths and keys of the server:
+// the text stops before it, and a text that is nothing but that is the generic
+// failure.
 func clientText(err error) string {
 	msg := err.Error()
 	for _, internal := range []string{"store: ", "index: "} {
@@ -331,14 +331,14 @@ func base(r *http.Request, image string) string {
 }
 
 // notReady answers what reads the index while it is built or its hosted
-// part is stale (Plan S ruling S7).
+// part is stale.
 func notReady(w http.ResponseWriter) cache.Outcome {
 	w.Header().Set("Retry-After", "30")
 	return fail(w, &Error{Code: CodeUnavailable, Message: "the index is being built: listings are back in a moment"}, cache.Failed)
 }
 
-// hostedFail answers an error of the hosted service (hosted spec §8.4, Plan
-// S rulings S10, S14, S17): what the client did wrong with the code a
+// hostedFail answers an error of the hosted service (hosted spec §8.4):
+// what the client did wrong with the code a
 // registry gives it, the rest as the service's failure. A refusal has been
 // audited by the service.
 func (h *hostedHandler) hostedFail(w http.ResponseWriter, r *http.Request, err error) cache.Outcome {
@@ -358,7 +358,7 @@ func (h *hostedHandler) hostedFail(w http.ResponseWriter, r *http.Request, err e
 		return fail(w, &Error{Status: http.StatusConflict, Code: CodeDenied,
 			Message: held.Key + " is held (" + held.Reason + "): an admin releases it first"}, cache.Refused)
 	case errors.As(err, &miss):
-		// Both answer the PUT that named them, 400 (Plan S ruling S43): a
+		// Both answer the PUT that named them, 400: a
 		// child manifest the image does not hold is MANIFEST_UNKNOWN, as the
 		// spec lists it, but not a 404, which a client would read as a repo
 		// that does not exist.
@@ -424,7 +424,7 @@ func (h *hostedHandler) hostedFail(w http.ResponseWriter, r *http.Request, err e
 
 // bodyFailed answers a request whose body could not be read: the client
 // went away, or stalled past the idle deadline, which cancels the request's
-// context too. It is not a refusal, and is not audited (Plan P, Plan Q).
+// context too. It is not a refusal, and is not audited.
 // The answer is written even when the context is done: a stalled client
 // may still be there to read it. The request is recorded as 499 then.
 func bodyFailed(w http.ResponseWriter, r *http.Request) cache.Outcome {
@@ -459,7 +459,7 @@ func (h *hostedHandler) hostedID(key string) store.ID {
 	return store.ID{Repo: h.repo.Name, Upstream: store.HostedUpstream, Key: key}
 }
 
-// getManifest answers GET and HEAD of a manifest (Plan S rulings S7, S18):
+// getManifest answers GET and HEAD of a manifest:
 // by tag, the tag read from its record, the truth, so that pulls work while
 // the index is stale, and answered no-cache; by digest, immutable. The
 // stored bytes are served whatever the client's Accept: the digest fixes
@@ -496,11 +496,11 @@ func (h *hostedHandler) getManifest(w http.ResponseWriter, r *http.Request, rt r
 }
 
 // getBlob answers GET and HEAD of a layer or config: the repo's own
-// reference, never another repo's bytes (survey §3), with its Content-Length
-// on a HEAD, which docker takes a descriptor's size from (Plan S ruling
-// S18). A client told a layer is there goes on to push a manifest that
+// reference, never another repo's bytes, with its Content-Length
+// on a HEAD, which docker takes a descriptor's size from.
+// A client told a layer is there goes on to push a manifest that
 // needs it: the engine's access stamp is what keeps it from the blob
-// collection (Plan S ruling S33).
+// collection.
 func (h *hostedHandler) getBlob(w http.ResponseWriter, r *http.Request, rt route) cache.Outcome {
 	hex, err := ParseDigest(rt.ref)
 	if err != nil {
@@ -513,7 +513,7 @@ func (h *hostedHandler) getBlob(w http.ResponseWriter, r *http.Request, rt route
 	return fail(w, &Error{Code: CodeBlobUnknown, Message: "blob unknown to the repo", Detail: map[string]string{"digest": rt.ref}}, cache.NotFound)
 }
 
-// deleteBlob refuses the DELETE of a layer (Plan S ruling S14): layers go
+// deleteBlob refuses the DELETE of a layer: layers go
 // once no manifest references them, by the blob collection. The refusal is
 // the hosted service's, audited.
 func (h *hostedHandler) deleteBlob(w http.ResponseWriter, r *http.Request, c authz.Caller, rt route) cache.Outcome {
@@ -542,13 +542,12 @@ func created(w http.ResponseWriter, location, digest string) cache.Outcome {
 	return cache.Outcome{Result: cache.Published, Status: http.StatusCreated}
 }
 
-// putManifest answers PUT of a manifest by tag or by digest (hosted spec
-// §8.4, Plan S rulings S8, S10, S43, S44): the body read whole, at most
-// MaxManifest bytes, checked by ParseManifest and handed to the hosted
-// service, which checks that what it references is there, stores it and
-// sets the tag. A manifest with a subject is answered with OCI-Subject, so
-// that oras and cosign know the referrers API holds it and push no
-// fallback tag.
+// putManifest answers PUT of a manifest by tag or by digest (hosted spec §8.4):
+// the body read whole, at most MaxManifest bytes, checked by ParseManifest and
+// handed to the hosted service, which checks that what it references is there,
+// stores it and sets the tag. A manifest with a subject is answered with
+// OCI-Subject, so that oras and cosign know the referrers API holds it and push
+// no fallback tag.
 func (h *hostedHandler) putManifest(w http.ResponseWriter, r *http.Request, c authz.Caller, rt route) cache.Outcome {
 	ctx := r.Context()
 	name := rt.name + ":" + rt.ref
@@ -595,11 +594,11 @@ func (h *hostedHandler) putManifest(w http.ResponseWriter, r *http.Request, c au
 }
 
 // hostedManifest is what the hosted service keeps of a parsed manifest
-// (Plan S ruling S44: the hosted package cannot import this one). An
+// (the hosted package cannot import this one). An
 // index's entries that are manifests are its children; the others (the
 // layers and the cache config of BuildKit's image-manifest=false cache) are
 // blobs, as its layers, so that they must be the repo's and the blob
-// collection keeps them (Plan S ruling S43).
+// collection keeps them.
 func hostedManifest(m *Manifest) hosted.OCIManifest {
 	desc := func(d Descriptor) hosted.OCIDescriptor {
 		return hosted.OCIDescriptor{Digest: d.Digest, MediaType: d.MediaType, Size: d.Size, Platform: d.Platform}
@@ -624,15 +623,15 @@ func hostedManifest(m *Manifest) hosted.OCIManifest {
 	return hm
 }
 
-// deleteManifest answers DELETE of a manifest (Plan S rulings S14, S27,
-// S28): by tag, the tag goes and the manifest stays; by digest, the
+// deleteManifest answers DELETE of a manifest:
+// by tag, the tag goes and the manifest stays; by digest, the
 // manifest and its tags go. 202, as the distribution spec says.
 func (h *hostedHandler) deleteManifest(w http.ResponseWriter, r *http.Request, c authz.Caller, rt route) cache.Outcome {
 	tag, hex, perr := parseReference(rt.ref)
 	switch {
 	case perr != nil && perr.Code == CodeManifestInvalid:
 		// No tag of that spelling can exist: unknown, as a GET answers,
-		// and nothing refused (Plan S ruling S90).
+		// and nothing refused.
 		return fail(w, &Error{Code: CodeManifestUnknown, Message: "manifest unknown: " + perr.Message}, cache.NotFound)
 	case perr != nil:
 		h.f.hosted.RefuseUpload(r.Context(), c, h.repo.Name, rt.name+":"+rt.ref, perr.Message)
@@ -652,7 +651,7 @@ func (h *hostedHandler) deleteManifest(w http.ResponseWriter, r *http.Request, c
 	return cache.Outcome{Result: cache.Deleted, Status: http.StatusAccepted}
 }
 
-// tagsList answers tags/list (Plan S ruling S16): every tag in byte order
+// tagsList answers tags/list: every tag in byte order
 // without n, n of them after last with it, and a Link to the next page when
 // there are more. An image with neither a manifest nor a tag is
 // NAME_UNKNOWN. It reads the index.
@@ -740,7 +739,7 @@ func nextPage(path string, n int, last string) string {
 	return "<" + path + "?" + v.Encode() + `>; rel="next"`
 }
 
-// referrers answers the referrers API (Plan S rulings S15, S82): an image
+// referrers answers the referrers API: an image
 // index of the image's manifests whose subject is the digest, with their
 // artifactType and annotations, filtered by ?artifactType= when given
 // (OCI-Filters-Applied says so). A digest nothing refers to is an empty
@@ -799,8 +798,8 @@ func (h *hostedHandler) referrers(w http.ResponseWriter, r *http.Request, rt rou
 	return jsonAnswer(w, r, http.StatusOK, MediaTypeImageIndex, body)
 }
 
-// CatalogRepo is one hosted oci repo as _catalog lists it (Plan S ruling
-// S16): its images, each with Prefix before it, the path the client
+// CatalogRepo is one hosted oci repo as _catalog lists it:
+// its images, each with Prefix before it, the path the client
 // reaches them by ("<repo>/" by rule 1 of OCI spec §4.1, "" for the default
 // repo and on a repo's own listener).
 type CatalogRepo struct {
@@ -809,7 +808,7 @@ type CatalogRepo struct {
 }
 
 // ServeCatalog answers GET /v2/_catalog over the hosted oci repos the
-// caller may read, which the server chose (Plan S ruling S16): their
+// caller may read, which the server chose: their
 // images, with their prefixes, in byte order, paginated by n and last as
 // tags/list is. Proxy repos have no catalog (OCI spec §3). It reads the
 // index.
@@ -822,8 +821,8 @@ func (f *Format) ServeCatalog(w http.ResponseWriter, r *http.Request, repos []Ca
 	f.catalog(w, r, repos)
 }
 
-// catalogPage is the most names one _catalog answer lists (Plan S ruling
-// S95): without n, or with a larger one, the rest is on the next page,
+// catalogPage is the most names one _catalog answer lists:
+// without n, or with a larger one, the rest is on the next page,
 // which the Link names, as the distribution spec allows. A variable, so
 // that a test can lower it.
 var catalogPage = 1000

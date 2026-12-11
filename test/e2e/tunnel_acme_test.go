@@ -23,7 +23,7 @@ import (
 // directory's host. The directory is Pebble, in a container published on a
 // port of this host; KissMirror reaches it as pebble.tunnel.test, which the
 // fixture resolver maps to the host's address. Pebble runs with
-// PEBBLE_VA_ALWAYS_VALID=1 and validates nothing (Plan W ruling W3): the CA
+// PEBBLE_VA_ALWAYS_VALID=1 and validates nothing: the CA
 // reaching the client is not what a tunnel carries (§10's guide says so),
 // the client's calls to the directory are.
 //

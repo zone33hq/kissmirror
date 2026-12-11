@@ -13,8 +13,8 @@ type ErrorCode string
 // The thirteen codes the distribution spec registers, and the three the
 // reference registry (distribution) adds and clients know: UNAVAILABLE,
 // UNKNOWN and RANGE_INVALID. A client that meets a code it does not know
-// prints "unknown:" and the message, so nothing else is ever sent (hosted
-// spec §8.4, Plan S ruling S17).
+// prints "unknown:" and the message, so nothing else is ever sent (hosted spec
+// §8.4).
 const (
 	CodeBlobUnknown         ErrorCode = "BLOB_UNKNOWN"
 	CodeBlobUploadInvalid   ErrorCode = "BLOB_UPLOAD_INVALID"

@@ -36,7 +36,7 @@ func TestValidName(t *testing.T) {
 	}
 }
 
-// Levels are ordered and spelled read, write, delete (ruling 4).
+// Levels are ordered and spelled read, write, delete.
 func TestLevels(t *testing.T) {
 	if !(None < Read && Read < Write && Write < Delete) {
 		t.Fatal("levels are not ordered")

@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-// Password hashing (spec §4.1, ruling 2): PBKDF2-HMAC-SHA256 from the
+// Password hashing (spec §4.1): PBKDF2-HMAC-SHA256 from the
 // standard library, a 16-byte random salt, a 32-byte key, written as
 //
 //	pbkdf2-sha256$<iterations>$<salt>$<key>
@@ -94,7 +94,7 @@ func CheckPassword(h, pw string) bool {
 	return err == nil && subtle.ConstantTimeCompare(got, want) == 1
 }
 
-// Tokens (spec §4.3, ruling 3): km_<owner>_<secret>, the secret being 32
+// Tokens (spec §4.3): km_<owner>_<secret>, the secret being 32
 // random bytes in unpadded base64url, 43 characters. The prefix and the owner
 // let a secret scanner recognise a leaked token and say whose it is.
 const (
@@ -106,7 +106,7 @@ const (
 )
 
 // TokenPrefix begins every token: what tells a credential meant as a token,
-// however mangled, from a password (auth spec §6.1 as amended, final review).
+// however mangled, from a password (auth spec §6.1 as amended).
 const TokenPrefix = tokenPrefix
 
 // NewToken makes a token for owner. The secret is shown once and never

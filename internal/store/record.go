@@ -34,7 +34,7 @@ type Record struct {
 	Format json.RawMessage `json:"format,omitempty"`
 	// Summary is the few fields of Format that a format's pages show, a
 	// JSON object of at most MaxRecordSummary bytes, which the index row
-	// carries (Plan Q ruling Q20): a page is rendered from the index, never
+	// carries: a page is rendered from the index, never
 	// from the sidecars, whose Format can be a megabyte each. PyPI's is
 	// requires_python, metadata_sha256 and metadata_size.
 	Summary json.RawMessage `json:"summary,omitempty"`
@@ -55,8 +55,7 @@ type Hold struct {
 	Reason string    `json:"reason"`
 	// Unit is the unit the hold was placed by, when it is not the object's
 	// own: an OCI tag, "<image>:<tag>", whose release must free the
-	// manifest the tag pointed to then, not the one it points to now
-	// (Plan S ruling S96).
+	// manifest the tag pointed to then, not the one it points to now.
 	Unit string `json:"unit,omitempty"`
 }
 
@@ -74,16 +73,16 @@ const (
 	maxRecordReason = 1024 // state_reason, hold reason
 	// MaxRecordFormat is the largest format document a record carries: npm's
 	// version manifest, and PyPI's core metadata of a wheel whose METADATA
-	// embeds a long README (Plan Q ruling Q19), fit within it.
+	// embeds a long README, fit within it.
 	MaxRecordFormat = 1 << 20
 	// MaxRecordSummary is the largest summary of a format that sets no
-	// bound of its own, PyPI's (Plan Q ruling Q20): it is copied into the
+	// bound of its own, PyPI's: it is copied into the
 	// index row of every file, and a page holds the summaries of all its
 	// files at once. The hosted package holds each upload's summary to its
 	// format's bound (SummaryOver); a sidecar may carry up to the largest,
 	// maxRecordSummary, whatever its format.
 	MaxRecordSummary = 1 << 10
-	// MaxRecordSummaryNPM is npm's (Plan R ruling R5): the render slice of
+	// MaxRecordSummaryNPM is npm's: the render slice of
 	// a version's manifest (its dependencies, bin, engines and the other
 	// fields of a packument), so that a packument is rendered from the index
 	// rows alone, a page of one version per row.
@@ -91,7 +90,7 @@ const (
 	// maxRecordSummary is the largest summary any format writes: what a
 	// sidecar may carry.
 	maxRecordSummary = MaxRecordSummaryNPM
-	// MaxRecordSummaryOCI is an OCI manifest's (Plan S ruling S11): the
+	// MaxRecordSummaryOCI is an OCI manifest's: the
 	// digests of what it references, which the blob collection and the
 	// referrers read from the index rows, so that a manifest that names
 	// more than fit is refused rather than stored without them.

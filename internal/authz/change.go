@@ -12,7 +12,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/auth"
 )
 
-// The one path of every identity change (ruling 8). An op is what a public
+// The one path of every identity change. An op is what a public
 // method builds once the caller's right is checked: the change, and the
 // record that says it.
 type op struct {
@@ -59,7 +59,7 @@ func (s *Service) apply(ctx context.Context, c Caller, o op) error {
 		// The request may be gone by now; the undo must still happen.
 		if rerr := s.store.Apply(context.WithoutCancel(ctx), back); rerr != nil {
 			// The change stays applied with no record: the same state as a
-			// removal's, so the same answer (auth spec §8.4, final review).
+			// removal's, so the same answer (auth spec §8.4).
 			// The log stream gets the record at error level and the event
 			// is raised, and the caller is told it is applied, never that
 			// it was not made.

@@ -77,7 +77,7 @@ func TestCleanupRule1NeverEvictsAHostedObject(t *testing.T) {
 	}
 }
 
-// Rule 2 measures and evicts proxy objects only (Plan P ruling R4): hosted
+// Rule 2 measures and evicts proxy objects only: hosted
 // bytes far over max_size neither trigger it nor go, and the proxy objects
 // come down to ninety per cent of the limit on their own.
 func TestCleanupRule2NeverEvictsAHostedObject(t *testing.T) {
@@ -229,7 +229,7 @@ func TestHostedBytesGauge(t *testing.T) {
 	if snap.HostedBytes != 500 || FiguresOf(snap, "releases").HostedBytes != 500 || FiguresOf(snap, "tools").HostedBytes != 0 {
 		t.Fatalf("snapshot: %d, %+v", snap.HostedBytes, snap.Repos)
 	}
-	// The store gauge keeps counting everything (Plan P ruling R4).
+	// The store gauge keeps counting everything.
 	if v := g.metric(`kissmirror_store_bytes{repo="releases"}`); v != "500" {
 		t.Fatalf("kissmirror_store_bytes = %q", v)
 	}

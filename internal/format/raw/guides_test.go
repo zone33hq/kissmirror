@@ -259,7 +259,7 @@ func hostedData(max config.Size, overwrite, readOnly bool) guides.Data {
 	return guides.DataForHost("https://mirror.example", repo, "")
 }
 
-// The upload guide is a hosted repo's (Plan P ruling R18): a proxy repo
+// The upload guide is a hosted repo's: a proxy repo
 // has the three download guides, a hosted one those and the upload guide,
 // and the registry refuses to render it for a proxy repo.
 func TestTheUploadGuideIsForHostedReposOnly(t *testing.T) {

@@ -91,7 +91,7 @@ func TestLRUIsConcurrent(t *testing.T) {
 
 // TestRenderKeysDifferOnEverythingThatChangesABody: the upstream's bytes
 // and the variant. The host and the prefix are not in the key: they are put
-// into the one rendered copy as it goes out (review 1 C1).
+// into the one rendered copy as it goes out.
 func TestRenderKeysDifferOnEverythingThatChangesABody(t *testing.T) {
 	c := newLRU[renderKey, *rendered](16, 1<<20, renderedSize)
 	k := renderKey{repo: "npm", upstream: "u", name: "x", abbrev: true, fetchedAt: 1}

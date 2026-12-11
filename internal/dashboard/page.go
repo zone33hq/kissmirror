@@ -52,7 +52,7 @@ func Handler(d Deps) http.Handler {
 			// sign-in worked, and sending them back to it would loop, so the
 			// page says why it is empty, under the top bar of the session.
 			// IndexReady: the shell shows no figure, so it has no index
-			// to call rebuilding (final review).
+			// to call rebuilding.
 			p = build(d, StatusDoc{IndexReady: true}, r)
 			p.ReadsNothing = true
 		case d.Operator != nil:
@@ -574,7 +574,7 @@ func guideFor(d Deps, repo, host string) (*pageGuide, []pageLink) {
 		return nil, nil
 	}
 	// Only the guides that apply to this repo: a hosted raw repo's upload
-	// guide is not a proxy repo's (Plan P rulings R18, R27).
+	// guide is not a proxy repo's.
 	envs := d.Guides.RepoEnvs(cfgRepo)
 	links := make([]pageLink, 0, len(envs))
 	for _, env := range envs {

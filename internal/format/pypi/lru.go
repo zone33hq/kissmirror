@@ -25,7 +25,7 @@ type pageKey struct {
 	project   string
 	json      bool // the two HTML outputs share one body
 	fetchedAt int64
-	// gen is a hosted page's generation (Plan Q ruling Q21), read before
+	// gen is a hosted page's generation, read before
 	// the rows it was rendered from: a change of the project moves it, so
 	// that an entry is never stale either. 0 for a proxy page.
 	gen uint64
@@ -34,15 +34,15 @@ type pageKey struct {
 // rendered is one page as it goes out: the body and its validator, computed
 // once. A status other than 0 is a failure cached as the page is, under its
 // generation: a hosted project of more than 10,000 files, whose page is
-// never served with files missing (Plan Q ruling Q35); body is its text.
+// never served with files missing; body is its text.
 type rendered struct {
 	body   []byte
 	etag   string
 	status int
 }
 
-// flights are the hosted page renders in progress, one per page key (Plan Q
-// ruling Q35): the requests for a page that is not cached wait for the one
+// flights are the hosted page renders in progress, one per page key:
+// the requests for a page that is not cached wait for the one
 // render of it rather than each reading the index. An entry lives while
 // its render runs, so the map holds no more than the requests in flight.
 type flights struct {
@@ -60,7 +60,7 @@ type flight struct {
 // request for k meanwhile; a request whose context is done stops waiting.
 // render must not depend on the context of the request that runs it. A
 // panic in render is recovered, and is a *renderPanic for the request that
-// ran it and every one that waited (Plan Q ruling Q39): without it they
+// ran it and every one that waited: without it they
 // would be told the page does not exist.
 func (f *flights) do(ctx context.Context, k pageKey, render func() (*rendered, error)) (doc *rendered, err error) {
 	f.mu.Lock()

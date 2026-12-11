@@ -19,7 +19,7 @@ import (
 const maxServiceBody = 8 << 20
 
 // maxAuditDepth caps how deep a legacy audit body nests its objects and
-// arrays (re-review 1 N1). A lockfile's tree nests a few dozen levels at
+// arrays. A lockfile's tree nests a few dozen levels at
 // the very most; a body nested thousands of levels deep is no lockfile,
 // only a way of making the stripper work, and is refused before it is
 // stripped. The bulk body is flat, name to versions, and has no such cap.
@@ -81,7 +81,7 @@ func (h *repoHandler) servicesUpstream() *config.Upstream {
 // passes the request's Content-Type on and nothing else, so the body is
 // decoded here, within the same cap, rather than handed to the upstream as
 // bytes it would not know how to read; and the pinned names are taken out
-// of the decoded text (review 1 I1). An encoding other than gzip is
+// of the decoded text. An encoding other than gzip is
 // refused. ok is false when the request was answered instead.
 func (h *repoHandler) requestBody(w http.ResponseWriter, r *http.Request, start time.Time) (body []byte, ok bool) {
 	tooLarge := func() ([]byte, bool) {
@@ -126,7 +126,7 @@ func (h *repoHandler) requestBody(w http.ResponseWriter, r *http.Request, start 
 }
 
 // withoutPinned is an audit body with the names pinned to another upstream
-// taken out (review 1 I1). npm runs an audit on every install and sends it
+// taken out. npm runs an audit on every install and sends it
 // the whole lockfile's package list, pinned scopes included; the services
 // upstream is usually the public registry, which is exactly where a pinned
 // name must never go (npm spec §1, §5.3). A name the services upstream is
@@ -142,7 +142,7 @@ func (h *repoHandler) requestBody(w http.ResponseWriter, r *http.Request, start 
 // the audit needs it.
 //
 // The body is read once and written once, into one buffer, whatever its
-// depth (re-review 1 N1); forward refuses a legacy body deeper than
+// depth; forward refuses a legacy body deeper than
 // maxAuditDepth before it gets here.
 func (h *repoHandler) withoutPinned(up *config.Upstream, path string, body []byte) []byte {
 	return withoutNames(body, path == bulkAuditPath, func(name string) bool { return cache.Candidate(h.repo, up.Name, name) == nil })
@@ -174,7 +174,7 @@ func withoutNames(body []byte, bulk bool, drop func(name string) bool) []byte {
 // stripper takes package names out of a JSON text, b, writing what it
 // keeps to out. Each of its methods writes one value of b to out and
 // returns the index just past it in b, so that no part of b is read or
-// written twice (re-review 1 N1). changed says whether it took anything
+// written twice. changed says whether it took anything
 // out.
 type stripper struct {
 	b       []byte

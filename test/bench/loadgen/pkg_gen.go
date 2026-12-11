@@ -93,7 +93,7 @@ func newHash(algo string) (hash.Hash, error) {
 // and an interrupted generation never leaves a short one.
 //
 // The key is a format's choice, and the formats leave the copy out of it
-// (bench packages spec §6, review 1 I3): the copies of a set only need
+// (bench packages spec §6): the copies of a set only need
 // names and documents of their own, and a second file with a key already
 // written is a hard link to the first. An overflow working set of pypi.json
 // is then one torch wheel on the client's disk, not fifty-two; the mirror

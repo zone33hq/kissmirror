@@ -80,8 +80,8 @@ type Template interface {
 }
 
 // RepoScoped is what a template implements when it applies to some repos of
-// its format only: raw's upload guide is for hosted raw repos (Plan P ruling
-// R18). A template without it applies to every repo of its format.
+// its format only: raw's upload guide is for hosted raw repos.
+// A template without it applies to every repo of its format.
 type RepoScoped interface {
 	ForRepo(r *config.Repo) bool
 }

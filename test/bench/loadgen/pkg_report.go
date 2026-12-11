@@ -69,7 +69,7 @@ func renderStatementOf(f pkgFormat, packages []pkgPackage) renderStatement {
 // notOnlyHits does, for the bench repo: a warm run should see nothing but
 // hits, and a page served stale or revalidated says hit to its client. The
 // series are chosen by repo, not by format, so that the demo set's repo of
-// the same format (pypi) on the cloud instance does not count (review 1 M5).
+// the same format (pypi) on the cloud instance does not count.
 // Empty when both scrapes did not answer.
 func notOnlyHitsOf(repo string, before, after snapshot) string {
 	if len(before) == 0 || len(after) == 0 {

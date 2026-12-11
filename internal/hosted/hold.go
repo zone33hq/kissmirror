@@ -25,7 +25,7 @@ const maxHoldReason = 1000
 // Hold exempts a unit of a hosted repo from every retention rule (hosted spec
 // §9.5): its hold, who set it, when and why, is written into the record of
 // each of its objects, and the plan shows it. A unit already held gets the
-// new reason. Under the unit's package lock, taken once (Plan Q ruling Q4),
+// new reason. Under the unit's package lock, taken once,
 // the hold record is audited first; when it cannot be written nothing is
 // held (ErrUnaudited).
 func (s *Service) Hold(ctx context.Context, c authz.Caller, repo *config.Repo, unit, reason string) error {
@@ -34,10 +34,9 @@ func (s *Service) Hold(ctx context.Context, c authz.Caller, repo *config.Repo, u
 }
 
 // HoldUnit is Hold, and returns what it held: the unit's name, but for an
-// OCI tag, which holds the manifest it points to as the hold is placed
-// (Plan S ruling S96): that manifest's unit, "<image>@sha256:<hex>", which
-// the answer names, since the tag may move. Its hold records the tag, which
-// Release reads.
+// OCI tag, which holds the manifest it points to as the hold is placed: that
+// manifest's unit, "<image>@sha256:<hex>", which the answer names, since the
+// tag may move. Its hold records the tag, which Release reads.
 func (s *Service) HoldUnit(ctx context.Context, c authz.Caller, repo *config.Repo, unit, reason string) (string, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
@@ -47,7 +46,7 @@ func (s *Service) HoldUnit(ctx context.Context, c authz.Caller, repo *config.Rep
 		return "", err
 	}
 	// A sidecar that cannot be read cannot carry a hold: lockUnit refuses
-	// the unit before the record (re-review N4).
+	// the unit before the record.
 	unlock, lu, err := s.lockUnit(ctx, repo, unit)
 	if err != nil {
 		return "", err
@@ -66,7 +65,7 @@ func (s *Service) HoldUnit(ctx context.Context, c authz.Caller, repo *config.Rep
 }
 
 // ociTagTarget is, for a locked OCI tag unit, the unit of the manifest the
-// tag points to, its first object (Plan S ruling S96); false for any other
+// tag points to, its first object; false for any other
 // unit.
 func ociTagTarget(repo *config.Repo, lu lockedUnit) (string, bool) {
 	if repo.Format != config.FormatOCI || len(lu.objects) == 0 || len(lu.Keys) == 0 || lu.objects[0].ID != lu.Keys[0].ID {
@@ -82,15 +81,15 @@ func ociTagTarget(repo *config.Repo, lu lockedUnit) (string, bool) {
 	return OCIDigestUnit(image, h), true
 }
 
-// checkReason checks the text of a hold's or a yank's reason (Plan P final
-// review F2, Plan Q ruling Q13): one line of at most maxHoldReason bytes of
+// checkReason checks the text of a hold's or a yank's reason:
+// one line of at most maxHoldReason bytes of
 // UTF-8, with no control character.
 func checkReason(what, reason string) error {
 	return checkReasonMax(what, reason, maxHoldReason)
 }
 
 // checkReasonMax is checkReason with its own bound: an npm deprecation's
-// message is at most 1 KiB (Plan R ruling R10).
+// message is at most 1 KiB.
 func checkReasonMax(what, reason string, max int) error {
 	if len(reason) > max || !utf8.ValidString(reason) || strings.IndexFunc(reason, unprintable) >= 0 {
 		return fmt.Errorf("%w: %s is one line of at most %d bytes, without control characters", ErrInvalid, what, max)
@@ -98,8 +97,8 @@ func checkReasonMax(what, reason string, max int) error {
 	return nil
 }
 
-// unprintable reports the characters a hold's reason may not hold (Plan P
-// final review F2): every control character, as auth's text validation
+// unprintable reports the characters a hold's reason may not hold:
+// every control character, as auth's text validation
 // refuses them (a tab, an escape sequence and a newline alike can forge or
 // garble a line of a text log or a terminal), and the Unicode line and
 // paragraph separators, which some readers break lines at.
@@ -130,7 +129,7 @@ func (s *Service) Release(ctx context.Context, c authz.Caller, repo *config.Repo
 		// A tag releases the hold placed by it on the manifest it points to
 		// still; one that moved since leaves its hold where it was placed,
 		// and the manifest it points to now, which another hold may keep,
-		// alone (Plan S ruling S96).
+		// alone.
 		if r := lu.objects[0].Meta.Record; r == nil || r.Hold == nil || r.Hold.Unit != lu.Name {
 			return fmt.Errorf("%w: %s now points to %s, which its hold was not placed on: release the manifest it held by its digest (<image>@sha256:<hex>, as the hold answered)",
 				ErrNotHeld, lu.Name, digestUnit)
@@ -151,8 +150,8 @@ func (s *Service) Release(ctx context.Context, c authz.Caller, repo *config.Repo
 // changed before it stays, and a retry of the operation finishes it.
 func (s *Service) editUnitLocked(ctx context.Context, c authz.Caller, repo *config.Repo, lu lockedUnit, action string, edit func(r *store.Record)) error {
 	cctx := context.WithoutCancel(ctx)
-	// The unit's pages are rendered again once its records changed (Plan Q
-	// ruling Q12), still under its lock.
+	// The unit's pages are rendered again once its records changed,
+	// still under its lock.
 	defer s.gens.bump(repo.Name, lu.pkg)
 	for _, o := range lu.objects {
 		err := s.updateRecordLocked(cctx, o.ID, edit)
@@ -173,7 +172,7 @@ func (s *Service) editUnitLocked(ctx context.Context, c authz.Caller, repo *conf
 // package lock, the removal is audited first, fail closed, with what the
 // tombstone said, then its record and its index row go. A key with no
 // tombstone is ErrNotFound. An npm version's tombstone is named by its key
-// or by its unit, <package>@<version> (Plan R ruling R13), which no key of
+// or by its unit, <package>@<version>, which no key of
 // a tarball is: a key has "/-/".
 func (s *Service) RemoveTombstone(ctx context.Context, c authz.Caller, repo *config.Repo, key string) error {
 	if err := s.hostedRepo(repo); err != nil {
@@ -187,7 +186,7 @@ func (s *Service) RemoveTombstone(ctx context.Context, c authz.Caller, repo *con
 	if _, err := hostedID(repo.Name, key); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
-	// Under the key's package lock, like every write of the key (review M1):
+	// Under the key's package lock, like every write of the key:
 	// a publish over the tombstone (overwrite: true) or a delete writing a
 	// new one never interleaves with the removal, and the audit record names
 	// the tombstone that is removed.
@@ -216,8 +215,7 @@ func (s *Service) RemoveTombstone(ctx context.Context, c authz.Caller, repo *con
 		return fmt.Errorf("hosted: tombstone of %s/%s: %w", repo.Name, key, err)
 	}
 	// A tombstone row left behind would refuse a publish of a free key: the
-	// hosted part is stale until the resync removes it (Plan Q final review
-	// I2).
+	// hosted part is stale until the resync removes it.
 	s.d.Engine.HostedIndexFailed("delete tombstone", store.ID{Repo: repo.Name, Upstream: store.HostedUpstream, Key: key},
 		s.d.Index.DeleteTombstone(repo.Name, key))
 	return nil

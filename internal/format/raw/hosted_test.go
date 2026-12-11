@@ -386,8 +386,7 @@ func TestHostedReadOnly(t *testing.T) {
 	resp, body = g.put("/tools/a.txt", "b", "X-Test-Caller", "anonymous")
 	g.wantStatus(resp, body, http.StatusUnauthorized)
 	// The PUT and the DELETE of a caller admission let through are
-	// refused writes, audited and counted (Plan P final review, ruling
-	// R-T8 reversed); the POST is no write.
+	// refused writes, audited and counted; the POST is no write.
 	want := []string{"publish ok a.txt", "publish refused a.txt", "delete refused a.txt"}
 	if got := g.audit.recorded(); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("audit\n got %q\nwant %q", got, want)
@@ -430,7 +429,7 @@ func TestHostedMethodsAndPaths(t *testing.T) {
 
 // max_upload: a Content-Length over it is 413 before a byte is read; a
 // chunked body is cut once it passes it. Each is a refused publish, audited
-// and counted as too_large (Plan P final review I3).
+// and counted as too_large.
 func TestHostedMaxUpload(t *testing.T) {
 	g := newHostedRig(t, func(r *config.Repo) { r.MaxUpload = 1000 })
 	// The headers alone: an answer that waited for the body would never come.
@@ -616,8 +615,8 @@ func TestHostedUploadDeadline(t *testing.T) {
 	}
 }
 
-// A stalled upload is answered 400 with Connection: close (Plan Q ruling
-// Q23), as a pypi upload is: the idle deadline cancels the request's
+// A stalled upload is answered 400 with Connection: close,
+// as a pypi upload is: the idle deadline cancels the request's
 // context, and a handler that then wrote nothing answered 200, which a
 // client still there takes for a publish.
 func TestHostedStalledUploadIs400(t *testing.T) {
@@ -647,7 +646,7 @@ func TestHostedStalledUploadIs400(t *testing.T) {
 }
 
 // A body that fails while the client is gone writes the same answer, for
-// nobody, and is recorded as 499 (Plan Q ruling Q23).
+// nobody, and is recorded as 499.
 func TestHostedFailedBodyOfAClientThatLeftIs499(t *testing.T) {
 	g := newHostedRig(t)
 	c := authz.Caller{Principal: auth.Principal{Name: "ci-bot", Kind: auth.KindServiceAccount}, Via: "http"}
@@ -663,7 +662,7 @@ func TestHostedFailedBodyOfAClientThatLeftIs499(t *testing.T) {
 }
 
 // A DELETE of a held file answers 409 with the hold's reason, and the file
-// stays (Plan P ruling R28).
+// stays.
 func TestHostedDeleteOfAHeldFileIs409(t *testing.T) {
 	g := newHostedRig(t)
 	g.put("/tools/rel/app.tgz", "app")
@@ -685,7 +684,7 @@ func TestHostedDeleteOfAHeldFileIs409(t *testing.T) {
 }
 
 // An upload over an object that does not match its sidecar answers 409 and
-// says what to do, unless the repo allows overwriting (Plan P ruling R25).
+// says what to do, unless the repo allows overwriting.
 func TestHostedPutOverAnUndescribedObject(t *testing.T) {
 	for _, overwrite := range []bool{false, true} {
 		g := newHostedRig(t, func(r *config.Repo) { r.Overwrite = overwrite })
@@ -718,7 +717,7 @@ func TestHostedPutOverAnUndescribedObject(t *testing.T) {
 
 // A PUT over a held file of a repo that allows overwriting answers 409 with
 // the hold's reason, in the words of the refused delete, and the held bytes
-// stay (Plan P ruling R28, review C1).
+// stay.
 func TestHostedOverwriteOfAHeldFileIs409(t *testing.T) {
 	g := newHostedRig(t, func(r *config.Repo) { r.Overwrite = true })
 	g.put("/tools/rel/app.tgz", "app")
@@ -739,7 +738,7 @@ func TestHostedOverwriteOfAHeldFileIs409(t *testing.T) {
 	}
 }
 
-// A raw file is its own package (review M7): the uploads of one directory
+// A raw file is its own package: the uploads of one directory
 // do not wait for each other, only two of one path do, and the record names
 // the path as its package. The test holds the lock of the directory and of
 // another file of it, and an upload of the directory still goes through.
@@ -767,7 +766,7 @@ func TestHostedUploadsOfOneDirectoryDoNotWaitForEachOther(t *testing.T) {
 }
 
 // A path whose tombstone would collide with another path's is refused with
-// 409, not 500, in both orders (review I3).
+// 409, not 500, in both orders.
 func TestHostedTombstoneCollisionIs409(t *testing.T) {
 	g := newHostedRig(t)
 	for _, c := range []struct{ first, then string }{{"x.json/b", "x"}, {"y", "y.json/b"}} {
@@ -783,7 +782,7 @@ func TestHostedTombstoneCollisionIs409(t *testing.T) {
 }
 
 // The server's ReadTimeout never applies to an upload, not even to what
-// happens before its body is read (review I5): here the disk check waits
+// happens before its body is read: here the disk check waits
 // for a cleanup longer than the ReadTimeout, then the body is read whole.
 func TestHostedUploadOutlivesTheReadTimeoutBeforeItsBody(t *testing.T) {
 	g := newHostedRig(t)
@@ -839,8 +838,8 @@ func (c *countingHosted) List(repo, after string, limit int) ([]index.Row, error
 	return rows, err
 }
 
-// A listing skips a subdirectory's subtree with a query of one row (review
-// M6): directories of many files cost a row each, not a page each, and the
+// A listing skips a subdirectory's subtree with a query of one row:
+// directories of many files cost a row each, not a page each, and the
 // listing is the same.
 func TestHostedListingSkipsSubtreesCheaply(t *testing.T) {
 	g := newHostedRig(t)
@@ -877,8 +876,7 @@ func TestHostedListingSkipsSubtreesCheaply(t *testing.T) {
 }
 
 // An upload over a file whose sidecar cannot be read answers 409 and says
-// what to do, in a repo that allows overwriting too, and the file stays
-// (Plan P re-review N1).
+// what to do, in a repo that allows overwriting too, and the file stays.
 func TestHostedPutOverAnUnreadableSidecar(t *testing.T) {
 	for _, overwrite := range []bool{false, true} {
 		g := newHostedRig(t, func(r *config.Repo) { r.Overwrite = overwrite })
@@ -898,7 +896,7 @@ func TestHostedPutOverAnUnreadableSidecar(t *testing.T) {
 			t.Errorf("overwrite %v: the object holds %q (%v)", overwrite, b, err)
 		}
 		// A DELETE of it answers the same 409, not 404, audited as refused,
-		// and leaves both files (Plan P final review M3).
+		// and leaves both files.
 		resp, body = g.do(http.MethodDelete, "/tools/a/tool", nil)
 		g.wantStatus(resp, body, http.StatusConflict)
 		if !strings.Contains(body, "a/tool: its sidecar is unreadable: restore it from a backup, or ask an admin (kissmirror admin reconcile)") {
@@ -916,8 +914,7 @@ func TestHostedPutOverAnUnreadableSidecar(t *testing.T) {
 }
 
 // A client that leaves while its upload waits for a full disk gets no 507
-// and no record of one: the outcome is 499, nobody to answer (Plan P
-// re-review N5).
+// and no record of one: the outcome is 499, nobody to answer.
 func TestHostedUploadOfAClientThatLeftIs499(t *testing.T) {
 	g := newHostedRig(t)
 	g.st.setFree(1 << 20) // min_free exactly: the upload would wait for a cleanup

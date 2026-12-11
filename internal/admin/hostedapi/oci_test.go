@@ -65,15 +65,14 @@ func (g *rig) ociPush(tag, seed string, children ...string) string {
 	return p.Digest
 }
 
-// The units of an oci repo through the socket, as root (Plan S rulings
-// S12, S14, S27): hold and release take <image>:<tag> or
-// <image>@sha256:<hex>, surrounding space dropped and nothing else
-// rewritten; the plan says the pass collects layers; `oci delete` removes
-// an immutable tag, then the manifest once no tag keeps it, and refuses a
-// held manifest or one an index lists; every malformed unit is refused
-// naming the part that is wrong and the form; the pypi-only operations and
-// tombstone rm on an oci repo, and `oci delete` on another format's, say
-// what to use instead.
+// The units of an oci repo through the socket, as root:
+// hold and release take <image>:<tag> or <image>@sha256:<hex>, surrounding
+// space dropped and nothing else rewritten; the plan says the pass collects
+// layers; `oci delete` removes an immutable tag, then the manifest once no tag
+// keeps it, and refuses a held manifest or one an index lists; every malformed
+// unit is refused naming the part that is wrong and the form; the pypi-only
+// operations and tombstone rm on an oci repo, and `oci delete` on another
+// format's, say what to use instead.
 func TestOCIUnitEndpoints(t *testing.T) {
 	g := newRig(t)
 	release := g.ociPush("v1.0", "one")
@@ -86,7 +85,7 @@ func TestOCIUnitEndpoints(t *testing.T) {
 	multi := g.ociPush("multi", "", child)
 	hexOf := func(d string) string { return strings.TrimPrefix(d, "sha256:") }
 
-	// A hold by a tag answers the manifest it held (Plan S ruling S96).
+	// A hold by a tag answers the manifest it held.
 	var held HoldRequest
 	if err := g.post(PathHold, HoldRequest{Repo: "images", Unit: " app:main ", Reason: "legal"}, &held); err != nil {
 		t.Fatal(err)

@@ -40,8 +40,7 @@ var afterRE = regexp.MustCompile(`^[0-9a-f]{0,64}$`)
 
 // Blobs lists the blobs of the shared tree with their reference counts, one
 // page at a time by digest, from the index, or from a walk of the store's
-// sidecars when the index cannot be believed and the caller accepted the cost
-// (ruling 2).
+// sidecars when the index cannot be believed and the caller accepted the cost.
 func (o *Operations) Blobs(ctx context.Context, after string, limit int, walk bool) (BlobsResult, error) {
 	if !afterRE.MatchString(after) {
 		return BlobsResult{}, invalid("after %.80q is not a sha256 digest in lower-case hexadecimal", after)

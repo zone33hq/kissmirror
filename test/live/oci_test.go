@@ -225,7 +225,7 @@ const nvcrImage = "nvidia/distroless/go@sha256:965c2a14a594d7d467bbe9a6517d958ce
 // it again and nothing is fetched from nvcr.io. dockerd sends its Accept as
 // one line per media type, and nvcr.io answers a platform manifest 404 to
 // the first line alone: the cold pull is also the check that every line is
-// forwarded (Plan S ruling S18) and that the 8 KiB bound leaves a real
+// forwarded and that the 8 KiB bound leaves a real
 // client's list alone.
 func TestLiveNVCR(t *testing.T) {
 	requireDocker(t)

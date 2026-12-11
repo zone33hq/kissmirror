@@ -320,8 +320,8 @@ func (s *Service) changeGroup(ctx context.Context, c Caller, name string, o op, 
 }
 
 // SetGroupMembers makes the given users and service accounts the group's
-// members, and nobody else (group.members). Membership is on the principals
-// (ruling 1), so each one whose list changes is rewritten.
+// members, and nobody else (group.members). Membership is on the principals, so
+// each one whose list changes is rewritten.
 func (s *Service) SetGroupMembers(ctx context.Context, c Caller, group string, members []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -375,8 +375,8 @@ func membership(groups []string, group string, member bool) ([]string, bool) {
 	return groups, false
 }
 
-// DeleteGroup deletes a group; the store removes it from its members (ruling
-// 1), whom the record names. The built-in groups cannot be deleted.
+// DeleteGroup deletes a group; the store removes it from its members,
+// whom the record names. The built-in groups cannot be deleted.
 func (s *Service) DeleteGroup(ctx context.Context, c Caller, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

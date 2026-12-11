@@ -52,8 +52,8 @@ func (e *DialError) Error() string { return fmt.Sprintf("connecting to %s: %v", 
 func (e *DialError) Unwrap() error { return e.Err }
 
 // ResolverFor returns the resolver for tunnel hosts: the system's for "",
-// otherwise one that asks the DNS server at addr (host:port, spec ruling
-// 12), over whichever of udp or tcp Go chooses, whatever server the system
+// otherwise one that asks the DNS server at addr (host:port),
+// over whichever of udp or tcp Go chooses, whatever server the system
 // configuration names.
 func ResolverFor(addr string) Resolver {
 	if addr == "" {

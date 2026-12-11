@@ -22,8 +22,8 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// The crash tests of hosted spec §12.1 for a hosted oci repo (§8.4, Plan
-// S): a kill while a chunked upload streams in leaves no session and no
+// The crash tests of hosted spec §12.1 for a hosted oci repo (§8.4):
+// a kill while a chunked upload streams in leaves no session and no
 // stray file, and the client's retry publishes; the states a kill leaves
 // inside a manifest PUT (the manifest's object without its sidecar, its
 // sidecar without its index row, the manifest without its tag) and inside a
@@ -148,7 +148,7 @@ func manifestPaths(data, image, digest string) (object, sidecar string) {
 }
 
 // blobPaths are a layer's reference sidecar in apps and its bytes in the
-// shared tree (Plan S ruling S1).
+// shared tree.
 func blobPaths(data, digest string) (reference, blob string) {
 	hex := strings.TrimPrefix(digest, "sha256:")
 	return filepath.Join(data, "meta", "apps", store.HostedUpstream, "blobs", "sha256", hex+".json"),
@@ -280,7 +280,7 @@ func scopesOf(records map[string]string) map[string]bool {
 }
 
 // TestKillDuringAChunkedOCIUpload is §6.1 step 3 cut short for a blob
-// upload session (Plan S ruling S4): the one PATCH podman and skopeo send
+// upload session: the one PATCH podman and skopeo send
 // of each layer is streaming into tmp/ when the process dies. Nothing was audited as published, no
 // reference is written; the session lived in memory, so the restarted
 // instance does not know it (404 BLOB_UPLOAD_UNKNOWN), its start emptied
@@ -367,12 +367,12 @@ func TestKillDuringAChunkedOCIUpload(t *testing.T) {
 }
 
 // TestAKillInsideAManifestPUT is the window of a manifest PUT's commit
-// (§6.1 steps 5 and 6, Plan S ruling S11), built on disk since there is no
+// (§6.1 steps 5 and 6), built on disk since there is no
 // I/O to hold there, one image per state: team/one's manifest has its
 // object and neither its sidecar nor its row nor its tag (a kill inside the
 // commit); team/two's its sidecar and not its index row (a kill before the
-// row); team/three's is whole and its tag is not written (a kill before
-// the tag's record, Plan R ruling R9). The client got no answer for any of
+// row); team/three's is whole and its tag is not written (a kill before the
+// tag's record). The client got no answer for any of
 // them. The restarted instance, which finds the index left open by a kill,
 // resyncs the hosted part of it (index.MarkRunning) before it serves the
 // listings: team/one's is served by neither digest nor tag, team/two's and
@@ -465,7 +465,7 @@ func setUntaggedAt(t *testing.T, data, image, digest string, days int) {
 	}
 }
 
-// TestAKillDuringATagMove is the window of a tag move (Plan S ruling S13):
+// TestAKillDuringATagMove is the window of a tag move:
 // the manifest the tag leaves has its untagged_at written, and the tag's
 // record still points to it (applyOCITagsLocked writes untagged_at first).
 // The manifest it was to point to is published and untagged. Days later,
@@ -593,8 +593,8 @@ func retentionPlan(t *testing.T, in *instance) string {
 
 // ageBlobs moves the publish time of every layer of apps back by days, with
 // the instance stopped, and rebuilds the index as of days-1 days ago, so
-// that no row carries a use younger than the blob collection's grace (Plan
-// S ruling S33: a rebuild counts as a use).
+// that no row carries a use younger than the blob collection's grace (a rebuild
+// counts as a use).
 func ageBlobs(t *testing.T, data string, days int) {
 	t.Helper()
 	root := filepath.Join(data, "meta", "apps", store.HostedUpstream, "blobs", "sha256")
@@ -609,8 +609,8 @@ func ageBlobs(t *testing.T, data string, days int) {
 	rebuildIndexAt(t, data, time.Now().Add(-time.Duration(days-1)*24*time.Hour), "apps")
 }
 
-// TestAKillDuringTheBlobCollection is the nightly blob collection (Plan S
-// ruling S6) killed as it sweeps: 200 layers no manifest references, two
+// TestAKillDuringTheBlobCollection is the nightly blob collection
+// killed as it sweeps: 200 layers no manifest references, two
 // days old, and an image whose layers are as old. The pass is started
 // through the admin socket and the process killed once some of the 200 are
 // gone. The restarted instance serves the image whole: no layer a manifest
@@ -720,7 +720,7 @@ func TestAKillDuringTheBlobCollection(t *testing.T) {
 }
 
 // TestTheHostedGuidesOCISnippet runs the Hosted guide's hosted.oci snippet
-// as it stands (Plan S ruling S20) against apps holding team/app:v1.2.0: the
+// as it stands against apps holding team/app:v1.2.0: the
 // plan lists it, the hold and the release are audited, and kissmirror oci
 // delete removes the release tag no client may remove, and its manifest
 // with it; the same manifest is pushed again, since nothing is tombstoned.

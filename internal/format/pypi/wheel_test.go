@@ -371,7 +371,7 @@ func TestParseMetadataFoldedValueBound(t *testing.T) {
 // A kept header folded over thousands of lines (some 760 KiB of METADATA,
 // deflating to about a kilobyte in a wheel) was appended to line by line:
 // 3.6 GiB allocated before the Name was refused. It is refused once the
-// value passes its bound, having allocated little (Plan Q Task 5 review I1).
+// value passes its bound, having allocated little.
 func TestParseMetadataFoldedValueMemory(t *testing.T) {
 	fold := " " + strings.Repeat("a", 75) + "\n"
 	for _, head := range []string{"Name: foo\n", "Version: 1.0\n", "Requires-Python: >=3\n"} {
@@ -427,7 +427,7 @@ func (f failingReaderAt) ReadAt([]byte, int64) (int, error) { return 0, f.err }
 // craftedDirectory is a zip that is nothing but a central directory of
 // minimal headers (1-byte names) of about dirSize bytes, whose end record
 // declares declared entries, its real count cut to 16 bits by default, as
-// a plain end record holds it (Plan Q review I3).
+// a plain end record holds it.
 func craftedDirectory(dirSize int, declared func(n int) uint16) []byte {
 	var z bytes.Buffer
 	n := 0
@@ -452,7 +452,7 @@ func craftedDirectory(dirSize int, declared func(n int) uint16) []byte {
 // A central directory of 32 MiB of minimal headers is some 700,000 entries,
 // which archive/zip would read and hold (180 MiB) whatever count the end
 // record declares: it is refused from the end record and a count of its
-// headers, having allocated a few kilobytes (Plan Q review I3, ruling Q32).
+// headers, having allocated a few kilobytes.
 func TestParseWheelMetadataCraftedDirectoryMemory(t *testing.T) {
 	d, _ := ParseDistFilename("foo-1.0-py3-none-any.whl")
 	for name, declared := range map[string]func(int) uint16{
@@ -502,11 +502,10 @@ func TestCheckDirectoryRefusals(t *testing.T) {
 		"past its end":     {edit(func(e []byte) { binary.LittleEndian.PutUint32(e[16:], uint32(endAt)) }), "does not end where"},
 		"no end record":    {good[:endAt], "no end of central directory"},
 		"zip64 no locator": {edit(func(e []byte) { binary.LittleEndian.PutUint16(e[10:], 0xffff) }), "no zip64 locator"},
-		// archive/zip reads a directory size of 0xffff as a zip64 marker
-		// (Plan Q ruling Q38).
+		// archive/zip reads a directory size of 0xffff as a zip64 marker.
 		"size 0xffff, no locator": {edit(func(e []byte) { binary.LittleEndian.PutUint32(e[12:], 0xffff) }), "no zip64 locator"},
 		// Data before the archive, or a gap before the end record: the
-		// directory is not where archive/zip reads it (Plan Q re-review N1).
+		// directory is not where archive/zip reads it.
 		"prepended data": {append(make([]byte, 100), good...), "does not end where"},
 		"a gap":          {append(append(append([]byte(nil), good[:endAt]...), 0), good[endAt:]...), "does not end where"},
 		// archive/zip takes the last signature, even one whose comment
@@ -522,8 +521,7 @@ func TestCheckDirectoryRefusals(t *testing.T) {
 }
 
 // A zip64 wheel's counts are read from its zip64 end record, which must
-// be where archive/zip reads it and agree with the end record (Plan Q
-// ruling Q38).
+// be where archive/zip reads it and agree with the end record.
 func TestCheckDirectoryZip64(t *testing.T) {
 	good := buildZip(t, zipEntry{"foo-1.0.dist-info/METADATA", "Name: foo\nVersion: 1.0\n"}, zipEntry{"foo/a.py", ""})
 	d, _ := ParseDistFilename("foo-1.0-py3-none-any.whl")
@@ -582,7 +580,7 @@ func TestCheckDirectoryZip64(t *testing.T) {
 }
 
 // While regions are set, the reader under archive/zip refuses a read that
-// is not within one of them (Plan Q ruling Q38).
+// is not within one of them.
 func TestCheckedReaderAt(t *testing.T) {
 	file := bytes.NewReader(make([]byte, 1000))
 	for _, c := range []struct {
@@ -605,7 +603,7 @@ func TestCheckedReaderAt(t *testing.T) {
 }
 
 // At most maxWheelReads uploads read a wheel's METADATA at once; the next
-// waits for one of them, or for its client to give up (Plan Q ruling Q32).
+// waits for one of them, or for its client to give up.
 func TestWheelReadsAreBounded(t *testing.T) {
 	var releases []func()
 	for i := 0; i < maxWheelReads; i++ {
@@ -728,7 +726,7 @@ func allocated(f func()) uint64 {
 // where 131,200 small headers wait (a count equal to the declared one
 // modulo 65,536). checkDirectory counted the other region; the reader now
 // refuses a directory that does not end where its end record starts, and
-// archive/zip reads nothing it did not check (Plan Q ruling Q38).
+// archive/zip reads nothing it did not check.
 func TestParseWheelMetadataPrependedDirectory(t *testing.T) {
 	d, _ := ParseDistFilename("foo-1.0-py3-none-any.whl")
 	const size, k = 8 << 20, 128 // 128 headers of 64 KiB
@@ -755,7 +753,7 @@ func TestParseWheelMetadataPrependedDirectory(t *testing.T) {
 // (Plan Q re-review N1 (b)) and preallocates its entries from the zip64
 // end record's count, bounded only by the file's size: 80 MiB for a 300
 // MiB upload. checkDirectory follows the same marker, and bounds that
-// count (Plan Q ruling Q38).
+// count.
 func TestParseWheelMetadataZip64SizeQuirk(t *testing.T) {
 	d, _ := ParseDistFilename("foo-1.0-py3-none-any.whl")
 	const size = 300 << 20
@@ -778,7 +776,7 @@ func TestParseWheelMetadataZip64SizeQuirk(t *testing.T) {
 // headers before it when their count equals the declared one modulo
 // 65,536: here the METADATA's header alone, of 65,537 that checkDirectory
 // counted. The wheel is refused unless archive/zip reads every header that
-// was counted (Plan Q ruling Q38).
+// was counted.
 func TestParseWheelMetadataEveryCountedEntry(t *testing.T) {
 	good := buildZip(t, zipEntry{"foo-1.0.dist-info/METADATA", "Name: foo\nVersion: 1.0\n"})
 	d, _ := ParseDistFilename("foo-1.0-py3-none-any.whl")

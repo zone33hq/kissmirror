@@ -340,11 +340,11 @@ func readPassword(stderr io.Writer, name string, fromStdin bool) (string, error)
 	in := bufio.NewReader(stdin)
 	ask := func(prompt string) (string, error) {
 		fmt.Fprint(stderr, prompt)
-		// Turn echo off and refuse if the terminal is restricted (task review).
+		// Turn echo off and refuse if the terminal is restricted.
 		if err := echoTerminal(false); err != nil {
 			return "", fmt.Errorf("cannot turn the terminal's echo off (%v): pass --password-stdin to give the password on standard input", err)
 		}
-		// If the user interrupts, turn echo back on before exiting (task review).
+		// If the user interrupts, turn echo back on before exiting.
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 		done := make(chan struct{})

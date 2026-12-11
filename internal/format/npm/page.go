@@ -71,7 +71,7 @@ func (h *repoHandler) serveDocument(w http.ResponseWriter, r *http.Request, name
 			return
 		}
 		// The page is not used past the render: its bytes, the stored
-		// document, can go while the answer is written (review 1 C1).
+		// document, can go while the answer is written.
 		up, res := pg.Upstream, pg.Result
 		var a reply
 		d, err := h.render(r.Context(), pg, name, abbrev)
@@ -292,8 +292,8 @@ func (h *repoHandler) event(level, upstream, msg string, args ...any) {
 }
 
 // etag is the validator of an answer (npm spec §4.2): the sha256 of the
-// rendered copy's sha256 and the base the client gets, quoted (review 1
-// C1). It changes when the upstream's document does and not otherwise, so a
+// rendered copy's sha256 and the base the client gets, quoted.
+// It changes when the upstream's document does and not otherwise, so a
 // client that comes back with If-None-Match gets a 304 across restarts, and
 // two hosts, whose bodies differ, never share one.
 func etag(sum [sha256.Size]byte, base string) string {

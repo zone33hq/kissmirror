@@ -18,9 +18,9 @@ import (
 // audited as `delete`, or store.TombstoneRetention for retention, audited as
 // `retention.delete` (one record per key; a unit of several keys gets one
 // per key). A delete of a read-only repo is ErrReadOnly, retention's too:
-// read_only freezes the repo (review I6); a client's is audited as refused. Nothing deletes a held object
-// (a *HeldError, which is ErrHeld): a hold that the delete level could
-// bypass would not be a hold (Plan P ruling R28). A client's refused delete
+// read_only freezes the repo; a client's is audited as refused. Nothing deletes
+// a held object (a *HeldError, which is ErrHeld): a hold that the delete level
+// could bypass would not be a hold. A client's refused delete
 // is audited as `delete` refused; retention skips the unit.
 //
 // The order is: the package lock, the audit record (fail closed), the
@@ -30,21 +30,21 @@ import (
 // finishes. The reverse would free the name of something deleted, and a
 // republish under it would pass for the original.
 //
-// An npm tarball is its version (Plan R rulings R9, R11): a client's delete
+// An npm tarball is its version: a client's delete
 // of it first moves its package's dist-tags away from the version
 // (retagLocked: each audited, fail closed, latest moved to the highest
 // version left), which reads the index, so it answers ErrIndexNotReady while
 // the index cannot; once every check has passed the delete goes through
-// whatever the client does (Plan Q final review I1). Retention's delete of a
+// whatever the client does. Retention's delete of a
 // dist-tagged version is ErrTagged: a tag protects it (hosted spec §9.2).
 // The version's tags move first, each move audited and made before the
-// version's own delete record is written (Plan R final review M2): a delete
+// version's own delete record is written: a delete
 // whose record then cannot be written (ErrUnaudited), or whose tombstone
 // cannot, leaves the version live with its tags moved away from it. That
 // loses nothing, as the version is still there and a dist-tag add points a
 // tag at it again, and the delete run again finishes it. An npm key that is
 // another version's only under ASCII case folding is ErrNotFound, read from
-// the index before the store (Plan R final review M4).
+// the index before the store.
 func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo, key, reason string) error {
 	if err := s.hostedRepo(repo); err != nil {
 		return err
@@ -63,13 +63,12 @@ func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 	}
 	if repo.Format == config.FormatOCI {
 		// A manifest goes with its tags, and never from under an index;
-		// a layer goes only by the blob collection (Plan S ruling S14).
+		// a layer goes only by the blob collection.
 		return s.deleteOCIKey(ctx, c, repo, key, reason)
 	}
-	// A read-only repo is frozen: a client's delete and retention's alike
-	// (review I6). A client's is audited as refused, since its caller passed
-	// admission holding delete (Plan P final review, ruling R-T8 reversed);
-	// retention skips the repo, as for a hold.
+	// A read-only repo is frozen: a client's delete and retention's alike. A
+	// client's is audited as refused, since its caller passed admission holding
+	// delete; retention skips the repo, as for a hold.
 	if repo.ReadOnly {
 		if reason == store.TombstoneDelete {
 			s.auditRefused(ctx, c, action, repo.Name, key, map[string]any{"reason": "read_only"})
@@ -82,8 +81,7 @@ func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 	}
 	// An npm key that is another version's under ASCII case folding is no
 	// version, read from the index before the store, whose case-insensitive
-	// filesystem would find the other's files and answer them unreadable
-	// (Plan R final review M4).
+	// filesystem would find the other's files and answer them unreadable.
 	switch folded, err := s.FoldedVersion(ctx, repo, key); {
 	case err != nil:
 		return err
@@ -93,8 +91,7 @@ func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 
 	// A sidecar that cannot be read says nothing of what was published
 	// there: the key is refused like a PUT, a hold or a release of it, 409
-	// with what to do, and a client's refusal is audited (Plan P final
-	// review M3).
+	// with what to do, and a client's refusal is audited.
 	refused := func(err error) error {
 		if errors.Is(err, ErrUnreadable) && reason == store.TombstoneDelete {
 			s.auditRefused(ctx, c, action, repo.Name, key, map[string]any{"reason": "unreadable"})
@@ -102,8 +99,7 @@ func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 		return err
 	}
 	// The package is the record's, read once to know which lock to take and
-	// again under it: what is deleted is what the lock protects (Plan Q
-	// ruling Q3).
+	// again under it: what is deleted is what the lock protects.
 	undescribed := false
 	unlock, m, err := s.lockRecord(repo.Name, func() (*store.Meta, error) {
 		m, und, err := s.statDescribed(ctx, id)
@@ -115,7 +111,7 @@ func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 	}
 	defer unlock()
 	// A hold exempts its unit from every retention rule (hosted spec §9.5)
-	// and from every delete (Plan P ruling R28), read under the lock the
+	// and from every delete, read under the lock the
 	// hold is written under.
 	if m.Record != nil && m.Record.Hold != nil {
 		held := &HeldError{Key: key, Reason: m.Record.Hold.Reason}
@@ -126,8 +122,7 @@ func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 		return held
 	}
 	// When the repo is npm, the record's Package must match the key's
-	// package: a foreign or empty package must not choose the lock
-	// (Plan R review I1).
+	// package: a foreign or empty package must not choose the lock.
 	if repo.Format == config.FormatNPM && m.Record != nil {
 		if recordPkg := m.Record.Package; recordPkg != PackageOf(repo, key) {
 			if reason == store.TombstoneDelete {
@@ -138,7 +133,7 @@ func (s *Service) Delete(ctx context.Context, c authz.Caller, repo *config.Repo,
 		}
 	}
 	// A delete that could not leave its tombstone does not start: it would
-	// be audited, then fail, and a retry would fail the same (review I3).
+	// be audited, then fail, and a retry would fail the same.
 	if err := s.tombstoneRoom(ctx, repo.Name, key); err != nil {
 		if errors.Is(err, ErrTombstoneConflict) && reason == store.TombstoneDelete {
 			s.auditRefused(ctx, c, action, repo.Name, key, map[string]any{"sha256": m.SHA256, "reason": "tombstone conflict"})
@@ -180,7 +175,7 @@ func (s *Service) deleteLocked(ctx context.Context, c authz.Caller, repo *config
 	detail := map[string]any{"sha256": m.SHA256, "size": m.Size, "reason": reason}
 	if o.Undescribed {
 		// The sha256 and the size are the sidecar's: the bytes removed are
-		// not the ones it describes (re-review N4b), an interrupted
+		// not the ones it describes, an interrupted
 		// overwrite's or a copy that lost its times.
 		detail["undescribed"] = true
 	}
@@ -189,7 +184,7 @@ func (s *Service) deleteLocked(ctx context.Context, c authz.Caller, repo *config
 	}
 	// From here the pages of the package change, or may have changed when
 	// a step fails: they are rendered again once it is done, still under
-	// the caller's lock (Plan Q ruling Q12).
+	// the caller's lock.
 	defer s.gens.bump(repo.Name, packageOf(m))
 	// The record is written: what it says is done even if the client has
 	// gone in the meantime.
@@ -203,7 +198,7 @@ func (s *Service) deleteLocked(ctx context.Context, c authz.Caller, repo *config
 	}
 
 	if s.noTombstones(repo.Name) {
-		// A content-addressed key leaves none (Plan S ruling S2): the audit
+		// A content-addressed key leaves none: the audit
 		// record is the history, and the same bytes may come back.
 		if err := s.d.Engine.DeleteHosted(cctx, id); err != nil {
 			return failed(fmt.Errorf("hosted: delete %s: %w", id, err))
@@ -220,7 +215,7 @@ func (s *Service) deleteLocked(ctx context.Context, c authz.Caller, repo *config
 	}
 	// A tombstone the index does not have lets a respelling of the file
 	// through: the hosted part of the index is then stale until the hosted
-	// resync restores it (Plan Q final review I2).
+	// resync restores it.
 	s.d.Engine.HostedIndexFailed("put tombstone", id, s.d.Index.PutTombstone(index.TombstoneFromRecord(&t)))
 	if err := s.d.Engine.DeleteHosted(cctx, id); err != nil {
 		return failed(fmt.Errorf("hosted: delete %s: %w", id, err))
@@ -232,7 +227,7 @@ func (s *Service) deleteLocked(ctx context.Context, c authz.Caller, repo *config
 // ErrNotFound. An object on disk that does not carry its sidecar's stamp
 // reads as not found, as it does for every reader, until `kissmirror index
 // restamp` repairs it. A sidecar that cannot be read is an
-// *UnreadableError, not "not found" (Plan P final review M3), although
+// *UnreadableError, not "not found", although
 // store.ErrUnreadable wraps store.ErrNotFound: it is an original all the
 // same.
 func (s *Service) stat(ctx context.Context, id store.ID) (*store.Meta, error) {
@@ -249,9 +244,9 @@ func (s *Service) stat(ctx context.Context, id store.ID) (*store.Meta, error) {
 }
 
 // statDescribed is stat for a delete: an object that does not match its
-// sidecar (an interrupted overwrite, Plan P ruling R24) is deleted like any
+// sidecar (an interrupted overwrite) is deleted like any
 // other, the sidecar saying what was published there, which is what the
-// audit record and the tombstone name (Plan P ruling R25: "or delete it").
+// audit record and the tombstone name ("or delete it").
 // It reports whether the object is undescribed.
 func (s *Service) statDescribed(ctx context.Context, id store.ID) (*store.Meta, bool, error) {
 	if m, err := s.d.Store.Stat(ctx, id); errors.Is(err, store.ErrNotDescribed) && m != nil {
@@ -280,11 +275,11 @@ func packageOf(m *store.Meta) string {
 }
 
 // DeleteUnit deletes every object of a unit of a hosted repo and leaves a
-// tombstone for each (Plan Q ruling Q33): `kissmirror pypi delete`, a whole
-// release, or an npm version's unpublish (Plan R ruling R11), which first
+// tombstone for each: `kissmirror pypi delete`, a whole
+// release, or an npm version's unpublish, which first
 // moves its package's dist-tags away from it (retagLocked, audited, fail
 // closed). It is Delete for a unit, under the unit's package lock taken
-// once (Plan Q ruling Q4): every object is looked at before the first goes,
+// once: every object is looked at before the first goes,
 // and a hold on any, or a tombstone that could not be written, refuses the
 // whole unit, audited as a refused delete of the unit. Each object then
 // gets its own delete record, written before it goes (fail closed per key);
@@ -299,8 +294,7 @@ func (s *Service) DeleteUnit(ctx context.Context, c authz.Caller, repo *config.R
 		return 0, ErrReadOnly
 	}
 	if repo.Format == config.FormatOCI {
-		// A tag unit is its tag, then its manifest if nothing keeps it
-		// (Plan S ruling S12).
+		// A tag unit is its tag, then its manifest if nothing keeps it.
 		return s.deleteOCIUnitAdmin(ctx, c, repo, unit)
 	}
 	unlock, lu, err := s.lockUnit(ctx, repo, unit)
@@ -318,7 +312,7 @@ func (s *Service) DeleteUnit(ctx context.Context, c authz.Caller, repo *config.R
 			return 0, &HeldError{Key: lu.Name, Reason: r.Hold.Reason}
 		}
 		// When the repo is npm, the record's Package must match the key's
-		// package (Plan R review I1).
+		// package.
 		if repo.Format == config.FormatNPM {
 			if r := o.Meta.Record; r != nil && r.Package != PackageOf(repo, o.ID.Key) {
 				s.auditRefused(ctx, c, audit.ActionDelete, repo.Name, lu.Name, map[string]any{
@@ -334,7 +328,7 @@ func (s *Service) DeleteUnit(ctx context.Context, c authz.Caller, repo *config.R
 		}
 	}
 	// Every object is checked: the unit goes whole even if the client goes
-	// away, as a yank or a hold does (Plan Q final review I1). A record
+	// away, as a yank or a hold does. A record
 	// written with a cancelled context would fail (audit.Log.Write answers
 	// ctx.Err() first) and leave the release half deleted.
 	cctx := context.WithoutCancel(ctx)
@@ -363,19 +357,18 @@ func unitVersions(objects []unitObject) map[string]bool {
 }
 
 // DeletePackage deletes every version of a package of a hosted npm repo and
-// leaves a tombstone for each (Plan R ruling R11): `npm unpublish <name>
+// leaves a tombstone for each: `npm unpublish <name>
 // --force`, and npm's unpublish of a package's last version. Under the
 // package lock, taken once, every object of the package is looked at before
 // the first goes: a hold on any, a sidecar that cannot be read or a
 // tombstone that could not be written refuses the whole package, audited as
 // a refused delete of it. Once every object is checked the package goes
-// whole, whatever the client does (Plan Q final review I1): its dist-tags
+// whole, whatever the client does: its dist-tags
 // first, each audited tag.delete, fail closed, then each version with its
 // own delete record. It returns how many objects went; a failure stops
 // there, and is returned with the count, as a *PartialError once something
-// went (Plan R ruling R36). A package with no object left is
-// ErrNotFound. It reads the index (ErrIndexNotReady); a read_only repo is
-// ErrReadOnly, audited as refused.
+// went. A package with no object left is ErrNotFound. It reads the index
+// (ErrIndexNotReady); a read_only repo is ErrReadOnly, audited as refused.
 func (s *Service) DeletePackage(ctx context.Context, c authz.Caller, repo *config.Repo, pkg string) (int, error) {
 	if err := s.hostedRepo(repo); err != nil {
 		return 0, err
@@ -384,7 +377,7 @@ func (s *Service) DeletePackage(ctx context.Context, c authz.Caller, repo *confi
 		// An image's manifests go one by one (DeleteManifest, retention, an
 		// admin's DeleteUnit), which keep immutable tags, holds and the
 		// children of a kept index; a whole-package delete would pass over
-		// all three (Plan S ruling S121).
+		// all three.
 		return 0, fmt.Errorf("%w: the oci repo %s deletes an image's manifests one by one, not the image at once (kissmirror oci delete %s <image>:<tag>)", ErrInvalid, repo.Name, repo.Name)
 	}
 	kind := pointerKind(repo.Format)
@@ -441,9 +434,9 @@ func (s *Service) DeletePackage(ctx context.Context, c authz.Caller, repo *confi
 	if len(objects) == 0 {
 		return 0, fmt.Errorf("%w: %s", ErrNotFound, pkg)
 	}
-	// Every object is checked: the package goes whole (Plan Q final review
-	// I1), its tags first, every one of them, whatever it points to. This
-	// read alone is not bounded by maxPackageTags (Plan R final review I1):
+	// Every object is checked: the package goes whole,
+	// its tags first, every one of them, whatever it points to. This
+	// read alone is not bounded by maxPackageTags:
 	// a whole-package delete is the remedy for a package over the bound,
 	// which only records written before it can make, and removes them all.
 	cctx := context.WithoutCancel(ctx)

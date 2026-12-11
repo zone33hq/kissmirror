@@ -301,7 +301,7 @@ func TestHashOf(t *testing.T) {
 		{"sha1-" + "C+7Hteo/D9vJXQ3UfzxbwnXaijM=", "0BEEC7B5EA3F0FDBC95D0DD47F3C5BC275DA8A33", "sha1:0beec7b5ea3f0fdbc95d0dd47f3c5bc275da8a33", true},
 		{"", "0beec7b5ea3f0fdbc95d0dd47f3c5bc275da8a33", "sha1:0beec7b5ea3f0fdbc95d0dd47f3c5bc275da8a33", true},
 		{"", "", "", true},
-		// An SRI sha256 is the engine's sha256 (review 1 M6): after sha512,
+		// An SRI sha256 is the engine's sha256: after sha512,
 		// before shasum.
 		{sri256([]byte("x")), "", "sha256:" + hex256, true},
 		{sri256([]byte("x")) + " " + sri512([]byte("x")), "", "sha512:" + hex512, true},

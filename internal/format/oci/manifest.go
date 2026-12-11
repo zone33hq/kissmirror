@@ -14,16 +14,16 @@ import (
 	"unicode/utf8"
 )
 
-// The manifest a client pushes to a hosted oci repo is read here (hosted
-// spec §8.4, Plan S ruling S8): what it references, so that the handler can
+// The manifest a client pushes to a hosted oci repo is read here (hosted spec
+// §8.4): what it references, so that the handler can
 // check each reference is in the repo and the index can list it; what it
 // is (media type, artifactType, subject), for the record and the referrers
 // API. The body is the client's, as hostile as upstream data: every bound
 // below is on what one request can make the server hold or do.
 
 // The media types of the manifests a hosted repo accepts: the OCI image
-// manifest and index, and Docker's v2 manifest and manifest list (ruling
-// S8). Any other is refused, Docker schema 1 included, since the
+// manifest and index, and Docker's v2 manifest and manifest list.
+// Any other is refused, Docker schema 1 included, since the
 // references of a manifest of another type cannot be read, and a manifest
 // whose references are not checked could name layers of a repo its pusher
 // cannot read (survey §9 item 18).
@@ -41,7 +41,7 @@ var schema1Types = map[string]bool{
 	"application/vnd.docker.distribution.manifest.v1+prettyjws": true,
 }
 
-// The bounds of a pushed manifest (ruling S8).
+// The bounds of a pushed manifest.
 const (
 	// MaxManifest is the largest manifest body, the floor the distribution
 	// spec asks registries to accept. The handler cuts the read at
@@ -56,7 +56,7 @@ const (
 	MaxManifestDepth = 64
 	// MaxAnnotations is the most bytes of a manifest's own annotations,
 	// keys and values decoded, which the record keeps and the referrers
-	// API answers with (ruling S11).
+	// API answers with.
 	MaxAnnotations = 16 << 10
 )
 
@@ -73,7 +73,7 @@ func IsManifestMediaType(mediaType string) bool {
 // nonDistributable reports whether mediaType is a layer that is not to be
 // distributed: OCI's nondistributable layers and Docker's foreign layers,
 // whose bytes live elsewhere (a Windows base image's). A hosted repo holds
-// every blob its manifests name, so such a layer is refused (ruling S8).
+// every blob its manifests name, so such a layer is refused.
 func nonDistributable(mediaType string) bool {
 	return strings.HasPrefix(mediaType, "application/vnd.oci.image.layer.nondistributable.") ||
 		strings.HasPrefix(mediaType, "application/vnd.docker.image.rootfs.foreign.")
@@ -186,7 +186,7 @@ func manifestInvalid(format string, a ...any) *Error {
 }
 
 // ParseManifest reads the body of a manifest PUT whose Content-Type is
-// contentType ("" when the request had none), and checks it (ruling S8):
+// contentType ("" when the request had none), and checks it:
 //
 //   - the body is at most MaxManifest bytes (413 MANIFEST_INVALID), valid
 //     UTF-8 and valid JSON, a single object nesting at most

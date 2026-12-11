@@ -37,7 +37,7 @@ func (e *CheckError) Error() string { return e.Msg }
 // the repo the tunnel is attributed to), and Reason the verdict line of the
 // text. Note, when allowed for an account, says what the check does not
 // see: it answers for the account, and a token of it scoped away from every
-// allowed candidate (hosted spec §7.2, ruling 10) is still refused.
+// allowed candidate (hosted spec §7.2) is still refused.
 type Explanation struct {
 	Host            string         `json:"host"`
 	Port            int            `json:"port"`

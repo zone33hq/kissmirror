@@ -162,7 +162,7 @@ func checkParsed(t *testing.T, p *Page) {
 			t.Fatalf("a file URL that was not resolved against the page: %q", f.URL)
 		}
 		// An entry that resolves to the page itself would be downloaded as a
-		// distribution file on the first miss (review I4).
+		// distribution file on the first miss.
 		if u.Host == fuzzBase.Host && u.Path == fuzzBase.Path {
 			t.Fatalf("a file entry points at the page itself: %q", f.URL)
 		}

@@ -12,7 +12,7 @@ import (
 
 // The hosted walk goes on past what it cannot examine, a directory or a
 // sidecar it may not read and a sidecar that does not decode, and counts
-// them once it is over (Plan R ruling R18): one unreadable file no longer
+// them once it is over: one unreadable file no longer
 // stops the hosted resync. A lost object is not counted: it is reconcile's.
 func TestWalkHostedGoesOnPastWhatItCannotRead(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -42,9 +42,9 @@ func TestWalkHostedGoesOnPastWhatItCannotRead(t *testing.T) {
 		t.Fatalf("got %v, want 3 entries counted", err)
 	}
 	// Each is named, so that the hosted resync can tell a sidecar from a
-	// directory whose contents are unknown (Plan R ruling R35), and each by
+	// directory whose contents are unknown, and each by
 	// its repo, the directory's too, so that it can pass over what is not a
-	// hosted repo's (Plan R Task 7 review, minor).
+	// hosted repo's.
 	var named []string
 	for _, e := range ue.Entries {
 		named = append(named, fmt.Sprintf("%s|%s|%v|%v", e.Repo, e.Key, e.Dir, e.Path != "" && e.Err != nil))
@@ -65,7 +65,7 @@ func TestWalkHostedGoesOnPastWhatItCannotRead(t *testing.T) {
 }
 
 // The records walk goes on past a directory or a record it cannot read, and
-// counts them once it is over (Plan R ruling R18).
+// counts them once it is over.
 func TestWalkRecordsGoesOnPastWhatItCannotRead(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads every file")
@@ -96,7 +96,7 @@ func TestWalkRecordsGoesOnPastWhatItCannotRead(t *testing.T) {
 		!ue.Entries[1].Dir || ue.Entries[1].Path != dir {
 		t.Fatalf("entries %+v", ue.Entries)
 	}
-	// Each names its repo, records/<repo> (Plan R Task 7 review, minor).
+	// Each names its repo, records/<repo>.
 	if ue.Entries[0].Repo != "tools" || ue.Entries[1].Repo != "tools" {
 		t.Fatalf("repos %+v", ue.Entries)
 	}

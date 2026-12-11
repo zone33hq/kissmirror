@@ -29,7 +29,7 @@ import (
 // API, the way an operator reads it with `kissmirror admin blobs`.
 
 // hostFor is how a row's container reaches the instance, and the arguments
-// that make it so (ruling 7). A row that starts a daemon of its own inside
+// that make it so. A row that starts a daemon of its own inside
 // its container is never on the host's network, even on Linux: a dockerd
 // that shares the host's network namespace would take over the host's own
 // bridge and firewall rules. It reaches the instance through the host

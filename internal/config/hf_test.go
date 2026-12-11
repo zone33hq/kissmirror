@@ -10,7 +10,7 @@ import (
 
 // The huggingface.co preset of the AI spec §8.1: the Hub itself, documents
 // revalidated every ten minutes, and no file_hosts, since every request of
-// the format starts on the Hub's own host (survey U14).
+// the format starts on the Hub's own host.
 func TestHFPreset(t *testing.T) {
 	cfg, err := loadString(t, "data: /d\nrepos:\n  models: { format: hf, upstreams: [ { preset: huggingface.co } ] }\n", nil)
 	if err != nil {

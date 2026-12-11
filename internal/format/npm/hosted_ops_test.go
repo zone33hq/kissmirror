@@ -37,9 +37,9 @@ func metaBody(t *testing.T, file string) []byte {
 }
 
 // TestHostedDeprecateAndUnpublishAsNPMAndPNPMDo replays the captured
-// metadata PUTs (survey §3.4, §3.5, Plan R rulings R8, R10, R11): npm
-// deprecate, undeprecate and unpublish of one version, then the tarball
-// DELETE that follows it; pnpm's deprecate without a _rev and its unpublish.
+// metadata PUTs: npm deprecate, undeprecate and unpublish of one version, then
+// the tarball DELETE that follows it; pnpm's deprecate without a _rev and its
+// unpublish.
 func TestHostedDeprecateAndUnpublishAsNPMAndPNPMDo(t *testing.T) {
 	g := newHostedNPM(t)
 	for _, v := range []string{"1.0.0", "1.1.0", "2.0.0"} {
@@ -93,9 +93,9 @@ func TestHostedDeprecateAndUnpublishAsNPMAndPNPMDo(t *testing.T) {
 }
 
 // An unpublish is refused, never with a 404 that npm would print as
-// success (Plan R rulings R8, R11, R12): a rev that is not the package's
-// 409, a writer without delete 403, two versions at once 400, a version the
-// package does not have 400, each audited; nothing is deleted.
+// success: a rev that is not the package's 409, a writer without delete 403,
+// two versions at once 400, a version the package does not have 400, each
+// audited; nothing is deleted.
 func TestHostedUnpublishRefusals(t *testing.T) {
 	g := newHostedNPM(t)
 	for _, v := range []string{"1.0.0", "1.1.0", "2.0.0"} {
@@ -154,8 +154,8 @@ func TestHostedUnpublishRefusals(t *testing.T) {
 	}
 }
 
-// DELETE /<name>/-rev/<rev> unpublishes a whole package (Plan R ruling
-// R11): every version goes, and its tags, and none is ever published again;
+// DELETE /<name>/-rev/<rev> unpublishes a whole package:
+// every version goes, and its tags, and none is ever published again;
 // a stale rev is 409, and a package with nothing left 404.
 func TestHostedWholePackageUnpublish(t *testing.T) {
 	g := newHostedNPM(t)
@@ -184,8 +184,8 @@ func TestHostedWholePackageUnpublish(t *testing.T) {
 }
 
 // A whole-package unpublish that stops part way says how many versions
-// went and that running it again finishes it (Plan R ruling R36, review 1
-// M1), never "nothing was changed"; run again, it does.
+// went and that running it again finishes it,
+// never "nothing was changed"; run again, it does.
 func TestHostedWholePackageUnpublishThatStopsPartWay(t *testing.T) {
 	g := newHostedNPM(t)
 	for _, v := range []string{"1.0.0", "1.1.0", "1.2.0"} {
@@ -218,7 +218,7 @@ func TestHostedWholePackageUnpublishThatStopsPartWay(t *testing.T) {
 
 // A tarball DELETE without a rev deletes its version (delete level); a
 // deleted one answers 200 again; one that never was is 404; latest moves
-// to what is left (Plan R ruling R9).
+// to what is left.
 func TestHostedTarballDelete(t *testing.T) {
 	g := newHostedNPM(t)
 	g.publish("demo", "1.0.0", "latest")
@@ -240,7 +240,7 @@ func TestHostedTarballDelete(t *testing.T) {
 	g.want(resp, text, http.StatusBadRequest, "")
 }
 
-// The dist-tags of npm dist-tag add, ls and rm (Plan R ruling R9): a tag to
+// The dist-tags of npm dist-tag add, ls and rm: a tag to
 // a version of the package, a semver range refused and audited, latest
 // only moved, a writer allowed both, a version that is not there 404.
 func TestHostedDistTags(t *testing.T) {
@@ -273,9 +273,9 @@ func TestHostedDistTags(t *testing.T) {
 	resp, text = g.put("/npm-local/-/package/@corp%2flib/dist-tags/next", `"9.0.0"`)
 	g.want(resp, text, http.StatusNotFound, "is not published here")
 	g.audit.take()
-	// A tag that differs from another only by case is refused (Plan R
-	// ruling R37), and so is a publish that asks for one; a case of
-	// latest is refused before the index is read (Plan R ruling R43).
+	// A tag that differs from another only by case is refused,
+	// and so is a publish that asks for one; a case of
+	// latest is refused before the index is read.
 	resp, text = g.put("/npm-local/-/package/@corp%2flib/dist-tags/Stable", `"1.0.0"`)
 	g.want(resp, text, http.StatusBadRequest, `the tag "Stable" differs only by case from the tag "stable" of @corp/lib`)
 	g.wantAudit("tag.set refused @corp/lib: tag case")
@@ -304,8 +304,8 @@ func TestHostedDistTags(t *testing.T) {
 }
 
 // Deprecation: a message on a version, "" to clear it, only deprecations
-// change without a rev, a version the package does not have 400 (Plan R
-// ruling R10); held versions may be deprecated; a read_only repo refuses
+// change without a rev, a version the package does not have 400;
+// held versions may be deprecated; a read_only repo refuses
 // before the body.
 func TestHostedDeprecateRefusals(t *testing.T) {
 	g := newHostedNPM(t)
@@ -340,8 +340,8 @@ func TestHostedDeprecateRefusals(t *testing.T) {
 	g.want(resp, text, http.StatusBadRequest, "has no versions")
 }
 
-// whoami, ping, login, audit and search on a hosted repo (Plan R ruling
-// R14, survey D14), and the methods each path takes.
+// whoami, ping, login, audit and search on a hosted repo,
+// and the methods each path takes.
 func TestHostedRegistryEndpoints(t *testing.T) {
 	g := newHostedNPM(t)
 	resp, text := g.get("/npm-local/-/whoami", "X-Test-Caller", "alice")
@@ -357,8 +357,8 @@ func TestHostedRegistryEndpoints(t *testing.T) {
 	g.want(resp, text, http.StatusNotImplemented, "npm login is not supported: put a KissMirror token in .npmrc as _authToken")
 	resp, text = g.do(http.MethodPost, "/npm-local/-/v1/login", nil)
 	g.want(resp, text, http.StatusNotImplemented, "")
-	// Admission lets these POSTs through at read (authz.RequestLevel, Plan
-	// R ruling R31): a caller who only reads meets the 404 too.
+	// Admission lets these POSTs through at read (authz.RequestLevel):
+	// a caller who only reads meets the 404 too.
 	for _, p := range []string{"/-/npm/v1/security/advisories/bulk", "/-/npm/v1/security/audits/quick", "/-/v1/search?text=x"} {
 		for _, caller := range []string{"ci-bot", "alice"} {
 			resp, text = g.do(http.MethodPost, "/npm-local"+p, strings.NewReader("{}"), "X-Test-Caller", caller)
@@ -392,7 +392,7 @@ func TestHostedRegistryEndpoints(t *testing.T) {
 }
 
 // A tag the publish could not set leaves the version published and says
-// what to run (Plan R ruling R26): 500, never an answer that makes a retry
+// what to run: 500, never an answer that makes a retry
 // look possible.
 func TestHostedAPublishWhoseTagIsNotSet(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Getuid() == 0 {
@@ -421,9 +421,8 @@ func TestHostedAPublishWhoseTagIsNotSet(t *testing.T) {
 var adminCaller = authz.Caller{Principal: auth.Principal{Name: "admin", Kind: auth.KindUser}, Via: "api"}
 
 // A metadata PUT or a DELETE reads its package's rows without their
-// summaries (Plan R ruling R34, review 1 I1): 150 versions of 60 KiB once
-// cost each of them 10 MiB, 670 MiB at 10,000 versions. Its _rev is still
-// the packument's.
+// summaries: 150 versions of 60 KiB once cost each of them 10 MiB, 670 MiB at
+// 10,000 versions. Its _rev is still the packument's.
 func TestPackageStateReadsNoSummaries(t *testing.T) {
 	g := newHostedNPM(t)
 	const n = 20
@@ -456,7 +455,7 @@ func TestPackageStateReadsNoSummaries(t *testing.T) {
 }
 
 // A publish into a package that holds the most a hosted npm package may is
-// 413 with what the bound is (Plan R ruling R34), never "larger than
+// 413 with what the bound is, never "larger than
 // max_upload".
 func TestHostedPublishIntoAFullPackage(t *testing.T) {
 	g := newHostedNPM(t)
@@ -477,12 +476,11 @@ func TestHostedPublishIntoAFullPackage(t *testing.T) {
 	}
 }
 
-// Invalid names and files are audited as refused when a write is rejected
-// (Plan R review I1): DELETE with an invalid package name, dist-tags PUT on
-// invalid name, tarball DELETE with invalid file. Every deprecation or
-// unpublish refusal is audited (Plan R review I2): a version gone since the
-// package was read, a sidecar unreadable, the version changed, or the version
-// not deprecated.
+// Invalid names and files are audited as refused when a write is rejected:
+// DELETE with an invalid package name, dist-tags PUT on invalid name, tarball
+// DELETE with invalid file. Every deprecation or unpublish refusal is audited:
+// a version gone since the package was read, a sidecar unreadable, the version
+// changed, or the version not deprecated.
 func TestHostedWriteRefusalsAreAudited(t *testing.T) {
 	g := newHostedNPM(t)
 	g.publish("demo", "1.0.0", "latest")
@@ -507,8 +505,7 @@ func TestHostedWriteRefusalsAreAudited(t *testing.T) {
 }
 
 // A package that holds the most dist-tags a hosted npm package may refuses
-// a new one, 400 with what to do, from a dist-tag add and from a publish
-// (Plan R final review I1).
+// a new one, 400 with what to do, from a dist-tag add and from a publish.
 func TestHostedTooManyDistTags(t *testing.T) {
 	g := newHostedNPM(t)
 	full := &hosted.TooManyTagsError{Package: "demo", Limit: 1000}
@@ -532,7 +529,7 @@ func TestHostedTooManyDistTags(t *testing.T) {
 }
 
 // A metadata PUT while the index cannot answer is 503, and audited as a
-// refusal of what it asked for (Plan R final review M3): deprecate, or
+// refusal of what it asked for: deprecate, or
 // undeprecate when it clears a deprecation, or delete for an unpublish,
 // with the reason "index not ready", as a dist-tag add's is.
 func TestHostedMetaPutWhileTheIndexIsNotReadyIsAudited(t *testing.T) {
@@ -559,7 +556,7 @@ func TestHostedMetaPutWhileTheIndexIsNotReadyIsAudited(t *testing.T) {
 
 // A dist-tag add naming, or a tarball DELETE of, a version that is a stored
 // or deleted one's only under ASCII case folding answers as a version not
-// published (Plan R final review M4): 404, never the 409 of a sidecar
+// published: 404, never the 409 of a sidecar
 // unreadable, nor the 200 of a tombstone, that a case-insensitive
 // filesystem would give by finding the other version's files.
 func TestHostedAVersionThatFoldsToAnotherIsNotPublished(t *testing.T) {
@@ -583,7 +580,7 @@ func TestHostedAVersionThatFoldsToAnotherIsNotPublished(t *testing.T) {
 }
 
 // The DELETE after an unpublish PUT is 200 while the index cannot answer,
-// as it was before the fold check (Plan R final review M4): the tombstone
+// as it was before the fold check: the tombstone
 // is read from its record; a live tarball's delete waits for the index.
 func TestHostedTarballDeleteOfATombstoneWhileTheIndexIsNotReady(t *testing.T) {
 	g := newHostedNPM(t)

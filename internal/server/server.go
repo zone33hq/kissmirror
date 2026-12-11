@@ -50,10 +50,10 @@ import (
 	"github.com/zone33hq/kissmirror/internal/tunnel"
 )
 
-// Timeouts of the public listener (Plan C ruling 3). ReadTimeout bounds a
+// Timeouts of the public listener. ReadTimeout bounds a
 // client that opened a connection and stalled. The one body read, an upload
 // to a hosted repo, replaces it with a rolling deadline of its own
-// (hosted.IdleBody, Plan P ruling R8), so that a large file on a slow link
+// (hosted.IdleBody), so that a large file on a slow link
 // is not cut after 30 s while it keeps arriving.
 const (
 	readHeaderTimeout = 10 * time.Second
@@ -329,7 +329,7 @@ type routes struct {
 	// probe asks anonymous about (auth spec §6.3).
 	ociNames []string
 	// hostedOCI are the hosted oci repos of the main listener, whose images
-	// /v2/_catalog lists through catalog (Plan S ruling S16).
+	// /v2/_catalog lists through catalog.
 	hostedOCI         []string
 	catalog           ociCatalog
 	aliases           []pathAlias

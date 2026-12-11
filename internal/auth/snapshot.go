@@ -66,8 +66,8 @@ func newSnapshot(r records) *Snapshot {
 // Rights returns what a principal may do (spec §4.2): the union of its
 // groups' grants and the anonymous group's, narrowed to a scoped token's
 // repos and capped at read for a read-only token, either without admin
-// (hosted spec §7.2, Plan P ruling R5). A disabled or unknown principal has
-// none. Root has everything and is not capped (ruling 12); whether root
+// (hosted spec §7.2). A disabled or unknown principal has
+// none. Root has everything and is not capped; whether root
 // exists at all is the configuration's business, which authz checks before
 // asking.
 func (s *Snapshot) Rights(p Principal) Rights {
@@ -93,7 +93,7 @@ func (s *Snapshot) Rights(p Principal) Rights {
 
 // CheckToken authenticates a token (spec §6.2): the hash is looked up, then
 // the token's state and its owner's are checked. It is the hot path: one
-// sha256 and a few map lookups, no key derivation, no I/O (ruling 6).
+// sha256 and a few map lookups, no key derivation, no I/O.
 //
 // The errors are ErrInvalidToken (malformed or unknown), ErrTokenRevoked,
 // ErrTokenExpired and ErrOwnerDisabled (disabled or deleted), in that order
@@ -180,7 +180,7 @@ func (s *Snapshot) Tokens() []Token {
 	return out
 }
 
-// Members lists the principals that name a group, sorted by name (ruling 1).
+// Members lists the principals that name a group, sorted by name.
 // The anonymous group has none.
 func (s *Snapshot) Members(group string) []Principal {
 	var out []Principal
@@ -228,7 +228,7 @@ type Rights struct {
 	all   bool   // root
 	admin string // the group that gives admin, "" for none
 	// star is the best '*' grant of every group; starNamed the best of every
-	// group but anonymous, which is what a hosted repo sees (ruling 5).
+	// group but anonymous, which is what a hosted repo sees.
 	star, starNamed Grant
 	repos           map[string]Grant
 	// reposNamed is repos without the anonymous group's grants, which is
@@ -286,7 +286,7 @@ func newRights(groups []Group) Rights {
 }
 
 // Admin reports whether the principal has the admin right (spec §4.2). A
-// read-only token never has it, nor a scoped one (Plan P ruling R5): admin
+// read-only token never has it, nor a scoped one: admin
 // reaches every repo and every identity, which a scope exists to rule out.
 func (r Rights) Admin() bool { return r.all || r.admin != "" && r.cap == None && r.scope == nil }
 
@@ -304,9 +304,9 @@ func (r Rights) AdminGroup() string {
 }
 
 // Level is the principal's level on a repo. hosted says the repo is a hosted
-// one, which the anonymous group's '*' never reaches (ruling 5). Only authz
+// one, which the anonymous group's '*' never reaches. Only authz
 // knows which repos are hosted: every other package asks it (authz.Service
-// Level, LevelIn and SourceIn, Plan P ruling R6). For AllRepos, hosted says
+// Level, LevelIn and SourceIn). For AllRepos, hosted says
 // that some configured repo is hosted, so that "reads every repo" is never
 // true of a principal that reads the hosted ones only through anonymous.
 func (r Rights) Level(repo string, hosted bool) Level {
@@ -340,10 +340,10 @@ func (r Rights) Source(repo string, hosted bool) (Level, string) {
 
 // NamedSource is the level a principal has on a tunnel repo, with the group
 // that grants it: the repo's own grant and nothing else, so that no '*' of
-// any group, anonymous's and admins' included, reaches it (tunnel spec §6.3,
-// ruling 2), and root, which holds every right without a grant, has none
-// (ruling 10). A read-only cap and a token's scope apply as everywhere: a
-// repo outside the scope has no level.
+// any group, anonymous's and admins' included, reaches it (tunnel spec §6.3),
+// and root, which holds every right without a grant, has none. A read-only cap
+// and a token's scope apply as everywhere: a repo outside the scope has no
+// level.
 func (r Rights) NamedSource(repo string) (Level, string) {
 	return r.namedSource(repo, r.repos)
 }

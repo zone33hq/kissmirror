@@ -19,8 +19,8 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// The packuments of a hosted npm repo (hosted spec §8.3, Plan R rulings R5,
-// R6, R8, R9): built from the index rows of a package's tarballs, whose
+// The packuments of a hosted npm repo (hosted spec §8.3):
+// built from the index rows of a package's tarballs, whose
 // summaries hold each version's render slice, its dist-tag pointers, and one
 // sidecar read for the latest version's readme, into the proxy's rendered
 // type, so that derive, send, etag, the rendered-document cache and
@@ -47,7 +47,7 @@ type hostedPackage struct {
 // live version is: a client told of either would fail on it. A row whose
 // summary is not a JSON object cannot be rendered: it is left out too, and
 // reported through skipped (nil for none). A package with
-// versions and no latest gets the one latest falls back to (ruling R9): a
+// versions and no latest gets the one latest falls back to: a
 // crash between a publish and its tags leaves exactly that.
 func packageOf(name string, rows []index.Row, ptrs []index.Pointer, skipped func(version string)) *hostedPackage {
 	p := &hostedPackage{name: name, tags: map[string]string{}}
@@ -90,7 +90,7 @@ func packageOf(name string, rows []index.Row, ptrs []index.Pointer, skipped func
 // npmLatest is the dist-tag a bare name installs.
 const npmLatest = "latest"
 
-// rev is the package's _rev (ruling R8), from what a client is shown: its
+// rev is the package's _rev, from what a client is shown: its
 // versions with their sha256, state and reason, and its dist-tags.
 func (p *hostedPackage) rev() string {
 	vs := make([]RevVersion, len(p.versions))
@@ -101,7 +101,7 @@ func (p *hostedPackage) rev() string {
 }
 
 // deprecations maps each live version to its deprecation message, "" for
-// none: what a metadata PUT is compared with (ruling R10).
+// none: what a metadata PUT is compared with.
 func (p *hostedPackage) deprecations() map[string]string {
 	out := make(map[string]string, len(p.versions))
 	for _, row := range p.versions {
@@ -141,7 +141,7 @@ func (p *hostedPackage) modified(ptrs []index.Pointer) time.Time {
 	return at
 }
 
-// buildPackument renders a package's packument (ruling R6): abbreviated,
+// buildPackument renders a package's packument: abbreviated,
 // name, modified, dist-tags and versions of the corgi fields; or full, with
 // _id, _rev, the whole render slice of each version, time (created,
 // modified, each version's publish) and the latest version's readme. Each
@@ -149,7 +149,7 @@ func (p *hostedPackage) modified(ptrs []index.Pointer) time.Time {
 // counted in bases; the versions and the dist-tags are indexed for derive.
 // A copy larger than maxDocument is errTooLarge.
 //
-// Its work is bounded by what it serves (Plan R ruling R34): a first pass
+// Its work is bounded by what it serves: a first pass
 // counts the packument's size a version at a time, in a buffer of one
 // version, and stops at the first version past maxDocument; the second
 // builds the body once, in a buffer of that size, which it never grows.
@@ -310,7 +310,7 @@ func (w *packumentWriter) write(p *hostedPackage, abbrev bool, modified time.Tim
 	return nil
 }
 
-// readmeOf is the readme a version's record format keeps (ruling R5), as
+// readmeOf is the readme a version's record format keeps, as
 // the JSON string it is written as there; nil for none, or for a record
 // that does not hold one.
 func readmeOf(format []byte) []byte {
@@ -328,8 +328,7 @@ func readmeOf(format []byte) []byte {
 }
 
 // hostedRenderPanic is a packument render that panicked: the error the
-// request that ran it and every one that waited for it get, logged once
-// (Plan Q ruling Q39).
+// request that ran it and every one that waited for it get, logged once.
 type hostedRenderPanic struct {
 	value  any
 	stack  []byte
@@ -349,7 +348,7 @@ func (p *hostedRenderPanic) log(l *slog.Logger, args ...any) {
 // packument returns the rendered packument of a hosted package, abbreviated
 // or full: from the rendered-document cache under the package's generation,
 // from the render in progress for it, or rendered here, once however many
-// requests wait for it (Plan Q ruling Q35); the render goes on if the
+// requests wait for it; the render goes on if the
 // request that runs it leaves. nil for a package with no version. A package
 // of more than 10,000 versions, or whose packument is larger than
 // maxDocument, is a failure cached as a copy is, under its generation, and
@@ -440,7 +439,7 @@ func (h *hostedHandler) renderPackument(ctx context.Context, name string, abbrev
 	}
 	var readme []byte
 	if latest, ok := p.latestRow(); ok && !abbrev {
-		// The one sidecar a render reads (ruling R5): the readme of latest.
+		// The one sidecar a render reads: the readme of latest.
 		// A record that cannot be read costs the packument its readme only.
 		switch m, err := hs.Record(ctx, h.repo.Name, latest.Key); {
 		case err != nil:

@@ -32,7 +32,7 @@ func readPut(t testing.TB, body, name string, maxUpload int64) (*Put, []byte, er
 
 func hexSum(h interface{ Sum([]byte) []byte }) string { return hex.EncodeToString(h.Sum(nil)) }
 
-// TestThePublishesNPMPNPMAndYarnSend reads the captured bodies (survey §3):
+// TestThePublishesNPMPNPMAndYarnSend reads the captured bodies:
 // npm 11, pnpm 12, and yarn berry 4, which sends _attachments first.
 func TestThePublishesNPMPNPMAndYarnSend(t *testing.T) {
 	for _, c := range []struct {

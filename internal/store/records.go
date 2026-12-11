@@ -26,7 +26,7 @@ type Records interface {
 	PutRecord(ctx context.Context, key string, doc []byte) error
 	GetRecord(ctx context.Context, key string) ([]byte, error) // ErrNotFound
 	DeleteRecord(ctx context.Context, key string) error        // absent is not an error
-	// DeleteRecords is DeleteRecord for a batch (Plan S ruling S103): it
+	// DeleteRecords is DeleteRecord for a batch: it
 	// removes the records in order, stops at the first it cannot remove,
 	// and makes the removals durable once for the batch rather than once
 	// per record. It returns how many records, from the first, are no
@@ -37,9 +37,9 @@ type Records interface {
 	// directory entry that is not a regular file, a document over
 	// MaxRecord) is skipped: it is not ours to report. A directory or a
 	// record it cannot read is passed over, and the walk goes on; once it
-	// is over it returns an *UnexaminedError that counts them (Plan R
-	// ruling R18) and names the first ones, a directory as Dir, a record
-	// by its Key (Plan R ruling R35).
+	// is over it returns an *UnexaminedError that counts them
+	// and names the first ones, a directory as Dir, a record
+	// by its Key.
 	WalkRecords(ctx context.Context, fn func(key string, doc []byte) error) error
 }
 
@@ -267,7 +267,7 @@ func (s *FS) recordPath(key string) string {
 // records/ (the tags of an image: "<repo>/tags/<image>/<name>.json"), read
 // from the directory, the truth, not the index: at most limit+1 of them, in
 // no order, so that a caller tells a scope over its bound from one at it
-// without reading more (Plan S rulings S84, S81). What is not a record file
+// without reading more. What is not a record file
 // (a directory of a deeper scope, a name without ".json") is not counted. A
 // scope with no pointer has none; a directory that cannot be listed is an
 // error.
@@ -433,7 +433,7 @@ func (s *FS) DeleteRecord(ctx context.Context, key string) error {
 }
 
 // DeleteRecords removes a batch of records, in order, as DeleteRecord does
-// each (Plan S ruling S103): a record that is not there counts as removed,
+// each: a record that is not there counts as removed,
 // and the first that cannot be removed (a directory of other records, a
 // failed removal) stops the batch, the ones after it untouched. Every key
 // is checked before anything is removed. Each directory a removal was
@@ -511,12 +511,12 @@ func (s *FS) syncDirSet(dirs []string, root string) error {
 }
 
 // RecordConflict reports whether a record of that key could not be written
-// because the tree holds the other half of a file-and-directory pair
-// (review I3): ErrConflict when a directory is where the record would be (the
-// tombstones of "a.json/…" when "a" is asked), or a record file is where a
-// directory of its path would be (the tombstone of "a" when "a.json/b" is
-// asked). It looks and creates nothing. A record that is there already is
-// no conflict: PutRecord replaces it.
+// because the tree holds the other half of a file-and-directory pair:
+// ErrConflict when a directory is where the record would be (the tombstones of
+// "a.json/…" when "a" is asked), or a record file is where a directory of its
+// path would be (the tombstone of "a" when "a.json/b" is asked). It looks and
+// creates nothing. A record that is there already is no conflict: PutRecord
+// replaces it.
 func (s *FS) RecordConflict(ctx context.Context, key string) error {
 	if err := ValidateRecordKey(key); err != nil {
 		return err
@@ -542,7 +542,7 @@ func (s *FS) RecordConflict(ctx context.Context, key string) error {
 // vanishes during the walk is skipped; a directory or a record it cannot
 // read is passed over, and named in the *UnexaminedError it returns once it
 // is over, so that a rebuild or a resync that went on never loses a
-// tombstone from the index without a word (Plan R rulings R18, R35).
+// tombstone from the index without a word.
 func (s *FS) WalkRecords(ctx context.Context, fn func(key string, doc []byte) error) error {
 	var skipped unexamined
 	// repoOf is the repo whose records/<repo> path is under, "" for

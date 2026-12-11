@@ -2,7 +2,7 @@
 // §6, §9): the upload pipeline (stage, check, audit, commit), deletes and
 // their tombstones, and the disk check of uploads. Formats reach it through
 // format.Deps.Hosted and never see the store, the index or the engine's
-// primitives; this package may use all three (Plan P ruling R15).
+// primitives; this package may use all three.
 //
 // Every write follows two rules. No publish or delete happens without its
 // audit record, written first: a record that cannot be written stops the
@@ -41,7 +41,7 @@ var (
 	ErrExists = errors.New("hosted: already exists")
 	// ErrUndescribed is an upload over an object that does not match its
 	// sidecar (an interrupted write, a copy that lost its times) in a repo
-	// that does not allow overwriting (Plan P ruling R25). It wraps
+	// that does not allow overwriting. It wraps
 	// ErrExists: it is a conflict with what is stored.
 	ErrUndescribed = fmt.Errorf("%w: the stored object does not match its sidecar", ErrExists)
 	ErrIdentical   = errors.New("hosted: identical to what is stored")
@@ -54,7 +54,7 @@ var (
 	// well, authz.ErrAuditUnavailable for the real one.
 	ErrUnaudited = errors.New("hosted: the audit record could not be written, so nothing was changed")
 	// ErrPackageFull is a publish refused because its package holds the most
-	// a package of its format may (Plan R ruling R34): a *PackageFullError.
+	// a package of its format may: a *PackageFullError.
 	ErrPackageFull = errors.New("hosted: the package is full")
 	// ErrBody is an upload whose body could not be read whole: the client
 	// went away, stalled past UploadIdle, or sent fewer bytes than its
@@ -64,35 +64,35 @@ var (
 	ErrNotFound = errors.New("hosted: not found")
 	// ErrIndexNotReady is a listing, a page, a check or a unit operation
 	// asked for while the index is being built, or while its hosted part is
-	// stale after a failed write (Plan Q final review I2): each reads the
+	// stale after a failed write: each reads the
 	// hosted rows or tombstones (hosted spec §8.1, §15).
 	ErrIndexNotReady = errors.New("hosted: the index is not ready")
 	// ErrUnreadable is a change of a hosted key whose sidecar is there but
-	// cannot be read, or names another object (Plan P re-review N1): what
+	// cannot be read, or names another object: what
 	// was published there cannot be told, so nothing replaces or deletes
 	// it, whatever the repo allows, and a hold on it can be neither set nor
 	// lifted. The operations return it as an *UnreadableError, which says
 	// what to do: 409.
 	ErrUnreadable = errors.New("hosted: the sidecar is unreadable")
 	// ErrLost is an upload of other bytes over a hosted object whose bytes
-	// are gone and whose sidecar stands (review I4), in a repo that does
+	// are gone and whose sidecar stands, in a repo that does
 	// not allow overwriting: the sidecar is the evidence of what was
 	// published, and only those bytes, a restore, may take the key again,
 	// or the operator accepting the loss. It wraps ErrExists: 409.
 	ErrLost = fmt.Errorf("%w: the stored object is lost and its sidecar names other bytes", ErrExists)
 	// ErrTombstoneConflict is a publish or a delete of a key whose
 	// tombstone's record would collide with another key's, "a" and
-	// "a.json/b" (review I3): the delete could never leave its tombstone,
+	// "a.json/b": the delete could never leave its tombstone,
 	// so neither happens. It wraps store.ErrConflict: 409.
 	ErrTombstoneConflict = fmt.Errorf("%w: its tombstone would collide with the tombstone of another path", store.ErrConflict)
 	// ErrForbidden is a request whose caller lacks the level it needs, which
 	// a format checks with RequireLevel when the request needs more than its
-	// method did at the front door (Plan R ruling R12): 403.
+	// method did at the front door: 403.
 	ErrForbidden = errors.New("hosted: the caller lacks the right this needs")
 	// ErrInternal is a format's mistake, never the client's: an upload
-	// whose package is not its key's (Plan Q ruling Q3), a Check that calls
-	// an upload identical when nothing described is stored (Plan P
-	// carry-over a). Nothing is changed; the formats answer 500.
+	// whose package is not its key's, a Check that calls
+	// an upload identical when nothing described is stored.
+	// Nothing is changed; the formats answer 500.
 	ErrInternal = errors.New("hosted: internal error")
 )
 
@@ -108,10 +108,10 @@ func (e *UnreadableError) Error() string {
 
 func (e *UnreadableError) Unwrap() error { return ErrUnreadable }
 
-// UploadIdle is the longest an upload's body may stall between two reads
-// (Plan P ruling R8). The server's ReadTimeout bounds every other request's
-// whole read; an upload replaces it with this rolling deadline (IdleBody), so
-// that a large file on a slow link is never cut while it keeps arriving.
+// UploadIdle is the longest an upload's body may stall between two reads. The
+// server's ReadTimeout bounds every other request's whole read; an upload
+// replaces it with this rolling deadline (IdleBody), so that a large file on a
+// slow link is never cut while it keeps arriving.
 const UploadIdle = 60 * time.Second
 
 // Index is what the hosted package reads from and writes to the index.
@@ -121,7 +121,7 @@ const UploadIdle = 60 * time.Second
 type Index interface {
 	Ready() bool
 	// HostedStale says that a write about a hosted object failed since the
-	// last hosted resync (Plan Q final review I2): what reads the hosted
+	// last hosted resync: what reads the hosted
 	// rows waits for it to be false, as it waits for Ready. MarkHostedStale
 	// sets it, and Resync reads HostedStaleMarks before its walk and hands
 	// them to ClearHostedStale after.
@@ -135,33 +135,30 @@ type Index interface {
 	// HostedRowsBare is HostedRows without the summaries (a Summary is "{}"
 	// for a JSON object, "" otherwise), and HostedPackageSize counts one
 	// package's rows and their summaries' bytes: what the checks that read
-	// only keys, versions and states read, and what a publish is held to
-	// (Plan R ruling R34).
+	// only keys, versions and states read, and what a publish is held to.
 	HostedRowsBare(repo, afterKey string, limit int) ([]index.Row, error)
 	HostedPackageSize(repo, prefix string) (rows int, summaryBytes int64, err error)
 	// HostedRowsContaining is HostedRows of a prefix whose summaries hold a
-	// substring: the candidates of the referrers API (Plan S ruling S82).
+	// substring: the candidates of the referrers API.
 	HostedRowsContaining(repo, prefix, needle, afterKey string, limit int) ([]index.Row, error)
 	// HostedNames are the distinct names of a prefix's rows, a page at a
-	// time: the images _catalog lists (Plan S ruling S95).
+	// time: the images _catalog lists.
 	HostedNames(repo, prefix, afterName string, limit int) ([]string, error)
 	// Get is one row, for a unit source's lookup of one unit by its name.
 	Get(repo, upstream, key string) (index.Row, bool, error)
 	PutTombstone(t index.Tombstone) error
 	DeleteTombstone(repo, key string) error
 	// Tombstones are a repo's tombstones in key order, which a publish
-	// reads for a deleted file of the same identity (Plan Q ruling Q28).
+	// reads for a deleted file of the same identity.
 	Tombstones(repo, afterKey string, limit int) ([]index.Tombstone, error)
 	// Builds counts the index rebuilds that finished: each can add rows
-	// without a change of their package, so the pages' generations add it
-	// (Plan Q ruling Q35).
+	// without a change of their package, so the pages' generations add it.
 	Builds() uint64
 	// Pointers and DeletePointer are the tags and dist-tags reconcile
 	// judges and accept-missing removes (hosted spec §11).
 	Pointers(repo, kind, scope string) ([]index.Pointer, error)
 	// PackagePointers are at most limit pointers of one package, by name:
-	// what a page, a _rev, a tag change and retention read, bounded (Plan
-	// R final review I1).
+	// what a page, a _rev, a tag change and retention read, bounded.
 	PackagePointers(repo, kind, scope string, limit int) ([]index.Pointer, error)
 	DeletePointer(repo, kind, scope, name string) error
 	// PutPointer writes a pointer the resync found in records/, or that
@@ -169,7 +166,7 @@ type Index interface {
 	PutPointer(p index.Pointer) error
 	// PointersTo are the pointers of one kind whose target is a version or
 	// a digest, any scope's: the dist-tags that protect a version from
-	// retention (hosted spec §9.2, Plan R ruling R13).
+	// retention (hosted spec §9.2).
 	PointersTo(repo, kind, target string) ([]index.Pointer, error)
 }
 
@@ -182,8 +179,8 @@ type Auditor interface {
 
 // Rights says what a principal may do on a repo: *authz.Service implements
 // it. A format asks it, through Service.Allowed and RequireLevel, for a
-// request that needs more than its method did at the front door (Plan R
-// ruling R12): npm's unpublish is a PUT that removes a version.
+// request that needs more than its method did at the front door:
+// npm's unpublish is a PUT that removes a version.
 type Rights interface {
 	Allowed(p auth.Principal, repo string, lvl auth.Level) bool
 }
@@ -198,39 +195,36 @@ type Store interface {
 	// written because a directory of other records is where it goes, or a
 	// record file where a directory of its path goes (ErrConflict): a
 	// publish or a delete whose tombstone could never be written is refused
-	// before it is audited (review I3). *store.FS implements it; a store of
+	// before it is audited. *store.FS implements it; a store of
 	// keys without directories has no conflict to report.
 	RecordConflict(ctx context.Context, key string) error
 	// Sidecar returns the sidecar of an ID whether its object is there or
 	// not (store.ErrNotFound when there is none, store.ErrUnreadable when it
-	// cannot be read): a lost original is told from a free key by it
-	// (review I4).
+	// cannot be read): a lost original is told from a free key by it.
 	Sidecar(ctx context.Context, id store.ID) (*store.Meta, error)
 	// HasObject reports whether a file is at an ID's object path, whatever
 	// its sidecar says: what accept-missing takes for lost is only what is
-	// not there (Plan P re-review N2).
+	// not there.
 	HasObject(ctx context.Context, id store.ID) (bool, error)
 	// HashObject returns the sha256 and the time of the file at an ID's
 	// object path, whatever its sidecar says: reconcile finishes the delete
 	// of bytes that have neither sidecar nor row only when the tombstone
-	// names them (Plan P final review I1).
+	// names them.
 	HashObject(ctx context.Context, id store.ID) (string, time.Time, error)
 	// WalkHosted is Walk over the hosted repos' objects only: what the
-	// hosted resync reads (Plan Q final review I2).
+	// hosted resync reads.
 	WalkHosted(ctx context.Context, fn func(*store.Meta) error) error
 	// WalkHostedSidecars is every sidecar of a repo's hosted keys under a
 	// directory, its object there or not, and stops at one it cannot read:
-	// what a hosted oci repo's blob collection marks from (Plan S ruling
-	// S80).
+	// what a hosted oci repo's blob collection marks from.
 	WalkHostedSidecars(ctx context.Context, repo, dir string, fn func(*store.Meta) error) error
 	// WalkHostedObjects is the key and the time of every file of a repo's
 	// hosted keys under a directory, its sidecar there or not, and stops at
 	// a directory it cannot list: the blob collection finds a manifest
-	// whose sidecar is lost by it (Plan S final review I2).
+	// whose sidecar is lost by it.
 	WalkHostedObjects(ctx context.Context, repo, dir string, fn func(key string, mod time.Time) error) error
 	// PointerNames are the names of a scope's pointers in records/, at most
-	// limit+1: an image's tags read from the truth (Plan S rulings S81,
-	// S84).
+	// limit+1: an image's tags read from the truth.
 	PointerNames(ctx context.Context, repo, kind, scope string, limit int) ([]string, error)
 }
 
@@ -248,8 +242,8 @@ type Deps struct {
 	Now     func() time.Time
 	// Cleanup runs a cleanup pass for a full disk (workers.TryCleanup with
 	// ReasonDisk), which evicts proxy objects only: CanStore asks it before
-	// it refuses an upload (Plan P ruling R22). It must not wait for a pass
-	// already running (review I5): it fails at once instead.
+	// it refuses an upload. It must not wait for a pass
+	// already running: it fails at once instead.
 	Cleanup func(ctx context.Context) error
 	// Rights is who may do what; nil takes Audit when it answers it too, as
 	// *authz.Service does, and else allows nothing more than the front
@@ -283,7 +277,7 @@ type Service struct {
 	// raw, one each for the formats with tags and dist-tags.
 	targets map[string]PointerTarget
 
-	// gens are the pages' change counters (pages.go, Plan Q ruling Q12).
+	// gens are the pages' change counters (pages.go).
 	gens *generations
 
 	// resyncing is held by the hosted resync that runs (resync.go): one at
@@ -296,11 +290,10 @@ type Service struct {
 	latestOf map[string]LatestOf
 
 	// overTags are the packages, "<repo>\x00<package>", found holding more
-	// than maxPackageTags dist-tags, each logged once (Plan R final review
-	// I1).
+	// than maxPackageTags dist-tags, each logged once.
 	overTags sync.Map
 	// ociUp are the open blob upload sessions of the hosted oci repos
-	// (oci_upload.go, Plan S ruling S4).
+	// (oci_upload.go).
 	ociUp ociUploads
 }
 
@@ -316,7 +309,7 @@ const (
 
 var uploadResults = []string{resultPublished, resultIdentical, resultRefused, resultFailed, resultTooLarge, resultNoSpace}
 
-// cleanupEvery is how often CanStore may run a cleanup pass (ruling R22).
+// cleanupEvery is how often CanStore may run a cleanup pass.
 const cleanupEvery = time.Minute
 
 // New builds the service.
@@ -373,16 +366,16 @@ func publisher(c authz.Caller) store.Publisher {
 }
 
 // PackageOf is the package of a key of a hosted repo: the name of the
-// package lock every write of the key holds (Plan P ruling R14), and the
+// package lock every write of the key holds, and the
 // package its record names. Each format has its own; a raw file is its own
-// package (review M7), so that the uploads of one directory never wait for
+// package, so that the uploads of one directory never wait for
 // each other and only two of one path are serialised. keep_last's group of
 // raw is still the directory (rawUnits). A PyPI file's package is its
-// project, the segment of files/<project>/<file> as the key writes it (Plan
-// Q ruling Q3): the pypi format normalises the project before it writes the
+// project, the segment of files/<project>/<file> as the key writes it:
+// the pypi format normalises the project before it writes the
 // key, and this reads it back unchanged. An npm tarball's package is its
-// name, the part of <name>/-/<file> before "/-/", a scope kept (@corp/lib,
-// Plan R ruling R1): the scope of its dist-tags, whose lock reconcile takes
+// name, the part of <name>/-/<file> before "/-/", a scope kept (@corp/lib):
+// the scope of its dist-tags, whose lock reconcile takes
 // too. A key of no project or package is its own package. The later formats
 // add their case, one line each.
 func PackageOf(repo *config.Repo, key string) string {
@@ -439,7 +432,7 @@ func hostedID(repo, key string) (store.ID, error) {
 
 // IndexReady reports whether the hosted rows and tombstones of the index
 // describe the store: the index is ready, and no hosted write failed since
-// the last hosted resync (Plan Q final review I2). Every check, listing,
+// the last hosted resync. Every check, listing,
 // page and unit operation that reads them answers ErrIndexNotReady
 // otherwise, and a format asks it before it serves a cached page.
 func (s *Service) IndexReady() bool {
@@ -457,8 +450,8 @@ func (s *Service) List(repo string, afterKey string, limit int) ([]index.Row, er
 	return s.d.Index.HostedRows(repo, afterKey, limit)
 }
 
-// Allowed reports whether a caller holds a level on a repo (Plan R ruling
-// R12): what a format asks before it serves a request at a level above its
+// Allowed reports whether a caller holds a level on a repo:
+// what a format asks before it serves a request at a level above its
 // method's. Without Rights, nothing is allowed.
 func (s *Service) Allowed(c authz.Caller, repo string, lvl auth.Level) bool {
 	return s.d.Rights != nil && s.d.Rights.Allowed(c.Principal, repo, lvl)
@@ -466,7 +459,7 @@ func (s *Service) Allowed(c authz.Caller, repo string, lvl auth.Level) bool {
 
 // RequireLevel checks that a caller holds a level on a hosted repo, and
 // refuses the request otherwise, audited as refused under action and key
-// with the level it needed (Plan R ruling R12): npm's unpublish is a PUT,
+// with the level it needed: npm's unpublish is a PUT,
 // which the front door admitted at the write level, that removes a version,
 // which needs delete (hosted spec §7.1). The refusal is ErrForbidden: 403.
 func (s *Service) RequireLevel(ctx context.Context, c authz.Caller, repo *config.Repo, lvl auth.Level, action, key string) error {

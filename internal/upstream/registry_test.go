@@ -641,7 +641,7 @@ func TestFetchBlobOfAPlainHTTPUpstreamFollowsPlainHTTP(t *testing.T) {
 	}
 }
 
-// A HEAD of a blob follows the blob rule too (review 1, F10): the engine
+// A HEAD of a blob follows the blob rule too: the engine
 // relays the HEAD of a blob it does not hold, and a registry redirects it
 // like the GET. A redirect to plain http is refused, and one to any https
 // host goes without the Authorization header.
@@ -789,8 +789,8 @@ func wantBasic(t *testing.T, what string, seen []string) {
 	}
 }
 
-// The token request that a blob fetch triggers is not a blob fetch (review
-// 1, F11): a realm that redirects follows step 1's rule, which keeps the
+// The token request that a blob fetch triggers is not a blob fetch:
+// a realm that redirects follows step 1's rule, which keeps the
 // basic credentials on the host they were sent to, and not the blob rule,
 // which drops them on every hop. OCI spec §7.2: "manifests and tokens follow
 // step 1's rule". The realm and the registry have names that differ, as

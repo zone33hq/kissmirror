@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// ociError is written by the oci format's writer (Plan S ruling S17); what
+// ociError is written by the oci format's writer; what
 // a client gets is byte for byte what the server's own writer sent before,
 // headers and body, message escapes included (json.Marshal's HTML escapes
 // of <, > and &).

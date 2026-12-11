@@ -66,7 +66,7 @@ type HFExpect struct {
 	FileRepeatsMax int `yaml:"hf_file_repeats_max"`
 	// Refused are the refusals the mirror must have logged for the row
 	// (§8.2), "<id> <file> <class>", templated: what transformers does not
-	// print (survey U23) is in the mirror's log.
+	// print is in the mirror's log.
 	Refused []string `yaml:"hf_refused"`
 }
 

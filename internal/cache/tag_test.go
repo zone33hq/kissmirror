@@ -275,7 +275,7 @@ func TestATagFallsThroughToTheNextCandidate(t *testing.T) {
 
 // A registry that refuses an image even with a token it issued, as Docker
 // Hub answers 401 for an image that does not exist or is private, or one that
-// answers 403, is saying "not found" for that name (review 1, F2): the next
+// answers 403, is saying "not found" for that name: the next
 // candidate is asked, the answer is remembered for not_found_ttl, and a tag
 // nobody has is a 404 recorded as not found, not a 502.
 func TestARegistryThatRefusesTheImageMeansNotFound(t *testing.T) {
@@ -407,7 +407,7 @@ func TestABasicAuthRefusalIsAnUpstreamFailure(t *testing.T) {
 // the realm is never asked, and the 401, which still carries a Bearer
 // challenge, is read like a registry's refusal of the image, a 404 that is
 // remembered and moves to the next candidate, where it used to be an
-// upstream failure (the review of Plan U, U-M5; OCI spec §7.1 as amended).
+// upstream failure (OCI spec §7.1 as amended).
 // No registry known to the mirror answers so, and docker could not use such
 // a realm either.
 func TestAnOddRealmIsReadAsNotFound(t *testing.T) {

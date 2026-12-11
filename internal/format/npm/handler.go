@@ -128,7 +128,7 @@ func (h *repoHandler) readMethod(w http.ResponseWriter, r *http.Request, start t
 	case http.MethodPut, http.MethodPost, http.MethodDelete, http.MethodPatch:
 		// JSON with an error field, like whoami's answer: npm parses the
 		// body of a failed request and prints that field after the status,
-		// and nothing of a plain-text body (review 1 I2). A refused method
+		// and nothing of a plain-text body. A refused method
 		// has no result: it touches neither the hit ratio nor the error
 		// rate (spec §6.8).
 		w.Header().Set("Allow", "GET, HEAD")
@@ -185,7 +185,7 @@ func (h *repoHandler) record(r *http.Request, out cache.Outcome, start time.Time
 // the scheme and host the client used, as the guides compute them, and the
 // prefix it came through, the repo's own or an alias. ok is false for a
 // request that names no host, which only an HTTP/1.0 client can send: its
-// URLs would start with "http:///" (review 1 M4).
+// URLs would start with "http:///".
 func (h *repoHandler) base(r *http.Request) (base string, ok bool) {
 	host := guides.HostFrom(r, h.f.deps.Trusted)
 	if strings.HasSuffix(host, "://") {
@@ -211,7 +211,7 @@ func etagMatches(header, etag string) bool {
 // place a document leaves the process, so that each carries the same
 // headers. The client's base goes in place of the sentinel as the answer is
 // written, and its length and validator are computed without writing it
-// anywhere else (review 1 C1).
+// anywhere else.
 func (h *repoHandler) send(w http.ResponseWriter, r *http.Request, a reply, base, cacheControl string, vary bool, res cache.Result, upstream string) cache.Outcome {
 	head := w.Header()
 	head.Set("Content-Type", "application/json")

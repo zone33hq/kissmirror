@@ -41,7 +41,7 @@ func decodeObject(t *testing.T, b []byte) map[string]any {
 }
 
 // TestTheRecordOfNPMsNormalisedManifest is ruling R5 on the captured
-// demo-shape publish, whose manifest npm normalised (survey §3.6).
+// demo-shape publish, whose manifest npm normalised.
 func TestTheRecordOfNPMsNormalisedManifest(t *testing.T) {
 	body, err := os.ReadFile(filepath.Join("testdata/publish", "npm-demo-shape.json"))
 	if err != nil {
@@ -94,7 +94,7 @@ func TestTheRecordOfNPMsNormalisedManifest(t *testing.T) {
 }
 
 // TestTheServerDistAndFlagsWin: what the client says of the tarball, its
-// deprecation and its publisher is the server's to say (rulings R5, R7).
+// deprecation and its publisher is the server's to say.
 func TestTheServerDistAndFlagsWin(t *testing.T) {
 	tgz := makeTarball(t, pkgJSON(`{"name":"@corp/lib","version":"1.0.0","scripts":{"postinstall":"curl evil"}}`))
 	b := validBody("@corp/lib", "1.0.0", tgz)
@@ -112,8 +112,7 @@ func TestTheServerDistAndFlagsWin(t *testing.T) {
 		t.Errorf("flags: %s", rec.Format)
 	}
 	// The email is empty rather than missing: npm view prints the
-	// publisher as "name <email>", and <undefined> without it (Plan R
-	// ruling R30).
+	// publisher as "name <email>", and <undefined> without it.
 	if u := m["_npmUser"].(map[string]any); u["name"] != "alice" || u["email"] != "" || len(u) != 2 {
 		t.Errorf("_npmUser %v", u)
 	}
@@ -246,8 +245,7 @@ func TestTheVersionObjectsOfThePackuments(t *testing.T) {
 	if am["deprecated"] != "use 2.x" {
 		t.Errorf("deprecated %v", am["deprecated"])
 	}
-	// A scoped package's tarball is served under its unscoped file name
-	// (ruling R1).
+	// A scoped package's tarball is served under its unscoped file name.
 	sc, _ := appendVersion(nil, []byte(`{"name":"@corp/lib","dist":{"shasum":"x"}}`), true, "@corp/lib", "lib-1.0.0.tgz", "")
 	if !bytes.Contains(sc, []byte(sentinel+`/@corp/lib/-/lib-1.0.0.tgz","shasum":"x"}`)) {
 		t.Errorf("%q", sc)
@@ -257,7 +255,7 @@ func TestTheVersionObjectsOfThePackuments(t *testing.T) {
 			t.Errorf("%q: %v", bad, err)
 		}
 	}
-	// devDependencies are in the abbreviated set (ruling R23), and a
+	// devDependencies are in the abbreviated set, and a
 	// member outside it is not.
 	dev, _ := appendVersion(nil, []byte(`{"devDependencies":{"tap":"^18"},"scripts":{"test":"tap"}}`), true, "a", "a-1.0.0.tgz", "")
 	if string(dev) != `{"devDependencies":{"tap":"^18"}}` {

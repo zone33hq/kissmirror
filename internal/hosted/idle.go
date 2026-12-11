@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// IdleBody returns body behind a rolling read deadline of idle (Plan P
-// ruling R8): the server's ReadTimeout covers a request's whole read, and a
+// IdleBody returns body behind a rolling read deadline of idle:
+// the server's ReadTimeout covers a request's whole read, and a
 // large upload on a slow link must not be cut while it keeps arriving, only
 // once it stalls. Each read moves the connection's deadline to idle from now
 // (at most every idle/8, so that a fast body does not pay for it on every
@@ -16,7 +16,7 @@ import (
 // for the next request. A ResponseWriter that cannot set a deadline (a test
 // recorder) leaves the body as it is.
 //
-// The first deadline is set here, not at the first read (review I5): what
+// The first deadline is set here, not at the first read: what
 // happens before the body is read (the disk check, a cleanup it waits for)
 // must not run into the ReadTimeout either, and the upload handler wraps the
 // body before it asks for anything.

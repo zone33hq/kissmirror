@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// The hf case of the live suite (AI spec §9.2, survey U25): the header
+// The hf case of the live suite (AI spec §9.2): the header
 // shapes of survey §8 asked of the real huggingface.co, anonymously, on one
 // tiny public model and one small dataset. The offline matrix runs against
 // test/e2e/fixture's Hub, which answers in these shapes; this case is what
@@ -38,11 +38,11 @@ const (
 	hfLegacyDataset = "rotten_tomatoes"
 )
 
-// hfCDNHosts are the hosts a resolve redirect was seen to lead to (survey
-// §8.1): a new one is a finding for the guides' firewall list (U14).
+// hfCDNHosts are the hosts a resolve redirect was seen to lead to:
+// a new one is a finding for the guides' firewall list.
 var hfCDNHosts = []string{"us.aws.cdn.hf.co"}
 
-// hfMaxAPI bounds the API requests of one run (U25).
+// hfMaxAPI bounds the API requests of one run.
 const hfMaxAPI = 50
 
 // hfClient asks huggingface.co and counts what it asks.
@@ -215,7 +215,7 @@ func (h *hfClient) regular(prefix, rev, sha string, f hfSibling) {
 
 // lfs checks an LFS file's resolve: a 302 to the CDN with the hashes in
 // X-Linked-*, the Xet signals, and no ETag; then 16 bytes from the CDN,
-// whose ETag is the Xet hash, not the sha256 (survey §8.1).
+// whose ETag is the Xet hash, not the sha256.
 func (h *hfClient) lfs(prefix, rev, sha string, f hfSibling) {
 	t := h.t
 	t.Helper()

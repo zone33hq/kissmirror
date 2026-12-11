@@ -103,7 +103,7 @@ func checkHFClasses(where string, classes []string) error {
 // checkHFIDs checks globs of the deny syntax that stand for Hub repo ids:
 // <name> (a legacy id), <org>/<name>, and either under datasets/. A space,
 // a model's "models/" prefix or a file path is refused, since no request is
-// ever matched against one (survey U12). The characters are the Hub's own,
+// ever matched against one. The characters are the Hub's own,
 // with '*'; case is left as written, the format matching without it.
 func checkHFIDs(where string, patterns []string) error {
 	if err := checkGlobs(where, patterns); err != nil {

@@ -18,11 +18,11 @@ import (
 // The commands of hosted repos' operators (hosted spec §9.3 to §9.5):
 // `retention plan` and `run`, `hold`, `release` and `tombstone rm` (and, in
 // pypi_cmd.go, `pypi yank` and `unyank`). An npm repo's unit is a version,
-// <package>@<version> (Plan R ruling R13); its dist-tags, deprecations and
+// <package>@<version>; its dist-tags, deprecations and
 // unpublishes are the npm clients' (npm dist-tag, deprecate, unpublish), so
 // there is no `npm` command here. An oci repo's unit is a tag,
-// <image>:<tag>, or an untagged manifest, <image>@sha256:<hex> (Plan S
-// ruling S12); its admin's delete is `oci delete`, in oci_cmd.go. Like the
+// <image>:<tag>, or an untagged manifest, <image>@sha256:<hex>;
+// its admin's delete is `oci delete`, in oci_cmd.go. Like the
 // identity commands they are clients of the admin socket, which acts as root;
 // the running instance's hosted service does the work and audits it.
 
@@ -141,7 +141,7 @@ func runRetention(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "deleted %s (%d objects, %s); %s, %d failed\n",
 			count(rep.Deleted, "unit"), rep.Keys, humanBytes(rep.Bytes), rep.SkippedText(), rep.Failed)
 		if rep.GC {
-			// A hosted oci repo's blob collection (Plan S rulings S6, S31).
+			// A hosted oci repo's blob collection.
 			fmt.Fprintf(stdout, "collected %s (%s) no manifest references\n", count(rep.GCBlobs, "layer"), humanBytes(rep.GCBytes))
 		}
 		if rep.Failed > 0 {
@@ -155,12 +155,11 @@ func runRetention(args []string, stdout, stderr io.Writer) int {
 // printPlan writes the plan as a table, its totals, and the safety valve's
 // warning when it would stop the pass. A DIST-TAGS column (an npm version's
 // tags, latest first) and a STATE column (yanked, or deprecated with its
-// message) come before REASON when a unit has one (Plan R rulings R10,
-// R13), so that a raw repo's table is as it was. An oci repo's table has a
-// KIND column, "tag" or "untagged" (a manifest no tag points to, whose AGE
-// is how long it has been untagged, Plan S rulings S12, S13), and says
-// after its totals that the pass also collects layers, which the plan does
-// not preview (ruling S6).
+// message) come before REASON when a unit has one,
+// so that a raw repo's table is as it was. An oci repo's table has a
+// KIND column, "tag" or "untagged" (a manifest no tag points to, whose AGE is
+// how long it has been untagged), and says after its totals that the pass also
+// collects layers, which the plan does not preview.
 func printPlan(out io.Writer, p hosted.RetentionPlan) {
 	var tags, states bool
 	for _, d := range p.Units {
@@ -290,8 +289,8 @@ func runHold(args []string, stdout, stderr io.Writer) int {
 	var out hostedapi.HoldRequest
 	err := c.post(hostedapi.PathHold, hostedapi.HoldRequest{Repo: pos[0], Unit: pos[1], Reason: *reason}, &out)
 	if err == nil && out.Held != "" {
-		// An oci tag holds the manifest it points to now (Plan S ruling
-		// S96): its digest is what releases it once the tag moves.
+		// An oci tag holds the manifest it points to now:
+		// its digest is what releases it once the tag moves.
 		return c.done(nil, "%s in %s is held, the manifest %s: retention keeps it until it is released", pos[1], pos[0], out.Held)
 	}
 	return c.done(err, "%s in %s is held: retention keeps it until it is released", pos[1], pos[0])

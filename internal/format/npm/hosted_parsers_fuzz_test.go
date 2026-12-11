@@ -17,7 +17,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/semver"
 )
 
-// The fuzz targets of the hosted parsers (Plan R ruling R20). Each checks,
+// The fuzz targets of the hosted parsers. Each checks,
 // besides its invariants, that the work an input costs is bounded by the
 // input: what it allocates is at most a constant and a small multiple of
 // its size (Plan Q's lesson: a METADATA of 1 KB once cost 3.6 GiB).

@@ -38,7 +38,7 @@ func guideData(host string, pinned bool) guides.Data {
 }
 
 // renderAll renders every guide of d's repo: the proxy environments for a
-// proxy repo, the hosted ones for a hosted repo (Plan R ruling R17).
+// proxy repo, the hosted ones for a hosted repo.
 func renderAll(t *testing.T, d guides.Data) map[string]guides.Guide {
 	t.Helper()
 	out := map[string]guides.Guide{}

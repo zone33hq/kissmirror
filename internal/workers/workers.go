@@ -48,7 +48,7 @@ var (
 	reconcileEvery  = time.Hour
 	rebuildEvery    = time.Minute
 	// uploadsEvery is how often the blob upload sessions of hosted oci
-	// repos idle for an hour are ended (hosted spec §8.4, Plan S ruling S4).
+	// repos idle for an hour are ended (hosted spec §8.4).
 	uploadsEvery = time.Minute
 )
 
@@ -73,7 +73,7 @@ type Index interface {
 	// Ready reports whether the index describes the whole store.
 	Ready() bool
 	// HostedStale reports whether a hosted index write failed since the
-	// last hosted resync (Plan Q final review I2): the rebuild worker then
+	// last hosted resync: the rebuild worker then
 	// runs the resync, and what judges hosted objects by their rows waits.
 	// Ready is not affected, and neither is anything proxy.
 	HostedStale() bool
@@ -88,7 +88,7 @@ type Index interface {
 	SetReconciledAt(at time.Time) error
 	// BuiltAt is when the last finished rebuild started, zero when unknown:
 	// reconcile removes a hosted object without a sidecar and without a row
-	// only when it is newer than that (Plan P final review I1).
+	// only when it is newer than that.
 	BuiltAt() (time.Time, error)
 
 	ApplyAccess(batch []index.Access) error
@@ -102,8 +102,8 @@ type Index interface {
 	Totals(repo string) (index.Counters, error)
 	Unused(repo string, before time.Time, limit int) ([]index.Row, error)
 	// ProxyLRU and ProxyTotalSize are what cleanup rules 2 and 3 evict by
-	// and measure: proxy objects only, never a hosted one (hosted spec
-	// §6.2, Plan P ruling R4). HostedTotals is the hosted bytes by repo.
+	// and measure: proxy objects only, never a hosted one (hosted spec §6.2).
+	// HostedTotals is the hosted bytes by repo.
 	ProxyLRU(limit int) ([]index.Row, error)
 	ProxyTotalSize() (int64, error)
 	HostedTotals() (map[string]int64, error)
@@ -129,30 +129,29 @@ type Hosted interface {
 	Run(ctx context.Context, c authz.Caller, repo *config.Repo, confirm bool) (hosted.RetentionReport, error)
 	DanglingPointers(ctx context.Context, repo *config.Repo) ([]index.Pointer, error)
 	// FinishDeleted finishes a delete a crash cut short: bytes gone, the
-	// tombstone naming the same sha256 (review M2) and no older than the
-	// publish (re-review N3). It reports whether it did, which is then no
+	// tombstone naming the same sha256 and no older than the
+	// publish. It reports whether it did, which is then no
 	// data loss.
 	FinishDeleted(ctx context.Context, id store.ID, rowSHA string, rowPublishedAt time.Time) (bool, error)
 	// RemoveUnanswered removes a hosted object without a sidecar judged an
-	// upload never answered, under its package lock, then its object's
-	// (Plan P final review I2): a publish of the key never lands between
-	// the look and the removal.
+	// upload never answered, under its package lock, then its object's: a
+	// publish of the key never lands between the look and the removal.
 	RemoveUnanswered(ctx context.Context, o store.Orphan) (bool, error)
 	// FinishDeletedWithoutRow finishes the delete of a hosted object that
 	// has neither sidecar nor row when its tombstone names its bytes'
-	// sha256 (Plan P final review I1), and reports whether it did.
+	// sha256, and reports whether it did.
 	FinishDeletedWithoutRow(ctx context.Context, o store.Orphan) (bool, error)
 	// Resync restores the hosted part of the index after a failed hosted
-	// write, and reports whether it cleared the mark (Plan Q final review
-	// I2): the rebuild worker runs it while HostedStale says so.
+	// write, and reports whether it cleared the mark:
+	// the rebuild worker runs it while HostedStale says so.
 	Resync(ctx context.Context) (bool, error)
 	// ExpireOCIUploads ends the blob upload sessions of hosted oci repos
-	// idle for an hour, with their files in tmp/ (Plan S ruling S4).
+	// idle for an hour, with their files in tmp/.
 	ExpireOCIUploads() int
 	// OCIMarkedLayers is the hex of every config and layer the manifest
 	// records of the hosted oci repos name, each with the first repo that
-	// names it, and fails closed on what it cannot judge (Plan S final
-	// review I1): reconcile keeps the bytes of a layer that lost both its
+	// names it, and fails closed on what it cannot judge:
+	// reconcile keeps the bytes of a layer that lost both its
 	// reference and its row while a stored manifest names it.
 	OCIMarkedLayers(ctx context.Context, settle time.Duration) (map[string]string, error)
 }
@@ -268,11 +267,11 @@ type Workers struct {
 	// nightly, on a disk-watch trigger and on demand, and two passes at once
 	// would fight over the same least recently used rows.
 	cleanupSem chan struct{}
-	// flushMu serialises FlushStamps (Plan S final review M1): the loop's
+	// flushMu serialises FlushStamps: the loop's
 	// flush and a retention or cleanup pass's may otherwise overlap.
 	flushMu sync.Mutex
 	// reconcileSem is held by the reconcile pass that runs: the weekly one
-	// or one an admin asked for, never both (review M5).
+	// or one an admin asked for, never both.
 	reconcileSem chan struct{}
 
 	// started is when Start ran. It is the fallback schedule of the first
@@ -317,11 +316,11 @@ type Workers struct {
 
 type workerMetrics struct {
 	storeBytes, storeObjects, storePackages *metrics.Gauge
-	// hostedBytes is what each hosted repo holds (Plan P ruling R4):
+	// hostedBytes is what each hosted repo holds:
 	// originals, counted apart from the cache that max_size bounds.
 	hostedBytes *metrics.Gauge
 	// hostedMissing is the hosted objects the last reconcile found without
-	// their bytes (hosted spec §11, Plan P ruling R10).
+	// their bytes (hosted spec §11).
 	hostedMissing                *metrics.Gauge
 	storeMax, diskFree           *metrics.Gauge
 	dedupSaved                   *metrics.Gauge

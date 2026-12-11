@@ -35,13 +35,13 @@ func (s *Service) tunnelSource(r auth.Rights, repo *config.Repo) (auth.Level, st
 //
 //   - auth_required: anonymous without the right, or anonymous on a repo that
 //     sets no clients. A tokenless tunnel is allowed only when the client's
-//     address is the credential (ruling 3), whatever the grant says.
+//     address is the credential, whatever the grant says.
 //   - denied_actor: a principal without read on the repo by name.
 //   - denied_client: read held, but the address is outside the repo's clients.
 //
 // The level is LevelIn's, which routes a tunnel repo through NamedLevel: root
 // and every '*' are already left out, and a read-only or scoped token keeps
-// its limits (ruling 10). read is the one right a tunnel needs; write and
+// its limits. read is the one right a tunnel needs; write and
 // delete add nothing.
 func (s *Service) TunnelAllowed(p auth.Principal, repo *config.Repo, client netip.Addr) string {
 	anonymous := p.Kind == auth.KindAnonymous
@@ -118,7 +118,7 @@ func (s *Service) TunnelRefused(c Caller, repo *config.Repo, host string, port i
 // about (tunnel spec §9.4): a user or a service account by name, with
 // whether it is disabled, which the listener answers auth_failed whatever its
 // grants; anonymous, the principal of a CONNECT without credentials; and
-// root, which never opens a tunnel (ruling 10) and which the check names
+// root, which never opens a tunnel and which the check names
 // rather than refuses. A token id is refused by name: the check takes the
 // account a token belongs to, not the token, whose scope it does not apply.
 func (s *Service) TunnelAccount(name string) (p auth.Principal, disabledAcct bool, err error) {

@@ -44,8 +44,8 @@ type Deps struct {
 	// Config is the resolved configuration, for the format-wide settings
 	// a format reads at start (apt.index_cache); nil in client-config.
 	Config *config.Config
-	// Hosted is the engine side of hosted repos (hosted spec §6, Plan P
-	// ruling R15): uploads, deletes, tombstones and listings. nil where
+	// Hosted is the engine side of hosted repos (hosted spec §6):
+	// uploads, deletes, tombstones and listings. nil where
 	// nothing is served (client-config); a hosted repo then answers 503.
 	Hosted Hosted
 	// Registry is the process's metrics registry, for the families a format
@@ -66,43 +66,40 @@ type Hosted interface {
 	// Rows are the index rows of one package's files, what a hosted pypi
 	// page or npm packument is rendered from, and Generation the change
 	// counter of a package ("" for the repo's root listing) that such a
-	// page is cached under, read before the rows (Plan Q rulings Q12, Q20,
-	// Q21, Plan R ruling R5). Record is
-	// the sidecar of one hosted file, for the one request that needs it (a
-	// wheel's core metadata, Q11).
+	// page is cached under, read before the rows.
+	// Record is the sidecar of one hosted file, for the one request that needs
+	// it (a wheel's core metadata).
 	Rows(ctx context.Context, repo, project string) ([]index.Row, error)
 	Record(ctx context.Context, repo, key string) (*store.Meta, error)
 	Generation(repo, project string) uint64
-	// RefuseUpload audits and counts an upload refused before it had a key
-	// (Plan Q ruling Q8): a malformed form, a file name of no distribution.
+	// RefuseUpload audits and counts an upload refused before it had a key: a
+	// malformed form, a file name of no distribution.
 	RefuseUpload(ctx context.Context, c authz.Caller, repo, name, reason string)
 	// RefuseRequest audits any other request refused before the hosted
 	// package was asked for the change: npm's tag names, metadata PUTs and
-	// _revs (Plan R).
+	// _revs.
 	RefuseRequest(ctx context.Context, c authz.Caller, repo, action, key, reason string)
-	// FailedUpload counts an upload whose body failed before it had a key
-	// (Plan Q final review M2), unaudited, as Publish counts one whose body
-	// failed after.
+	// FailedUpload counts an upload whose body failed before it had a key,
+	// unaudited, as Publish counts one whose body failed after.
 	FailedUpload(repo string)
 	// IndexReady says whether the hosted rows and tombstones of the index
 	// describe the store: not while it is built, nor while its hosted part
-	// is stale after a failed write (Plan Q final review I2). A page or a
+	// is stale after a failed write. A page or a
 	// listing cached from the index is not served otherwise: 503.
 	IndexReady() bool
 
-	// What hosted npm asks besides (Plan R). Pointers are a package's
+	// What hosted npm asks besides. Pointers are a package's
 	// dist-tags from the index, read after the package's Generation as its
 	// Rows are; SetPointer and DeletePointer are `npm dist-tag add` and
 	// `rm`, under the package lock, audited tag.set and tag.delete, fail
-	// closed (ruling R9). SetState deprecates a version, or clears its
-	// deprecation with state "" (ruling R10); DeleteUnit unpublishes one
+	// closed. SetState deprecates a version, or clears its
+	// deprecation with state ""; DeleteUnit unpublishes one
 	// version, <package>@<version>, and DeletePackage a whole package, each
-	// moving the package's dist-tags first (ruling R11). Allowed and
+	// moving the package's dist-tags first. Allowed and
 	// RequireLevel check a level beyond the request's method's, npm's
-	// unpublish PUT needing delete (ruling R12). SetLatestOf registers the
+	// unpublish PUT needing delete. SetLatestOf registers the
 	// format's pick of latest among a package's versions, which the hosted
-	// package, knowing no version order, asks when latest's version goes
-	// (ruling R9).
+	// package, knowing no version order, asks when latest's version goes.
 	Pointers(ctx context.Context, repo, pkg string) ([]index.Pointer, error)
 	SetPointer(ctx context.Context, c authz.Caller, repo *config.Repo, pkg, name, target string) error
 	DeletePointer(ctx context.Context, c authz.Caller, repo *config.Repo, pkg, name string) error
@@ -112,12 +109,12 @@ type Hosted interface {
 	Allowed(c authz.Caller, repo string, lvl auth.Level) bool
 	RequireLevel(ctx context.Context, c authz.Caller, repo *config.Repo, lvl auth.Level, action, key string) error
 	SetLatestOf(format string, fn hosted.LatestOf)
-	// BareRows is Rows without the summaries (Plan R ruling R34): what
+	// BareRows is Rows without the summaries: what
 	// npm's _rev and deprecations are compared with.
 	BareRows(ctx context.Context, repo, project string) ([]index.Row, error)
 	// FoldedVersion says whether an npm tarball key is another stored or
-	// deleted version's only under ASCII case folding (Plan R final review
-	// M4): no version, whatever a case-insensitive filesystem finds there.
+	// deleted version's only under ASCII case folding:
+	// no version, whatever a case-insensitive filesystem finds there.
 	FoldedVersion(ctx context.Context, repo *config.Repo, key string) (bool, error)
 }
 

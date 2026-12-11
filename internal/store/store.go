@@ -28,7 +28,7 @@ var (
 	// cannot be decoded, or names another object. It wraps ErrNotFound, so
 	// that a proxy object with such a sidecar is simply fetched again; what
 	// it buys is the hosted upload, which must not take the key of an
-	// original it cannot read for a free one (Plan P re-review N1).
+	// original it cannot read for a free one.
 	ErrUnreadable = fmt.Errorf("%w: the sidecar cannot be read", ErrNotFound)
 	// ErrConflict means the object cannot be stored because its path is
 	// both a file and a directory (spec §4.3). The caller serves it

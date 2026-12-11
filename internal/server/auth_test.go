@@ -750,8 +750,8 @@ func TestAuthEmptyOrRepeatedAuthorizationIsInvalid(t *testing.T) {
 
 // A client that still sends the credential it sent to Nexus, a password or
 // another tool's token, is served as anonymous while anonymous reads what it
-// asks for (auth spec §6.1 as amended, final review; §2: nothing breaks on
-// upgrade): counted invalid and named on the request line, but neither
+// asks for (auth spec §6.1 as amended; §2: nothing breaks on upgrade):
+// counted invalid and named on the request line, but neither
 // audited nor held by the limiter, since it is no attempt at a token. Where
 // anonymous lacks the level it keeps its 401, and a token-shaped credential
 // that fails keeps its 401 everywhere.
@@ -851,8 +851,8 @@ func TestAuthNonTokenCredentialsOnAnOpenInstance(t *testing.T) {
 	})
 }
 
-// A path alias is decided as the repo it routes to (auth spec §6.2, final
-// review, Review Focus 2): an alias of a closed repo asks for a token, and a
+// A path alias is decided as the repo it routes to (auth spec §6.2, Review
+// Focus 2): an alias of a closed repo asks for a token, and a
 // reader's token reads through it.
 func TestAuthAnAliasIsDecidedAsItsRepo(t *testing.T) {
 	g := newRig(t, func(o *rigOptions) {

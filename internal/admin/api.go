@@ -26,7 +26,7 @@
 // purge run against it would quietly delete a fraction of what was asked for
 // and report success. Such a request is refused with 503 instead; ?walk=1
 // asks for the honest, slow answer, a walk of the store itself, for an
-// operator who cannot wait (ruling 2).
+// operator who cannot wait.
 package admin
 
 import (
@@ -132,7 +132,7 @@ type PurgeRequest struct {
 	// step-3 spec §5); with Keys set, Glob and All must be empty. Without an
 	// upstream, every upstream's copy of a key is selected.
 	Keys []string `json:"keys,omitempty"`
-	// Walk asks for a walk of the store in place of the index (ruling 2).
+	// Walk asks for a walk of the store in place of the index.
 	// The API takes it from the query, as it always has, never from the
 	// body: the field is the service's argument, not part of the document.
 	Walk bool `json:"-"`

@@ -19,11 +19,11 @@ const maxUnreadable = 1024
 var errUnreadable = errors.New("hf: the upstream's last answer could not be read")
 
 // unreadable is why an answer of the Hub cannot be read by the mirror,
-// "" when the failure is of another kind (survey U17; the review of Plan U,
-// U-I3): an answer over 64 MiB, the engine's page bound, or a document of
+// "" when the failure is of another kind:
+// an answer over 64 MiB, the engine's page bound, or a document of
 // another shape than the one the mirror reads, which the format's
 // Transform refused. An info that names another repo is neither: it is the
-// Hub's redirect of a legacy id or a variant (U7), asked again once a ref
+// Hub's redirect of a legacy id or a variant, asked again once a ref
 // names the canonical id.
 func unreadable(err error) string {
 	switch {

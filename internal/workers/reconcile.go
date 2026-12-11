@@ -69,27 +69,26 @@ type ReconcileReport struct {
 	// FinishedDeletes is the hosted keys whose bytes were gone because a
 	// delete had removed them, its tombstone naming the same sha256, and a
 	// crash had cut it short: what was left of them went, and none is a
-	// loss (review M2).
+	// loss.
 	FinishedDeletes int `json:"finished_deletes,omitempty"`
 	// HostedNoSidecar is the hosted objects whose bytes are there and whose
 	// sidecar is not, older than the grace period, with no tombstone that
 	// names their bytes, and either an index row, which proves the upload
-	// was answered (Plan P Task 9 review I1), or bytes older than the
-	// index's build, which may be an original a rebuild could not index
-	// (final review I1): kept and not served until the sidecar is restored
-	// from a backup.
+	// was answered, or bytes older than the
+	// index's build, which may be an original a rebuild could not index: kept
+	// and not served until the sidecar is restored from a backup.
 	HostedNoSidecar int `json:"hosted_no_sidecar"`
 
 	// loss is the counts per repo the events are raised from.
 	loss map[string]*repoLoss
 	// layers is the hosted layers phase 2 found whose reference sidecar is
-	// gone and whose bytes are in the shared tree, by digest (Plan S ruling
-	// S105): phase 3 walks those bytes as a blob no sidecar references, and
+	// gone and whose bytes are in the shared tree, by digest:
+	// phase 3 walks those bytes as a blob no sidecar references, and
 	// must keep them. At most one entry per hosted row of the index.
 	layers map[string]store.ID
 	// marked is the layers the manifest records of the hosted oci repos
-	// name, by digest, each with a repo that names it (Plan S final review
-	// I1), read once per pass when phase 3 first meets a blob no sidecar
+	// name, by digest, each with a repo that names it,
+	// read once per pass when phase 3 first meets a blob no sidecar
 	// references and phase 2 did not find; markRead says it was, markFailed
 	// that it could not be, and every such blob is then kept.
 	marked               map[string]string
@@ -135,21 +134,21 @@ func (r *ReconcileReport) noteMissing(repo string) {
 // references is reported once it is older than the grace period and removed
 // only if nothing referenced it in between (store.FS.RemoveOrphan), unless
 // it is the bytes of a hosted layer whose row phase 2 found without its
-// reference sidecar, which are kept and reported (Plan S ruling S105), and a
+// reference sidecar, which are kept and reported, and a
 // reference whose blob is gone loses its row in phase 2, because the store
 // answers "not cached" for it, and its sidecar in phase 3.
 //
 // A hosted repo's objects are originals (hosted spec §11): a row or a
 // sidecar whose bytes are gone is data loss, counted, logged per key and
 // raised as one event per repo per pass with the gauge
-// kissmirror_hosted_missing_objects (Plan P ruling R10), and neither is
+// kissmirror_hosted_missing_objects, and neither is
 // removed. An unreadable hosted sidecar is reported and kept too. Only a
 // hosted object without a sidecar, older than the grace period, without an
 // index row, and newer than the index's build is removed: an upload that
 // never committed (Plan P ruling R24 writes the row after the sidecar,
 // final review I1). Otherwise its bytes may be an original: they go only
 // as the end of a delete a crash cut short, its tombstone naming their
-// sha256, and are otherwise kept and reported (Plan P Task 9 review I1). A
+// sha256, and are otherwise kept and reported. A
 // fourth phase reports the tags and dist-tags whose target is gone.
 //
 // It runs weekly and paces itself, so it is not a rebuild: a rebuild is what
@@ -163,7 +162,7 @@ func (r *ReconcileReport) noteMissing(repo string) {
 // failed records nothing — the next tick tries again.
 func (w *Workers) RunReconcile(ctx context.Context) (ReconcileReport, error) {
 	var rep ReconcileReport
-	// One pass at a time (review M5): two would walk the same store, count
+	// One pass at a time: two would walk the same store, count
 	// the same losses twice and race each other's removals. A second one
 	// is refused at once rather than queued: its report would be the
 	// first's.
@@ -283,7 +282,7 @@ func (w *Workers) reconcileIndex(ctx context.Context, rep *ReconcileReport) erro
 // lost: `index restamp` repairs it. Nor is one whose bytes are there and
 // whose sidecar is not (Stat answers "not found" for it): the bytes are
 // judged at their path, and phase 3 judges the object, which it walks as
-// an object without a sidecar (Plan P Task 9 review I1).
+// an object without a sidecar.
 func (w *Workers) checkHostedRow(ctx context.Context, id store.ID, row index.Row, rep *ReconcileReport) {
 	_, err := w.deps.Store.Stat(ctx, id)
 	switch {
@@ -300,7 +299,7 @@ func (w *Workers) checkHostedRow(ctx context.Context, id store.ID, row index.Row
 		case there:
 			// A hosted layer's bytes are in the shared tree, which phase
 			// 3 walks as blobs, not as objects without a sidecar: it is
-			// told to keep them (Plan S ruling S105).
+			// told to keep them.
 			if hex, ok := store.IsBlobKey(id.Key); ok {
 				if rep.layers == nil {
 					rep.layers = map[string]store.ID{}
@@ -368,7 +367,7 @@ func (w *Workers) removeOrphans(ctx context.Context, rep *ReconcileReport) error
 // and never removed here. A layer that lost its row too (an index rebuild,
 // or the hosted resync after a kill, removes the row of a key whose sidecar
 // is gone) is kept and reported the same when the manifest records of a
-// hosted oci repo name it (Plan S final review I1); when they cannot be
+// hosted oci repo name it; when they cannot be
 // read, every such blob is kept for the pass, which fails closed. An
 // unreferenced layer no manifest names is the blob collection's to judge.
 func (r *ReconcileReport) keepLayer(ctx context.Context, w *Workers, o store.Orphan) bool {
@@ -395,7 +394,7 @@ func (r *ReconcileReport) keepLayer(ctx context.Context, w *Workers, o store.Orp
 }
 
 // readMarked reads, once per pass, the layers the manifest records of the
-// hosted oci repos name (Plan S final review I1). Their files younger than
+// hosted oci repos name. Their files younger than
 // the grace period are not judged: a commit in progress writes a manifest's
 // bytes before its sidecar, and this reads without the collection's lock.
 // A pass whose configuration has a hosted oci repo and no hosted service to
@@ -447,8 +446,8 @@ func (w *Workers) removeOrphan(ctx context.Context, o store.Orphan, rep *Reconci
 }
 
 // hostedWithoutSidecar judges a hosted object whose bytes are there and
-// whose sidecar is not, older than the grace period (Plan P Task 9 review
-// I1). With an index row it was published: a delete that removed the
+// whose sidecar is not, older than the grace period.
+// With an index row it was published: a delete that removed the
 // sidecar and stopped there is finished when its tombstone names the row's
 // sha256 and is no older than the publish; anything else keeps the bytes
 // and the row, reported, since present bytes are never removed whatever
@@ -473,18 +472,17 @@ func (w *Workers) hostedWithoutSidecar(ctx context.Context, o store.Orphan, rep 
 }
 
 // hostedWithoutRow judges a hosted object that has neither sidecar nor index
-// row (Plan P final review I1). A row is written after the sidecar (Plan P
-// ruling R24), so bytes that arrived after the index was built, newer than
-// Index.BuiltAt, are an upload that was never answered, and they go. Older
-// bytes may be a published original whose sidecar was lost before a
-// rebuild, which could then write no row for it: they go only as the end
-// of a delete a crash cut short, its tombstone naming their sha256, and are
-// otherwise kept and reported. A build time the index cannot give, or does
-// not have, keeps them too.
+// row. A row is written after the sidecar, so bytes that arrived after the
+// index was built, newer than Index.BuiltAt, are an upload that was never
+// answered, and they go. Older bytes may be a published original whose sidecar
+// was lost before a rebuild, which could then write no row for it: they go only
+// as the end of a delete a crash cut short, its tombstone naming their sha256,
+// and are otherwise kept and reported. A build time the index cannot give, or
+// does not have, keeps them too.
 func (w *Workers) hostedWithoutRow(ctx context.Context, o store.Orphan, rep *ReconcileReport) {
 	// A row missing because its write failed is no evidence: nothing is
-	// judged by it until the hosted resync has run (Plan Q final review
-	// I2), and the next pass looks again.
+	// judged by it until the hosted resync has run,
+	// and the next pass looks again.
 	if w.deps.Index.HostedStale() {
 		rep.Skipped++
 		return
@@ -517,8 +515,7 @@ func (w *Workers) hostedWithoutRow(ctx context.Context, o store.Orphan, rep *Rec
 }
 
 // keepWithoutSidecar counts and logs a hosted object whose sidecar is gone
-// and whose bytes are kept (Plan P Task 9 review I1, final review I1): sha
-// is its row's, "" when it has none.
+// and whose bytes are kept: sha is its row's, "" when it has none.
 func (w *Workers) keepWithoutSidecar(o store.Orphan, sha string, rep *ReconcileReport) {
 	rep.HostedNoSidecar++
 	rep.lost(o.ID.Repo).noSidecar++
@@ -529,8 +526,8 @@ func (w *Workers) keepWithoutSidecar(o store.Orphan, sha string, rep *ReconcileR
 
 // removeUnanswered removes a hosted object without a sidecar and without a
 // row, an upload that was never answered, through the hosted service, which
-// takes the key's package lock and then its object's lock (Plan P final
-// review I2): the store's own removal checks the file's time, but a publish
+// takes the key's package lock and then its object's lock:
+// the store's own removal checks the file's time, but a publish
 // of the key could otherwise land between that check and the removal.
 // Without the hosted service nothing is removed: the file is counted as
 // skipped, and the next pass looks again.
@@ -567,7 +564,7 @@ func (w *Workers) hasObject(ctx context.Context, id store.ID) (bool, error) {
 
 // finishedDelete asks the hosted service whether a hosted key whose bytes
 // are gone was deleted, its tombstone naming the same sha256, and has it
-// finish that delete (review M2): true means it did, and there is no loss.
+// finish that delete: true means it did, and there is no loss.
 func (w *Workers) finishedDelete(ctx context.Context, id store.ID, sha string, published time.Time, rep *ReconcileReport) bool {
 	if w.deps.Hosted == nil {
 		return false
@@ -585,8 +582,8 @@ func (w *Workers) finishedDelete(ctx context.Context, id store.ID, sha string, p
 }
 
 // keepHostedOrphan counts a hosted sidecar that phase 3 must not remove.
-// A failure to read the index is counted and the walk goes on (Plan P Task
-// 9 review Minor 1): one row the index cannot give must not leave the rest
+// A failure to read the index is counted and the walk goes on:
+// one row the index cannot give must not leave the rest
 // of the store unexamined.
 func (w *Workers) keepHostedOrphan(ctx context.Context, o store.Orphan, rep *ReconcileReport) {
 	if o.Reason == store.ReasonUnreadable {
@@ -646,7 +643,7 @@ func (w *Workers) reconcilePointers(ctx context.Context, rep *ReconcileReport) e
 }
 
 // reportLoss sets kissmirror_hosted_missing_objects for every hosted repo,
-// and raises one event per repo that lost something (Plan P ruling R10):
+// and raises one event per repo that lost something:
 // never one per key, which would push everything else out of the ring of
 // fifty.
 func (w *Workers) reportLoss(rep ReconcileReport) {
@@ -681,7 +678,7 @@ func (w *Workers) reportLoss(rep ReconcileReport) {
 		// accept-missing removes what is gone; a sidecar-less original is
 		// not gone, and only a restore of its sidecar brings it back. The
 		// gauge counts the missing objects only, so it is not named for the
-		// sidecar-less ones, which the log names (Plan P final review F3).
+		// sidecar-less ones, which the log names.
 		see := "see the log and kissmirror_hosted_missing_objects"
 		advice := fmt.Sprintf("restore from a backup, or accept the loss with kissmirror admin reconcile --accept-missing %s", repo)
 		if l.missing+l.unreadable+l.dangling == 0 {

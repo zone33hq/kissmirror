@@ -10,7 +10,7 @@ import (
 
 // A token's scope (hosted spec §7.2): the owner's rights narrowed to the
 // scope's repos, never widened, then capped by read_only; no level on '*';
-// no admin right (Plan P ruling R5).
+// no admin right.
 func TestScopedRights(t *testing.T) {
 	s := newSnapshot(fixture())
 	scoped := func(name string, readOnly bool, repos ...string) Principal {

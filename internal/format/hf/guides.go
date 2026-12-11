@@ -23,7 +23,7 @@ import (
 var guideFiles embed.FS
 
 // snippetSpec declares one unit of a guide. The identifiers are the fixed
-// vocabulary the client matrix runs (AI spec §9.1, survey §9.3).
+// vocabulary the client matrix runs (AI spec §9.1).
 type snippetSpec struct{ id, title, lang string }
 
 type guideSpec struct {
@@ -164,7 +164,7 @@ const (
 	exampleOllamaName  = "smollm2-135m"
 )
 
-// The hosts an egress firewall at the mirror must allow (survey U14, §8.1):
+// The hosts an egress firewall at the mirror must allow:
 // the Hub, and the CDN its large files are redirected to.
 var egressHosts = []string{"huggingface.co", "us.aws.cdn.hf.co"}
 
@@ -185,7 +185,7 @@ type view struct {
 
 	// Exclude's patterns match every case (caseless); Patterns are the same
 	// as a reader reads them, in lower case. EgressSeen are the other hosts
-	// the Hub was seen redirecting files to (the review of Plan U, U-M9).
+	// the Hub was seen redirecting files to.
 	Patterns   []string
 	EgressSeen []string
 
@@ -257,8 +257,7 @@ func newView(d guides.Data) (view, error) {
 // egressSeen are the hosts besides egressHosts that the AI spec's probe saw
 // the Hub redirect files to on 2026-09-28. The client matrix and the live
 // row met only egressHosts; an egress firewall built from the guide lists
-// these too, or the fills of the files served there fail (the review of
-// Plan U, U-M9).
+// these too, or the fills of the files served there fail.
 var egressSeen = []string{"cas-bridge.xethub.hf.co", "cdn-lfs.hf.co", "cdn-lfs-us-1.hf.co"}
 
 // caseless is a file pattern that matches every case of its letters, as
@@ -266,7 +265,7 @@ var egressSeen = []string{"cas-bridge.xethub.hf.co", "cdn-lfs.hf.co", "cdn-lfs-u
 // whatever the case of the file name (classOf), and huggingface_hub matches
 // ignore_patterns and --exclude with fnmatch, which is case-sensitive on
 // Linux: a plain "*.bin" would let MODEL.BIN through to a refusal that
-// stops the download (the review of Plan U, U-M9).
+// stops the download.
 func caseless(pattern string) string {
 	var b strings.Builder
 	for _, r := range pattern {

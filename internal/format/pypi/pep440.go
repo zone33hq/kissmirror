@@ -56,7 +56,7 @@ var (
 // post-release "-N" spelt ".postN", separators made "" before a pre-release
 // and "." before a post- or dev-release, and a local version's separators
 // made ".". A version that is its own canonical form comes back unchanged
-// (hosted spec §8.2, Plan Q ruling Q6).
+// (hosted spec §8.2).
 //
 // Only ASCII is accepted. PEP 440 versions are ASCII, and Python's case-
 // insensitive match would otherwise let a Kelvin sign stand for a "k" in a

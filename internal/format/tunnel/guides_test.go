@@ -128,7 +128,7 @@ func anyContains(l []string, s string) bool {
 	return false
 }
 
-// The snippets the matrix runs verbatim (Plan W task 5). wget's is the
+// The snippets the matrix runs verbatim. wget's is the
 // plain instance's: on a tls instance it has none (tunnel spec §19.1).
 func TestTunnelSnippetsAreFixed(t *testing.T) {
 	d := dataFor(t, true, "api.stripe.com")

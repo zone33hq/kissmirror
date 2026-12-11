@@ -57,7 +57,7 @@ type Late struct {
 	// race against a shutdown does not install an index nobody will close.
 	closed bool
 	// abandoned is set by Abandon: Close then leaves the running mark, so
-	// the next start resyncs the hosted part (Plan S ruling S107).
+	// the next start resyncs the hosted part.
 	abandoned bool
 
 	// filling is the single-flight guard of Fill. It is separate from mu,
@@ -109,7 +109,7 @@ func (l *Late) Delete(repo, upstream, key string) error {
 
 // Names and Ready are the formats' Lister. Without an index there is nothing
 // to list, and Ready says so: a format that lists answers empty and tells the
-// client not to store the answer (Plan C ruling 1).
+// client not to store the answer.
 func (l *Late) Names(repo string) ([]string, error) {
 	if ix := l.get(); ix != nil {
 		return ix.Names(repo)
@@ -281,8 +281,8 @@ func (l *Late) BuiltAt() (time.Time, error) {
 	return time.Time{}, nil
 }
 
-// MarkHostedStale is Index.MarkHostedStale of the index that is open (Plan
-// Q final review I2). Without one, there is nothing to mark: the writes go
+// MarkHostedStale is Index.MarkHostedStale of the index that is open.
+// Without one, there is nothing to mark: the writes go
 // nowhere, and the late open marks the hosted part stale itself (open).
 func (l *Late) MarkHostedStale() error {
 	if ix := l.get(); ix != nil {
@@ -389,8 +389,7 @@ func (l *Late) open(late bool) error {
 	}
 	if late {
 		// The removals of hosted rows and tombstones went nowhere too, and
-		// a rebuild never deletes: the hosted resync removes them (Plan Q
-		// final review I2).
+		// a rebuild never deletes: the hosted resync removes them.
 		if err := ix.MarkHostedStale(); err != nil {
 			l.log.Warn("the index could not record that its hosted part needs a resync; the resync runs in this process all the same", "err", err)
 		}
@@ -423,7 +422,7 @@ func (l *Late) retry(ctx context.Context) {
 // data directory, an index that was replaced, a rebuild that was interrupted,
 // or an index that opened late and so missed every write since the process
 // started. It is exported because the rebuild worker of a later step owns
-// this call (Plan C ruling 1).
+// this call.
 //
 // It reports whether this call was the one that held the guard. One rebuild
 // at a time, and the guard lives here rather than in the worker because this
@@ -484,8 +483,7 @@ func (l *Late) fill(ctx context.Context) {
 // error), and net/http does not stop the handlers it cut. One of them may
 // commit a hosted object once the index is closed, when its row write goes
 // nowhere and HostedIndexFailed marks nothing, so the next start must
-// resync the hosted part as after a kill (Plan S ruling S107, re-review 1
-// M-new-2).
+// resync the hosted part as after a kill.
 func (l *Late) Abandon() {
 	l.mu.Lock()
 	l.abandoned = true

@@ -87,7 +87,7 @@ func waitForSignal() {
 }
 
 // serveZone answers A queries over UDP from a name table, the resolver a
-// tunnel repo's hosts are looked up with (tunnel.resolver, spec ruling 12):
+// tunnel repo's hosts are looked up with (tunnel.resolver):
 // the origin is on a private address, which a real name would not be, and
 // loopback is refused whatever repo asks (tunnel spec §7.2). It is the shape
 // of internal/tunnel's test fixture.

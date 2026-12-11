@@ -338,7 +338,7 @@ func TestIndexVerifyReportsIdentitiesAndTheAuditLog(t *testing.T) {
 	}
 }
 
-// restamp hashes a hosted object before it stamps it (Plan P ruling R26):
+// restamp hashes a hosted object before it stamps it:
 // same-size bytes that are not the ones the sidecar describes, what an
 // overwrite cut between its two renames leaves, stay undescribed and are
 // reported; a hosted object that only lost its time is repaired.

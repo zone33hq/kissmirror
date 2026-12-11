@@ -21,8 +21,8 @@ func wantCode(t *testing.T, what string, err error, code ErrorCode, status int) 
 	}
 }
 
-// Only the canonical spelling of a sha256 digest is accepted (rulings S1
-// and S24); a respelling is refused, never canonicalised.
+// Only the canonical spelling of a sha256 digest is accepted;
+// a respelling is refused, never canonicalised.
 func TestParseDigestPush(t *testing.T) {
 	hex := strings.Repeat("0f", 32)
 	if got, err := ParseDigest("sha256:" + hex); err != nil || got != hex {
@@ -65,8 +65,8 @@ func TestCheckPushName(t *testing.T) {
 		"", "App", "a//b", "a/", "/a", "a/./b", "a/../b", "..", "_gc", "a/_gc", "-a", "a-", "a..b",
 		"a___b", "a/b.json", "b.json", "a.json/b", "x/y.z.json", strings.Repeat("a", maxName+1),
 		"a b", "a\x00", "é",
-		// A segment is a store key's segment (Plan S ruling S83, review 1
-		// I3): 251 to 255 bytes passed, and the store refused them later.
+		// A segment is a store key's segment:
+		// 251 to 255 bytes passed, and the store refused them later.
 		strings.Repeat("a", store.MaxSegment+1), "x/" + strings.Repeat("a", store.MaxSegment+1), strings.Repeat("a", maxName),
 	} {
 		wantCode(t, bad, CheckPushName(bad), CodeNameInvalid, 400)
@@ -74,7 +74,7 @@ func TestCheckPushName(t *testing.T) {
 }
 
 // Every name CheckPushName accepts makes valid store keys and a pointer
-// record key that no other image's can nest in (survey §1.7).
+// record key that no other image's can nest in.
 func TestCheckPushNameKeys(t *testing.T) {
 	hex := strings.Repeat("0f", 32)
 	for _, name := range []string{"a", "a/b", "a/b.jsonx", "a.b/c", strings.Repeat("a", store.MaxSegment),

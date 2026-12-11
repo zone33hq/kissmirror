@@ -42,7 +42,7 @@ type ActSummary struct {
 }
 
 // RowSummary is one workload in one act. Its byte and request figures are
-// those of every repo of its format (ruling R2), so the base images every
+// those of every repo of its format, so the base images every
 // build pulls through the docker repo count in the oci row.
 type RowSummary struct {
 	Workload      string  `json:"workload"`

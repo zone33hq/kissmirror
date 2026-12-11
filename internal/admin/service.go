@@ -56,13 +56,13 @@ var ErrIndexNotReady = errors.New("the index is being rebuilt, so it does not de
 // with the same status (step-3 spec §7: one service, two fronts).
 var ErrUnavailable = errors.New("admin: unavailable")
 
-// RefuseHosted is the refusal of a purge or an invalidate of a hosted repo
-// (Plan P ruling R9), op being "purge" or "invalidate": a hosted object is
-// an original, deleted only by an audited DELETE that leaves a tombstone,
-// or by retention (hosted spec §2, §9), and has no upstream to revalidate
-// against. It wraps ErrInvalid, so the API, the admin UI, the CLI and MCP
-// answer it 400 with its sentence. authz refuses it before it audits the
-// operation; this package refuses it again for any other caller.
+// RefuseHosted is the refusal of a purge or an invalidate of a hosted repo, op
+// being "purge" or "invalidate": a hosted object is an original, deleted only
+// by an audited DELETE that leaves a tombstone, or by retention (hosted spec
+// §2, §9), and has no upstream to revalidate against. It wraps ErrInvalid, so
+// the API, the admin UI, the CLI and MCP answer it 400 with its sentence. authz
+// refuses it before it audits the operation; this package refuses it again for
+// any other caller.
 func RefuseHosted(op, repo string) error {
 	if op == "invalidate" {
 		return invalid("repo %s is hosted: its objects are originals with no upstream to revalidate against", repo)
@@ -123,7 +123,7 @@ func NewService(d Deps) *Operations {
 	return &Operations{d: d}
 }
 
-// Ready reports whether the index describes the store (ruling 2).
+// Ready reports whether the index describes the store.
 func (o *Operations) Ready() bool { return o.d.Index != nil && o.d.Index.Ready() }
 
 // Objects lists the cached objects of one repo, from the index or, when the

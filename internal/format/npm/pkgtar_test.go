@@ -92,7 +92,7 @@ func fixtureTarball(t testing.TB, file string) []byte {
 }
 
 // TestTheTarballsNPMPNPMAndYarnPack reads the tarballs of the captured
-// publishes (survey §3): npm 11, pnpm 12 and yarn berry 4.
+// publishes: npm 11, pnpm 12 and yarn berry 4.
 func TestTheTarballsNPMPNPMAndYarnPack(t *testing.T) {
 	for file, want := range map[string]TarFacts{
 		"npm-demo-lib.json":   {Name: "demo-lib", Version: "2.0.2", FileCount: 3, UnpackedSize: 123},

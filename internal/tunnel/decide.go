@@ -46,7 +46,7 @@ const challenge = "proxy authentication required"
 
 // Decide applies spec §6.1 in its order: the host first, which tells a
 // client without credentials whether a host is on the allowlist and spares
-// it a 407 for a host nobody may reach (ruling 11); then the credentials;
+// it a 407 for a host nobody may reach; then the credentials;
 // then the grants.
 func Decide(ctx context.Context, cfg *config.Config, az Authorizer, req Request) Decision {
 	// The target is client text and is echoed in messages: a CONNECT that
@@ -66,7 +66,7 @@ func Decide(ctx context.Context, cfg *config.Config, az Authorizer, req Request)
 	// A header that is there but empty, or there twice, is worth nothing
 	// and which of two a client meant is not our guess. Any credential
 	// error is final, a well-formed non-token included, whatever anonymous
-	// could do (ruling 9).
+	// could do.
 	var err error
 	switch h := req.ProxyAuthorization; {
 	case len(h) > 1 || len(h) == 1 && h[0] == "":

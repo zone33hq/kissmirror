@@ -1,7 +1,7 @@
 // Package tunnel holds the fixtures of the tunnel rows of the client matrix
 // (tunnel spec §10, §14): a TLS origin the tunnels reach, the test CAs it and
 // the TLS tunnel listener are issued by, and the DNS server KissMirror
-// resolves tunnel hosts with (tunnel.resolver, spec ruling 12). The clients
+// resolves tunnel hosts with (tunnel.resolver). The clients
 // never resolve these names: a CONNECT carries the name, and only KissMirror
 // looks it up.
 package tunnel

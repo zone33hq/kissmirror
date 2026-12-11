@@ -355,8 +355,8 @@ func (g *hostedNPM) held(key string) bool {
 }
 
 // TestHostedPublishesOfNPMPNPMAndYarn replays the three clients' captured
-// publishes (survey §3.1, §3.2), yarn's with its tarball first, and reads
-// them back as the clients install them (Plan R rulings R1, R5, R6, R9): the
+// publishes, yarn's with its tarball first, and reads
+// them back as the clients install them: the
 // full and the abbreviated packuments, a version, the dist-tags and the
 // tarball, each on the base the client used.
 func TestHostedPublishesOfNPMPNPMAndYarn(t *testing.T) {
@@ -450,7 +450,7 @@ func TestHostedPublishesOfNPMPNPMAndYarn(t *testing.T) {
 }
 
 // A packument is revalidated every time and answers 304 until its package
-// changes (Plan R ruling R6); HEAD sends no body.
+// changes; HEAD sends no body.
 func TestHostedPackumentsRevalidate(t *testing.T) {
 	g := newHostedNPM(t)
 	g.publish("@corp/lib", "1.0.0", "latest")
@@ -474,7 +474,7 @@ func TestHostedPackumentsRevalidate(t *testing.T) {
 	}
 }
 
-// Every version is refused a second time (Plan R rulings R3, R4): the same
+// Every version is refused a second time: the same
 // bytes, other bytes, a deleted version, and one that differs by the case
 // of its prerelease, in npm's words, 403, audited, the version kept as it
 // was.
@@ -633,7 +633,7 @@ func (b unreadBody) Read([]byte) (int, error) {
 }
 
 // A body that fails, before its tarball or in it, is counted failed and
-// never audited: it is the client's connection, not a refusal (Plan Q).
+// never audited: it is the client's connection, not a refusal.
 func TestHostedFailedBodiesAreCountedNotAudited(t *testing.T) {
 	g := newHostedNPM(t)
 	body, _ := publishBody(t, "@corp/lib", "1.0.0", "latest")
@@ -662,7 +662,7 @@ type failing struct{}
 func (failing) Read([]byte) (int, error) { return 0, errors.New("connection reset by peer") }
 
 // I2 test: Deprecation and unpublish refusals are audited with correct action
-// and reason (Plan R review I2). Tests that the audit records have the expected
+// and reason. Tests that the audit records have the expected
 // action (ActionDeprecate/ActionUndeprecate) and reason strings.
 func TestHostedDeprecationUnpublishRefusalsAudited(t *testing.T) {
 	g := newHostedNPM(t)
@@ -707,7 +707,7 @@ func TestHostedDeprecationUnpublishRefusalsAudited(t *testing.T) {
 	}
 }
 
-// Anonymous caller on invalid name gets 401 with no audit record (Plan R review I1).
+// Anonymous caller on invalid name gets 401 with no audit record.
 func TestHostedAnonymousOnInvalidNameGets401NoAudit(t *testing.T) {
 	g := newHostedNPM(t)
 	g.audit.take()
@@ -727,7 +727,7 @@ func TestHostedAnonymousOnInvalidNameGets401NoAudit(t *testing.T) {
 	g.wantAudit() // No audit record
 }
 
-// Writer on invalid publish name increments refused uploads count (Plan R review I1).
+// Writer on invalid publish name increments refused uploads count.
 func TestHostedInvalidNamePublishIncrementsRefusedCount(t *testing.T) {
 	g := newHostedNPM(t)
 	body, _ := publishBody(t, "demo", "1.0.0", "latest")
@@ -744,8 +744,7 @@ func TestHostedInvalidNamePublishIncrementsRefusedCount(t *testing.T) {
 }
 
 // TestHostedDeprecateAndUnpublishRefusalsAreAudited tests that SetState and
-// DeleteUnit errors are audited with the correct action and reason (Plan R
-// review I2).
+// DeleteUnit errors are audited with the correct action and reason.
 func TestHostedDeprecateAndUnpublishRefusalsAreAudited(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

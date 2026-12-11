@@ -20,7 +20,7 @@ func withHosted(h *harness) {
 	h.cfg.Repos = append(h.cfg.Repos, &config.Repo{Name: "tools", Format: config.FormatRaw, Type: config.TypeHosted})
 }
 
-// Levels are hosted-aware (Plan P ruling R6): anonymous's '*' reads every
+// Levels are hosted-aware: anonymous's '*' reads every
 // proxy repo but no hosted one, which it reads only when its grants name
 // it; '*' as a whole is "every repo", hosted ones included, once one is
 // configured.
@@ -67,7 +67,7 @@ func TestLevelIsHostedAware(t *testing.T) {
 	}
 }
 
-// The level a method needs (Plan P ruling R7).
+// The level a method needs.
 func TestMethodLevel(t *testing.T) {
 	h := newHarness(t)
 	withHosted(h)
@@ -206,7 +206,7 @@ func TestTokenScope(t *testing.T) {
 	}
 }
 
-// A search is hosted-aware (Plan P ruling R6): a principal whose only '*'
+// A search is hosted-aware: a principal whose only '*'
 // is anonymous's does not get the unfiltered search once a hosted repo is
 // configured, and sees no hosted row, even of a repo no longer configured.
 func TestSearchIsHostedAware(t *testing.T) {
@@ -235,7 +235,7 @@ func TestSearchIsHostedAware(t *testing.T) {
 }
 
 // With no hosted repo configured, anonymous's '*' gets the full search, and
-// still sees no hosted row a removed hosted repo left behind (review M3);
+// still sees no hosted row a removed hosted repo left behind;
 // root sees them.
 func TestFullSearchHidesLeftoverHostedRowsFromAnonymous(t *testing.T) {
 	h := newHarness(t)
@@ -260,7 +260,7 @@ func TestFullSearchHidesLeftoverHostedRowsFromAnonymous(t *testing.T) {
 	}
 }
 
-// Purge and invalidate of a hosted repo are refused (Plan P ruling R9), as
+// Purge and invalidate of a hosted repo are refused, as
 // an invalid request, before anything runs and without an ok record; a
 // caller without the level is refused for that first.
 func TestPurgeAndInvalidateRefuseHosted(t *testing.T) {
@@ -295,7 +295,7 @@ func TestPurgeAndInvalidateRefuseHosted(t *testing.T) {
 
 // Objects of a repo that is not configured as hosted hides the hosted rows
 // it still holds from a principal whose '*' is anonymous's (lane B's open
-// issue, Plan P ruling R6); a principal that reads it as hosted sees them.
+// issue); a principal that reads it as hosted sees them.
 func TestObjectsHidesHostedRowsOfAnUnconfiguredRepo(t *testing.T) {
 	h := newHarness(t)
 	withHosted(h)
@@ -334,9 +334,9 @@ func TestRequireAdmin(t *testing.T) {
 }
 
 // A request's level is its method's, but for npm's dist-tag removal on a
-// hosted npm repo, which needs write (Plan R ruling R12): a DELETE of
+// hosted npm repo, which needs write: a DELETE of
 // /-/package/<name>/dist-tags/<tag>, the name scoped or not; and for npm's
-// audit and search POSTs there, which read (ruling R31). Anything else of
+// audit and search POSTs there, which read. Anything else of
 // that repo, and the same path on another repo, is its method's.
 func TestRequestLevel(t *testing.T) {
 	h := newHarness(t)
@@ -364,7 +364,7 @@ func TestRequestLevel(t *testing.T) {
 		{"tools", http.MethodDelete, "/tools/-/package/demo/dist-tags/beta", auth.Delete},
 		{"npm", http.MethodDelete, "/npm/-/package/demo/dist-tags/beta", auth.Read},
 		// npm install's bulk audit and npm search POST on every repo they
-		// meet: on a hosted npm repo they read (Plan R ruling R31), and the
+		// meet: on a hosted npm repo they read, and the
 		// format answers them 404, which npm install takes quietly.
 		{"js", http.MethodPost, "/js/-/npm/v1/security/advisories/bulk", auth.Read},
 		{"js", http.MethodPost, "/js/-/npm/v1/security/audits/quick", auth.Read},
@@ -379,7 +379,7 @@ func TestRequestLevel(t *testing.T) {
 		{"js", http.MethodPost, "/js/-/npm/v1/security/../../../demo", auth.Write},
 		{"tools", http.MethodPost, "/tools/-/npm/v1/security/advisories/bulk", auth.Write},
 		// The DELETE of a blob upload session of a hosted oci repo cancels
-		// a push: write (Plan S ruling S4), by either route; anything else
+		// a push: write, by either route; anything else
 		// it deletes needs delete.
 		{"apps", http.MethodDelete, "/v2/apps/app/blobs/uploads/0f1e2d3c-0000-4000-8000-000000000000", auth.Write},
 		{"apps", http.MethodDelete, "/v2/org/app/blobs/uploads/abc", auth.Write},

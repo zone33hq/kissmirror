@@ -148,7 +148,7 @@ func TestAcceptMissing(t *testing.T) {
 }
 
 // The record of an accept-missing names what was removed, not only what it
-// meant to remove (review M8): a candidate restored between the look and its
+// meant to remove: a candidate restored between the look and its
 // turn is kept, and the "done" record does not name it.
 func TestAcceptMissingAuditsWhatItRemoved(t *testing.T) {
 	g := newRig(t)
@@ -197,7 +197,7 @@ func TestAcceptMissingAuditsWhatItRemoved(t *testing.T) {
 
 // accept-missing never removes bytes that are there, whatever their sidecar
 // says: an object whose sidecar cannot be read, or that has none, is not a
-// loss, and it stays with its sidecar and its row (Plan P re-review N2).
+// loss, and it stays with its sidecar and its row.
 func TestAcceptMissingKeepsBytesThatAreThere(t *testing.T) {
 	g := newRig(t)
 	g.mustPublish("d/unreadable", "original")
@@ -234,8 +234,8 @@ func TestAcceptMissingKeepsBytesThatAreThere(t *testing.T) {
 	}
 }
 
-// A tombstone older than the publish is no delete to finish (Plan P
-// re-review N3): in a repo that allows overwriting, the same bytes published
+// A tombstone older than the publish is no delete to finish:
+// in a repo that allows overwriting, the same bytes published
 // again after a delete, whose tombstone's removal a crash lost, and then
 // lost, are data loss, whether the sidecar or only the row says when they
 // were published. A tombstone as late as the publish is a delete cut short.
@@ -316,8 +316,8 @@ func (g *rig) strayObject(key, body string) store.Orphan {
 	return store.Orphan{Path: path, Reason: store.ReasonNoSidecar, ModTime: fi.ModTime(), Hosted: true, ID: g.id(key)}
 }
 
-// RemoveUnanswered takes the key's package lock before it looks (Plan P
-// final review I2): while a publish of the key holds it, the removal waits,
+// RemoveUnanswered takes the key's package lock before it looks:
+// while a publish of the key holds it, the removal waits,
 // and a publish that commits in the meantime keeps its bytes. Once the lock
 // is free, an object still without its sidecar goes.
 func TestRemoveUnansweredWaitsForThePackageLock(t *testing.T) {
@@ -378,8 +378,8 @@ func TestRemoveUnansweredWaitsForThePackageLock(t *testing.T) {
 }
 
 // The planned record of accept-missing names the held keys whose hold goes
-// with their sidecar, by their row or, without one, by their sidecar (Plan
-// P final review F5); a repo with no held loss has no such list.
+// with their sidecar, by their row or, without one, by their sidecar;
+// a repo with no held loss has no such list.
 func TestAcceptMissingNamesTheHeldKeysItClears(t *testing.T) {
 	g := newRig(t)
 	for _, key := range []string{"a.txt", "b.txt", "c.txt"} {

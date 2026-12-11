@@ -20,13 +20,13 @@ import (
 // The retention pages (hosted spec §9.4, §9.5): the hosted repos with what
 // their next pass deletes, and one repo's plan, unit by unit, with a hold or
 // a release per unit and "run now", and for a pypi repo a yank or an unyank
-// per version (§8.2, Plan Q ruling Q13). An npm repo's page shows each
-// version's dist-tags and deprecation (Plan R rulings R10, R13), which the
+// per version (§8.2). An npm repo's page shows each
+// version's dist-tags and deprecation, which the
 // clients change (npm dist-tag, npm deprecate), so it has no form for them.
 // An oci repo's page shows each tag and each untagged manifest by its image
 // and its tag or digest, how long a manifest has been untagged and what
-// keeps it (Plan S rulings S12, S13), and says that layers go by the blob
-// collection, which the plan does not preview (ruling S6); tags are the
+// keeps it, and says that layers go by the blob
+// collection, which the plan does not preview; tags are the
 // clients', and an admin's delete is `kissmirror oci delete`, so it has no
 // form for them either.
 // Admin only (§7.1); the operations are hostedapi.Ops', which check the
@@ -190,7 +190,7 @@ func (u *UI) retentionRepo(w http.ResponseWriter, r *http.Request, v *visit) {
 }
 
 // runNotice says what a pass run from the page did, and for an oci repo
-// what its blob collection removed (Plan S rulings S6, S31).
+// what its blob collection removed.
 func runNotice(rep hosted.RetentionReport, oci bool) string {
 	if rep.Stopped {
 		return fmt.Sprintf("The safety valve stopped the pass: it would delete %s of %d. Nothing was deleted; run it again with the confirmation if the plan is right.",
@@ -265,7 +265,7 @@ func (u *UI) retentionPage(w http.ResponseWriter, r *http.Request, v *visit, nam
 // whole digest is its title, and the unit's name what its forms post.
 const ociShort = 12
 
-// ociRow fills the OCI columns of a unit's row (Plan S rulings S12, S13):
+// ociRow fills the OCI columns of a unit's row:
 // the image, the tag or the digest cut short, the age of an untagged
 // manifest as how long it has been untagged, and what keeps it; a hold is
 // the hold column's.

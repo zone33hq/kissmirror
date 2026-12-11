@@ -66,7 +66,7 @@ func (s *Service) DanglingPointers(ctx context.Context, repo *config.Repo) ([]in
 	return out, nil
 }
 
-// FinishDeleted finishes a delete that stopped half way (review M2): a
+// FinishDeleted finishes a delete that stopped half way: a
 // hosted key whose bytes are gone, whose tombstone stands and names the same
 // sha256 as its sidecar (or, the sidecar gone too, as its index row: rowSHA
 // and rowPublishedAt, "" and zero when there is none), was deleted, audited,
@@ -79,14 +79,14 @@ func (s *Service) DanglingPointers(ctx context.Context, repo *config.Repo) ([]in
 // A key of a hosted oci repo has no tombstone: finishOCIDelete judges it.
 //
 // Reconcile also calls it for a hosted object whose bytes are there and
-// whose sidecar is not, with a row (Plan P Task 9 review I1): a delete
+// whose sidecar is not, with a row: a delete
 // removes the sidecar first, so a crash can leave the bytes and the row
 // behind the tombstone. With the tombstone naming the row's sha256, and no
 // older than its publish, the bytes and the row go too
 // (Engine.DeleteHostedWithoutSidecar); without, nothing goes, since present
 // bytes are never removed whatever their sidecar says (hosted spec §14).
 //
-// The tombstone must also be as late as the publish (Plan P re-review N3): in
+// The tombstone must also be as late as the publish: in
 // a repo that allows overwriting, the same bytes published again after a
 // delete leave a stale tombstone behind when its removal fails, and the loss
 // of that later publish is data loss, not a delete to finish. The tombstone
@@ -129,9 +129,9 @@ func (s *Service) FinishDeleted(ctx context.Context, id store.ID, rowSHA string,
 		return false, nil
 	}
 	if sidecarGone {
-		// The delete removed the sidecar and stopped before the bytes
-		// (Plan P Task 9 review I1): the row and the tombstone agree on
-		// what was deleted, so the bytes still there are its.
+		// The delete removed the sidecar and stopped before the bytes: the row
+		// and the tombstone agree on what was deleted, so the bytes still there
+		// are its.
 		there, err := s.d.Store.HasObject(ctx, id)
 		if err != nil {
 			return false, fmt.Errorf("hosted: %w", err)
@@ -156,14 +156,13 @@ func (s *Service) FinishDeleted(ctx context.Context, id store.ID, rowSHA string,
 }
 
 // finishOCIDelete is FinishDeleted for a key of a hosted oci repo, which
-// leaves no tombstone to vouch for a delete (Plan S ruling S2), the key's
-// package lock held (Plan S ruling S88, review 1 m2): a delete removes the
-// sidecar, then the bytes, then the row, so a row whose sidecar and bytes
-// are both gone is a delete cut short, and the row goes. A sidecar that
-// stands, readable or not, over bytes that are gone is a loss, kept and
-// reported; bytes that are there are never removed here. A layer's bytes
-// are looked for in the shared blobs/ tree too, whether or not its
-// reference sidecar is there (Store.HasObject, Plan S ruling S105): a
+// leaves no tombstone to vouch for a delete, the key's
+// package lock held: a delete removes the sidecar, then the bytes, then the
+// row, so a row whose sidecar and bytes are both gone is a delete cut short,
+// and the row goes. A sidecar that stands, readable or not, over bytes that are
+// gone is a loss, kept and reported; bytes that are there are never removed
+// here. A layer's bytes are looked for in the shared blobs/ tree too, whether
+// or not its reference sidecar is there (Store.HasObject): a
 // layer that lost only its sidecar is reported, and an unreferenced one
 // whose bytes stand is the blob collection's to judge.
 func (s *Service) finishOCIDelete(ctx context.Context, id store.ID) (bool, error) {
@@ -185,12 +184,11 @@ func (s *Service) finishOCIDelete(ctx context.Context, id store.ID) (bool, error
 // RemoveUnanswered removes a hosted object without a sidecar that reconcile
 // judged an upload never answered (hosted spec §11), and reports whether it
 // did. It takes the key's package lock, then, inside
-// Engine.RemoveHostedOrphan, the object's lock, the order of every write
-// (Plan P final review I2): a publish of the key holds the package lock
-// from its checks to its commit, so the bytes cannot be replaced and
-// described between the look and the removal. Under both locks the sidecar
-// must still be absent and the file's time still o's; a file written again
-// since is store.ErrOrphanChanged, and is left alone.
+// Engine.RemoveHostedOrphan, the object's lock, the order of every write: a
+// publish of the key holds the package lock from its checks to its commit, so
+// the bytes cannot be replaced and described between the look and the removal.
+// Under both locks the sidecar must still be absent and the file's time still
+// o's; a file written again since is store.ErrOrphanChanged, and is left alone.
 func (s *Service) RemoveUnanswered(ctx context.Context, o store.Orphan) (done bool, err error) {
 	if !o.Hosted || !o.ID.Hosted() {
 		return false, nil
@@ -202,8 +200,8 @@ func (s *Service) RemoveUnanswered(ctx context.Context, o store.Orphan) (done bo
 }
 
 // FinishDeletedWithoutRow finishes a delete a crash cut short after the
-// sidecar went, when the index has no row to say what the bytes were (Plan P
-// final review I1): an index rebuilt since writes no row for an object
+// sidecar went, when the index has no row to say what the bytes were:
+// an index rebuilt since writes no row for an object
 // without a sidecar. Under the key's package lock the tombstone is read,
 // the sidecar must still be absent, and the bytes are hashed: only when the
 // tombstone names that sha256, and is no older than the file's time (the
@@ -296,7 +294,7 @@ type AcceptReport struct {
 // the meantime, or a commit in progress, stays. A second record then names
 // what was removed (stage "done", or failed with the error), since a
 // candidate restored in between is kept and the first record alone would
-// name it as accepted (review M8). No tombstone is written: the key was not
+// name it as accepted. No tombstone is written: the key was not
 // deleted by anybody.
 func (s *Service) AcceptMissing(ctx context.Context, c authz.Caller, repo *config.Repo) (AcceptReport, error) {
 	rep := AcceptReport{Repo: repo.Name}
@@ -324,7 +322,7 @@ func (s *Service) AcceptMissing(ctx context.Context, c authz.Caller, repo *confi
 	}
 	// A held object's loss is accepted like any other, and its hold goes
 	// with its sidecar: the record names those keys, so that clearing a
-	// hold is never silent (Plan P final review F5).
+	// hold is never silent.
 	if len(held) > 0 {
 		if len(held) > maxListedKeys {
 			held, detail["held_truncated"] = held[:maxListedKeys], true
@@ -399,8 +397,7 @@ func (s *Service) lostObjects(ctx context.Context, repo string) (out, held []str
 			}
 			// Only bytes that are not there are lost: an object whose
 			// sidecar cannot be read, or that does not carry its stamp, is
-			// there, and accepting its loss would destroy it (Plan P
-			// re-review N2).
+			// there, and accepting its loss would destroy it.
 			there, err := s.d.Store.HasObject(ctx, store.ID{Repo: repo, Upstream: store.HostedUpstream, Key: row.Key})
 			if err != nil {
 				return nil, nil, fmt.Errorf("hosted: %w", err)
@@ -455,16 +452,15 @@ func (s *Service) removeDangling(ctx context.Context, repo *config.Repo, p index
 	}
 	s.gens.bump(repo.Name, p.Scope)
 	// A pointer row left behind is the hosted resync's to remove, as every
-	// other failed hosted index write is (Plan Q final review I2; Plan S,
-	// an R gap: this one was only logged).
+	// other failed hosted index write is (an R gap: this one was only logged).
 	s.d.Engine.HostedIndexFailed("delete pointer", store.ID{Repo: repo.Name, Upstream: store.HostedUpstream, Key: store.PointerKey(repo.Name, p.Kind, p.Scope, p.Name)},
 		s.d.Index.DeletePointer(repo.Name, p.Kind, p.Scope, p.Name))
 	return true, nil
 }
 
-// bumpIf bumps a package's generation when a removal of reconcile's was made
-// (Plan Q ruling Q12): the repo's root listing reads the index rows it
-// removed. It runs deferred, under the package lock.
+// bumpIf bumps a package's generation when a removal of reconcile's was made:
+// the repo's root listing reads the index rows it removed. It runs deferred,
+// under the package lock.
 func (s *Service) bumpIf(done *bool, repo, pkg string) {
 	if *done {
 		s.gens.bump(repo, pkg)

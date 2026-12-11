@@ -7,8 +7,8 @@ import (
 	"github.com/zone33hq/kissmirror/internal/admin/hostedapi"
 )
 
-// The commands of hosted pypi repos (hosted spec §8.2, Plan Q rulings Q13,
-// Q33): `pypi yank`, `pypi unyank` and `pypi delete`. PyPI has no client
+// The commands of hosted pypi repos (hosted spec §8.2):
+// `pypi yank`, `pypi unyank` and `pypi delete`. PyPI has no client
 // API for a yank, so it is an operator's, through the admin socket like
 // `hold`; the running instance's hosted service marks every file of the
 // release and audits it. A client deletes a file (DELETE of its URL, the

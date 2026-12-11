@@ -159,7 +159,7 @@ func TestAScopedNameInAllThreeEncodings(t *testing.T) {
 // TestTheClientRevalidatesWithItsETag is npm spec §4.2: the ETag is derived
 // from the rendered body, so a client's If-None-Match answers 304, and the
 // cap on max-age is PyPI's. The body is the one rendered copy with the
-// client's base put in (review 1 C1): the ETag is the sha256 of that copy's
+// client's base put in: the ETag is the sha256 of that copy's
 // sha256 and the base, the same for a host every time, across restarts
 // too, and another for another host.
 func TestTheClientRevalidatesWithItsETag(t *testing.T) {

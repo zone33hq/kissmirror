@@ -327,7 +327,7 @@ func TestServiceAccountsAndGroups(t *testing.T) {
 	must(t, h.s.SetServiceAccountGroups(ctx, root, "build", nil))
 	checkRecord(t, h.last(t), "root", audit.ActionSAGroups, "sa:build", audit.ResultOK)
 
-	// Members are set from the group's side too (ruling 1).
+	// Members are set from the group's side too.
 	must(t, h.s.SetGroupMembers(ctx, root, "ci", []string{"alice", "build"}))
 	r = h.last(t)
 	checkRecord(t, r, "root", audit.ActionGroupMembers, "group:ci", audit.ResultOK)
@@ -541,7 +541,7 @@ func (s *revertFails) Apply(ctx context.Context, ch auth.Change) error {
 }
 
 // A granting change whose record cannot be written, and whose undo fails
-// too, is applied with no record (auth spec §8.4, final review): the log
+// too, is applied with no record (auth spec §8.4): the log
 // stream gets it at error level through Unrecorded, which raises the event,
 // and the error says it is applied, unrecorded and not undone, never that
 // the change was not made.

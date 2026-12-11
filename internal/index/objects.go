@@ -34,7 +34,7 @@ type Row struct {
 	Hold        string
 	// StateReason is why the state was set, and Summary the record's
 	// summary, compacted and HTML-escaped, "" when it has none: what a hosted pypi page shows
-	// of a file besides its name and hash (Plan Q ruling Q20), so that a page
+	// of a file besides its name and hash, so that a page
 	// is rendered from the index without reading a sidecar.
 	StateReason string
 	Summary     string

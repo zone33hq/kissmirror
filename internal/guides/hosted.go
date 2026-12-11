@@ -5,8 +5,7 @@ import (
 	"text/template"
 )
 
-// HostedPath is the Hosted guide's page, beside the Tokens guide (Plan P
-// ruling R23).
+// HostedPath is the Hosted guide's page, beside the Tokens guide.
 const HostedPath = Path + "hosted"
 
 //go:embed hosted.tmpl
@@ -29,7 +28,7 @@ var hostedSnippets = []pageSnippet{
 }
 
 // HostedGuide is the guide of every hosted repo, whatever its format
-// (hosted spec §10, Plan P ruling R23): publishing with tokens scoped by
+// (hosted spec §10): publishing with tokens scoped by
 // --repos, laying repos out by lifecycle, retention and its dry run, backups
 // of what is an original, and the token /_metrics needs once a hosted repo
 // exists. d.Repo is not read.

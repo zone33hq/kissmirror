@@ -54,7 +54,7 @@ type pkgColdResults struct {
 	Installs int `json:"installs"`
 	Failed   int `json:"failed"` // installs
 	// PrepareFailed counts the clients whose update (prepare) failed,
-	// apart from the installs (review 1 M4).
+	// apart from the installs.
 	PrepareFailed     int     `json:"prepare_failed"`
 	InstallP50Seconds float64 `json:"install_p50_seconds"`
 	InstallP95Seconds float64 `json:"install_p95_seconds"`
@@ -76,7 +76,7 @@ type pkgColdResults struct {
 	// Missing lists the round's paths never fetched, and Unexpected the
 	// paths the upstream answered that the round does not name: with some
 	// round paths fetched and others not, they are what the mirror asked
-	// for instead (review 1 I4).
+	// for instead.
 	Missing    []string    `json:"missing,omitempty"`
 	Unexpected []overFetch `json:"unexpected,omitempty"`
 	// Heads are the HEADs the upstream answered on the round's paths:

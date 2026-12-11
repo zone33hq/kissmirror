@@ -360,7 +360,7 @@ func TestServeAdminUI(t *testing.T) {
 	// ran it. A form without the session's token, a form from another site
 	// with the cookie (acceptance 5). A cross-site navigation is not refused
 	// by its headers but arrives without the cookie, which SameSite=Strict
-	// keeps off it, and is sent to the login (the review's ruling M4).
+	// keeps off it, and is sent to the login.
 	_, body = op.get("/_admin/cleanup")
 	token := csrfOf(t, body)
 	if resp, _ := op.post("/_admin/cleanup", url.Values{"csrf": {"not-the-token"}}); resp.StatusCode != http.StatusForbidden {
@@ -623,8 +623,7 @@ func TestWarnPlainHTTP(t *testing.T) {
 	}{
 		{"the UI over plain HTTP", uiPassword, false, false, config.TLS{}, nil, true},
 		{"tokens over plain HTTP", "", true, false, config.TLS{}, nil, true},
-		// Users sign in with passwords, with no root password and no token
-		// (final review).
+		// Users sign in with passwords, with no root password and no token.
 		{"users over plain HTTP", "", false, true, config.TLS{}, nil, true},
 		{"users over TLS", "", false, true, config.TLS{Cert: "/c.pem", Key: "/k.pem"}, nil, false},
 		{"the UI over TLS", uiPassword, true, false, config.TLS{Cert: "/c.pem", Key: "/k.pem"}, nil, false},

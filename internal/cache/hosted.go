@@ -12,7 +12,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// The primitives of hosted repos (hosted spec §6, Plan P ruling R15). The
+// The primitives of hosted repos (hosted spec §6). The
 // hosted package owns the upload pipeline; the engine keeps what must stay
 // under its locks, and what formats must not reach: the package lock, the
 // commit of a staged file, the delete of a hosted object, and serving one.
@@ -51,7 +51,7 @@ func (e *Engine) ServeStored(w http.ResponseWriter, r *http.Request, id store.ID
 }
 
 // ServeStoredTag is ServeStored for a manifest of a hosted oci repo asked
-// for by tag (Plan S ruling S18): the tag moves, so the answer is no-cache,
+// for by tag: the tag moves, so the answer is no-cache,
 // as a proxy repo's manifest by tag is, and keeps Docker-Content-Digest
 // and its ETag, the digest, for a cache in front to revalidate it.
 func (e *Engine) ServeStoredTag(w http.ResponseWriter, r *http.Request, id store.ID) (Outcome, bool) {
@@ -76,7 +76,7 @@ func (e *Engine) CommitStaged(ctx context.Context, id store.ID, tmp *os.File, m 
 		store.Discard(tmp)
 		return fmt.Errorf("cache: commit %s: a hosted object needs its record", id)
 	}
-	// A publish is not a use (hosted spec §9.1, Plan P final review M1):
+	// A publish is not a use (hosted spec §9.1):
 	// the row's last access is the zero time, "never used", which only a
 	// download's access stamp moves, and an overwrite keeps the one it had.
 	defer e.keys.Lock(id)()
@@ -110,14 +110,13 @@ func (e *Engine) DeleteHosted(ctx context.Context, id store.ID) error {
 // edit gets the sidecar as the store holds it and changes it in place; an
 // error from it changes nothing and is returned as it is. A missing object is
 // store.ErrNotFound. An object that does not carry its sidecar's stamp gets
-// its record changed all the same (Plan P re-review N4): a hold must not
+// its record changed all the same: a hold must not
 // wait for `index restamp`, and the sidecar keeps the stamp it had, so the
 // object stays undescribed and unserved until it is repaired.
 //
 // The row keeps its last access: the one written is the zero time, and the
 // index keeps the later of the two, so that a hold, a release or a change
-// of state is never counted as a use by keep_if_used_days (hosted spec
-// §9.1, Plan P final review M1).
+// of state is never counted as a use by keep_if_used_days (hosted spec §9.1).
 func (e *Engine) UpdateHosted(ctx context.Context, id store.ID, edit func(m *store.Meta) error) error {
 	if !id.Hosted() {
 		return fmt.Errorf("%w: %s", ErrNotHosted, id)
@@ -150,13 +149,12 @@ var _ hostedStaleMarker = (*index.Late)(nil) // the index of a running server
 // object: a row, a row's removal, a tombstone, a tombstone's removal. The
 // write follows the sidecar or the record, which is the truth, so the
 // operation stands; but the checks that refuse a publish from the index
-// (the identity of a file, the state of its release: Plan Q rulings Q28,
-// Q31) would pass on what it failed to say, and a unit operation would act
-// on a row that is not the store's. So a failure is logged and counted,
-// and the hosted part of the index marked stale (Plan Q final review I2):
-// the hosted checks refuse until the hosted resync restores it, while the
-// proxy side (cleanup, the disk watch, search, the proxy listings) goes on
-// as before. A nil err is nothing.
+// (the identity of a file, the state of its release) would pass on what it
+// failed to say, and a unit operation would act on a row that is not the
+// store's. So a failure is logged and counted, and the hosted part of the index
+// marked stale: the hosted checks refuse until the hosted resync restores it,
+// while the proxy side (cleanup, the disk watch, search, the proxy listings)
+// goes on as before. A nil err is nothing.
 func (e *Engine) HostedIndexFailed(op string, id store.ID, err error) {
 	if err == nil {
 		return
@@ -173,7 +171,7 @@ func (e *Engine) HostedIndexFailed(op string, id store.ID, err error) {
 // ReindexHosted writes the index row of one hosted object as the store
 // has it, under the object's lock, which every other write of the row
 // takes: what the hosted resync does for each object it finds and each
-// row it reads (Plan Q final review I2). A described object gets its row,
+// row it reads. A described object gets its row,
 // with its last access kept (the zero time written, the later of the two
 // kept, hosted spec §9.1); a key whose sidecar is gone loses its row, the
 // ghost of a delete whose row removal failed. A key whose sidecar stands
@@ -181,7 +179,7 @@ func (e *Engine) HostedIndexFailed(op string, id store.ID, err error) {
 // has: reconcile and accept-missing judge those (hosted spec §11). A
 // sidecar or an object the store cannot read at all (a file it may not
 // open) keeps its row too, and the error wraps store.ErrUnexamined, which
-// the resync counts and passes over (Plan R ruling R18). A failed index
+// the resync counts and passes over. A failed index
 // write is returned, not marked: the resync that called it does not clear
 // the mark.
 func (e *Engine) ReindexHosted(ctx context.Context, id store.ID) error {
@@ -215,12 +213,11 @@ func (e *Engine) ReindexHosted(ctx context.Context, id store.ID) error {
 // object whose bytes are gone, and reports whether it did: what `kissmirror
 // admin reconcile --accept-missing` accepts as lost (hosted spec §11). The
 // look and the removal happen under the object's lock, so that a commit in
-// progress is never taken for a loss (a hosted commit renames its object
-// before its sidecar, Plan P ruling R24, and an overwrite's old sidecar
-// stands over the new bytes until the new one lands). Bytes that are there
-// are left alone, described or not, and whatever their sidecar says: the
-// look is at the object's path (Plan P re-review N2), since Stat answers
-// "not found" for bytes whose sidecar it cannot read.
+// progress is never taken for a loss (a hosted commit renames its object before
+// its sidecar, and an overwrite's old sidecar stands over the new bytes until
+// the new one lands). Bytes that are there are left alone, described or not,
+// and whatever their sidecar says: the look is at the object's path, since Stat
+// answers "not found" for bytes whose sidecar it cannot read.
 func (e *Engine) DeleteHostedIfGone(ctx context.Context, id store.ID) (bool, error) {
 	if !id.Hosted() {
 		return false, fmt.Errorf("%w: %s", ErrNotHosted, id)
@@ -234,7 +231,7 @@ func (e *Engine) DeleteHostedIfGone(ctx context.Context, id store.ID) (bool, err
 		return false, err
 	}
 	// The object is gone whatever the index says: a row that could not be
-	// removed is the hosted resync's to remove (Plan Q final review I2).
+	// removed is the hosted resync's to remove.
 	e.HostedIndexFailed("delete", id, e.index.Delete(id.Repo, id.Upstream, id.Key))
 	return true, nil
 }
@@ -242,13 +239,12 @@ func (e *Engine) DeleteHostedIfGone(ctx context.Context, id store.ID) (bool, err
 // DeleteHostedWithoutSidecar removes the bytes and the index row of a hosted
 // object whose sidecar is gone, and reports whether it did: the last step of
 // an audited delete that a crash cut short after the sidecar went (a hosted
-// delete removes the sidecar first, Plan P ruling R24). Only
-// hosted.Service.FinishDeleted calls it, under the key's package lock, once
-// the key's tombstone has named its row's sha256 (Plan P Task 9 review I1):
-// present bytes are otherwise never removed, whatever their sidecar says.
-// The sidecar is looked at again under the object's lock: one that is there,
-// readable or not, keeps everything. A store that cannot read a sidecar
-// alone keeps everything too.
+// delete removes the sidecar first). Only hosted.Service.FinishDeleted calls
+// it, under the key's package lock, once the key's tombstone has named its
+// row's sha256: present bytes are otherwise never removed, whatever their
+// sidecar says. The sidecar is looked at again under the object's lock: one
+// that is there, readable or not, keeps everything. A store that cannot read a
+// sidecar alone keeps everything too.
 func (e *Engine) DeleteHostedWithoutSidecar(ctx context.Context, id store.ID) (bool, error) {
 	if !id.Hosted() {
 		return false, fmt.Errorf("%w: %s", ErrNotHosted, id)
@@ -269,7 +265,7 @@ func (e *Engine) DeleteHostedWithoutSidecar(ctx context.Context, id store.ID) (b
 		return false, err
 	}
 	// The object is gone whatever the index says: a row that could not be
-	// removed is the hosted resync's to remove (Plan Q final review I2).
+	// removed is the hosted resync's to remove.
 	e.HostedIndexFailed("delete", id, e.index.Delete(id.Repo, id.Upstream, id.Key))
 	return true, nil
 }
@@ -277,7 +273,7 @@ func (e *Engine) DeleteHostedWithoutSidecar(ctx context.Context, id store.ID) (b
 // RemoveHostedOrphan removes a hosted object that has no sidecar and that
 // reconcile reported (o, from Store.Orphans), and reports whether it did:
 // an upload that was never answered, or the bytes of a delete a crash cut
-// short (Plan P final review I2). Only hosted.Service calls it, under the
+// short. Only hosted.Service calls it, under the
 // key's package lock; the object's lock is taken here, and under it the
 // sidecar is looked at again: one that is there, readable or not, keeps
 // the bytes, since a commit has described them in the meantime. The store
@@ -337,8 +333,8 @@ func (e *Engine) objectThere(ctx context.Context, id store.ID) (bool, error) {
 }
 
 // LinkHosted writes the reference of a hosted OCI repo to a blob the store
-// already holds and indexes it, under the object's lock (Plan S, hosted spec
-// §8.4): a cross-repo mount, which copies no byte. m must carry the record
+// already holds and indexes it, under the object's lock (hosted spec §8.4):
+// a cross-repo mount, which copies no byte. m must carry the record
 // of who mounted it and the blob's size; the store refuses bytes of another
 // size (store.ErrNotFound), and a key that is not the blob's digest
 // (store.ErrConflict). Whether the mount is allowed is the caller's check,
