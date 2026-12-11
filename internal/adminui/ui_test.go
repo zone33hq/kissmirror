@@ -341,6 +341,25 @@ func TestSignInRateLimit(t *testing.T) {
 	}
 }
 
+// A sign-in of one's own forgives one's own attempts, not the guesses the
+// same address made at root: otherwise any account holder could try five
+// passwords for root, sign in, and start again (auth spec §19).
+func TestOwnSignInDoesNotForgiveGuessesAtRoot(t *testing.T) {
+	g := newRig(t, func(d *Deps) { d.LimiterWait = 3 * time.Second })
+	pw := g.user("mallory")
+	for range failureLimit {
+		g.post("/_admin/login", nil, url.Values{"name": {"root"}, "password": {"wrong"}})
+	}
+	g.signInAs("mallory", pw)
+	if w := g.recordedWaits(); len(w) != 1 {
+		t.Fatalf("mallory's own sign-in, the sixth attempt, waited %v, want one wait", w)
+	}
+	g.post("/_admin/login", nil, url.Values{"name": {"root"}, "password": {"wrong"}})
+	if w := g.recordedWaits(); len(w) != 2 {
+		t.Fatalf("a guess at root after mallory's sign-in waited %v, want a second wait", w)
+	}
+}
+
 // Past a handful of attempts queued from one address, the next one is
 // answered at once with 429 rather than parked.
 func TestSignInQueueIsBounded(t *testing.T) {

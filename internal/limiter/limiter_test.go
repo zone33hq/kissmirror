@@ -52,16 +52,16 @@ func TestLimiterWaitsAfterFiveFailures(t *testing.T) {
 	c := newClock()
 	l, waits := newTestLimiter(c, 10*time.Second)
 	for i := range failureLimit {
-		if err := l.Hold(ctx, "192.0.2.7"); err != nil {
+		if err := l.Hold(ctx, "192.0.2.7", ""); err != nil {
 			t.Fatalf("attempt %d: %v", i+1, err)
 		}
-		l.Failed("192.0.2.7")
+		l.Failed("192.0.2.7", "")
 		c.advance(time.Minute)
 	}
 	if len(*waits) != 0 {
 		t.Fatalf("the first five attempts waited: %v", *waits)
 	}
-	if err := l.Hold(ctx, "192.0.2.7"); err != nil {
+	if err := l.Hold(ctx, "192.0.2.7", ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(*waits) != 1 || (*waits)[0] != 10*time.Second {
@@ -75,10 +75,10 @@ func TestLimiterIsPerAddress(t *testing.T) {
 	c := newClock()
 	l, waits := newTestLimiter(c, 10*time.Second)
 	for range failureLimit {
-		l.Hold(ctx, "192.0.2.7")
-		l.Failed("192.0.2.7")
+		l.Hold(ctx, "192.0.2.7", "")
+		l.Failed("192.0.2.7", "")
 	}
-	if err := l.Hold(ctx, "192.0.2.8"); err != nil || len(*waits) != 0 {
+	if err := l.Hold(ctx, "192.0.2.8", ""); err != nil || len(*waits) != 0 {
 		t.Fatalf("another address waited: %v, %v", err, *waits)
 	}
 }
@@ -87,13 +87,13 @@ func TestLimiterResetsOnSuccess(t *testing.T) {
 	c := newClock()
 	l, waits := newTestLimiter(c, 10*time.Second)
 	for range failureLimit {
-		l.Hold(ctx, "192.0.2.7")
-		l.Failed("192.0.2.7")
+		l.Hold(ctx, "192.0.2.7", "")
+		l.Failed("192.0.2.7", "")
 	}
-	l.Hold(ctx, "192.0.2.7")
-	l.Succeeded("192.0.2.7")
+	l.Hold(ctx, "192.0.2.7", "")
+	l.Succeeded("192.0.2.7", "")
 	*waits = nil
-	l.Hold(ctx, "192.0.2.7")
+	l.Hold(ctx, "192.0.2.7", "")
 	if len(*waits) != 0 {
 		t.Fatalf("an attempt after a success waited: %v", *waits)
 	}
@@ -104,18 +104,18 @@ func TestLimiterResetsAfterTenMinutesOfQuiet(t *testing.T) {
 	c := newClock()
 	l, waits := newTestLimiter(c, 10*time.Second)
 	for range failureLimit {
-		l.Hold(ctx, "192.0.2.7")
-		l.Failed("192.0.2.7")
+		l.Hold(ctx, "192.0.2.7", "")
+		l.Failed("192.0.2.7", "")
 	}
 	c.advance(9 * time.Minute)
-	l.Hold(ctx, "192.0.2.7")
+	l.Hold(ctx, "192.0.2.7", "")
 	if len(*waits) != 1 {
 		t.Fatalf("an attempt after nine quiet minutes did not wait: %v", *waits)
 	}
-	l.Failed("192.0.2.7")
+	l.Failed("192.0.2.7", "")
 	c.advance(quietReset)
 	*waits = nil
-	l.Hold(ctx, "192.0.2.7")
+	l.Hold(ctx, "192.0.2.7", "")
 	if len(*waits) != 0 {
 		t.Fatalf("an attempt after ten quiet minutes waited: %v", *waits)
 	}
@@ -127,11 +127,11 @@ func TestLimiterCountsASlowRun(t *testing.T) {
 	c := newClock()
 	l, waits := newTestLimiter(c, 10*time.Second)
 	for range failureLimit {
-		l.Hold(ctx, "192.0.2.7")
-		l.Failed("192.0.2.7")
+		l.Hold(ctx, "192.0.2.7", "")
+		l.Failed("192.0.2.7", "")
 		c.advance(8 * time.Minute)
 	}
-	l.Hold(ctx, "192.0.2.7")
+	l.Hold(ctx, "192.0.2.7", "")
 	if len(*waits) != 1 {
 		t.Fatalf("five failures eight minutes apart did not trigger the wait: %v", *waits)
 	}
@@ -145,11 +145,11 @@ func TestLimiterSpacesParallelAttempts(t *testing.T) {
 	c := newClock()
 	l, waits := newTestLimiter(c, 10*time.Second)
 	for range failureLimit {
-		l.Hold(ctx, "192.0.2.7")
-		l.Failed("192.0.2.7")
+		l.Hold(ctx, "192.0.2.7", "")
+		l.Failed("192.0.2.7", "")
 	}
 	for i := range maxQueued {
-		if err := l.Hold(ctx, "192.0.2.7"); err != nil {
+		if err := l.Hold(ctx, "192.0.2.7", ""); err != nil {
 			t.Fatalf("queued attempt %d: %v", i+1, err)
 		}
 	}
@@ -158,13 +158,13 @@ func TestLimiterSpacesParallelAttempts(t *testing.T) {
 			t.Errorf("queued attempt %d waits %s, want %s", i+1, d, want)
 		}
 	}
-	if err := l.Hold(ctx, "192.0.2.7"); !errors.Is(err, ErrTooManyAttempts) {
+	if err := l.Hold(ctx, "192.0.2.7", ""); !errors.Is(err, ErrTooManyAttempts) {
 		t.Fatalf("an attempt past the queue: %v, want ErrTooManyAttempts", err)
 	}
 	// Once the queue has drained, attempts are one wait apart again.
 	c.advance(time.Duration(maxQueued) * 10 * time.Second)
 	*waits = nil
-	if err := l.Hold(ctx, "192.0.2.7"); err != nil || len(*waits) != 1 || (*waits)[0] != 10*time.Second {
+	if err := l.Hold(ctx, "192.0.2.7", ""); err != nil || len(*waits) != 1 || (*waits)[0] != 10*time.Second {
 		t.Fatalf("after the queue drained: %v, %v", err, *waits)
 	}
 }
@@ -177,15 +177,15 @@ func TestLimiterCountsAttemptsInFlight(t *testing.T) {
 	c := newClock()
 	l, _ := newTestLimiter(c, 10*time.Second)
 	for i := range failureLimit {
-		if d, err := l.Admit("192.0.2.7"); err != nil || d != 0 {
+		if d, err := l.Admit("192.0.2.7", ""); err != nil || d != 0 {
 			t.Fatalf("attempt %d of the burst: wait %s, %v", i+1, d, err)
 		}
 	}
-	if d, err := l.Admit("192.0.2.7"); err != nil || d != 10*time.Second {
+	if d, err := l.Admit("192.0.2.7", ""); err != nil || d != 10*time.Second {
 		t.Fatalf("the sixth attempt of the burst: wait %s, %v; want 10s", d, err)
 	}
-	l.Succeeded("192.0.2.7")
-	if d, err := l.Admit("192.0.2.7"); err != nil || d != 0 {
+	l.Succeeded("192.0.2.7", "")
+	if d, err := l.Admit("192.0.2.7", ""); err != nil || d != 0 {
 		t.Fatalf("an attempt after a success: wait %s, %v", d, err)
 	}
 }
@@ -203,18 +203,18 @@ func TestLimiterWaitDoesNotBlockOtherAddresses(t *testing.T) {
 		return nil
 	}
 	for range failureLimit {
-		l.Hold(ctx, "192.0.2.7")
-		l.Failed("192.0.2.7")
+		l.Hold(ctx, "192.0.2.7", "")
+		l.Failed("192.0.2.7", "")
 	}
 	done := make(chan error, 1)
-	go func() { done <- l.Hold(ctx, "192.0.2.7") }()
+	go func() { done <- l.Hold(ctx, "192.0.2.7", "") }()
 	<-waiting
 	// The penalised address is now inside its wait; another address goes
 	// straight through, and records its own failure without blocking.
-	if err := l.Hold(ctx, "198.51.100.1"); err != nil {
+	if err := l.Hold(ctx, "198.51.100.1", ""); err != nil {
 		t.Fatal(err)
 	}
-	l.Failed("198.51.100.1")
+	l.Failed("198.51.100.1", "")
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -227,12 +227,12 @@ func TestLimiterWaitEndsWithTheRequest(t *testing.T) {
 	c := newClock()
 	l := New(c.now, time.Hour)
 	for range failureLimit {
-		l.Hold(ctx, "192.0.2.7")
-		l.Failed("192.0.2.7")
+		l.Hold(ctx, "192.0.2.7", "")
+		l.Failed("192.0.2.7", "")
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := l.Hold(cctx, "192.0.2.7"); !errors.Is(err, context.Canceled) {
+	if err := l.Hold(cctx, "192.0.2.7", ""); !errors.Is(err, context.Canceled) {
 		t.Fatalf("a cancelled wait: %v", err)
 	}
 }
@@ -244,7 +244,7 @@ func TestLimiterTableIsBounded(t *testing.T) {
 	l, _ := newTestLimiter(c, 10*time.Second)
 	for i := range maxTracked + 50 {
 		addr := fmt.Sprintf("10.%d.%d.%d", i>>16&255, i>>8&255, i&255)
-		l.Failed(addr)
+		l.Failed(addr, "")
 		c.advance(time.Millisecond)
 	}
 	if n := l.len(); n > maxTracked {
@@ -265,14 +265,14 @@ func TestLimiterConcurrentAddresses(t *testing.T) {
 		wg.Go(func() {
 			addr := fmt.Sprintf("192.0.2.%d", g)
 			for i := range 20 {
-				if err := l.Hold(ctx, addr); err != nil && !errors.Is(err, ErrTooManyAttempts) {
+				if err := l.Hold(ctx, addr, ""); err != nil && !errors.Is(err, ErrTooManyAttempts) {
 					t.Error(err)
 					return
 				}
 				if i%7 == 6 {
-					l.Succeeded(addr)
+					l.Succeeded(addr, "")
 				} else {
-					l.Failed(addr)
+					l.Failed(addr, "")
 				}
 			}
 		})

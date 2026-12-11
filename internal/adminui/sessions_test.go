@@ -2,6 +2,7 @@ package adminui
 
 import (
 	"encoding/base64"
+	"fmt"
 	"reflect"
 	"sync"
 	"testing"
@@ -112,12 +113,13 @@ func TestSessionAbsoluteLimit(t *testing.T) {
 func TestSessionCapEvictsTheOldest(t *testing.T) {
 	c := newClock()
 	s := newSessions(12*time.Hour, c.now)
-	first := s.create(auth.Root).id
+	user := func(i int) auth.Principal { return auth.Principal{Name: fmt.Sprintf("user%d", i), Kind: auth.KindUser} }
+	first := s.create(user(0)).id
 	c.advance(time.Second)
-	second := s.create(auth.Root).id
-	for range maxSessions - 1 {
+	second := s.create(user(1)).id
+	for i := range maxSessions - 1 {
 		c.advance(time.Second)
-		s.create(auth.Root)
+		s.create(user(2 + i))
 	}
 	if n := s.len(); n != maxSessions {
 		t.Fatalf("%d sessions held, want the cap of %d", n, maxSessions)
@@ -127,6 +129,36 @@ func TestSessionCapEvictsTheOldest(t *testing.T) {
 	}
 	if _, ok := s.peek(second); !ok {
 		t.Error("the second oldest went too")
+	}
+}
+
+// One principal holds at most maxPerPrincipal sessions, its own oldest going
+// first: signing in over and over, which any account holder can do, must not
+// push everyone else's sessions out of the global cap (auth spec §19).
+func TestSessionCapPerPrincipal(t *testing.T) {
+	c := newClock()
+	s := newSessions(12*time.Hour, c.now)
+	alice := auth.Principal{Name: "alice", Kind: auth.KindUser}
+	mallory := auth.Principal{Name: "mallory", Kind: auth.KindUser}
+	root := s.create(auth.Root).id
+	c.advance(time.Second)
+	aliceFirst := s.create(alice).id
+	c.advance(time.Second)
+	malloryFirst := s.create(mallory).id
+	for range maxSessions * 2 {
+		c.advance(time.Second)
+		s.create(mallory)
+	}
+	if n := s.len(); n != maxPerPrincipal+2 {
+		t.Errorf("%d sessions held, want mallory's %d and the two others", n, maxPerPrincipal)
+	}
+	if _, ok := s.peek(malloryFirst); ok {
+		t.Error("mallory's oldest session survived mallory's cap")
+	}
+	for name, id := range map[string]string{"root": root, "alice": aliceFirst} {
+		if _, ok := s.peek(id); !ok {
+			t.Errorf("%s's session was pushed out by mallory's sign-ins", name)
+		}
 	}
 }
 

@@ -13,10 +13,13 @@ import (
 // The bounds of §6: a session ends after its idle limit (session_hours) or
 // after seven days whatever its use, and at most 100 are held, the oldest
 // going first. The cap is a bound on memory, not a feature: one operator at
-// a time is the common case (§12).
+// a time is the common case (§12). One principal holds at most five, its own
+// oldest going first (auth spec §19): any account holder can sign in over
+// and over, and must not push everyone else out of the global cap.
 const (
-	absoluteLimit = 7 * 24 * time.Hour
-	maxSessions   = 100
+	absoluteLimit   = 7 * 24 * time.Hour
+	maxSessions     = 100
+	maxPerPrincipal = 5
 )
 
 // session is what the server holds for a signed-in browser. The form token
@@ -59,32 +62,50 @@ func newSessions(idle time.Duration, now func() time.Time) *sessions {
 }
 
 // create issues a new session for a principal, evicting what has expired
-// first and then, at the cap, the oldest session. Only the name and the kind
-// are kept: a token's id and cap have no place in a browser's session.
+// first, then the principal's own oldest at its cap, then, at the global
+// cap, the oldest session. Only the name and the kind are kept: a token's id
+// and cap have no place in a browser's session.
 func (s *sessions) create(p auth.Principal) issued {
 	out := issued{id: random256(), token: random256()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
+	p = auth.Principal{Name: p.Name, Kind: p.Kind}
+	own := 0
 	for k, v := range s.byKey {
-		if s.expired(v, now) {
+		switch {
+		case s.expired(v, now):
 			delete(s.byKey, k)
+		case samePrincipal(v.principal, p):
+			own++
 		}
+	}
+	for ; own >= maxPerPrincipal; own-- {
+		s.evictOldest(func(v *session) bool { return samePrincipal(v.principal, p) })
 	}
 	for len(s.byKey) >= maxSessions {
-		var oldest [sha256.Size]byte
-		var at time.Time
-		first := true
-		for k, v := range s.byKey {
-			if first || v.created.Before(at) {
-				oldest, at, first = k, v.created, false
-			}
-		}
-		delete(s.byKey, oldest)
+		s.evictOldest(func(*session) bool { return true })
 	}
-	p = auth.Principal{Name: p.Name, Kind: p.Kind}
 	s.byKey[sha256.Sum256([]byte(out.id))] = &session{token: out.token, principal: p, created: now, seen: now}
 	return out
+}
+
+// samePrincipal compares what a session keeps of a principal.
+func samePrincipal(a, b auth.Principal) bool { return a.Name == b.Name && a.Kind == b.Kind }
+
+// evictOldest ends the oldest session of those that match.
+func (s *sessions) evictOldest(match func(*session) bool) {
+	var oldest [sha256.Size]byte
+	var at time.Time
+	first := true
+	for k, v := range s.byKey {
+		if match(v) && (first || v.created.Before(at)) {
+			oldest, at, first = k, v.created, false
+		}
+	}
+	if !first {
+		delete(s.byKey, oldest)
+	}
 }
 
 // touch looks a session up for an operator's action and counts the action

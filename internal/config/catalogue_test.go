@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -51,7 +52,7 @@ func TestCatalogue(t *testing.T) {
 	if docker.Format != FormatOCI || docker.Note != "Docker Hub; the default repo for bare /v2/ paths" || !docker.Upstreams[0].LibraryPrefix {
 		t.Errorf("docker: %+v %+v", docker, docker.Upstreams[0])
 	}
-	if got := docker.EgressHosts(); !reflect.DeepEqual(got, []string{"registry-1.docker.io", "production.cloudflare.docker.com"}) {
+	if got := docker.EgressHosts(); !reflect.DeepEqual(got, []string{"registry-1.docker.io", "production.cloudflare.docker.com", "auth.docker.io"}) {
 		t.Errorf("docker egress hosts: %v", got)
 	}
 }
@@ -70,15 +71,23 @@ func TestCatalogueFormats(t *testing.T) {
 	}
 }
 
-// An upstream reaches its URL's host, then its file_hosts and blob_hosts,
-// each once; an entry reaches what its upstreams reach, each once.
+// An upstream reaches its URL's host, then its file_hosts, blob_hosts and
+// token_realms, each once; an entry reaches what its upstreams reach, each
+// once. Docker Hub's realm is in its entry: without it, a firewall built from
+// the list refuses every token, and with it every pull (OCI spec §17).
 func TestEgressHosts(t *testing.T) {
-	a := &Upstream{URL: "https://a.example/simple/", FileHosts: []string{"b.example", "a.example"}, BlobHosts: []string{"c.example", "b.example"}}
-	if got := a.EgressHosts(); !reflect.DeepEqual(got, []string{"a.example", "b.example", "c.example"}) {
+	a := &Upstream{URL: "https://a.example/simple/", FileHosts: []string{"b.example", "a.example"}, BlobHosts: []string{"c.example", "b.example"},
+		TokenRealms: []string{"e.example", "c.example"}}
+	if got := a.EgressHosts(); !reflect.DeepEqual(got, []string{"a.example", "b.example", "c.example", "e.example"}) {
 		t.Errorf("upstream: %v", got)
 	}
+	for _, e := range Catalogue() {
+		if e.Name == "docker" && !slices.Contains(e.EgressHosts(), "auth.docker.io") {
+			t.Errorf("the docker entry reaches %v, without its token realm", e.EgressHosts())
+		}
+	}
 	b := &Upstream{URL: "https://d.example/", BlobHosts: []string{"a.example"}}
-	if got := (CatalogueEntry{Upstreams: []*Upstream{a, b}}).EgressHosts(); !reflect.DeepEqual(got, []string{"a.example", "b.example", "c.example", "d.example"}) {
+	if got := (CatalogueEntry{Upstreams: []*Upstream{a, b}}).EgressHosts(); !reflect.DeepEqual(got, []string{"a.example", "b.example", "c.example", "e.example", "d.example"}) {
 		t.Errorf("entry: %v", got)
 	}
 }

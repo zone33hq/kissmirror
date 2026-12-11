@@ -70,6 +70,19 @@ The first public release. Everything below is new.
   open and their volume, and `/_status` entries for tunnel repos carry
   `"type": "tunnel"` and a `tunnel` object with those figures. Each tunnel
   repo's guide has snippets for curl, wget, Python, Go, git and ACME clients.
+- Defences a browser, an upstream and a guesser meet: every answer of a
+  repo carries `Content-Security-Policy: default-src 'none'; sandbox` and
+  `X-Content-Type-Options: nosniff`, so a file fetched through a proxy repo
+  cannot run as the admin UI's origin. A container registry's credentials go
+  only to a token realm on the registry's own host or on a host listed in
+  the upstream's `token_realms` (the `docker.io` preset lists
+  `auth.docker.io`; GitLab's registry needs `gitlab.com`). Failed sign-ins
+  are counted per address (per /64 for IPv6) and per account, a success
+  forgives only its own account's attempts, and one account holds at most
+  five admin UI sessions. At most 64 index pages are fetched from upstreams
+  at once. `kissmirror audit verify` fails on an audit log with no record,
+  what a wiped log looks like, unless `--allow-empty`; `serve` logs the
+  chain's `seq` and `head` at start.
 - An image pulled through one container repo, then through `ecr-public`, is
   served: ECR Public answers 401 to every HEAD of a blob, so the blob is
   downloaded through `ecr-public` rather than taken for refused.

@@ -300,8 +300,9 @@ func (s *Server) holdFailure(w http.ResponseWriter, r *http.Request) bool {
 // counted, waits once the address has failed five times, and is refused with
 // 429 when too many from it are already waiting.
 func (s *Server) hold(w http.ResponseWriter, r *http.Request, st *authState) bool {
-	err := s.limiter.Hold(r.Context(), st.caller.IP)
-	s.limiter.Failed(st.caller.IP)
+	// A token names no account: the address alone is counted.
+	err := s.limiter.Hold(r.Context(), st.caller.IP, "")
+	s.limiter.Failed(st.caller.IP, "")
 	switch {
 	case errors.Is(err, limiter.ErrTooManyAttempts):
 		st.limited = true

@@ -236,7 +236,7 @@ func New(o Options) (*Server, error) {
 		if f == nil {
 			return nil, fmt.Errorf("server: repo %q has format %q, which this build does not serve", repo.Name, repo.Format)
 		}
-		h := f.Handler(repo)
+		h := contained(f.Handler(repo))
 		if repo.Format != config.FormatOCI {
 			rt.repos[repo.Name] = repoHandler(repo.Name, h)
 			// An alias stands for /<repo>, which only the path formats
@@ -428,6 +428,26 @@ func (s *Server) router(rt routes) http.Handler {
 			// counted against any repo: there is none.
 			http.NotFound(w, r)
 		}
+	})
+}
+
+// repoCSP is what every answer of a repo carries, the hosted files' policy
+// (hosted spec §14): no script, no style, no frame, and a unique origin. A
+// repo serves the upstream's bytes under its Content-Type on the instance's
+// own origin, which is the admin UI's and its cookie's: an HTML or SVG file
+// fetched through a proxy repo must not run there (step-1 spec §17).
+const repoCSP = "default-src 'none'; sandbox"
+
+// contained sets repoCSP and nosniff before the format answers, so that
+// every path of every format carries them (a hit, a fill, a pass-through, a
+// page, a refusal) without each one having to remember. The clients of the
+// formats ignore both; only a browser reads them.
+func contained(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hd := w.Header()
+		hd.Set("Content-Security-Policy", repoCSP)
+		hd.Set("X-Content-Type-Options", "nosniff")
+		h.ServeHTTP(w, r)
 	})
 }
 

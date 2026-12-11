@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -662,5 +663,56 @@ func TestPageOpen(t *testing.T) {
 	}
 	if _, err := read(held); !errors.Is(err, ErrReplaced) {
 		t.Errorf("an older page opened with %v, where the copy it describes is gone", err)
+	}
+}
+
+// Page requests for distinct keys are bounded engine-wide: each can buffer
+// up to 64 MiB, so a burst of distinct pages must queue rather than hold
+// gigabytes. A queued flight waits for a slot, it does not fail; a caller
+// that gives up while it waits is answered its own error.
+func TestPageFlightsAreBounded(t *testing.T) {
+	g := newRig(t, upstreamSpec{name: "up"})
+	g.eng.pageSlots = make(chan struct{}, 2)
+	release := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(open) // a failure must not leave the upstream's handlers blocked
+	var inFlight, most atomic.Int32
+	const pages = 6
+	for i := range pages {
+		g.ups["up"].handle(fmt.Sprintf("/simple/p%d/", i), func(w http.ResponseWriter, r *http.Request) {
+			n := inFlight.Add(1)
+			for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+			}
+			<-release
+			inFlight.Add(-1)
+			w.Write([]byte("page"))
+		})
+	}
+	errs := make(chan error, pages)
+	for i := range pages {
+		go func() {
+			p, err := g.eng.Page(ctx, pageRequest(g, fmt.Sprintf("p%d", i)), nil)
+			if err == nil {
+				_, err = p.Body()
+			}
+			errs <- err
+		}()
+	}
+	eventually(t, "two pages to reach the upstream", func() bool { return inFlight.Load() >= 2 })
+	// A caller that leaves while its flight waits for a slot is not held.
+	cctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if _, err := g.eng.Page(cctx, pageRequest(g, "p-late"), nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a caller that gave up while queued: %v", err)
+	}
+	open()
+	for range pages {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if m := most.Load(); m > 2 {
+		t.Errorf("%d page requests in flight at once, the bound is 2", m)
 	}
 }

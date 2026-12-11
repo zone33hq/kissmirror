@@ -122,13 +122,16 @@ func (reg *registry) authorizations() []string {
 	return append([]string(nil), reg.seen...)
 }
 
-// clockedClient is a client of the registry on a test clock.
+// clockedClient is a client of the registry on a test clock. It trusts
+// realm.test with its credentials, as the Docker Hub preset trusts
+// auth.docker.io (OCI spec §17).
 func clockedClient(t *testing.T, d *deps, baseURL string, auth *config.Auth, egress config.Egress) (*Client, *testClock) {
 	t.Helper()
 	clk := &testClock{t: time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)}
 	o := d.options()
 	o.Now = clk.now
-	c, err := New("docker", &config.Upstream{Name: "hub", URL: baseURL + "/", Auth: auth, MaxDownloads: 4}, egress, o)
+	up := &config.Upstream{Name: "hub", URL: baseURL + "/", Auth: auth, MaxDownloads: 4, TokenRealms: []string{"realm.test"}}
+	c, err := New("docker", up, egress, o)
 	if err != nil {
 		t.Fatal(err)
 	}
