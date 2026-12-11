@@ -2,7 +2,10 @@
 
 ## Reporting a vulnerability
 
-Email **security@zone33.fr**. Do not open a public issue.
+Email **security@zone33.fr**, or use GitHub's private vulnerability
+reporting: **Report a vulnerability** on the
+[Security tab](https://github.com/zone33hq/kissmirror/security) of the
+repository. Do not open a public issue.
 
 Include what you found, how to reproduce it, and what an attacker gets. A rough
 report sent early beats a polished one sent late.
