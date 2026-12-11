@@ -54,7 +54,7 @@ func (h *hostedHandler) put(w http.ResponseWriter, r *http.Request, name, rev st
 			early()
 			return jsonFail(w, http.StatusBadRequest, cache.Refused, msg)
 		case errors.Is(err, ErrRefused):
-			return h.refused(w, c, audit.ActionDelete, name, err, early)
+			return h.refused(ctx, w, c, audit.ActionDelete, name, err, early)
 		case err != nil:
 			return bodyFailed(w, r)
 		}
@@ -103,12 +103,12 @@ func (h *hostedHandler) put(w http.ResponseWriter, r *http.Request, name, rev st
 
 // refused answers a Refusal of a request that is no upload, audited as
 // action on key.
-func (h *hostedHandler) refused(w http.ResponseWriter, c authz.Caller, action, key string, err error, early func()) cache.Outcome {
+func (h *hostedHandler) refused(ctx context.Context, w http.ResponseWriter, c authz.Caller, action, key string, err error, early func()) cache.Outcome {
 	var ref *Refusal
 	if !errors.As(err, &ref) {
 		ref = &Refusal{Status: http.StatusBadRequest, Msg: strings.TrimPrefix(err.Error(), "npm: ")}
 	}
-	h.f.deps.Hosted.RefuseRequest(context.Background(), c, h.repo.Name, action, key, ref.reason())
+	h.f.deps.Hosted.RefuseRequest(ctx, c, h.repo.Name, action, key, ref.reason())
 	if early != nil {
 		early()
 	}

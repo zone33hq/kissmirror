@@ -1,6 +1,7 @@
 package hosted
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -143,15 +144,29 @@ func TestProjectRowsAreBounded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows, err := projectRows(g.ix, "tools", "a", 3)
+	rows, err := projectRows(ctx, g.ix, "tools", "a", 3)
 	if err != nil || len(rows) != 3 || !strings.HasPrefix(rows[0].Key, "files/a/") || !strings.HasPrefix(rows[2].Key, "files/a/") {
 		t.Fatalf("rows %+v %v", rows, err)
 	}
-	if _, err := projectRows(g.ix, "tools", "a", 2); !errors.Is(err, ErrTooManyFiles) {
+	if _, err := projectRows(ctx, g.ix, "tools", "a", 2); !errors.Is(err, ErrTooManyFiles) {
 		t.Fatalf("past the bound: %v", err)
 	}
-	if rows, err := projectRows(g.ix, "tools", "zz", 3); err != nil || len(rows) != 0 {
+	if rows, err := projectRows(ctx, g.ix, "tools", "zz", 3); err != nil || len(rows) != 0 {
 		t.Fatalf("no project: %+v %v", rows, err)
+	}
+}
+
+// The rows are read on the caller's context: a request that ends stops
+// the read.
+func TestProjectRowsStopWithTheCaller(t *testing.T) {
+	g := pypiRig(t)
+	if err := g.ix.Upsert(indexRow("tools", "files/a/a-1.tar.gz", "1")); err != nil {
+		t.Fatal(err)
+	}
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if rows, err := projectRows(gone, g.ix, "tools", "a", 3); !errors.Is(err, context.Canceled) {
+		t.Fatalf("rows %+v, %v: want context.Canceled", rows, err)
 	}
 }
 
@@ -171,7 +186,7 @@ func TestProjectRowsPage(t *testing.T) {
 			}
 		}
 	}
-	rows, err := projectRows(g.ix, "tools", "big", maxProjectFiles)
+	rows, err := projectRows(ctx, g.ix, "tools", "big", maxProjectFiles)
 	if err != nil || len(rows) != 2*unitPage+7 {
 		t.Fatalf("%d rows, %v", len(rows), err)
 	}

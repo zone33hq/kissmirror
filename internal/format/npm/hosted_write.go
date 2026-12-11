@@ -56,7 +56,7 @@ func (h *hostedHandler) metaPut(w http.ResponseWriter, r *http.Request, c authz.
 	}
 	mp, err := ParseMetaPut(doc, name)
 	if err != nil {
-		return h.refused(w, c, action, name, err, nil)
+		return h.refused(ctx, w, c, action, name, err, nil)
 	}
 	p, err := h.packageState(ctx, name)
 	if err != nil {
@@ -82,7 +82,7 @@ func (h *hostedHandler) metaPut(w http.ResponseWriter, r *http.Request, c authz.
 	}
 	change, err := mp.Diff(p.deprecations(), unpublish)
 	if err != nil {
-		return h.refused(w, c, action, name, err, nil)
+		return h.refused(ctx, w, c, action, name, err, nil)
 	}
 	if len(change.Removed) == 1 {
 		unit := hosted.NPMUnit(name, change.Removed[0])
@@ -328,12 +328,12 @@ func (h *hostedHandler) setTag(w http.ResponseWriter, r *http.Request, name, tag
 	}
 	early := func() { w.Header().Set("Connection", "close") }
 	if err := CheckTagName(tag); err != nil {
-		return h.refused(w, c, audit.ActionTagSet, name, err, early)
+		return h.refused(r.Context(), w, c, audit.ActionTagSet, name, err, early)
 	}
 	version, err := ReadDistTagBody(hosted.IdleBody(w, r.Body, h.idle))
 	switch {
 	case errors.Is(err, ErrRefused):
-		return h.refused(w, c, audit.ActionTagSet, name, err, early)
+		return h.refused(r.Context(), w, c, audit.ActionTagSet, name, err, early)
 	case err != nil:
 		return bodyFailed(w, r)
 	}
