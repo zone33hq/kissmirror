@@ -178,7 +178,10 @@ type Service struct {
 	iterations int
 
 	// root is the digest of the configured password, compared in constant
-	// time whatever the password's length (step-3 spec §6, ruling 12).
+	// time whatever the password's length (step-3 spec §6, ruling 12). A
+	// plain SHA-256 is enough: the digest is never stored, and the password
+	// itself sits in password_file, so a slow hash would protect nothing an
+	// attacker could take; online guessing is the limiter's to slow.
 	rootSum [sha256.Size]byte
 	rootSet bool
 	// dummyHash is checked against when the name is unknown, so that a

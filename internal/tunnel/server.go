@@ -416,8 +416,8 @@ func (s *Server) handle(conn net.Conn) {
 		// that a flood writes nothing more once it is queued out.
 		if s.o.Limiter != nil {
 			w := s.watch(conn)
-			err := s.o.Limiter.Hold(w.ctx, caller.IP)
-			s.o.Limiter.Failed(caller.IP)
+			err := s.o.Limiter.Hold(w.ctx, caller.IP, "")
+			s.o.Limiter.Failed(caller.IP, "")
 			// What the client sent while it waited is dropped: this path
 			// always ends in a refusal, so there is no tunnel to forward it to.
 			w.stop()
@@ -449,7 +449,9 @@ func (s *Server) handle(conn net.Conn) {
 		return
 	}
 	if s.o.Limiter != nil && caller.Principal.Kind != auth.KindAnonymous {
-		s.o.Limiter.Succeeded(caller.IP)
+		// It forgives the address's failed tokens only, never its failed
+		// sign-ins to the admin UI, which are counted per account.
+		s.o.Limiter.Succeeded(caller.IP, "")
 	}
 
 	// §8.2: the slot is taken before the dial, so that a flood of CONNECTs

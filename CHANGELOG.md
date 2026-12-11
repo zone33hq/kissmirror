@@ -38,6 +38,15 @@ may break what a major one would, and its "Upgrade notes" say how to move.
 
 ### Fixed
 
+- The sign-in rate limit can no longer be reset by signing in to another
+  account, or by using a valid tunnel token: a success forgives only its own
+  account's failed attempts from that address. Failed sign-ins are also
+  counted per account, whatever the address (after 20, further attempts are
+  spaced ten seconds apart, except from addresses the account has signed in
+  from), and IPv6 clients are counted per /64. One account holds at most
+  five admin UI sessions, so signing in repeatedly no longer signs other
+  people out.
+
 - A container registry's credentials go only to a token realm on the
   registry's own host, or on a host listed in the upstream's new
   `token_realms` key (the `docker.io` preset lists `auth.docker.io`), and a

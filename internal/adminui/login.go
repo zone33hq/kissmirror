@@ -77,10 +77,12 @@ func (u *UI) login(w http.ResponseWriter, r *http.Request) {
 	addr := u.clientAddr(r)
 	// The wait comes before the check and whatever the password: an
 	// address past the limit learns nothing faster by guessing right (§6).
-	if err := u.limit.Hold(r.Context(), addr); err != nil {
+	// The name tried is counted too, so that an account under attack is
+	// held whatever the address (auth spec §19).
+	if err := u.limit.Hold(r.Context(), addr, p.Name); err != nil {
 		if errors.Is(err, limiter.ErrTooManyAttempts) {
-			u.log.Warn("the admin UI refused a sign-in: too many attempts waiting", "client", addr)
-			p.Refused = "Too many attempts from this address are waiting. Try again in a minute."
+			u.log.Warn("the admin UI refused a sign-in: too many attempts waiting", "client", addr, "name", p.Name)
+			p.Refused = "Too many attempts from this address or on this account are waiting. Try again in a minute."
 			u.render(w, http.StatusTooManyRequests, "login", view{Title: "Sign in", Page: p})
 		}
 		// Otherwise the client went away while it waited: nobody to answer.
@@ -98,13 +100,13 @@ func (u *UI) login(w http.ResponseWriter, r *http.Request) {
 		u.render(w, http.StatusServiceUnavailable, "login", view{Title: "Sign in", Page: p})
 		return
 	case err != nil:
-		u.limit.Failed(addr)
+		u.limit.Failed(addr, p.Name)
 		u.log.Warn("the admin UI refused a sign-in", "client", addr)
 		p.Refused = loginRefused
 		u.render(w, http.StatusForbidden, "login", view{Title: "Sign in", Page: p})
 		return
 	}
-	u.limit.Succeeded(addr)
+	u.limit.Succeeded(addr, p.Name)
 	s := u.sessions.create(who)
 	http.SetCookie(w, u.cookie(r, s.id, false))
 	u.log.Info("signed in to the admin UI", "name", who.Name, "kind", string(who.Kind), "client", addr)
