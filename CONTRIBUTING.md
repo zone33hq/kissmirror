@@ -52,6 +52,7 @@ Go 1.26, nothing else for the unit tests.
   fixtures, no network. `make e2e` runs every row. Both need Docker.
 - `make crash` kills the server with `kill -9` during fills and deletes its
   index, and checks what comes back.
+- `make help` lists these targets.
 
 A change to a format's handler should come with a row in the end-to-end suite
 (`test/e2e/`) that runs the real client.
