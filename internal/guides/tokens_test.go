@@ -109,10 +109,10 @@ func TestTokensPage(t *testing.T) {
 	}
 	body := w.Body.String()
 	// The last one is the pitfall of a client that still sends its Nexus
-	// password (auth spec §6.1 as amended, final review).
+	// password (auth spec §6.1 as amended).
 	for _, want := range []string{"http://example.com/_mcp", "credentials_file", "&lt;TOKEN&gt;", "is served as anonymous while anonymous reads the repo",
 		// The token scope and what /_metrics needs once a repo is hosted
-		// (hosted spec §7.2, Plan P ruling R23).
+		// (hosted spec §7.2).
 		"--repos tools", "a token made with --repos never opens /_metrics"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)

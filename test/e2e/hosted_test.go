@@ -86,7 +86,7 @@ func (in *instance) openMetrics(t *testing.T) {
 }
 
 // referenceHosted are the hosted repos the reference registry renders a
-// scoped guide for (Plan P ruling R18), by name, shaped like hostedConfig's.
+// scoped guide for, by name, shaped like hostedConfig's.
 func referenceHosted() map[string]*config.Repo {
 	hosted := referenceHostedPyPI()
 	for name, repo := range referenceHostedNPM() {
@@ -191,7 +191,7 @@ type Hold struct {
 
 // hold holds the row's key as an admin does, through the CLI on the admin
 // listener (hosted spec §9.5): what the row's next run meets is a legal hold
-// that the delete level cannot pass (Plan P ruling R28).
+// that the delete level cannot pass.
 func (in *instance) hold(t *testing.T, r *Row, v vars) {
 	t.Helper()
 	key := render(t, r.ID+".hold.key", r.Hold.Key, v)

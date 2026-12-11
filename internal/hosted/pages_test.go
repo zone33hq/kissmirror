@@ -14,7 +14,7 @@ import (
 )
 
 // Every change of a project bumps its generation and its repo's, and no
-// other project's (Plan Q ruling Q12): a publish, a client's delete, a
+// other project's: a publish, a client's delete, a
 // retention delete, a hold, a release, a yank, an unyank, and reconcile's
 // removals. An identical retry and a refused publish change nothing, and
 // bump nothing.
@@ -139,7 +139,7 @@ func TestGenerationsOfTwoServicesDiffer(t *testing.T) {
 
 // Rows are the index rows of one project's files, in key order, with the
 // record's version, state, state reason and summary: a page is rendered
-// from them without reading a sidecar (Plan Q rulings Q12, Q20).
+// from them without reading a sidecar.
 func TestRows(t *testing.T) {
 	g := pypiRig(t)
 	g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
@@ -194,7 +194,7 @@ func TestRows(t *testing.T) {
 }
 
 // Record is one file's sidecar with its record, or ErrNotFound when what is
-// stored there cannot be served, or an *UnreadableError (Plan Q ruling Q20).
+// stored there cannot be served, or an *UnreadableError.
 func TestRecord(t *testing.T) {
 	g := pypiRig(t)
 	u := g.pypiUpload("demo", "demo-1.0-py3-none-any.whl", "1.0", "a wheel")
@@ -239,7 +239,7 @@ func TestRecord(t *testing.T) {
 }
 
 // An upload refused before it had a key is audited as a refused publish and
-// counted (Plan Q ruling Q8); what the client wrote is cut to bounded
+// counted; what the client wrote is cut to bounded
 // lengths.
 func TestRefuseUpload(t *testing.T) {
 	g := pypiRig(t)
@@ -303,8 +303,8 @@ func TestRefuseRequest(t *testing.T) {
 	}
 }
 
-// An index rebuild that finishes moves every generation (Plan Q ruling
-// Q35): it can add the rows of objects written while there was no index,
+// An index rebuild that finishes moves every generation:
+// it can add the rows of objects written while there was no index,
 // of any project, without a change of theirs, and a page rendered from the
 // rows before it would miss them.
 func TestARebuildMovesEveryGeneration(t *testing.T) {

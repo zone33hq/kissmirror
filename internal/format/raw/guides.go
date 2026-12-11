@@ -22,8 +22,8 @@ var files embed.FS
 
 // Templates are the raw guides of spec §11.7: curl, wget and a download step
 // in a Dockerfile, each with its snippet "with a token" for a closed repo
-// (auth spec §11), and the upload guide of a hosted repo (hosted spec §8.1,
-// Plan P ruling R18), whose snippets all carry a token since the anonymous
+// (auth spec §11), and the upload guide of a hosted repo (hosted spec §8.1),
+// whose snippets all carry a token since the anonymous
 // group never writes.
 func Templates() []guides.Template {
 	return []guides.Template{

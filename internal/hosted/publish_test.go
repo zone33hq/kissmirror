@@ -62,7 +62,7 @@ func TestPublishStoresTheFileItsRecordAndItsRow(t *testing.T) {
 		t.Errorf("audit %+v", c)
 	}
 	if _, ok := c.detail["hash"]; ok {
-		t.Error("the audit writer drops a hash key: sha256 it is (ruling R19)")
+		t.Error("the audit writer drops a hash key: sha256 it is")
 	}
 	if g.uploads(resultPublished) != 1 {
 		t.Errorf("published %d", g.uploads(resultPublished))
@@ -182,8 +182,7 @@ func TestPublishRefusesAReadOnlyRepoAndBadKeys(t *testing.T) {
 	u.Body = failingReader{t}
 	_, err := g.svc.Publish(ctx, u)
 	wantErr(t, err, ErrReadOnly)
-	// Refused, audited and counted, before a byte is read (Plan P final
-	// review, ruling R-T8 reversed).
+	// Refused, audited and counted, before a byte is read.
 	calls := g.audit.recorded()
 	if len(calls) != 1 || calls[0].action != audit.ActionPublish || calls[0].result != audit.ResultRefused ||
 		calls[0].key != "a.txt" || calls[0].detail["reason"] != "read_only" {
@@ -518,7 +517,7 @@ func compact(b []byte) string {
 // two renames, a copy that lost its times) is replaced by an upload only
 // where the repo allows overwriting, audited as an overwrite of what the
 // sidecar describes; elsewhere the upload is refused and the pair left as it
-// is (Plan P ruling R25).
+// is.
 func TestPublishOverAnUndescribedObject(t *testing.T) {
 	g := newRig(t)
 	g.mustPublish("a.txt", "one")
@@ -556,10 +555,9 @@ func TestPublishOverAnUndescribedObject(t *testing.T) {
 }
 
 // An upload of unknown length asks the disk for min_free only, not for
-// max_upload (review I1, ruling R22 amended): a chunked upload of a few
-// bytes is stored with 5 GiB free under a max_upload of 10 GiB, and no
-// cleanup runs for it. One that outgrows the disk meets ENOSPC while it is
-// staged, and that is the 507.
+// max_upload: a chunked upload of a few bytes is stored with 5 GiB free under a
+// max_upload of 10 GiB, and no cleanup runs for it. One that outgrows the disk
+// meets ENOSPC while it is staged, and that is the 507.
 func TestAChunkedUploadAsksOnlyForMinFree(t *testing.T) {
 	g := newRig(t, func(r *config.Repo) { r.MaxUpload = 10 << 30 })
 	g.st.setUsage(5<<30, 200<<30)
@@ -585,7 +583,7 @@ func TestAChunkedUploadAsksOnlyForMinFree(t *testing.T) {
 }
 
 // A lost original (its sidecar stands, its bytes are gone) is not a free
-// key (review I4): other bytes are refused under overwrite: false, with the
+// key: other bytes are refused under overwrite: false, with the
 // sidecar kept as the evidence; the same bytes restore it, audited as a
 // publish that says so, under the record that was there; and under
 // overwrite: true other bytes are an overwrite of what the sidecar names.
@@ -661,7 +659,7 @@ func TestPublishOverALostOriginal(t *testing.T) {
 	}
 }
 
-// CanStore never waits long for a cleanup another upload runs (review I5):
+// CanStore never waits long for a cleanup another upload runs:
 // behind one that takes its time, a second upload short of room is told 507
 // after cleanupWait, not when the cleanup ends.
 func TestCanStoreDoesNotWaitForARunningCleanup(t *testing.T) {
@@ -691,7 +689,7 @@ func TestCanStoreDoesNotWaitForARunningCleanup(t *testing.T) {
 // An original whose sidecar cannot be read is not a free key: no upload
 // replaces it, in a repo that allows overwriting or not, whether the bytes
 // sent are other or the same, and the refusal is audited with reason
-// unreadable (Plan P re-review N1).
+// unreadable.
 func TestPublishOverAnUnreadableSidecar(t *testing.T) {
 	for _, overwrite := range []bool{false, true} {
 		for name, sidecar := range map[string]func(g *rig) []byte{
@@ -738,7 +736,7 @@ func TestPublishOverAnUnreadableSidecar(t *testing.T) {
 }
 
 // A client that goes away while its upload waits for the disk is no disk
-// without space (Plan P re-review N5): the upload ends with the context's
+// without space: the upload ends with the context's
 // error, with no "no space" record, the repo not marked full, and no
 // cleanup asked for on its behalf.
 func TestAClientThatLeavesIsNotAFullDisk(t *testing.T) {
@@ -774,7 +772,7 @@ func TestAClientThatLeavesIsNotAFullDisk(t *testing.T) {
 
 // A cleanup refused because a pass runs freed nothing, and does not take the
 // once-a-minute slot: the next upload short of room, once the pass is over,
-// asks again and gets its room (Plan P re-review N6).
+// asks again and gets its room.
 func TestABusyCleanupDoesNotTakeTheSlot(t *testing.T) {
 	g := newRig(t)
 	g.st.setUsage(1<<10, 200<<30)
@@ -823,8 +821,7 @@ func metricValue(g *rig, series string) string {
 }
 
 // What a Check derives from the file goes into the sidecar's record and the
-// index row, over what the Upload said; an empty field keeps the Upload's
-// (Plan Q ruling Q2).
+// index row, over what the Upload said; an empty field keeps the Upload's.
 func TestPublishRecordsWhatTheCheckDerived(t *testing.T) {
 	g := newRig(t)
 	u := g.upload("dir/a.whl", "wheel")
@@ -851,7 +848,7 @@ func TestPublishRecordsWhatTheCheckDerived(t *testing.T) {
 		t.Fatalf("stored %+v, format %s, %v", stored, stored.Record.Format, err)
 	}
 	row, ok, err := g.ix.Get("tools", store.HostedUpstream, "dir/a.whl")
-	// The summary reaches the index row (Plan Q ruling Q20), as the
+	// The summary reaches the index row, as the
 	// sidecar holds it.
 	if err != nil || !ok || row.Name != "from-the-file" || row.Version != "0.1" || row.Summary != `{"requires_python":"\u003e=3.9"}` {
 		t.Fatalf("row %+v %v %v", row, ok, err)
@@ -888,7 +885,7 @@ func TestPublishRecordsWhatTheCheckDerived(t *testing.T) {
 }
 
 // A Check's ErrIdentical is honoured only over an object that is stored and
-// described (Plan P carry-over a): over a free key, a lost original or bytes
+// described: over a free key, a lost original or bytes
 // that do not match their sidecar nothing is stored that the upload could be
 // identical to, and answering "identical" would tell the client its file is
 // there. It is refused as the format's mistake, audited and counted.
@@ -957,8 +954,8 @@ func TestACheckIsIdenticalOnlyToWhatIsStored(t *testing.T) {
 	}
 }
 
-// An upload whose package is not its key's is the format's mistake (Plan P
-// carry-over b, Plan Q ruling Q3): it would be published under a lock that no
+// An upload whose package is not its key's is the format's mistake:
+// it would be published under a lock that no
 // delete or hold of the key takes. It is refused before a byte is read,
 // audited failed and counted.
 func TestPublishRefusesAPackageThatIsNotTheKeys(t *testing.T) {

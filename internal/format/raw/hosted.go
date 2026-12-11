@@ -116,9 +116,8 @@ func (h *hostedHandler) serve(w http.ResponseWriter, r *http.Request) cache.Outc
 		return cache.Fail(w, http.StatusNotFound, cache.NotFound, "", "not found")
 	case http.MethodPut:
 		// A read-only repo's 405 comes from the hosted package, which
-		// audits it (Plan P final review, ruling R-T8 reversed): a caller
-		// without credentials is still refused first, with 401, which
-		// auth's own records cover.
+		// audits it: a caller without credentials is still refused first, with
+		// 401, which auth's own records cover.
 		return h.put(w, r, p)
 	case http.MethodDelete:
 		return h.delete(w, r, p)
@@ -148,8 +147,8 @@ func (h *hostedHandler) put(w http.ResponseWriter, r *http.Request, key string) 
 		return *refused
 	}
 	// A declared length over max_upload is refused by Publish before a byte
-	// is read, audited and counted like every refused publish (Plan P final
-	// review I3); it cuts a body without one as it streams.
+	// is read, audited and counted like every refused publish;
+	// it cuts a body without one as it streams.
 	//
 	// A raw file is its own package (hosted.PackageOf): the uploads of one
 	// directory never wait for each other, only two of one path do.
@@ -176,8 +175,8 @@ func (h *hostedHandler) put(w http.ResponseWriter, r *http.Request, key string) 
 		w.Write([]byte("identical to what is stored: nothing changed\n"))
 		return cache.Outcome{Result: cache.Published, Status: http.StatusOK}
 	case errors.Is(err, hosted.ErrHeld):
-		// A hold stands against an overwrite as against a delete (Plan P
-		// ruling R28, review C1), in the same words.
+		// A hold stands against an overwrite as against a delete,
+		// in the same words.
 		return heldConflict(w, key, err)
 	case errors.Is(err, hosted.ErrTombstone):
 		return cache.Fail(w, http.StatusConflict, cache.Refused, "",
@@ -210,7 +209,7 @@ func (h *hostedHandler) put(w http.ResponseWriter, r *http.Request, key string) 
 	case errors.Is(err, hosted.ErrBody),
 		r.Context().Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
 		// The body could not be read, or the client left while the upload
-		// waited for the disk (re-review N5): nothing to audit.
+		// waited for the disk: nothing to audit.
 		return bodyFailed(w, r)
 	case errors.Is(err, store.ErrInvalidKey):
 		return cache.Fail(w, http.StatusBadRequest, "", "", "that path cannot name a file here")
@@ -244,13 +243,13 @@ func (h *hostedHandler) delete(w http.ResponseWriter, r *http.Request, key strin
 	case errors.Is(err, hosted.ErrReadOnly):
 		return h.refuseMethod(w, "GET, HEAD")
 	case errors.Is(err, hosted.ErrUnreadable):
-		// The 409 of a PUT, a hold and a release of the key (Plan P final
-		// review M3), not a 404: something was published there.
+		// The 409 of a PUT, a hold and a release of the key,
+		// not a 404: something was published there.
 		return cache.Fail(w, http.StatusConflict, cache.Refused, "",
 			key+": its sidecar is unreadable: restore it from a backup, or ask an admin (kissmirror admin reconcile)")
 	case errors.Is(err, hosted.ErrHeld):
-		// A legal hold stands against the delete level too (Plan P ruling
-		// R28): an admin releases it first.
+		// A legal hold stands against the delete level too:
+		// an admin releases it first.
 		return heldConflict(w, key, err)
 	case errors.Is(err, hosted.ErrTombstoneConflict):
 		return tombstoneConflict(w, key)
@@ -264,7 +263,7 @@ func (h *hostedHandler) delete(w http.ResponseWriter, r *http.Request, key strin
 // bodyFailed answers an upload whose body could not be read whole: the
 // client went away, or stalled past the idle deadline, which cancels the
 // request's context too. It is not a refusal, and is not audited. The answer
-// is written even when the context is done (Plan Q ruling Q23): a handler
+// is written even when the context is done: a handler
 // that writes nothing answers 200, which a client still there, one that only
 // stalled, takes for a publish. The connection closes after it, since the
 // rest of the body was never read, and the request is recorded as 499, the
@@ -278,8 +277,8 @@ func bodyFailed(w http.ResponseWriter, r *http.Request) cache.Outcome {
 	return out
 }
 
-// heldConflict answers a write refused because a hold stands (Plan P ruling
-// R28): 409, with the hold's reason, so that the client knows why and whom
+// heldConflict answers a write refused because a hold stands:
+// 409, with the hold's reason, so that the client knows why and whom
 // to ask.
 func heldConflict(w http.ResponseWriter, key string, err error) cache.Outcome {
 	why := ""
@@ -289,9 +288,8 @@ func heldConflict(w http.ResponseWriter, key string, err error) cache.Outcome {
 	return cache.Fail(w, http.StatusConflict, cache.Refused, "", key+" is held"+why+": release it first (kissmirror release, admin)")
 }
 
-// tombstoneConflict answers a write whose tombstone could never be written
-// (review I3): the tombstones of "a" and "a.json/b" would be a file and a
-// directory of one name.
+// tombstoneConflict answers a write whose tombstone could never be written: the
+// tombstones of "a" and "a.json/b" would be a file and a directory of one name.
 func tombstoneConflict(w http.ResponseWriter, key string) cache.Outcome {
 	return cache.Fail(w, http.StatusConflict, cache.Refused, "",
 		key+": its tombstone would have the name of another path's (a file and a directory cannot have one name): use another path")
@@ -328,7 +326,7 @@ type listing struct {
 
 // list renders the directory prefix (hosted spec §8.1) from the index: its
 // files and its subdirectories, at most listMax entries. A subdirectory's
-// whole subtree is skipped with one query of one row (review M6): what
+// whole subtree is skipped with one query of one row: what
 // follows a subtree is as likely another subdirectory as a file, and a page
 // read there would be the next subtree's rows, read to be dropped. Pages of
 // listPage rows resume once a file comes. A listing thus costs one small

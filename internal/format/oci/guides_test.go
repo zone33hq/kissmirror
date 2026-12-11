@@ -9,8 +9,8 @@ import (
 	"github.com/zone33hq/kissmirror/internal/guides"
 )
 
-// wantSnippets is the fixed vocabulary of OCI spec §10 and of the drafting
-// brief: the client matrix runs each identifier, so a guide that loses one
+// wantSnippets is the fixed vocabulary of OCI spec §10: the client matrix
+// runs each identifier, so a guide that loses one
 // breaks the matrix. daemon.json.port is added for a repo with a listener.
 var wantSnippets = map[string][]string{
 	"dockerd":    {"daemon.json", "docker.pull", "docker.login"},
@@ -383,7 +383,7 @@ func TestBuildKitMirrorHasNoV2(t *testing.T) {
 }
 
 // Image pulls carry no X-KissMirror-Cache header a user sees, so the check
-// is two pulls and the dashboard's counters (drafting brief).
+// is two pulls and the dashboard's counters.
 func TestCheckIsTwoPullsAndTheDashboard(t *testing.T) {
 	for _, tpl := range mirrorGuides() {
 		g, err := tpl.Render(data("https://mirror.example", ghcrRepo()))

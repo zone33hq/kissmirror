@@ -15,11 +15,10 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// A failed hosted index write stops the hosted checks, and nothing else
-// (Plan Q final review I2): the index stays ready, cleanup still evicts
-// proxy objects on a disk that may be full of the very writes that failed,
-// retention waits, and the rebuild worker's pass resyncs the hosted part,
-// which lets the checks through again.
+// A failed hosted index write stops the hosted checks, and nothing else: the
+// index stays ready, cleanup still evicts proxy objects on a disk that may be
+// full of the very writes that failed, retention waits, and the rebuild
+// worker's pass resyncs the hosted part, which lets the checks through again.
 func TestAFailedHostedWriteLeavesCleanupRunning(t *testing.T) {
 	g := newHostedRig(t)
 	svc, _ := g.withHosted()
@@ -71,8 +70,8 @@ func TestAFailedHostedWriteLeavesCleanupRunning(t *testing.T) {
 }
 
 // The mark is kept in the database: a process stopped before its resync
-// leaves it to the next, whose first rebuild pass resyncs (Plan Q final
-// review I2), removing the ghost row of a delete whose row removal failed.
+// leaves it to the next, whose first rebuild pass resyncs,
+// removing the ghost row of a delete whose row removal failed.
 func TestThePersistedHostedMarkIsResyncedAfterARestart(t *testing.T) {
 	g := newHostedRig(t)
 	ghost := g.putHosted("releases", "ghost.tgz", 10)

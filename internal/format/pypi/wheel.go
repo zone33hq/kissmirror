@@ -19,35 +19,33 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// The bounds of reading a wheel's METADATA (Plan Q ruling Q10). The wheel is
+// The bounds of reading a wheel's METADATA. The wheel is
 // a client's upload, as hostile as upstream data: each of these is a bound
 // on what one upload can make the server read or hold.
 const (
 	// MaxWheelEntries is the most entries a wheel's central directory may
 	// list: big binary wheels, such as torch's, bundle tens of thousands of
-	// files (Plan Q ruling Q18).
+	// files.
 	MaxWheelEntries = 100000
 	// MaxMetadata is the largest METADATA file, in bytes. The record carries
-	// it base64-encoded in its format document (Plan Q ruling Q11), which
+	// it base64-encoded in its format document, which
 	// store.MaxRecordFormat bounds: this is the most whose base64 leaves 8
 	// KiB of that bound for the document's other fields.
 	MaxMetadata = (store.MaxRecordFormat - 8<<10) / 4 * 3
 	// MaxRequiresPython is the longest Requires-Python value, in bytes. The
 	// value is shown on every page of the project, from the record's summary
-	// in the index row, which is at most store.MaxRecordSummary bytes (Plan
-	// Q ruling Q20): real values are a few dozen bytes
-	// (">=3.8, !=3.9.0, <4").
+	// in the index row, which is at most store.MaxRecordSummary bytes:
+	// real values are a few dozen bytes (">=3.8, !=3.9.0, <4").
 	MaxRequiresPython = 256
 )
 
 // maxCentralDirectory bounds the size a wheel's central directory may
-// declare: 32 MiB (Plan Q ruling Q18) is 335 bytes an entry at
-// MaxWheelEntries; real wheels take about 100. Go's zip reader reads
-// directory headers from the directory's offset until one does not parse,
-// whatever the count and the size the archive declares, and holds every
-// one: 32 MiB of 47-byte headers are 700,000 entries and some 180 MiB.
-// So the directory is checked before it is given to archive/zip (Plan Q
-// rulings Q32, Q38): its end record read first, as archive/zip reads it,
+// declare: 32 MiB is 335 bytes an entry at MaxWheelEntries; real wheels take
+// about 100. Go's zip reader reads directory headers from the directory's
+// offset until one does not parse, whatever the count and the size the archive
+// declares, and holds every one: 32 MiB of 47-byte headers are 700,000 entries
+// and some 180 MiB. So the directory is checked before it is given to
+// archive/zip: its end record read first, as archive/zip reads it,
 // its declared entries and size bounded, its headers counted as they
 // stream by, and archive/zip allowed to read only the regions that were
 // checked (zipDirectory.regions).
@@ -63,10 +61,9 @@ const zipTail = 65 << 10
 // to find that it is not one.
 const directorySlack = 64 << 10
 
-// maxWheelReads is how many uploads may read a wheel's METADATA at once
-// (Plan Q ruling Q32): archive/zip holds the directory of each, up to some
-// 60 MiB at the bounds, so the fifth upload waits for one of them, as long
-// as its client does.
+// maxWheelReads is how many uploads may read a wheel's METADATA at once:
+// archive/zip holds the directory of each, up to some 60 MiB at the bounds, so
+// the fifth upload waits for one of them, as long as its client does.
 const maxWheelReads = 4
 
 // wheelReads holds a token for each METADATA read in progress.
@@ -94,7 +91,7 @@ const maxMetadataHeaderLines = 10000
 var ErrBadWheel = errors.New("pypi: the wheel is refused")
 
 // WheelMetadata is what a wheel's METADATA says, and the file itself, which
-// is served as the wheel's PEP 658 core metadata (Plan Q rulings Q10, Q11).
+// is served as the wheel's PEP 658 core metadata.
 type WheelMetadata struct {
 	Name           string // the Name header as written
 	Version        string // the Version header, PEP 440 canonical
@@ -119,8 +116,7 @@ func ReadWheelMetadata(path string, d Dist) (*WheelMetadata, error) {
 }
 
 // ParseWheelMetadata reads the METADATA of a wheel of size bytes, which
-// the file name d describes, and checks it against d (hosted spec §8.2,
-// Plan Q ruling Q10):
+// the file name d describes, and checks it against d (hosted spec §8.2):
 //
 //   - the wheel is a zip of at most MaxWheelEntries entries, whose central
 //     directory takes at most 32 MiB, checked from its end record before
@@ -231,8 +227,8 @@ type zipDirectory struct {
 }
 
 // checkDirectory reads a wheel's central directory as its end record
-// declares it, before archive/zip does and as archive/zip will (Plan Q
-// rulings Q32, Q38; Go 1.26 readDirectoryEnd):
+// declares it, before archive/zip does and as archive/zip will (Go 1.26
+// readDirectoryEnd):
 //
 //   - the end record is the last signature in the file's last zipTail
 //     bytes, and its comment must end within the file;
@@ -407,7 +403,7 @@ func findMetadata(files []*zip.File) (dir string, meta *zip.File, err error) {
 // MaxVersion, Requires-Python: MaxRequiresPython), before a folded line is
 // appended to it: appended line by line, a header folded over the 10,000
 // lines would reallocate its value on each, gigabytes for a METADATA of
-// under a megabyte (Plan Q Task 5 review I1).
+// under a megabyte.
 func parseMetadataHeaders(b []byte) (*WheelMetadata, error) {
 	var name, version, requires *string
 	var cur *string   // the value a folded line continues; nil for a header not kept
@@ -508,7 +504,7 @@ func isPrintableASCII(s string) bool {
 
 // checkedReaderAt is the wheel file under archive/zip. While regions is not
 // nil, it refuses a read that is not within one of them: zip.NewReader then
-// reads only what checkDirectory checked (Plan Q ruling Q38). It also keeps
+// reads only what checkDirectory checked. It also keeps
 // the file's own read error, so that it can be told from a malformed
 // archive.
 type checkedReaderAt struct {

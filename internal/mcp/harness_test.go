@@ -111,7 +111,7 @@ func newHarness(t *testing.T) *harness {
 		Config: h.cfg, Audit: h.log, Logger: slog.New(slog.NewJSONHandler(h.logs, nil)),
 	})
 	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// What the server's middleware does (lane B): one Authenticate per
+		// What the server's middleware does: one Authenticate per
 		// request, the caller in the context, anonymous when the header is
 		// missing or invalid: the endpoint decides what an invalid one gets.
 		p, err := h.authz.Authenticate(r.Context(), r.Header.Get("Authorization"), "10.1.0.9")

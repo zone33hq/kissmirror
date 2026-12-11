@@ -38,10 +38,11 @@ type Service interface {
 // repo, a bad glob, a limit out of range, Keys together with Glob or All.
 var ErrInvalid = errors.New("admin: invalid request")
 
-// ErrIndexNotReady is the 503 of ruling 2. It is exported because the pieces
-// this package calls out to have their own "not ready" error (the workers'
-// cleanup does), and the wiring maps theirs onto this one, so that every
-// endpoint answers the same status and the same sentence.
+// ErrIndexNotReady is the 503 of a question asked of the index while it is
+// being rebuilt. It is exported because the pieces this package calls out to
+// have their own "not ready" error (the workers' cleanup does), and the
+// wiring maps theirs onto this one, so that every endpoint answers the same
+// status and the same sentence.
 //
 // Its text carries no "admin: " prefix, alone among this package's errors, on
 // purpose: it is not a message about a failure inside this package but the
@@ -56,13 +57,13 @@ var ErrIndexNotReady = errors.New("the index is being rebuilt, so it does not de
 // with the same status (step-3 spec §7: one service, two fronts).
 var ErrUnavailable = errors.New("admin: unavailable")
 
-// RefuseHosted is the refusal of a purge or an invalidate of a hosted repo
-// (Plan P ruling R9), op being "purge" or "invalidate": a hosted object is
-// an original, deleted only by an audited DELETE that leaves a tombstone,
-// or by retention (hosted spec §2, §9), and has no upstream to revalidate
-// against. It wraps ErrInvalid, so the API, the admin UI, the CLI and MCP
-// answer it 400 with its sentence. authz refuses it before it audits the
-// operation; this package refuses it again for any other caller.
+// RefuseHosted is the refusal of a purge or an invalidate of a hosted repo, op
+// being "purge" or "invalidate": a hosted object is an original, deleted only
+// by an audited DELETE that leaves a tombstone, or by retention (hosted spec
+// §2, §9), and has no upstream to revalidate against. It wraps ErrInvalid, so
+// the API, the admin UI, the CLI and MCP answer it 400 with its sentence. authz
+// refuses it before it audits the operation; this package refuses it again for
+// any other caller.
 func RefuseHosted(op, repo string) error {
 	if op == "invalidate" {
 		return invalid("repo %s is hosted: its objects are originals with no upstream to revalidate against", repo)
@@ -123,7 +124,7 @@ func NewService(d Deps) *Operations {
 	return &Operations{d: d}
 }
 
-// Ready reports whether the index describes the store (ruling 2).
+// Ready reports whether the index describes the store.
 func (o *Operations) Ready() bool { return o.d.Index != nil && o.d.Index.Ready() }
 
 // Objects lists the cached objects of one repo, from the index or, when the

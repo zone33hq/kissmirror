@@ -252,8 +252,8 @@ func TestErrors(t *testing.T) {
 	if _, ok := g.az.Snapshot().Group("late"); ok {
 		t.Error("the group was created without its audit record")
 	}
-	// A change that only takes access away stays applied (§8.4 as amended,
-	// I7): still a 503, whose sentence says the change is made.
+	// A change that only takes access away stays applied (§8.4 as amended):
+	// still a 503, whose sentence says the change is made.
 	err = g.post(PathGroupRevoke, GrantRequest{Group: auth.AnonymousGroup, Repo: auth.AllRepos}, nil)
 	if httpStatus(err) != http.StatusServiceUnavailable || !strings.Contains(err.Error(), "the change is applied, but the audit log could not record it") {
 		t.Errorf("a revocation with the audit log down: %v", err)
@@ -345,7 +345,7 @@ func TestExportImport(t *testing.T) {
 }
 
 // A failed import writes both ok and failed records to the audit log, even
-// if the failed record cannot be written (auth spec §8.4 as amended, I7).
+// if the failed record cannot be written (auth spec §8.4 as amended).
 func TestInvalidImport(t *testing.T) {
 	g := newRig(t)
 	g.must(g.post(PathUserCreate, UserRequest{Name: "alice", Password: "a-long-password"}, nil))

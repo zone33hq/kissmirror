@@ -92,7 +92,7 @@ func TestColdPkgSpreadAndLockfile(t *testing.T) {
 	}
 	// The files were fetched and the documents were not: not a cached
 	// round, a mirror that fetched other paths than the manifest's, with the
-	// missing ones listed (review 1 I4).
+	// missing ones listed.
 	r, log, err = f.cold(t, "--clients", "2", "--lockfile")
 	if err == nil || r.Unfetched != 3 || !r.Lockfile || r.cached() || !r.mismatched() || len(r.Missing) != 3 ||
 		!strings.Contains(log, "from a lockfile") || !strings.Contains(log, "Round paths never fetched") ||
@@ -217,7 +217,7 @@ func TestRunPkgMetadataOnly(t *testing.T) {
 
 // TestRunPkgStopsWhenTheMirrorDies: a mirror gone in the middle of the run
 // fails it after deadMirror of connection errors on every client, instead
-// of folding the outage into the figures (review 1 M10).
+// of folding the outage into the figures.
 func TestRunPkgStopsWhenTheMirrorDies(t *testing.T) {
 	defer func(d time.Duration) { deadMirror = d }(deadMirror)
 	deadMirror = 300 * time.Millisecond
@@ -235,7 +235,7 @@ func TestRunPkgStopsWhenTheMirrorDies(t *testing.T) {
 }
 
 // TestTheFreeSpaceIsChecked: a generation that would not fit is refused
-// before anything is written (review 1 I3).
+// before anything is written.
 func TestTheFreeSpaceIsChecked(t *testing.T) {
 	defer func(f func(string) (uint64, bool)) { freeBytes = f }(freeBytes)
 	freeBytes = func(string) (uint64, bool) { return 100 << 10, true }
@@ -400,7 +400,7 @@ func TestRenderStatement(t *testing.T) {
 
 func TestPkgRunWarnings(t *testing.T) {
 	// By repo, not by format: the demo set's pypi repo beside a pypi bench
-	// repo must not count (review 1 M5).
+	// repo must not count.
 	series := func(repo, result string) string {
 		return `kissmirror_client_requests_total{format="fake",repo="` + repo + `",result="` + result + `"}`
 	}
@@ -476,7 +476,7 @@ func TestPkgClientURLs(t *testing.T) {
 }
 
 // TestIdleWarningIsOneLine: the packages that completed nothing are one
-// warning, with five of them named, worded for the run (review 2 M1).
+// warning, with five of them named, worded for the run.
 func TestIdleWarningIsOneLine(t *testing.T) {
 	idle := []string{"a", "b", "c", "d", "e", "f", "g"}
 	w := idleWarning(idle, 515, 5, false)

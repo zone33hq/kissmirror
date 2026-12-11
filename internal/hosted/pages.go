@@ -17,7 +17,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// What a hosted format renders its pages from (Plan Q rulings Q12, Q20):
+// What a hosted format renders its pages from:
 // the index rows of a project's files, and generations that say when a page
 // must be rendered again. A page is cached under its generation, read before
 // the rows: every change of a project bumps its generation after the change,
@@ -44,7 +44,7 @@ type generations struct {
 	repos map[string]*atomic.Uint64
 	// resyncs counts the hosted resyncs that finished, which move every
 	// generation as a rebuild does: a resync can add or remove rows of any
-	// project (Plan Q final review I2).
+	// project.
 	resyncs atomic.Uint64
 }
 
@@ -91,11 +91,11 @@ func (g *generations) bump(repo, pkg string) {
 }
 
 // Generation is the change counter of one project of a hosted repo, or of
-// the repo as a whole when project is "" (Plan Q ruling Q12). Every publish,
+// the repo as a whole when project is "". Every publish,
 // delete, retention delete, hold, release, yank and unyank of the project
 // bumps both, under the project's package lock and after the change, as do
 // reconcile's removals; every index rebuild that finishes moves them all,
-// since it can add rows of any project (Plan Q ruling Q35). A page cached
+// since it can add rows of any project. A page cached
 // under the generation it read before the rows it was rendered from is
 // current while the generation is the same. The values are opaque: equal
 // means unchanged. Each part only grows, so their sum never comes back.
@@ -112,15 +112,14 @@ func (s *Service) Generation(repo, project string) uint64 {
 
 // Rows returns the index rows of the files of one package of a hosted pypi
 // or npm repo, ordered by key: what the package's page is rendered from
-// (hosted spec §8.2, §8.3, Plan Q rulings Q12, Q20, Plan R ruling R5). A page
-// is rendered from the index, never from the sidecars, whose format
-// documents can be a megabyte each: the row carries the record's version,
-// state and its reason, and summary. project is the key's package segment,
-// normalised by the format: a PyPI project, or an npm name, a scope kept
-// (@corp/lib). A package of more than 10,000 files is ErrTooManyFiles;
-// ErrIndexNotReady while the index is being built or its hosted part is
-// stale. Read the package's Generation first, and cache what is rendered
-// under it.
+// (hosted spec §8.2, §8.3). A page is rendered from the index, never from the
+// sidecars, whose format documents can be a megabyte each: the row carries the
+// record's version, state and its reason, and summary. project is the key's
+// package segment, normalised by the format: a PyPI project, or an npm name, a
+// scope kept (@corp/lib). A package of more than 10,000 files is
+// ErrTooManyFiles; ErrIndexNotReady while the index is being built or its
+// hosted part is stale. Read the package's Generation first, and cache what is
+// rendered under it.
 //
 // A row whose object was lost stays until reconcile reports it: its link
 // then answers 404, as a proxy page's link to a file its upstream lost.
@@ -163,7 +162,7 @@ func (s *Service) packageOfRows(ctx context.Context, repo, project string) (*con
 	return r, prefix, what, nil
 }
 
-// BareRows is Rows without the summaries (Plan R ruling R34): each row's
+// BareRows is Rows without the summaries: each row's
 // Summary is "{}" when it is a JSON object and "" otherwise. What compares a
 // package's versions, sha256s and states with a client's (npm's _rev, its
 // deprecations) reads it, so that a package's summaries, which may be 64 KiB
@@ -189,7 +188,7 @@ func (s *Service) BareRows(ctx context.Context, repo, project string) ([]index.R
 
 // Record returns the sidecar of one hosted object, with its record: what a
 // request for the one file that needs it reads, a pypi wheel's core
-// metadata (Plan Q rulings Q11, Q20). It is ErrNotFound when nothing is
+// metadata. It is ErrNotFound when nothing is
 // stored there, or what is stored cannot be served (lost, or not matching
 // its sidecar), and an *UnreadableError when the sidecar cannot be read.
 func (s *Service) Record(ctx context.Context, repo, key string) (*store.Meta, error) {
@@ -219,7 +218,7 @@ const (
 )
 
 // RefuseUpload records an upload that a format refused before it had a key
-// to publish under (Plan Q ruling Q8): a malformed form, a missing field, a
+// to publish under: a malformed form, a missing field, a
 // file name that is no distribution's. Every refusal of a caller that passed
 // admission is audited (hosted spec §14): this one as a refused publish,
 // best effort, and counted as refused. name is what the client called the
@@ -235,7 +234,7 @@ func (s *Service) RefuseUpload(ctx context.Context, c authz.Caller, repo, name, 
 
 // RefuseRequest records a request of a hosted repo that a format refused
 // for what the client sent before it asked this package for the change
-// (Plan R, hosted spec §14: every refusal of an admitted caller is audited):
+// (hosted spec §14: every refusal of an admitted caller is audited):
 // npm's dist-tag name that is a semver range, a metadata PUT that does not
 // parse, a _rev that is not the package's. It is audited as a refused
 // action on key, best effort, with key and reason cut to bounded lengths as
@@ -246,7 +245,7 @@ func (s *Service) RefuseRequest(ctx context.Context, c authz.Caller, repo, actio
 
 // FailedUpload counts an upload whose body could not be read before it had
 // a key, a form that failed in its head, as failed in
-// kissmirror_hosted_uploads_total (Plan Q final review M2): a body that
+// kissmirror_hosted_uploads_total: a body that
 // fails later is counted by Publish. It is not audited, as no body that
 // fails is: it is the client's connection, not a refusal.
 func (s *Service) FailedUpload(repo string) {

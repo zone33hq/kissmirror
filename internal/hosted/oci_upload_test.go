@@ -39,7 +39,7 @@ func (g *rig) refusals(reason string) int {
 	return n
 }
 
-// A session (Plan S ruling S4): chunks in order, with or without their
+// A session: chunks in order, with or without their
 // start, its status, a chunk out of order refused (416, audited) with the
 // session as it was, then the final PUT with the last chunk, whose digest
 // is checked and whose bytes are published as the layer. The session ends
@@ -143,8 +143,8 @@ func TestOCIUploadSessionsAreOwned(t *testing.T) {
 	}
 }
 
-// At most 64 sessions for one principal and 256 in a repo (Plan S ruling
-// S4): the next is refused, audited and counted, and a finished or
+// At most 64 sessions for one principal and 256 in a repo:
+// the next is refused, audited and counted, and a finished or
 // cancelled one frees its slot.
 func TestOCIUploadSessionBounds(t *testing.T) {
 	g := ociRig(t)
@@ -174,7 +174,7 @@ func TestOCIUploadSessionBounds(t *testing.T) {
 	}
 }
 
-// A session holds at most max_upload in all (Plan S ruling S4): a chunk
+// A session holds at most max_upload in all: a chunk
 // that would pass it is refused before it is read when it says its length,
 // cut while it streams when it does not, and the session ends, audited and
 // counted too large.
@@ -302,7 +302,7 @@ func TestOCIUploadSessionsExpire(t *testing.T) {
 }
 
 // The blob collection keeps a layer a client was told is there within the
-// grace (Plan S ruling S33): a HEAD or a GET, whose engine stamp may not be
+// grace: a HEAD or a GET, whose engine stamp may not be
 // in the index yet, or is; an identical upload or mount (TouchOCIBlob).
 // Unused for a day, it goes.
 func TestOCIBlobCollectionKeepsUsedLayers(t *testing.T) {
@@ -339,8 +339,8 @@ func TestOCIBlobCollectionKeepsUsedLayers(t *testing.T) {
 }
 
 // A session that received no byte expires after five minutes without a
-// request (Plan S ruling S97, review 1 m11): writers that open sessions and
-// send nothing cannot fill the repo's 256 for an hour.
+// request: writers that open sessions and send nothing cannot fill the repo's
+// 256 for an hour.
 func TestAnEmptyOCIUploadSessionExpiresSooner(t *testing.T) {
 	g := ociRig(t)
 	empty := g.open(ci)

@@ -289,7 +289,7 @@ type guidesPage struct {
 	Host  string
 	Index string
 	// Hosted links the Hosted guide (tokens scoped to a repo, retention,
-	// backups), "" while no repo is hosted (Plan P ruling R27).
+	// backups), "" while no repo is hosted.
 	Hosted string
 	Repos  []guideRepo
 }

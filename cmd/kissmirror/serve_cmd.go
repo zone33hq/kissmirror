@@ -203,8 +203,8 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 
 	// The engine side of hosted repos (hosted spec §6): its audit records go
 	// through authz, fail closed, and an upload short of room asks for the
-	// cleanup of a full disk, which evicts proxy objects only (Plan P ruling
-	// R22). The workers start below, before anything is served, so the
+	// cleanup of a full disk, which evicts proxy objects only.
+	// The workers start below, before anything is served, so the
 	// closure always finds them.
 	var work *workers.Workers
 	hostedSvc, err := hosted.New(hosted.Deps{
@@ -214,7 +214,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 			if work == nil {
 				return nil
 			}
-			// Never behind a pass already running (review I5).
+			// Never behind a pass already running.
 			_, err := work.TryCleanup(ctx, workers.ReasonDisk)
 			return err
 		},
@@ -463,7 +463,7 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 	select {
 	case err := <-served:
 		// The server stopped serving on its own, its handlers not drained:
-		// the next start resyncs the hosted part (Plan S ruling S107).
+		// the next start resyncs the hosted part.
 		ix.Abandon()
 		return err
 	case sig := <-signals:
@@ -492,8 +492,8 @@ func serve(cfg *config.Config, log *slog.Logger, allowCaseInsensitive bool, hook
 		// Handlers cut after the grace go on running (net/http does not
 		// stop them), and a hosted commit one makes once the index is
 		// closed leaves no row and no mark: the stop is not recorded as
-		// clean, and the next start resyncs the hosted part (Plan S ruling
-		// S107, re-review 1 M-new-2). The deferred ix.Close reads this.
+		// clean, and the next start resyncs the hosted part.
+		// The deferred ix.Close reads this.
 		ix.Abandon()
 	}
 	stopBackground()
@@ -515,7 +515,7 @@ const plainHTTPStart = "the listener is plain HTTP: every sign-in to the admin U
 // warnPlainHTTP logs the start-up warning of step-3 spec §4 when a
 // credential can reach this instance, the admin UI being enabled, tokens
 // existing, or users existing, who sign in with passwords whether or not
-// root has one (final review), with neither TLS on the listener nor a trusted proxy: no
+// root has one, with neither TLS on the listener nor a trusted proxy: no
 // credential can then arrive protected, and the trusted network is the only
 // protection it has (§9). With a trusted proxy the instance may well sit
 // behind one that terminates TLS, which the configuration cannot tell, so it
@@ -636,8 +636,8 @@ func warnOllamaUpstream(cfg *config.Config, log *slog.Logger) {
 }
 
 // warnOpenProbe logs one warning line when the main listener's /v2/ is
-// open to anonymous while hosted oci repos are pushed to through it (Plan S
-// ruling S48): podman, skopeo and buildah never send their login there.
+// open to anonymous while hosted oci repos are pushed to through it:
+// podman, skopeo and buildah never send their login there.
 // The dashboard says the same, live, to whoever reads those repos; no event
 // is recorded, since an event would name the hosted repos to viewers that
 // read none of them.

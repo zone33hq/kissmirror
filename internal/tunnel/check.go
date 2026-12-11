@@ -37,7 +37,7 @@ func (e *CheckError) Error() string { return e.Msg }
 // the repo the tunnel is attributed to), and Reason the verdict line of the
 // text. Note, when allowed for an account, says what the check does not
 // see: it answers for the account, and a token of it scoped away from every
-// allowed candidate (hosted spec §7.2, ruling 10) is still refused.
+// allowed candidate (hosted spec §7.2) is still refused.
 type Explanation struct {
 	Host            string         `json:"host"`
 	Port            int            `json:"port"`
@@ -75,7 +75,7 @@ type CandidateDoc struct {
 //
 // The candidates and the verdict over them are Decide's own (Candidates,
 // verdict), and each repo's answer is TunnelAllowed's, so that the check
-// tells an operator what the listener would do: §18.3 and ruling 10
+// tells an operator what the listener would do: §18.3 and root's refusal
 // included. What Explain adds is the reason, read from the grants.
 //
 // Explain connects nowhere (§9.4): it takes no Dialer and no resolver, and
@@ -185,8 +185,9 @@ func Explain(cfg *config.Config, az CheckAuthorizer, hostport, as string, from n
 }
 
 // candidateLine says why TunnelAllowed answered res for p on r, naming the
-// rule when one is what refused: ruling 10 for root, §18.3 for a grant of
-// the anonymous group on a repo without clients, ruling 2 for a '*' grant.
+// rule when one is what refused: root never opens a tunnel, §18.3 for a
+// grant of the anonymous group on a repo without clients, and a '*' grant
+// never covers a tunnel repo.
 func candidateLine(p auth.Principal, rights auth.Rights, r *config.Repo, grant string, from netip.Addr, res string) string {
 	switch res {
 	case "":
@@ -196,7 +197,7 @@ func candidateLine(p auth.Principal, rights auth.Rights, r *config.Repo, grant s
 	}
 	switch {
 	case p.Kind == auth.KindRoot:
-		return "root never opens a tunnel (ruling 10): it holds every right, but no token"
+		return "root never opens a tunnel: it holds every right, but no token"
 	case !r.HasClients() && rights.NamedLevel(r.Name) >= auth.Read:
 		return "the anonymous group's grant on " + r.Name + " counts for nobody: " + r.Name +
 			" sets no clients (§6.3, §18.3)"

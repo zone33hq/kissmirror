@@ -50,7 +50,7 @@ func (g *rig) putHostedBlob(repo, body string) (store.ID, string) {
 	return id, digest
 }
 
-// A hosted layer is an original (Plan S ruling S3): no cleanup rule evicts
+// A hosted layer is an original: no cleanup rule evicts
 // it, and when a proxy repo's reference to the same bytes is evicted, the
 // bytes stay for the hosted one; reconcile finds it whole where its bytes
 // are, the shared tree, and reports it lost only when they are not the
@@ -109,7 +109,7 @@ func TestCleanupAndReconcileKeepAHostedLayer(t *testing.T) {
 }
 
 // The nightly pass runs the blob collection of a hosted oci repo without
-// rules (Plan S ruling S6), as the system: a layer no manifest names, older
+// rules, as the system: a layer no manifest names, older
 // than a day, goes; the pass is recorded once.
 func TestTheNightlyPassCollectsTheLayersOfAnOCIRepo(t *testing.T) {
 	g := newOCIRig(t)
@@ -119,7 +119,7 @@ func TestTheNightlyPassCollectsTheLayersOfAnOCIRepo(t *testing.T) {
 	g.clock.set(base)
 	youngID, _ := g.putHostedBlob("apps", "a young layer")
 	// The rebuild counts as the last access of what it indexes, which the
-	// collection reads as a use (Plan S ruling S33): it ran two days ago.
+	// collection reads as a use: it ran two days ago.
 	g.index(base.Add(-2 * 24 * time.Hour))
 	w := g.start()
 
@@ -150,8 +150,8 @@ func TestTheNightlyPassCollectsTheLayersOfAnOCIRepo(t *testing.T) {
 	}
 }
 
-// The workers end the blob upload sessions idle for an hour, every minute
-// (Plan S ruling S4), with their files in tmp/.
+// The workers end the blob upload sessions idle for an hour, every minute, with
+// their files in tmp/.
 func TestTheWorkersExpireIdleUploadSessions(t *testing.T) {
 	g := newOCIRig(t)
 	g.index(base)
@@ -170,12 +170,11 @@ func TestTheWorkersExpireIdleUploadSessions(t *testing.T) {
 }
 
 // A hosted layer whose reference sidecar is lost while a stored manifest
-// may still name it keeps its bytes through a whole reconcile pass (Plan S
-// ruling S105, re-review 1 I-new-1): phase 2 finds its bytes in the shared
-// tree and reports it for repair, as any hosted object without a sidecar,
-// and phase 3 does not remove the blob as an orphan, although no sidecar
-// references it. The blob collection, which reads the manifest records, is
-// what judges an unreferenced one.
+// may still name it keeps its bytes through a whole reconcile pass: phase 2
+// finds its bytes in the shared tree and reports it for repair, as any hosted
+// object without a sidecar, and phase 3 does not remove the blob as an orphan,
+// although no sidecar references it. The blob collection, which reads the
+// manifest records, is what judges an unreferenced one.
 func TestReconcileKeepsTheBytesOfAHostedLayerThatLostItsSidecar(t *testing.T) {
 	g := newOCIRig(t)
 	id, digest := g.putHostedBlob("apps", "a layer whose reference is lost")
@@ -207,7 +206,7 @@ func TestReconcileKeepsTheBytesOfAHostedLayerThatLostItsSidecar(t *testing.T) {
 // A hosted layer whose reference sidecar is lost and whose index row is
 // gone too, after a rebuild or the hosted resync that runs at start after a
 // kill, keeps its bytes through a reconcile pass while a stored manifest
-// names it (Plan S final review I1): phase 2 has no row to find it by, so
+// names it: phase 2 has no row to find it by, so
 // phase 3 asks the manifest records of every hosted oci repo, and keeps and
 // reports as a hosted object without a sidecar every blob they name.
 func TestReconcileKeepsTheBytesOfAManifestsLayerThatLostItsSidecarAndItsRow(t *testing.T) {
@@ -261,7 +260,7 @@ func TestReconcileKeepsTheBytesOfAManifestsLayerThatLostItsSidecarAndItsRow(t *t
 	}
 }
 
-// The mark of the manifest records fails closed (Plan S final review I1):
+// The mark of the manifest records fails closed:
 // a record that cannot be read keeps every blob no sidecar references for
 // the pass; once it is gone, a blob no manifest names is removed.
 func TestReconcileKeepsUnreferencedBlobsWhenTheManifestsCannotBeRead(t *testing.T) {

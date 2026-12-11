@@ -286,7 +286,7 @@ type ServiceAccountsResult struct {
 }
 
 // GroupDoc is a group with what the record does not hold: whether it is
-// built in, and its members, computed from the principals (ruling 1).
+// built in, and its members, computed from the principals.
 type GroupDoc struct {
 	auth.Group
 	Builtin bool             `json:"builtin"`
@@ -682,7 +682,7 @@ const maxImport = 64 << 20
 // importDoc is POST /auth/import (§5.4): only into a store that holds
 // nothing but the built-in groups, validated whole by the store before it
 // writes anything, and audited. The record is written before the import,
-// like a purge's (lane A ruling 8): an import is not undone by a record that
+// like a purge's: an import is not undone by a record that
 // failed after it, and one that cannot be audited does not run.
 func (a api) importDoc(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxImport))
@@ -719,7 +719,7 @@ func (a api) importDoc(w http.ResponseWriter, r *http.Request) {
 		rec.Result, rec.Detail = audit.ResultFailed, map[string]any{"error": err.Error()}
 		if werr := a.o.Audit.Write(context.WithoutCancel(r.Context()), rec); werr != nil {
 			// The ok record above says the import ran; the failure must reach the log
-			// stream even when the file cannot take it (auth spec §8.4 as amended, I7).
+			// stream even when the file cannot take it (auth spec §8.4 as amended).
 			a.o.Audit.Unrecorded(rec, werr)
 		}
 		failErr(w, err)

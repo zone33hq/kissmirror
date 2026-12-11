@@ -287,7 +287,7 @@ func TestForwardRefusesOtherMethods(t *testing.T) {
 	}
 }
 
-// An answer without a Content-Type is relayed without one (review 1 M2):
+// An answer without a Content-Type is relayed without one:
 // registry.npmjs.org sends its bulk advisories that way, and net/http would
 // otherwise sniff the body and invent text/plain. nosniff tells the client
 // not to guess either.
@@ -318,7 +318,7 @@ func TestForwardInventsNoContentType(t *testing.T) {
 
 // /forward-headers/<upstream>/<path> is /forward/ for a format that names
 // answer headers of its own to relay (the hf format's X-Error-Code and
-// X-Error-Message; the review of Plan U, U-M2).
+// X-Error-Message).
 func init() {
 	testRoutes["/forward-headers/"] = func(g *rig, w http.ResponseWriter, r *http.Request, rest string) {
 		upName, path, _ := strings.Cut(rest, "/")

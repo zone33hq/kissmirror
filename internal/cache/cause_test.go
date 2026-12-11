@@ -28,8 +28,8 @@ func serveOnce(g *rig, name, hash string) (*httptest.ResponseRecorder, Outcome) 
 
 // A fill the upstream refuses fails with a 502 as before, and the Outcome
 // carries why: the upstream's status and headers, which a format reads to
-// tell a refusal from an outage (the hf format's gated repos; the review
-// of Plan U, U-I2). An upstream that cannot be reached has no status.
+// tell a refusal from an outage (the hf format's gated repos).
+// An upstream that cannot be reached has no status.
 func TestAFailedFillCarriesTheUpstreamStatus(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
 	g.ups["up"].handle("/files/gated.bin", func(w http.ResponseWriter, r *http.Request) {
@@ -65,8 +65,7 @@ func TestAFailedFillCarriesTheUpstreamStatus(t *testing.T) {
 
 // A page lookup that fails with nothing held still gives ErrUpstream, and
 // wraps what failed: the upstream's status, the format's Transform refusal,
-// or a page over 64 MiB, so that a format can say which (the review of
-// Plan U, U-I3).
+// or a page over 64 MiB, so that a format can say which.
 func TestAFailedPageCarriesItsCause(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
 	up := g.ups["up"]

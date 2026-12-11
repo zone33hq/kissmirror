@@ -288,7 +288,7 @@ func TestDockerfileIsAStaticScratchImageWithAVolume(t *testing.T) {
 // The offline commands open the data directory themselves: run as root, they
 // leave root-owned files in it (the index, a new day's audit file) that serve,
 // as its own user, then cannot write. Both packagings say whose user to run
-// them as (fix wave, ops).
+// them as.
 func TestContribRunsOfflineCommandsAsTheServiceUser(t *testing.T) {
 	for _, path := range []string{"../../contrib/systemd/kissmirror.service", "../../contrib/docker/Dockerfile"} {
 		b, err := os.ReadFile(path)

@@ -12,17 +12,17 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// The hosted side of npm (hosted spec §8.3, Plan R). A tarball of a hosted
-// npm repo is stored under the key <name>/-/<unscoped>-<version>.tgz (Plan R
-// ruling R1), the proxy's tarball key shape: the package is the part before
+// The hosted side of npm (hosted spec §8.3). A tarball of a hosted
+// npm repo is stored under the key <name>/-/<unscoped>-<version>.tgz,
+// the proxy's tarball key shape: the package is the part before
 // "/-/", which keeps a scope whole (@corp/lib), and "-" is no name npm
 // allows, so no other package's keys start there. Its record carries the
 // package as its package and the canonical SemVer version as its version.
 // This package parses neither the tarball nor the manifest: the npm format
 // does, and hosted reads the key's package and the index's version column.
-// A version is one unit, "<package>@<version>" (ruling R13), and its
+// A version is one unit, "<package>@<version>", and its
 // dist-tags are pointers of the kind store.RecordDistTags, whose scope is
-// the package (ruling R9).
+// the package.
 
 // npmSep separates an npm key's package from its file.
 const npmSep = "/-/"
@@ -74,8 +74,8 @@ func npmPackage(key string) (string, bool) {
 	return pkg, true
 }
 
-// NPMKey is the key of a version's tarball in a hosted npm repo (Plan R
-// ruling R1): <name>/-/<unscoped>-<version>.tgz, @corp/lib 1.0.0 is
+// NPMKey is the key of a version's tarball in a hosted npm repo:
+// <name>/-/<unscoped>-<version>.tgz, @corp/lib 1.0.0 is
 // @corp/lib/-/lib-1.0.0.tgz. The served tarball URL is the same path under
 // the repo.
 func NPMKey(pkg, version string) string {
@@ -86,13 +86,13 @@ func NPMKey(pkg, version string) string {
 	return pkg + npmSep + unscoped + "-" + version + ".tgz"
 }
 
-// NPMUnit is the name of an npm retention unit (Plan R ruling R13): one
+// NPMUnit is the name of an npm retention unit: one
 // version, "<package>@<version>", @corp/lib@1.2.3. Holds, releases,
 // deprecations, unit deletes, tombstone removals and the retention plan name
 // units by it.
 func NPMUnit(pkg, version string) string { return pkg + "@" + version }
 
-// SplitNPMUnit splits a unit name at its last "@" (Plan R ruling R13), so
+// SplitNPMUnit splits a unit name at its last "@", so
 // that a scope's "@" stays with the package: @corp/lib@1.2.3 is @corp/lib
 // and 1.2.3. It is false for a name with no version, or no package of npm's
 // shape.
@@ -108,7 +108,7 @@ func SplitNPMUnit(unit string) (pkg, version string, ok bool) {
 	return pkg, version, true
 }
 
-// npmUnits is npm's unit source (hosted spec §9.1, Plan R ruling R13): a
+// npmUnits is npm's unit source (hosted spec §9.1): a
 // unit is a version, named "<package>@<version>", matched by its version,
 // kept_last per package. It is protected while a hold is on it, then while a
 // dist-tag points to it (hosted spec §9.2: "dist-tag: latest" first), and its
@@ -133,7 +133,7 @@ func (n npmUnits) Units(ctx context.Context, repo *config.Repo) ([]Unit, error) 
 			return nil, err
 		}
 		// A unit is made of keys, versions, states and times: the rows
-		// without their summaries (Plan R ruling R34).
+		// without their summaries.
 		rows, err := n.ix.HostedRowsBare(repo.Name, after, unitPage)
 		if err != nil {
 			return nil, fmt.Errorf("hosted: %w", err)
@@ -259,7 +259,7 @@ func tagReason(tags []string) string {
 	return "dist-tags: " + strings.Join(tags, ", ")
 }
 
-// npmLatest is the dist-tag npm installs a bare name from (Plan R ruling R9).
+// npmLatest is the dist-tag npm installs a bare name from.
 const npmLatest = "latest"
 
 // npmTarget is npm's PointerTarget (hosted spec §11): a dist-tag's version
@@ -285,7 +285,7 @@ func (s *Service) npmTarget(ctx context.Context, repo *config.Repo, p index.Poin
 	return false, fmt.Errorf("hosted: %w", err)
 }
 
-// npmSameVersion is npm's version identity (Plan R ruling R3): another key
+// npmSameVersion is npm's version identity: another key
 // of the package names the same version when the two keys are equal under
 // ASCII case folding (strings.ToLower), which, the package's prefix being
 // the same, is the versions being equal so: 1.0.0-RC.1 is 1.0.0-rc.1, whose
@@ -298,7 +298,7 @@ func npmSameVersion(key string) func(string) bool {
 
 // FoldedVersion reports whether key, a tarball key of an npm repo, equals
 // another key of its package, a stored or a deleted version, only under
-// ASCII case folding (Plan R final review M4): 1.0.0-RC.1 when 1.0.0-rc.1
+// ASCII case folding: 1.0.0-RC.1 when 1.0.0-rc.1
 // is or was published. Such a key is no version of the package: a
 // case-insensitive filesystem finds the other version's files there, whose
 // sidecar names the other key, and which a dist-tag add or a delete would
@@ -322,8 +322,8 @@ func (s *Service) FoldedVersion(ctx context.Context, repo *config.Repo, key stri
 }
 
 // LatestOf picks, among the versions a package has left, the one npm's
-// latest moves to when the version it pointed to goes: "" for none (Plan R
-// ruling R9). The version order is the format's (SemVer 2.0, the highest
+// latest moves to when the version it pointed to goes: "" for none.
+// The version order is the format's (SemVer 2.0, the highest
 // release before any pre-release), which the hosted package does not know:
 // the npm format registers its own with SetLatestOf when it is built.
 type LatestOf func(versions []string) string

@@ -26,20 +26,19 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// A hosted pypi repo (hosted spec §8.2, Plan Q rulings Q7 to Q12, Q20,
-// Q21): POST /<repo>/ (or /<repo>/legacy/) is the legacy upload form that
+// A hosted pypi repo (hosted spec §8.2):
+// POST /<repo>/ (or /<repo>/legacy/) is the legacy upload form that
 // twine, uv and poetry speak; /simple/ and /simple/<project>/ are the PEP 503
 // and PEP 691 pages, rendered from the index; /files/_hosted/<project>/<file>
 // serves a file, and <file>.metadata a wheel's core metadata (PEP 658) from
-// its record, and a DELETE of it deletes the file (Plan Q ruling Q33). Who
+// its record, and a DELETE of it deletes the file. Who
 // may do what is the server's admission (read, write, delete); what a write
 // may do is here and in the hosted package.
 
 // maxFormOverhead is the most bytes an upload's body holds besides its file:
 // the form's head (its fields, their part headers, the boundaries) and its
 // tail. A declared Content-Length past max_upload by more than it is a file
-// past max_upload, which Publish refuses before a byte of it is read (Plan Q
-// ruling Q7; Q17 raised the head bound to 3 MiB).
+// past max_upload, which Publish refuses before a byte of it is read.
 const maxFormOverhead = maxFormHead + maxFormTail
 
 // hostedPageAPIVersion is what a hosted JSON page declares: it carries the
@@ -47,7 +46,7 @@ const maxFormOverhead = maxFormHead + maxFormTail
 const hostedPageAPIVersion = "1.1"
 
 // hostedFileCSP is what every hosted answer carries that holds what a writer
-// uploaded (Plan P's hosted raw rule, hosted spec §14): it is served from
+// uploaded (hosted spec §14, as for raw): it is served from
 // the mirror's own origin, where the admin UI lives, so it must never run as
 // that origin, nor be sniffed into something it was not declared as.
 const hostedFileCSP = "default-src 'none'; sandbox"
@@ -87,7 +86,7 @@ func (h *hostedHandler) serve(w http.ResponseWriter, r *http.Request) cache.Outc
 	switch p {
 	case "/", "/legacy", "/legacy/":
 		// The upload URL: the repo's own, or the legacy path some clients
-		// default to (Plan Q ruling Q7).
+		// default to.
 		switch r.Method {
 		case http.MethodPost:
 			return h.upload(w, r)
@@ -149,8 +148,8 @@ func writer(w http.ResponseWriter, r *http.Request) (authz.Caller, *cache.Outcom
 	return c, nil
 }
 
-// refusal is an upload refused for what the client sent (Plan Q rulings Q7,
-// Q8): the form, the file name, what the file says against the form. It is
+// refusal is an upload refused for what the client sent:
+// the form, the file name, what the file says against the form. It is
 // answered 400 with its text, the "pypi: " of this package's errors left out.
 type refusal struct{ err error }
 
@@ -167,7 +166,7 @@ func clientText(err error) string { return strings.TrimPrefix(err.Error(), "pypi
 // contentReader is the file of an upload: the form's content part. At its
 // end it reads the rest of the form (UploadForm.Finish), so that a part
 // after the file is known before the file is published, and the check
-// refuses it (Plan Q ruling Q7).
+// refuses it.
 type contentReader struct {
 	form      *UploadForm
 	finished  bool
@@ -183,11 +182,11 @@ func (c *contentReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// upload answers POST /<repo>/ (hosted spec §8.2, Plan Q rulings Q7 to
-// Q11): the form is read up to its content part, the file name gives the key,
+// upload answers POST /<repo>/ (hosted spec §8.2):
+// the form is read up to its content part, the file name gives the key,
 // and Publish stages the file and runs check on it under the package lock.
 // Every refusal of the caller is audited: before a key exists through
-// RefuseUpload, after through Publish (Plan Q ruling Q8).
+// RefuseUpload, after through Publish.
 func (h *hostedHandler) upload(w http.ResponseWriter, r *http.Request) cache.Outcome {
 	c, denied := writer(w, r)
 	if denied != nil {
@@ -233,7 +232,7 @@ func (h *hostedHandler) upload(w http.ResponseWriter, r *http.Request) cache.Out
 	// Content-Length past max_upload by more than the form around the file
 	// can hold is a file past it, which Publish refuses, audited, before a
 	// byte of the file is read; any other body is cut at max_upload while it
-	// streams (Plan Q ruling Q7).
+	// streams.
 	length := int64(-1)
 	if limit := int64(h.repo.MaxUpload); limit > 0 && r.ContentLength > limit+maxFormOverhead {
 		length = r.ContentLength - maxFormOverhead
@@ -250,7 +249,7 @@ func (h *hostedHandler) upload(w http.ResponseWriter, r *http.Request) cache.Out
 }
 
 // sameFile reports whether the key of another file of d's project names
-// the same file as d (Plan Q ruling Q28): a file name of the same identity,
+// the same file as d: a file name of the same identity,
 // however it is spelt.
 func sameFile(d Dist, key string) bool {
 	_, file, ok := strings.Cut(strings.TrimPrefix(key, filePrefix), "/")
@@ -263,11 +262,11 @@ func sameFile(d Dist, key string) bool {
 
 // bodyFailed answers an upload whose body could not be read: the client
 // went away, or stalled past the idle deadline, which cancels the request's
-// context too. It is not a refusal, and is not audited, as a raw upload's
-// (Plan P). The answer is written even when the context is done: a handler
-// that writes nothing answers 200, which twine takes for a publish, and a
-// stalled client may still be there to read it. The request is recorded as
-// 499 then, the client's own end.
+// context too. It is not a refusal, and is not audited, as a raw upload's. The
+// answer is written even when the context is done: a handler that writes
+// nothing answers 200, which twine takes for a publish, and a stalled client
+// may still be there to read it. The request is recorded as 499 then, the
+// client's own end.
 func (h *hostedHandler) bodyFailed(w http.ResponseWriter, r *http.Request) cache.Outcome {
 	w.Header().Set("Connection", "close")
 	out := cache.Fail(w, http.StatusBadRequest, "", "", "the upload's body could not be read whole")
@@ -278,7 +277,7 @@ func (h *hostedHandler) bodyFailed(w http.ResponseWriter, r *http.Request) cache
 }
 
 // published answers what Publish returned, with the statuses PyPI.org
-// answers (Plan Q ruling Q9): twine expects a 200, and its --skip-existing
+// answers: twine expects a 200, and its --skip-existing
 // recognises "File already exists" in a 400.
 func (h *hostedHandler) published(w http.ResponseWriter, r *http.Request, file string, m *store.Meta, err error) cache.Outcome {
 	var ref *refusal
@@ -301,14 +300,14 @@ func (h *hostedHandler) published(w http.ResponseWriter, r *http.Request, file s
 		w.Header().Set("Connection", "close")
 		return cache.Fail(w, http.StatusBadRequest, cache.Refused, "", clientText(ref))
 	case errors.As(err, &same):
-		// The same file under another spelling of its name (Plan Q ruling
-		// Q28), in PyPI's words, which name the file that is.
+		// The same file under another spelling of its name,
+		// in PyPI's words, which name the file that is.
 		other := path.Base(same.Other)
 		if same.Deleted {
 			return cache.Fail(w, http.StatusBadRequest, cache.Refused, "",
 				"This filename has already been used, use a different version: "+file+" is the file "+other+", which was deleted and whose tombstone stands")
 		}
-		// "Stored" only for a file that is there (Plan Q ruling Q43): a
+		// "Stored" only for a file that is there: a
 		// lost file keeps its row and its sidecar until an admin accepts the
 		// loss, and its respelling is refused all the same.
 		which := "which is stored"
@@ -375,8 +374,8 @@ func (h *hostedHandler) published(w http.ResponseWriter, r *http.Request, file s
 	return cache.Fail(w, http.StatusInternalServerError, cache.Failed, "", "the upload could not be stored")
 }
 
-// formatDoc is a hosted pypi file's record format document (Plan Q ruling
-// Q11): the Requires-Python it declares, and a wheel's METADATA with its
+// formatDoc is a hosted pypi file's record format document:
+// the Requires-Python it declares, and a wheel's METADATA with its
 // sha256, which .metadata serves.
 type formatDoc struct {
 	RequiresPython string `json:"requires_python,omitempty"`
@@ -384,7 +383,7 @@ type formatDoc struct {
 	MetadataSHA256 string `json:"metadata_sha256,omitempty"`
 }
 
-// summaryDoc is a hosted pypi file's record summary (Plan Q ruling Q20):
+// summaryDoc is a hosted pypi file's record summary:
 // what its project's page shows of it besides its name and hash, which the
 // index row carries.
 type summaryDoc struct {
@@ -394,8 +393,8 @@ type summaryDoc struct {
 }
 
 // checkUpload is the check of an upload, run by Publish on the staged file
-// under the package lock (hosted spec §8.2, Plan Q rulings Q7, Q8, Q10,
-// Q11): the rest of the form after the file, the form's name, version,
+// under the package lock (hosted spec §8.2):
+// the rest of the form after the file, the form's name, version,
 // filetype and sha256_digest against the file name and the file, a wheel's
 // METADATA against its file name, an sdist's requires_python. It derives
 // the record's name, version, format document and summary. A refusal is a
@@ -411,7 +410,7 @@ func checkUpload(ctx context.Context, form *UploadForm, content *contentReader, 
 		}
 		// The body failed after the file's bytes, while the rest of the
 		// form was read: the client went, or stalled, as it may during the
-		// file (Plan Q ruling Q34).
+		// file.
 		return hosted.Derived{}, fmt.Errorf("%w: %w", hosted.ErrBody, err)
 	}
 	if err := checkForm(form, d, st); err != nil {
@@ -430,7 +429,7 @@ func checkUpload(ctx context.Context, form *UploadForm, content *contentReader, 
 		doc = formatDoc{RequiresPython: wm.RequiresPython, Metadata: wm.Metadata, MetadataSHA256: wm.SHA256}
 		sum = summaryDoc{RequiresPython: wm.RequiresPython, MetadataSHA256: wm.SHA256, MetadataSize: int64(len(wm.Metadata))}
 	} else {
-		// An sdist is not opened (Plan Q ruling Q10): what it requires is
+		// An sdist is not opened: what it requires is
 		// what the form says, bounded as a wheel's METADATA is.
 		rp := strings.TrimSpace(form.Value("requires_python"))
 		if len(rp) > MaxRequiresPython || !isPrintableASCII(rp) {
@@ -462,9 +461,9 @@ func checkUpload(ctx context.Context, form *UploadForm, content *contentReader, 
 var readWheel = ReadWheelMetadata
 
 // readWheelBounded reads a wheel's METADATA as one of the maxWheelReads at
-// once, each holding its wheel's directory (Plan Q ruling Q32). A client
+// once, each holding its wheel's directory. A client
 // that leaves while its upload waits for a read is a body that failed, not
-// a refusal: hosted.ErrBody, unaudited (Plan Q ruling Q40). The read is
+// a refusal: hosted.ErrBody, unaudited. The read is
 // given back however the reading ends, a panic included.
 func readWheelBounded(ctx context.Context, path string, d Dist) (*WheelMetadata, error) {
 	release, err := acquireWheelRead(ctx)
@@ -527,12 +526,11 @@ func (h *hostedHandler) servePage(w http.ResponseWriter, r *http.Request, rest s
 	return h.page(w, r, name)
 }
 
-// page answers GET /<repo>/simple/<project>/ from the index (hosted spec
-// §8.2, Plan Q rulings Q12, Q20, Q21): the rows of the project's files,
-// rendered through the proxy pages' renderers and cached under the
-// project's generation, read before the rows. The ETag is the generation:
-// a client revalidates every time (no-cache), and gets a 304 until the
-// project changes.
+// page answers GET /<repo>/simple/<project>/ from the index (hosted spec §8.2):
+// the rows of the project's files, rendered through the proxy pages' renderers
+// and cached under the project's generation, read before the rows. The ETag is
+// the generation: a client revalidates every time (no-cache), and gets a 304
+// until the project changes.
 func (h *hostedHandler) page(w http.ResponseWriter, r *http.Request, project string) cache.Outcome {
 	out, ok := Negotiate(r.Header.Get("Accept"))
 	if !ok {
@@ -541,8 +539,7 @@ func (h *hostedHandler) page(w http.ResponseWriter, r *http.Request, project str
 		return cache.Outcome{Status: http.StatusNotAcceptable}
 	}
 	// A page cached from rows that a failed write has since made wrong is
-	// not served, like one that would be rendered from them (Plan Q final
-	// review I2).
+	// not served, like one that would be rendered from them.
 	if !h.f.deps.Hosted.IndexReady() {
 		w.Header().Set("Retry-After", "30")
 		return cache.Fail(w, http.StatusServiceUnavailable, cache.Failed, "", "the index is being built: pages are back in a moment")
@@ -552,7 +549,7 @@ func (h *hostedHandler) page(w http.ResponseWriter, r *http.Request, project str
 	doc, ok := h.f.pages.Get(k)
 	if !ok {
 		// One render per page and generation, whatever the requests waiting
-		// for it (Plan Q ruling Q35); it goes on if the request that runs it
+		// for it; it goes on if the request that runs it
 		// leaves, for the others.
 		var err error
 		doc, err = h.f.renders.do(r.Context(), k, func() (*rendered, error) {
@@ -581,8 +578,8 @@ func (h *hostedHandler) page(w http.ResponseWriter, r *http.Request, project str
 	return h.pages().send(w, r, doc.body, doc.etag, out.ContentType(), "no-cache", cache.Hit, "")
 }
 
-// render renders the page of k from the index and caches it under k (Plan Q
-// rulings Q20, Q21, Q35): nil for a project with no file. A project of more
+// render renders the page of k from the index and caches it under k:
+// nil for a project with no file. A project of more
 // than 10,000 files is a failure cached as a page is, under its
 // generation, and logged once for it: a page that misses files is never
 // served, and retention is the remedy. Any other error is logged and not
@@ -625,15 +622,14 @@ func (h *hostedHandler) render(ctx context.Context, k pageKey) (*rendered, error
 
 // pageSecurity are the headers of a hosted page or listing: it shows what
 // writers uploaded (file names, a Requires-Python), escaped, and runs
-// nothing; a browser that opens it sandboxes it, as it does a hosted file
-// (Plan Q final review M4).
+// nothing; a browser that opens it sandboxes it, as it does a hosted file.
 func pageSecurity(h http.Header) {
 	h.Set("Content-Security-Policy", hostedFileCSP)
 	h.Set("X-Content-Type-Options", "nosniff")
 }
 
-// hostedPage is the page of a project built from its index rows (Plan Q
-// ruling Q20): each file with its sha256, its size and upload time (PEP
+// hostedPage is the page of a project built from its index rows:
+// each file with its sha256, its size and upload time (PEP
 // 700), its Requires-Python, its yank and the reason, and a wheel's core
 // metadata hash (PEP 714) from the row's summary. A row whose summary does
 // not decode is shown without it.
@@ -685,8 +681,8 @@ func isHexSHA256(s string) bool {
 }
 
 // root answers GET /<repo>/simple/: the projects of the repo, from the index
-// (spec §8.2), rendered again when the repo's generation moves (Plan Q
-// ruling Q12) and revalidated by clients every time.
+// (spec §8.2), rendered again when the repo's generation moves
+// and revalidated by clients every time.
 func (h *hostedHandler) root(w http.ResponseWriter, r *http.Request) cache.Outcome {
 	out, ok := Negotiate(r.Header.Get("Accept"))
 	if !ok {
@@ -698,8 +694,7 @@ func (h *hostedHandler) root(w http.ResponseWriter, r *http.Request) cache.Outco
 	if ix == nil || !h.f.deps.Hosted.IndexReady() {
 		// A hosted repo's listing is its content, not a cache's: an empty
 		// one would say that nothing was ever published, and one read while
-		// the hosted part of the index is stale may be wrong (Plan Q final
-		// review I2).
+		// the hosted part of the index is stale may be wrong.
 		w.Header().Set("Retry-After", "30")
 		return cache.Fail(w, http.StatusServiceUnavailable, cache.Failed, "", "the index is being built: the listing is back in a moment")
 	}
@@ -743,11 +738,11 @@ func (h *hostedHandler) serveFile(w http.ResponseWriter, r *http.Request, rest s
 	return cache.Fail(w, http.StatusNotFound, cache.NotFound, "", "not found")
 }
 
-// deleteFile answers DELETE /<repo>/files/_hosted/<project>/<file> (hosted
-// spec §7.1, §9.3, Plan Q ruling Q33): the delete level's, which admission
+// deleteFile answers DELETE /<repo>/files/_hosted/<project>/<file> (hosted spec
+// §7.1, §9.3): the delete level's, which admission
 // checked, through hosted.Delete, which audits it and leaves the file's
 // tombstone, so that its name, and every name of the same file, is never
-// published again. The answers are a raw file's (Plan P): 204, 404, 405
+// published again. The answers are a raw file's: 204, 404, 405
 // for a read_only repo, 409 for a held file, an unreadable sidecar or a
 // tombstone that could not be written, 503 when the audit log cannot be
 // written.
@@ -797,7 +792,7 @@ func (h *hostedHandler) deleteFile(w http.ResponseWriter, r *http.Request, rest 
 	return cache.Fail(w, http.StatusInternalServerError, cache.Failed, "", "the delete could not be completed")
 }
 
-// metadata answers GET <file>.metadata (PEP 658, Plan Q ruling Q11): the
+// metadata answers GET <file>.metadata (PEP 658): the
 // wheel's METADATA from its record, with its sha256, which the page
 // advertises, as ETag. A file without it (an sdist) is 404, as a page that
 // does not advertise it says.

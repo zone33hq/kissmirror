@@ -1,5 +1,5 @@
-// Package hf is the Hugging Face Hub format (AI spec §5 to §10, as the
-// survey's rulings U1 to U26 amend them): the read side of the Hub's API
+// Package hf is the Hugging Face Hub format (AI spec §5 to §10, as amended
+// by what the real Hub was found to do): the read side of the Hub's API
 // and of its resolve downloads, which huggingface_hub and everything built
 // on it (transformers, datasets, the hf CLI, vLLM) reach through
 // HF_ENDPOINT. What the mirror keeps:
@@ -8,7 +8,7 @@
 //     (id, commit, gated), revalidated after the upstream's ttl;
 //   - an info per commit, fetched once with blobs=true, which gives every
 //     file's path, size and hash, so that a HEAD, a file's hash and an
-//     EntryNotFound need no upstream request (survey U1);
+//     EntryNotFound need no upstream request;
 //   - the tree pages of a commit, immutable, with their next cursor;
 //   - the files, by hash, shared by every repo, fork and commit.
 //
@@ -16,7 +16,7 @@
 // signal downloads with one plain GET, through the mirror. Uploads answer
 // 405. Like every format it talks to the engine only (spec §12).
 //
-// Plan U implements no air-gap code (survey U20): the keys only keep the
+// This package implements no air-gap code: the keys only keep the
 // companions of AI spec §7.1 derivable, a blob's commits through the infos
 // that list it and a commit's refs by key prefix.
 package hf
@@ -38,8 +38,7 @@ type Format struct {
 	log    *slog.Logger
 	events reporter
 	infos  *infoCache
-	// unreadable remembers the Hub's answers the mirror could not read
-	// (the review of Plan U, U-I3).
+	// unreadable remembers the Hub's answers the mirror could not read.
 	unreadable *unreadables
 	// refused counts the files refused by class (AI spec §8.2).
 	refused *metrics.Counter

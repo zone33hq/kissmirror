@@ -19,7 +19,7 @@ const (
 )
 
 // hashVerifier checks a fill against the hash and the size the info gives
-// for the file (survey U5b), through the engine's streaming Verifier: the
+// for the file, through the engine's streaming Verifier: the
 // size is known before the first byte, so a body that runs past it is cut
 // at the first byte over rather than filling the disk until the hash
 // fails, and one that stops short or hashes otherwise is discarded as a

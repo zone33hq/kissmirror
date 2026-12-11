@@ -36,7 +36,7 @@ func demoWheel(t testing.TB, distInfo, name, version, extra string) []byte {
 	)
 }
 
-// A file is its identity, not its spelling (Plan Q ruling Q28): once
+// A file is its identity, not its spelling: once
 // foo_bar 1.0's sdist and wheel are stored, every name pip and uv take for
 // one of them (the project's case and separators, the version's zeros, the
 // tags' case) is refused as PyPI refuses the file itself, "File already
@@ -139,7 +139,7 @@ func TestHostedPyPIRefusesTheSameFileUnderAnotherName(t *testing.T) {
 
 // A respelling of a file whose bytes are lost (its row and its sidecar
 // stand) is refused as one of a stored file, and says the file is lost,
-// not that it is stored (Plan Q re-review N6, ruling Q43).
+// not that it is stored.
 func TestHostedPyPIRespellingOfALostFile(t *testing.T) {
 	g := newHostedPyPI(t)
 	src := sdist(t, "demo-1.0", "Name: demo\n")

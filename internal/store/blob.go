@@ -18,8 +18,8 @@ import (
 // meta/<repo>/<upstream>/blobs/sha256/<hex>.json whose kind is blob. The
 // sidecar says which bytes; the digest says where they are.
 //
-// Only sha256 is stored in this step (the drafting brief's amendment to OCI
-// spec §6.1): the distribution spec requires it, makes sha512 optional, and no
+// Only sha256 is stored (OCI spec §6.1 as amended): the distribution spec
+// requires it, makes sha512 optional, and no
 // public registry serves the latter.
 
 // blobPrefix is the key of a blob reference without its digest.
@@ -83,7 +83,7 @@ func (s *FS) HasBlob(ctx context.Context, hex string) (bool, error) {
 
 // BlobReferences counts the reference sidecars of a blob across every repo
 // and upstream: meta/*/*/blobs/sha256/<hex>.json, at most repos × upstreams
-// stats (the drafting brief's amendment to OCI spec §6.4). The store answers
+// stats (OCI spec §6.4 as amended). The store answers
 // it, never the index: the store is the truth, and a question that decides
 // whether bytes are deleted must not depend on a cache of it.
 //
@@ -220,7 +220,7 @@ func (s *FS) commitBlob(id ID, tmp string, m *Meta, sidecar []byte) error {
 	default:
 		return failed("commit", id, err)
 	}
-	// A hosted reference is an original's (Plan S ruling S3): nothing can
+	// A hosted reference is an original's: nothing can
 	// fetch the layer again, so the blob's rename, whether this commit made
 	// it or a proxy's fill did, is durable before the reference is written,
 	// as commitHosted makes an object's, and the reference's after.
@@ -261,7 +261,7 @@ func (s *FS) commitBlob(id ID, tmp string, m *Meta, sidecar []byte) error {
 // not know its size before talking to the upstream, which is the request a
 // link exists to avoid. The size of the file on disk is not evidence of
 // anything by itself: a truncated blob would become the truth of every
-// reference linked to it (review 1, F3). So the size comes from another
+// reference linked to it. So the size comes from another
 // reference of the blob when one can be read, and the file must have exactly
 // that size, which is the check every read of a blob makes (OCI spec §6.1);
 // when no reference exists, the blob is an orphan that nothing vouches for,
@@ -320,7 +320,7 @@ func (s *FS) LinkBlob(ctx context.Context, id ID, m *Meta) error {
 		return err
 	}
 	if id.Hosted() {
-		// A hosted mount (Plan S ruling S3): the blob is made durable before
+		// A hosted mount: the blob is made durable before
 		// the reference that vouches for it, the reference after, as a
 		// hosted commit does.
 		if err := s.syncDirs(filepath.Dir(path), s.blobs); err != nil {

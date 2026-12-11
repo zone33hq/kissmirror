@@ -57,7 +57,7 @@ func TestOriginServesItsLineOverTLS(t *testing.T) {
 	}
 }
 
-// The git rows clone over git's dumb HTTP protocol (Plan W ruling W2): the
+// The git rows clone over git's dumb HTTP protocol: the
 // refs name a commit whose loose objects are all served, each stored under
 // the SHA-1 of its own content, down to the README blob.
 func TestOriginServesADumbGitRepository(t *testing.T) {

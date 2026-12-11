@@ -15,7 +15,7 @@ const (
 )
 
 // mix is the share of each class among the CLIENTS (spec §13.1: "a mix of
-// small metadata files and large files"; plan D fixes the default at 90/10).
+// small metadata files and large files"; the default is 90/10).
 //
 // By client and not by request: 4 KiB against 512 MiB is a ratio of 131 072,
 // so a large transfer takes about a thousand times as long as a small one. A
@@ -34,7 +34,7 @@ type mix struct {
 }
 
 // parseMix accepts "90:10" and "small:large=90:10" — the second is the form
-// the design brief wrote, the first is what anyone types. Both weights must be
+// the design wrote, the first is what anyone types. Both weights must be
 // non-negative and at least one positive; they are weights, not percentages,
 // so "9:1" is the same mix as "90:10".
 func parseMix(s string) (mix, error) {

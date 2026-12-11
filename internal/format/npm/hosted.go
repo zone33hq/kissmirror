@@ -16,7 +16,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// A hosted npm repo (hosted spec §8.3, Plan R rulings R1 to R17, R26): the
+// A hosted npm repo (hosted spec §8.3): the
 // registry API that npm, pnpm and yarn publish and install through, served
 // from the store and the index. GET /<name> is the packument, full or
 // abbreviated, rendered from the index rows (hosted_render.go); GET
@@ -30,10 +30,10 @@ import (
 // authz.RequestLevel); an unpublish PUT, which admission lets through at
 // write, needs delete, which is checked here. Every answer that is not a
 // document is JSON, {"error": ...} for a refusal: npm, pnpm and yarn print
-// that field (survey §3.1).
+// that field.
 
 // hostedFileCSP is what every hosted answer carries that holds what a writer
-// published (Plan P's hosted raw rule, hosted spec §14): it is served from
+// published (hosted spec §14, as for raw): it is served from
 // the mirror's own origin, where the admin UI lives, so it must never run as
 // that origin, nor be sniffed into something it was not declared as.
 const hostedFileCSP = "default-src 'none'; sandbox"
@@ -83,7 +83,7 @@ func (h *hostedHandler) serve(w http.ResponseWriter, r *http.Request) cache.Outc
 	}
 	if !validName(name) {
 		if r.Method == http.MethodPut || r.Method == http.MethodDelete {
-			// The anonymous check is writer()'s (Plan R Task 10 review I2):
+			// The anonymous check is writer()'s:
 			// same 401, same message, same Connection: close, no audit
 			// (left to auth audit).
 			c, out := writer(w, r)
@@ -144,9 +144,9 @@ func (h *hostedHandler) serve(w http.ResponseWriter, r *http.Request) cache.Outc
 }
 
 // serveRegistry routes the paths under /-/ of a hosted repo: the dist-tags,
-// whoami and ping (Plan R rulings R9, R14). A hosted repo has no upstream
+// whoami and ping. A hosted repo has no upstream
 // to relay audit and search to: they are 404, which npm install takes
-// quietly (survey D14); npm login is not how a KissMirror token is made.
+// quietly; npm login is not how a KissMirror token is made.
 func (h *hostedHandler) serveRegistry(w http.ResponseWriter, r *http.Request, segs []string) cache.Outcome {
 	path := strings.Join(segs, "/")
 	switch {
@@ -169,8 +169,8 @@ func (h *hostedHandler) serveRegistry(w http.ResponseWriter, r *http.Request, se
 			return jsonFail(w, http.StatusNotFound, cache.NotFound, "not found")
 		case !validName(name):
 			if r.Method == http.MethodPut || r.Method == http.MethodDelete {
-				// The anonymous check is writer()'s (Plan R Task 10 review
-				// I2): same 401, same message, same Connection: close, no
+				// The anonymous check is writer()'s:
+				// same 401, same message, same Connection: close, no
 				// audit (left to auth audit).
 				c, out := writer(w, r)
 				if out != nil {
@@ -285,7 +285,7 @@ func writer(w http.ResponseWriter, r *http.Request) (authz.Caller, *cache.Outcom
 	return c, nil
 }
 
-// whoami answers GET /-/whoami (Plan R ruling R14): the caller's name, which
+// whoami answers GET /-/whoami: the caller's name, which
 // npm, pnpm and yarn print, or 401 for the anonymous group, whom admission
 // let read.
 func (h *hostedHandler) whoami(w http.ResponseWriter, r *http.Request) cache.Outcome {
@@ -301,7 +301,7 @@ func (h *hostedHandler) whoami(w http.ResponseWriter, r *http.Request) cache.Out
 }
 
 // document answers a packument, a version of it (sub "v:<version|tag>") or
-// its dist-tags (sub "dist-tags") (Plan R ruling R6): from the copy rendered
+// its dist-tags (sub "dist-tags"): from the copy rendered
 // under the package's generation, which the index must be ready to give,
 // with the headers of a hosted page (a writer wrote what it shows).
 func (h *hostedHandler) document(w http.ResponseWriter, r *http.Request, name, sub string) cache.Outcome {
@@ -313,8 +313,7 @@ func (h *hostedHandler) document(w http.ResponseWriter, r *http.Request, name, s
 		return jsonFail(w, http.StatusBadRequest, "", "the request names no host")
 	}
 	// A copy cached from rows that a failed write has since made wrong is
-	// not served, like one that would be rendered from them (Plan Q final
-	// review I2).
+	// not served, like one that would be rendered from them.
 	if !h.f.deps.Hosted.IndexReady() {
 		return notReady(w)
 	}
@@ -364,7 +363,7 @@ func (h *hostedHandler) tarball(w http.ResponseWriter, r *http.Request, name, fi
 
 // bodyFailed answers a request whose body could not be read: the client
 // went away, or stalled past the idle deadline, which cancels the request's
-// context too. It is not a refusal, and is not audited (Plan P, Plan Q). The
+// context too. It is not a refusal, and is not audited. The
 // answer is written even when the context is done: a stalled client may
 // still be there to read it. The request is recorded as 499 then, the
 // client's own end.

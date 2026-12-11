@@ -210,7 +210,7 @@ type listedVersion struct {
 // the same one.
 //
 // It reads the document with the rewrite's raw scanner and its rules for
-// keys (re-review 1 N2): matched exactly, escapes undone, the last of equal
+// keys: matched exactly, escapes undone, the last of equal
 // keys winning, a whole dist included. Decoding through a struct folded
 // case, so that a "Versions" could be fetched while "versions" was
 // advertised, and it copied the document on every tarball miss, outside
@@ -309,7 +309,7 @@ func lastDist(doc []byte, v member) (d listedVersion, ok bool) {
 
 // hashOf is the hash the fill verifies (npm spec §4.4), in the engine's
 // "<algo>:<hex>" form: the sha512 of dist.integrity when it has one, else
-// its sha256 (review 1 M6: a few private registries write that one alone),
+// its sha256 (a few private registries write that one alone),
 // else the sha1 of dist.shasum, else "" for none. integrity is an SRI
 // string, "sha512-<base64>" in practice, possibly several of them separated
 // by spaces, each with "?options" after it; other algorithms are ignored

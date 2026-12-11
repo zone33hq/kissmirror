@@ -207,7 +207,7 @@ func gzipped(s string) string {
 	return zb.String()
 }
 
-// TestTheBulkAuditLeavesThePinnedNamesInside is review 1 I1: npm sends the
+// TestTheBulkAuditLeavesThePinnedNamesInside: npm sends the
 // whole lockfile's package list to the bulk advisory endpoint on every
 // install, and a name pinned to another upstream must not reach the
 // services upstream that way. The pinned names are taken out; the rest goes
@@ -294,7 +294,7 @@ const legacyStripped = `{
   }
 }`
 
-// TestTheLegacyAuditLeavesThePinnedNamesInside is review 1 I1 for npm 6 and
+// TestTheLegacyAuditLeavesThePinnedNamesInside is the same for npm 6 and
 // Yarn 1: the pinned names come out of requires and dependencies at every
 // level, and out of the list of what the command installs.
 func TestTheLegacyAuditLeavesThePinnedNamesInside(t *testing.T) {
@@ -335,7 +335,7 @@ func nested(n int, body string) string {
 	return strings.Repeat(`{"dependencies":{"a":`, n) + body + strings.Repeat(`}}`, n)
 }
 
-// TestADeepLegacyAuditIsRefusedAtOnce is re-review 1 N1: the stripper
+// TestADeepLegacyAuditIsRefusedAtOnce: the stripper
 // used to rescan and recopy every dependency's subtree once per level, so
 // that 7.5 KB of gzip from an anonymous client, nesting dependencies 9980
 // levels around a 7 MiB string, held a core for 25 s and churned 70 GB. No
@@ -378,7 +378,7 @@ func TestADeepLegacyAuditIsRefusedAtOnce(t *testing.T) {
 	}
 }
 
-// TestTheAuditDepthCapIs64 draws the line of re-review 1 N1 where it is:
+// TestTheAuditDepthCapIs64 draws the depth cap's line where it is:
 // 64 levels of objects and arrays go, 65 do not; the bulk body, flat by
 // its nature, is never refused for a value nested deep inside it.
 func TestTheAuditDepthCapIs64(t *testing.T) {
@@ -412,7 +412,7 @@ func TestTheAuditDepthCapIs64(t *testing.T) {
 	}
 }
 
-// TestALegacyAuditIsStrippedInOnePass is re-review 1 N1 at a depth a body
+// TestALegacyAuditIsStrippedInOnePass checks the same at a depth a body
 // may have: 30 levels of dependencies, 61 objects, each level with a
 // pinned name to take out of its requires and of its dependencies, around
 // a 1 MiB string. The stripper reads the body once and writes it once:

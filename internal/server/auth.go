@@ -27,7 +27,7 @@ import (
 // An invalid credential is not answered where it is found. The endpoint
 // decides, because only it knows whether it cares: a repo, /, /_status and
 // /_metrics refuse it with a 401 and audit it, except a credential that is no
-// token where anonymous may (notToken, final review); /_mcp only counts it toward
+// token where anonymous may (notToken); /_mcp only counts it toward
 // the limiter and hands the request over as anonymous, since MCP answers its
 // own 401 (with the Bearer challenge) and records the failure with via mcp;
 // /_health and /_guides/ are public and never look; /_admin/ signs people in
@@ -45,7 +45,7 @@ const (
 	authRefused   = "refused"
 	// authLimited is an invalid credential the limiter refused outright,
 	// with too many from its address already waiting: counted here, never
-	// audited (fix wave I3).
+	// audited.
 	authLimited = "limited"
 )
 
@@ -82,7 +82,7 @@ func authOf(r *http.Request) *authState {
 
 // notToken says that the header was there but carried no token at all: a
 // password or another tool's token, which a client upgraded from Nexus
-// still sends (auth spec §6.1 as amended, §2; final review). Such a request
+// still sends (auth spec §6.1 as amended, §2). Such a request
 // is served as anonymous wherever anonymous has what it needs: counted
 // invalid and named on the request line as any invalid credential, but not
 // audited and not held by the limiter, since it guesses no token. Where
@@ -122,7 +122,7 @@ func (s *Server) authenticate(r *http.Request) (*http.Request, *authState) {
 	ip := ClientAddr(r, s.trusted)
 	var p auth.Principal
 	var err error
-	// Only no header at all is anonymous (§6.1, fix wave M4): one that is
+	// Only no header at all is anonymous (§6.1): one that is
 	// there but empty, or there more than once, is worth nothing, and which
 	// of two a client meant is not this server's guess.
 	switch h := r.Header.Values("Authorization"); {
@@ -161,13 +161,13 @@ func authAttrs(r *http.Request) []any {
 }
 
 // admitRepo decides a request for a repo (§6.2) at the level it needs,
-// which authz says (Plan P ruling R7, Plan R ruling R12): on a hosted repo
-// PUT, POST and PATCH need write and DELETE needs delete, but npm's dist-tag
-// removal, a DELETE that needs write; anything else, and every method
-// on a proxy repo, needs read, since a POST the format refuses or passes
-// through (npm's audit) still names only the repo's content. It answers the
-// refusal itself and returns false. A read_only repo's 405 and max_upload's
-// 413 are the format's: they come after this, to a caller that may write.
+// which authz says: on a hosted repo PUT, POST and PATCH need write and DELETE
+// needs delete, but npm's dist-tag removal, a DELETE that needs write; anything
+// else, and every method on a proxy repo, needs read, since a POST the format
+// refuses or passes through (npm's audit) still names only the repo's content.
+// It answers the refusal itself and returns false. A read_only repo's 405 and
+// max_upload's 413 are the format's: they come after this, to a caller that may
+// write.
 func (s *Server) admitRepo(w http.ResponseWriter, r *http.Request, repo string, v2 bool) bool {
 	st := authOf(r)
 	if st == nil {
@@ -231,8 +231,8 @@ func (s *Server) admitProbe(w http.ResponseWriter, r *http.Request, repos []stri
 // admitMetrics decides /_metrics (§6.5): open when anonymous reads every
 // repo, as after an upgrade; otherwise a token whose owner is an admin or
 // reads `*`, which is what Prometheus's credentials_file sends. A principal
-// always has anonymous's grants too (lane A ruling 1), so one question covers
-// both. Every repo includes the hosted ones (Plan P ruling R6): once a
+// always has anonymous's grants too, so one question covers
+// both. Every repo includes the hosted ones: once a
 // hosted repo is configured, anonymous's '*' no longer opens the metrics,
 // which name hosted repos and count their uploads. Every repo includes the
 // tunnel repos too, which '*' never reaches: once one is configured, read on
@@ -273,7 +273,7 @@ func (s *Server) admitMetrics(w http.ResponseWriter, r *http.Request) bool {
 // admitCredentials refuses a request whose credentials are invalid and lets
 // every other one through: what / and /_status ask before their own handler
 // decides what the caller may see. Anonymous is always let through there, to
-// see what it may, so a credential that is no token is too (final review).
+// see what it may, so a credential that is no token is too.
 func (s *Server) admitCredentials(w http.ResponseWriter, r *http.Request, scheme string) bool {
 	st := authOf(r)
 	if st == nil || st.err == nil || st.notToken() {
@@ -322,7 +322,7 @@ func (s *Server) hold(w http.ResponseWriter, r *http.Request, st *authState) boo
 // §8.3). The wait happens before the answer: that is what slows a client
 // trying tokens. An attempt the limiter refuses outright is not audited: it
 // is a 429 and a count, so that a flood from one address writes nothing
-// more once it is queued out (fix wave I3).
+// more once it is queued out.
 func (s *Server) refuseCredentials(w http.ResponseWriter, r *http.Request, st *authState, repo string, v2 bool, scheme string) {
 	ok := s.hold(w, r, st)
 	if st.limited {
@@ -367,7 +367,7 @@ func (s *Server) refuseRight(w http.ResponseWriter, st *authState, repo string, 
 
 // npmError is a refusal as npm's registry words it, {"error": msg}: npm,
 // pnpm and Yarn print that message after the status, and nothing of a text
-// body, so that a 403 of an npm repo says why only in JSON (Plan R).
+// body, so that a 403 of an npm repo says why only in JSON.
 func npmError(w http.ResponseWriter, status int, msg string) {
 	b, _ := json.Marshal(struct {
 		Error string `json:"error"`
@@ -379,8 +379,8 @@ func npmError(w http.ResponseWriter, status int, msg string) {
 	_, _ = w.Write(b)
 }
 
-// hfError is a refusal as the Hugging Face Hub words one (AI spec §5.4,
-// survey U19): the message in X-Error-Message, which huggingface_hub prints
+// hfError is a refusal as the Hugging Face Hub words one (AI spec §5.4):
+// the message in X-Error-Message, which huggingface_hub prints
 // with a 403 (utils/_http.py, hf_raise_for_status), and in the body as the
 // Hub's {"error": msg}. A text body alone would reach the user as a bare
 // status, or as "cannot find the file in the local cache".
@@ -390,7 +390,7 @@ func hfError(w http.ResponseWriter, status int, msg string) {
 }
 
 // hfMessage puts the reason of a 401 of an hf repo where huggingface_hub
-// reads it (survey U19); other repos' 401s are unchanged.
+// reads it; other repos' 401s are unchanged.
 func (s *Server) hfMessage(w http.ResponseWriter, repo, msg string) {
 	if cfg := s.cfg.Repo(repo); cfg != nil && cfg.Format == config.FormatHF {
 		w.Header().Set("X-Error-Message", msg)
@@ -427,7 +427,7 @@ func challenge(w http.ResponseWriter, v2 bool, scheme string) {
 }
 
 // ociError writes the registry's error document (OCI distribution spec,
-// "Error Codes") with the oci format's writer (Plan S ruling S17). It is
+// "Error Codes") with the oci format's writer. It is
 // called here rather than by the oci format because the refusal happens
 // before any format is chosen.
 func ociError(w http.ResponseWriter, status int, code, msg string) {
@@ -439,7 +439,7 @@ func ociError(w http.ResponseWriter, status int, code, msg string) {
 // pass-through can forward a client's credential, whatever header list a
 // format copies. The request is copied only when there is something to
 // remove, which on the hot path of an anonymous hit is never; a header that
-// is there empty is something (fix wave M4).
+// is there empty is something.
 func withoutCredentials(r *http.Request) *http.Request {
 	h := r.Header
 	if len(h.Values("Authorization")) == 0 && len(h.Values("Cookie")) == 0 && len(h.Values("Proxy-Authorization")) == 0 {

@@ -26,7 +26,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// The crash tests of hosted spec §12.1 for a hosted npm repo (§8.3, Plan R):
+// The crash tests of hosted spec §12.1 for a hosted npm repo (§8.3):
 // a kill while a publish streams in commits nothing, and the client's retry
 // publishes; the states a kill leaves inside a publish's commit (an object
 // without its sidecar, a version without its dist-tag) and inside a
@@ -103,7 +103,7 @@ func npmTarball(t *testing.T, name, version string, pad int) []byte {
 
 // npmPublishBody is the body of `npm publish` of one version under tag: the
 // packument with the version's manifest and the tarball as its one
-// attachment, last, as npm sends it (survey §3.1).
+// attachment, last, as npm sends it.
 func npmPublishBody(t *testing.T, name, version, tag string, tgz []byte) []byte {
 	t.Helper()
 	s512, s1 := sha512.Sum512(tgz), sha1.Sum(tgz)
@@ -180,16 +180,16 @@ func versionsOf(doc map[string]any) (versions map[string]map[string]any, tags ma
 	return versions, tags, rev
 }
 
-// assertNoDanglingTag checks the dist-tags of a package where they are kept
-// (Plan R ruling R45, re-review 1 M2), not in its packument, whose render
-// drops a tag that points to no version it lists: with the instance
-// stopped, every record under records/js/dist-tags/<package> and every
-// pointer row of the index names a version whose sidecar is there and that
-// has no tombstone, and the rows are the records. npm install of a tag that
-// points nowhere fails. The instance is started again after. The states
-// the kill tests build by hand stand for the write order (a version's
-// sidecar and row before its tags' records, a delete's tags before its
-// versions), which the hosted unit tests prove with failing writes.
+// assertNoDanglingTag checks the dist-tags of a package where they are kept,
+// not in its packument, whose render drops a tag that points to no version it
+// lists: with the instance stopped, every record under
+// records/js/dist-tags/<package> and every pointer row of the index names a
+// version whose sidecar is there and that has no tombstone, and the rows are
+// the records. npm install of a tag that points nowhere fails. The instance is
+// started again after. The states the kill tests build by hand stand for the
+// write order (a version's sidecar and row before its tags' records, a delete's
+// tags before its versions), which the hosted unit tests prove with failing
+// writes.
 func assertNoDanglingTag(t *testing.T, in *instance, name string) {
 	t.Helper()
 	in.stop()
@@ -252,8 +252,7 @@ func npmPaths(data, name, version string) (object, sidecar, tombstone string) {
 	return hostedPaths(data, "js", hosted.NPMKey(name, version))
 }
 
-// distTagRecord is where a dist-tag of a package of js is kept (Plan R
-// ruling R9).
+// distTagRecord is where a dist-tag of a package of js is kept.
 func distTagRecord(data, name, tag string) string {
 	return filepath.Join(data, "records", filepath.FromSlash(store.PointerKey("js", store.RecordDistTags, name, tag)))
 }
@@ -326,10 +325,10 @@ func TestKillDuringAnNPMPublishCommitsNothing(t *testing.T) {
 }
 
 // TestAKillInsideAnNPMPublishsCommitLeavesNoDanglingTag is the window of a
-// publish's commit (§6.1 steps 5 and 6, Plan P ruling R24): the version's
+// publish's commit (§6.1 steps 5 and 6): the version's
 // object renamed into place, neither its sidecar nor its row, and its
 // dist-tag not yet written, since the tags of a publish are set once its
-// version is committed (Plan R ruling R9). The client got no answer. The
+// version is committed. The client got no answer. The
 // restarted instance serves the package as it was, every tag on a version
 // it has; the retry publishes the version and moves the tag; an abandoned
 // one is removed by reconcile after the grace, never reported as data loss.
@@ -413,13 +412,13 @@ func dropPointerRows(t *testing.T, data string, tags ...[2]string) {
 }
 
 // TestAKillBetweenAVersionAndItsDistTag is the window after a publish's
-// commit and before its dist-tag's record (Plan R rulings R9, R26): the
+// commit and before its dist-tag's record: the
 // version is published, its tag.set audited, the tag still where it was,
 // or, for a package's first version, no tag at all. The packument never
 // points a tag at nothing: the tag stays on the version before, a package
 // without latest gets its highest version as latest, and npm installs it.
 // The client's retry is refused as a version already published, and `npm
-// dist-tag add` sets the tag, as the 500 of ruling R26 says to.
+// dist-tag add` sets the tag, as the 500 of a tag left unset says to.
 func TestAKillBetweenAVersionAndItsDistTag(t *testing.T) {
 	in, token := newHostedNPMInstance(t)
 	const name, first = "@corp/lib", "@corp/first"
@@ -469,7 +468,7 @@ func TestAKillBetweenAVersionAndItsDistTag(t *testing.T) {
 }
 
 // TestAKillInsideAWholePackageDeleteFinishesOnTheRetry is the window of
-// `npm unpublish <package> --force` (Plan R ruling R11): the package's tags
+// `npm unpublish <package> --force`: the package's tags
 // go first, then each version, its tombstone before its object (§9.3). The
 // kill leaves no tag, 1.0.0 deleted, 1.1.0's tombstone over its live
 // object, 1.2.0 untouched. The restarted instance serves the versions left
@@ -544,8 +543,8 @@ func TestAKillInsideAWholePackageDeleteFinishesOnTheRetry(t *testing.T) {
 	}
 }
 
-// TestADeprecationOutlivesAKill: npm deprecate's metadata PUT (Plan R
-// ruling R10) is answered once the version's sidecar holds the message, so
+// TestADeprecationOutlivesAKill: npm deprecate's metadata PUT
+// is answered once the version's sidecar holds the message, so
 // a kill right after it keeps the deprecation, which the restarted
 // instance's packument shows, and a rebuilt index too; npm undeprecate then
 // clears it the same way.
@@ -595,7 +594,7 @@ func TestADeprecationOutlivesAKill(t *testing.T) {
 }
 
 // TestTheHostedGuidesNPMSnippet runs the Hosted guide's hosted.npm snippet
-// as it stands (Plan R ruling R17) against a repo that holds @corp/lib
+// as it stands against a repo that holds @corp/lib
 // 1.2.0 and whose 1.3.0 was unpublished: 1.2.0 is held, so that neither a
 // token that may delete nor retention removes it, and 1.3.0's tombstone is
 // lifted, so that it is published again.

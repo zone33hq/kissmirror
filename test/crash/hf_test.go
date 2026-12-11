@@ -186,7 +186,7 @@ func TestHFKillDuringARefRevalidation(t *testing.T) {
 	}
 	in.waitCached(hfFile(second.SHA, "config.json"))
 	// A ref's key: its own first segment, the id lowercased (AI spec §6.1 as
-	// the re-review of Plan U, R-M3, amends it).
+	// amended).
 	refKey := "refs/models/" + strings.ToLower(repo.ID) + "/-/main"
 	old, ok := assertStoreWhole(t, in.data)[refKey]
 	if !ok {

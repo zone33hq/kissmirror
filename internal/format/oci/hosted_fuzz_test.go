@@ -19,8 +19,8 @@ import (
 	"github.com/zone33hq/kissmirror/internal/hosted"
 )
 
-// FuzzHostedOCIRoute reads any path as a hosted repo's route (Plan S ruling
-// S23): a path read as a route is that route's one spelling, so that no two
+// FuzzHostedOCIRoute reads any path as a hosted repo's route:
+// a path read as a route is that route's one spelling, so that no two
 // routes share a path; its reference is one segment; an upload route is
 // read before the others only where no other route could be meant.
 func FuzzHostedOCIRoute(f *testing.F) {
@@ -88,18 +88,18 @@ const maxOCIUploadsLeft = 32
 // with its directory fsyncs, as it must; the inputs, though, pile
 // thousands of tags on the seeds' manifest, and on macOS, whose fsync is
 // F_FULLFSYNC, a worker deleting it took more than the ten seconds after
-// which the fuzzing engine kills a worker as hung ("fuzzing process hung
-// or terminated unexpectedly", Plan S lane E). Before each input, the tags
+// which the fuzzing engine kills a worker as hung ("fuzzing process hung or
+// terminated unexpectedly"). Before each input, the tags
 // of the image it names past the bound go, as a client would remove them:
 // an input adds one tag at most, so there is one to remove at most.
 const maxOCITagsLeft = 32
 
 // FuzzHostedOCIRequest sends a hosted oci repo any method, path, query,
-// Content-Type, Content-Range and body, as hostile clients do (Plan S
-// ruling S23), sometimes on an upload session opened for it: it never
+// Content-Type, Content-Range and body, as hostile clients do,
+// sometimes on an upload session opened for it: it never
 // panics, never fails (500), answers only the statuses of the distribution
-// API, allocates no more than a bounded multiple of what it was sent (Plan
-// Q's lesson), and what it answers 201 to is stored: a manifest by digest
+// API, allocates no more than a bounded multiple of what it was sent, and
+// what it answers 201 to is stored: a manifest by digest
 // serves the bytes that were PUT, a blob by digest the bytes that were
 // POSTed.
 func FuzzHostedOCIRequest(f *testing.F) {

@@ -205,7 +205,7 @@ func renderTable(b *strings.Builder, s Summary, acts []*ActSummary) {
 	if acts[2] != nil {
 		// A stale answer is how Act 3 is carried: every tag, page and file
 		// was invalidated after the cut, asked for, and served from the
-		// store because the upstream could not be reached (ruling R3).
+		// store because the upstream could not be reached.
 		fmt.Fprintf(b, "   (act 3: %s)", plural(cutStale, "stale answer", "stale answers"))
 	}
 	b.WriteString("\n")
@@ -236,7 +236,7 @@ func renderTable(b *strings.Builder, s Summary, acts []*ActSummary) {
 	if dedup > 0 {
 		fmt.Fprintf(b, "  Layers shared between registries: %s stored once\n", HumanBytes(dedup))
 	}
-	// Ruling R2: the builds run side by side, and every one of them pulls its
+	// The builds run side by side, and every one of them pulls its
 	// base image — and the pypi build its uv binary, copied from ghcr.io —
 	// through the oci repos, so a row is a format, not a build.
 	oci, others := false, false

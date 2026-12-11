@@ -136,7 +136,7 @@ func TestRebuildDoesNotJoinTheFillTheIndexStartedItself(t *testing.T) {
 	// minute later, which is what a failed rebuild relies on. Fill sets the
 	// index ready inside the guard and releases it on return, so Ready can be
 	// seen a moment before the guard is free: wait for the guard, not only
-	// for Ready (Plan S ruling S104).
+	// for Ready.
 	eventually(t, "the guard to be released", func() bool { return w.RunRebuild(ctx) })
 }
 

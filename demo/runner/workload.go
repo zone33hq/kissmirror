@@ -34,12 +34,12 @@ type MirrorRef struct {
 	Host string // "kissmirror:8080"
 }
 
-// workloadFile is workload.yaml. There is deliberately no list of repos
-// (ruling R2): the builds run in parallel and every one of them pulls its base
-// image through the docker repo, so a row's figures are the sums over every
-// repo of its format, and a file that named repos would promise an
-// attribution the runner cannot make. An unknown key is an error, so that a
-// file written against an older idea of the shape says so.
+// workloadFile is workload.yaml. There is deliberately no list of repos: the
+// builds run in parallel and every one of them pulls its base image through the
+// docker repo, so a row's figures are the sums over every repo of its format,
+// and a file that named repos would promise an attribution the runner cannot
+// make. An unknown key is an error, so that a file written against an older
+// idea of the shape says so.
 type workloadFile struct {
 	Format string        `yaml:"format"`
 	Title  string        `yaml:"title"`

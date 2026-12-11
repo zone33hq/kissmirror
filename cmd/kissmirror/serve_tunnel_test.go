@@ -548,7 +548,7 @@ func TestServeTunnelLogAndAudit(t *testing.T) {
 		got = append(got, fmt.Sprintf("%s %s %v %v", r.Actor, r.Target, r.Detail["result"], r.Detail["host"]))
 	}
 	slices.Sort(got)
-	// The host is checked before the credentials (§6.2, ruling 11): a
+	// The host is checked before the credentials (§6.2): a
 	// denied_host is refused before anyone is authenticated, so its record
 	// names no account. Its target is "tunnel:" alone, the host the
 	// client chose in the detail; a listed host's is the matching entry

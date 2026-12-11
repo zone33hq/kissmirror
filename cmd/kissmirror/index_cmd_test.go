@@ -77,7 +77,7 @@ func TestIndexRebuild(t *testing.T) {
 		t.Errorf("the statistics were lost: %+v", total)
 	}
 	// Audited in the data directory's log, as root on the host (auth spec
-	// §8.2, fix wave M3): the command is the operator's own.
+	// §8.2): the command is the operator's own.
 	recs, _, err := audit.ReadDir(context.Background(), filepath.Join(dir, "audit"), audit.Query{Action: audit.ActionIndexRebuild})
 	if err != nil || len(recs) != 1 {
 		t.Fatalf("index.rebuild records: %+v, %v", recs, err)
@@ -85,7 +85,7 @@ func TestIndexRebuild(t *testing.T) {
 	if r := recs[0]; r.Actor != "root" || r.ActorKind != "root" || r.Via != audit.ViaCLI || r.Result != audit.ResultOK || r.Detail["objects"] != float64(2) {
 		t.Errorf("the record: %+v", r)
 	}
-	// And on the log stream, as serve's records are (fix wave N3): a copy
+	// And on the log stream, as serve's records are: a copy
 	// of the stream kept elsewhere sees every seq, with no gap where an
 	// offline command wrote.
 	if !strings.Contains(errs, `"msg":"audit"`) || !strings.Contains(errs, `"action":"index.rebuild"`) {
@@ -338,7 +338,7 @@ func TestIndexVerifyReportsIdentitiesAndTheAuditLog(t *testing.T) {
 	}
 }
 
-// restamp hashes a hosted object before it stamps it (Plan P ruling R26):
+// restamp hashes a hosted object before it stamps it:
 // same-size bytes that are not the ones the sidecar describes, what an
 // overwrite cut between its two renames leaves, stay undescribed and are
 // reported; a hosted object that only lost its time is repaired.

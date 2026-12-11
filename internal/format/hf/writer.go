@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// guard is the writer every answer of an hf repo goes through (AI spec
-// §5.3, survey U24): whatever wrote the answer, the mirror, a fill, a
+// guard is the writer every answer of an hf repo goes through (AI spec §5.3):
+// whatever wrote the answer, the mirror, a fill, a
 // pass-through of the engine's or a relayed POST, it leaves with no
 // X-Xet-* header, no Link but the mirror's own, and no Location off the
 // mirror. A client that sees none of them downloads with one plain GET,
@@ -100,7 +100,7 @@ func fileETag(e entry) string {
 	return `"` + e.oid + `"`
 }
 
-// contentDisposition is the Hub's header for a file (survey §8.1):
+// contentDisposition is the Hub's header for a file:
 // inline; filename*=UTF-8”<name>; filename="<name>";, the second name in
 // ASCII for the clients that read only it.
 func contentDisposition(file string) string {
@@ -135,7 +135,7 @@ func asciiName(s string) string {
 }
 
 // buffered holds an answer the engine relays (Engine.Forward), so that its
-// body can lose its xetHash members before it is sent (survey U9, U16, U24).
+// body can lose its xetHash members before it is sent.
 // The engine reads the whole answer, at most upstream.MaxPage, before it
 // writes it, so holding it here costs no more.
 type buffered struct {

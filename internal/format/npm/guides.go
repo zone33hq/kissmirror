@@ -32,9 +32,9 @@ type snippetSpec struct {
 
 // guideSpec declares one environment: its template file, and the snippets
 // it renders, in the order they are shown. A hosted environment is a guide
-// of hosted repos only, and every other one of proxy repos only (Plan R
-// ruling R17, as Plan Q ruling Q14 for pypi): a proxy repo takes no
-// publish, and a hosted repo holds only what is published to it.
+// of hosted repos only, and every other one of proxy repos only, as for pypi: a
+// proxy repo takes no publish, and a hosted repo holds only what is published
+// to it.
 type guideSpec struct {
 	env, title string
 	snippets   []snippetSpec
@@ -44,8 +44,8 @@ type guideSpec struct {
 // specs are the six environments of npm spec §9.1, in the order the index
 // lists them: the four installers, then the image build. Each ends with
 // its snippet "with a token" for a closed repo (auth spec §11), whose
-// identifier ends in .token. The three of a hosted repo follow (Plan R
-// ruling R17): npm first, which the dashboard shows a hosted repo with.
+// identifier ends in .token. The three of a hosted repo follow:
+// npm first, which the dashboard shows a hosted repo with.
 var specs = []guideSpec{
 	{env: "npm", title: "npm", snippets: []snippetSpec{
 		{id: "npmrc", title: ".npmrc", lang: "ini"},
@@ -138,7 +138,7 @@ func (g *guideTemplate) Env() string   { return g.spec.env }
 func (g *guideTemplate) Title() string { return g.spec.title }
 
 // ForRepo scopes the guide (guides.RepoScoped): a hosted environment is a
-// hosted repo's, every other one a proxy repo's (Plan R ruling R17).
+// hosted repo's, every other one a proxy repo's.
 func (g *guideTemplate) ForRepo(r *config.Repo) bool { return r.Hosted() == g.spec.hosted }
 
 // Render produces the guide for one instance and one repo.

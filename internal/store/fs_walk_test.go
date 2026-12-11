@@ -358,7 +358,7 @@ func TestWalkAndOrphansStopWhenCancelled(t *testing.T) {
 }
 
 // WalkHosted is Walk over the hosted objects of every repo, and nothing
-// else (Plan Q final review I2): what the hosted resync reads.
+// else: what the hosted resync reads.
 func TestWalkHosted(t *testing.T) {
 	s := newFS(t)
 	var none []string
@@ -383,8 +383,8 @@ func TestWalkHosted(t *testing.T) {
 }
 
 // WalkHostedSidecars reads the sidecars of one repo's hosted keys under a
-// directory, their objects there or not, and stops at one it cannot read
-// (Plan S ruling S80): the blob collection marks from it.
+// directory, their objects there or not, and stops at one it cannot read: the
+// blob collection marks from it.
 func TestWalkHostedSidecars(t *testing.T) {
 	s := newFS(t)
 	hid := func(repo, key string) ID { return ID{Repo: repo, Upstream: HostedUpstream, Key: key} }
@@ -424,7 +424,7 @@ func TestWalkHostedSidecars(t *testing.T) {
 }
 
 // WalkHostedObjects lists the files of one repo's hosted keys under a
-// directory, their sidecars there or not (Plan S final review I2): the blob
+// directory, their sidecars there or not: the blob
 // collection finds a manifest whose sidecar is lost by it.
 func TestWalkHostedObjects(t *testing.T) {
 	s := newFS(t)

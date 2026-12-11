@@ -8,10 +8,10 @@ import (
 	"sync"
 )
 
-// infoBytes bounds the parsed infos held in memory (survey U17, ruled a
-// constant): 64 MiB of entries, counted in bytes. A parsed info is what
+// infoBytes, a constant, bounds the parsed infos held in memory:
+// 64 MiB of entries, counted in bytes. A parsed info is what
 // answers every HEAD, every file's hash and size and every EntryNotFound
-// of a commit without an upstream request (survey U1); a repo of 28 000
+// of a commit without an upstream request; a repo of 28 000
 // files, the largest met on the Hub, is about 5 MiB of it.
 const infoBytes = 64 << 20
 
@@ -19,7 +19,7 @@ const infoBytes = 64 << 20
 // little, and the bound keeps the map small whatever they weigh.
 const infoEntries = 4096
 
-// entry is one file of a commit (survey U1): what the entry object of AI
+// entry is one file of a commit: what the entry object of AI
 // spec §6.1 held, read from the info the Hub gives with blobs=true.
 type entry struct {
 	oid    string // the git blob sha1
@@ -159,15 +159,15 @@ func (c *infoCache) held() (int, int64) {
 
 // load is the parsed info id names: the one held, or the one read gives,
 // which it keeps in the cache when read says so. Concurrent callers for one
-// id share one read (the review of Plan U, U-I4): an info too heavy to stay
+// id share one read: an info too heavy to stay
 // held beside another is parsed once per flight, not once per request, so
 // that requests alternating between two such repos cost one parse each at
 // a time, not a parse of up to 64 MiB per request. The byte bound is
 // unchanged; the flights last as long as a parse and are keyed by the
 // stored objects the requests name, so they are few.
 //
-// A read that panics closes its flight all the same (the re-review of Plan
-// U, R-M1): the callers that waited for it get an error, and the caller
+// A read that panics closes its flight all the same:
+// the callers that waited for it get an error, and the caller
 // that ran it panics on, which the server's recoverer logs with its stack
 // and answers as it does any handler's panic. Left open, the flight would
 // block every later request for the info for good.

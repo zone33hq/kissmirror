@@ -19,7 +19,7 @@ import (
 
 // The apt fixture is what every apt row believes: an index that names bytes
 // the fixture does not serve would read as a mirror failure. apt itself
-// verifies the signatures (the manual check of the plan, and every row); these
+// verifies the signatures (in every row); these
 // tests hold the rest of the chain, InRelease to index to package file, under
 // every layout, with the fixture's own handler.
 

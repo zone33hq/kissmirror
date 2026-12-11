@@ -20,7 +20,7 @@ func hostedData(host string, repo *config.Repo) guides.Data {
 
 // A proxy repo is offered the seven installer environments and a hosted repo
 // the three publishing ones, each in an order whose first environment, the
-// one the dashboard shows, fits the repo (Plan Q ruling Q14).
+// one the dashboard shows, fits the repo.
 func TestGuidesAreScopedByRepoType(t *testing.T) {
 	reg := guides.New()
 	for _, tpl := range Guides() {
@@ -55,7 +55,7 @@ func TestGuidesAreScopedByRepoType(t *testing.T) {
 }
 
 // The snippets of a hosted repo publish with __token__ to <host>/<repo>/ and
-// install with the package pinned to the repo (Plan Q ruling Q14).
+// install with the package pinned to the repo.
 func TestHostedGuidesPublishAndPin(t *testing.T) {
 	d := hostedData("http://mirror.example:8080", nil)
 	all := renderAll(t, d)
@@ -81,7 +81,7 @@ func TestHostedGuidesPublishAndPin(t *testing.T) {
 		}
 	}
 	// twine 7 (the version tested) refuses --skip-existing for any repository but
-	// PyPI's (Plan Q ruling Q24): no snippet may run it.
+	// PyPI's: no snippet may run it.
 	for _, env := range hostedEnvs {
 		for id, body := range all[env] {
 			if strings.Contains(body, "twine upload") && strings.Contains(body, "--skip-existing") {
@@ -93,7 +93,7 @@ func TestHostedGuidesPublishAndPin(t *testing.T) {
 
 // Every hosted guide warns of pip's --extra-index-url, the dependency
 // confusion hole (hosted spec §10), says how a yank is made and seen, and
-// what a retried upload meets (Plan Q ruling Q24).
+// what a retried upload meets.
 func TestHostedGuidePitfalls(t *testing.T) {
 	for _, env := range hostedEnvs {
 		g := renderEnv(t, env, hostedData("http://mirror.example:8080", nil))

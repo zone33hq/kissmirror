@@ -30,8 +30,8 @@ func (g *rig) publishNPM(pkg, version string, tags ...string) {
 	}
 }
 
-// The units of an npm repo through the socket, as root (Plan R ruling
-// R13): hold, release and tombstone rm take <package>@<version>, split at
+// The units of an npm repo through the socket, as root:
+// hold, release and tombstone rm take <package>@<version>, split at
 // the last "@" so that a scope stays whole, the version as a person types
 // it (a leading "v" or "=", spaces) cleaned to the one the plan lists; the
 // plan carries each version's dist-tags, latest first, and its

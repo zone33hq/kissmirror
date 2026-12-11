@@ -304,7 +304,7 @@ func TestAPTPhasesThroughAProxy(t *testing.T) {
 		r.Pkg.RenderCache.Documents != 0 || !strings.Contains(r.Pkg.RenderCache.Text, "no render cache") {
 		t.Errorf("run = %+v, %+v, errors %v", r, r.Pkg, r.ErrorSamples)
 	}
-	// Two copies: the table folds them by profile entry (review 1 M8).
+	// Two copies: the table folds them by profile entry.
 	if !strings.Contains(log.String(), "`g++, bash, libc6` × 2") {
 		t.Errorf("the report names no package:\n%s", log.String())
 	}

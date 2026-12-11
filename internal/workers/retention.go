@@ -12,8 +12,8 @@ import (
 	"github.com/zone33hq/kissmirror/internal/hosted"
 )
 
-// Retention in the cleanup pass (hosted spec §9.4, Plan P ruling R17 as
-// amended by review M4): the nightly pass applies the retention rules of
+// Retention in the cleanup pass (hosted spec §9.4):
+// the nightly pass applies the retention rules of
 // every hosted repo after the three cleanup rules, under the same one-pass
 // lock. No other pass does: one for a full disk or for max_size, since
 // retention frees no room on purpose and must not run every minute the disk
@@ -28,7 +28,7 @@ type RetentionSummary struct {
 	hosted.RetentionReport
 	Error string `json:"error,omitempty"`
 	// Note says why a repo with rules had no pass: "skipped: read_only",
-	// a repo that read_only freezes (review I6), which is not audited.
+	// a repo that read_only freezes, which is not audited.
 	Note string `json:"note,omitempty"`
 }
 
@@ -48,7 +48,7 @@ var ErrNoHosted = errors.New("workers: retention needs the hosted service")
 var systemCaller = authz.Caller{Principal: auth.System, Via: audit.ViaSystem}
 
 // retains reports whether a cleanup pass of that reason runs retention: the
-// nightly one only (review M4).
+// nightly one only.
 func retains(reason string) bool { return reason == ReasonNightly }
 
 // runRetention applies retention to every hosted repo with rules, as the
@@ -61,13 +61,12 @@ func (w *Workers) runRetention(ctx context.Context, p *pass) error {
 		return nil
 	}
 	for _, repo := range w.deps.Config.Repos {
-		// A hosted oci repo runs its blob collection with or without rules
-		// (Plan S ruling S6).
+		// A hosted oci repo runs its blob collection with or without rules.
 		if !repo.Hosted() || len(repo.Retention) == 0 && repo.Format != config.FormatOCI {
 			continue
 		}
 		if repo.ReadOnly {
-			// Frozen with the rest of the repo's writes (review I6).
+			// Frozen with the rest of the repo's writes.
 			p.rep.Retention = append(p.rep.Retention, RetentionSummary{
 				RetentionReport: hosted.RetentionReport{Repo: repo.Name}, Note: NoteReadOnly})
 			continue
@@ -108,7 +107,7 @@ func (w *Workers) RunRetention(ctx context.Context, c authz.Caller, repoName str
 		return hosted.RetentionReport{Repo: repoName}, ctx.Err()
 	}
 	// The hosted rows must describe the store too: a pass refuses while a
-	// failed hosted write waits for its resync (Plan Q final review I2).
+	// failed hosted write waits for its resync.
 	if !w.deps.Index.Ready() || w.deps.Index.HostedStale() {
 		return hosted.RetentionReport{Repo: repoName}, ErrIndexNotReady
 	}

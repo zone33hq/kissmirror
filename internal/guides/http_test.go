@@ -169,7 +169,7 @@ func TestGuideIgnoresAJunkForwardedHost(t *testing.T) {
 
 // Without trusted_proxies nobody is a proxy: an anonymous client cannot make
 // an instance print somebody else's URLs in the snippets a whole organisation
-// copies (spec §11.5, recorded for Plan D by Plan C).
+// copies (spec §11.5).
 func TestGuideIgnoresAForwardedHostFromAnUntrustedPeer(t *testing.T) {
 	cfg := &config.Config{Repos: []*config.Repo{{Name: "pkgs", Format: config.FormatRaw}}}
 	reg := New()

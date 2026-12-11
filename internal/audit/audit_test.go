@@ -74,8 +74,7 @@ func sum(s string) string {
 }
 
 // A record is appended with its time, sequence and chain (spec §8.1), the
-// first one chained to the hash of nothing; a restart continues both
-// (ruling 9).
+// first one chained to the hash of nothing; a restart continues both.
 func TestWriteChainsAndRestartContinues(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "audit")
 	c := &clock{t: t0}
@@ -289,8 +288,8 @@ func TestVerifyFindsTampering(t *testing.T) {
 			ls[0] = strings.Replace(ls[0], sum(""), strings.Repeat("0", 64), 1)
 			return ls
 		}, 1, "the first record's prev is not the hash of nothing"},
-		// The start cut off with no audit.prune naming where it ends (fix
-		// wave I2): the rest still chains, and the log is still broken.
+		// The start cut off with no audit.prune naming where it ends:
+		// the rest still chains, and the log is still broken.
 		{"start deleted", func(ls []string) []string { return ls[2:] }, 1,
 			"the log does not start at its first record and no audit.prune names its anchor"},
 	}
@@ -320,7 +319,7 @@ func TestVerifyFindsTampering(t *testing.T) {
 	}
 }
 
-// Failures are aggregated per key and minute (spec §8.3, ruling 10): the
+// Failures are aggregated per key and minute (spec §8.3): the
 // first is written at once with count 1, the rest of the minute as one record
 // with their count when the minute has ended, and Close flushes.
 func TestFailureAggregation(t *testing.T) {
@@ -369,8 +368,8 @@ func TestFailureAggregation(t *testing.T) {
 	}
 }
 
-// The group, not the detail, tells two failures of one address apart (fix
-// wave I3): tokens that do not exist, each with an id of its own, are one
+// The group, not the detail, tells two failures of one address apart:
+// tokens that do not exist, each with an id of its own, are one
 // key, so a client inventing tokens cannot write a line per request; the
 // first id stays in the record's detail.
 func TestFailureGroupIsTheKey(t *testing.T) {
@@ -389,7 +388,7 @@ func TestFailureGroupIsTheKey(t *testing.T) {
 	}
 }
 
-// The keys of a minute are bounded (fix wave I3): past the bound, a new key
+// The keys of a minute are bounded: past the bound, a new key
 // is only counted, and the minute's overflow is one auth.failed record by
 // system with the number in its detail.
 func TestFailureKeysAreBounded(t *testing.T) {
@@ -509,7 +508,7 @@ func TestPrune(t *testing.T) {
 }
 
 // The reader holds no more than a page of a day's records and a bounded
-// line (fix wave M5): a line longer than the bound, which this log never
+// line: a line longer than the bound, which this log never
 // writes, is skipped by Read without being held whole, and Verify reports
 // it where it is.
 func TestReadBoundsWhatItHolds(t *testing.T) {
@@ -670,7 +669,7 @@ func TestWriteAfterClose(t *testing.T) {
 // Unrecorded is called for changes that were applied although their record
 // could not be written: the record goes to the log stream at error level, and
 // a detail key that would hold a secret is dropped (the same as append does)
-// so that secrets never reach the SIEM (fix wave I4).
+// so that secrets never reach the SIEM.
 func TestUnrecordedDropsSecretAndHasNoSeqPrev(t *testing.T) {
 	dir := t.TempDir()
 	f := open(t, dir, &clock{t: t0})
@@ -700,11 +699,11 @@ func TestUnrecordedDropsSecretAndHasNoSeqPrev(t *testing.T) {
 		}
 		if m["msg"] == "audit record not written; the change is applied" {
 			found = true
-			// The level must be ERROR (task review I4).
+			// The level must be ERROR.
 			if level, ok := m["level"]; !ok || level != "ERROR" {
 				t.Errorf("unrecorded level missing or not ERROR: %v", m)
 			}
-			// No seq and no prev in the log stream (task review I4).
+			// No seq and no prev in the log stream.
 			if _, ok := m["seq"]; ok {
 				t.Errorf("unrecorded has seq: %v", m)
 			}
@@ -715,7 +714,7 @@ func TestUnrecordedDropsSecretAndHasNoSeqPrev(t *testing.T) {
 			if _, ok := m["err"]; !ok {
 				t.Errorf("unrecorded missing err: %v", m)
 			}
-			// All record fields must be present with correct values (task review I4).
+			// All record fields must be present with correct values.
 			expectedFields := map[string]string{
 				"actor":      "alice",
 				"actor_kind": "user",
@@ -759,7 +758,7 @@ func TestUnrecordedDropsSecretAndHasNoSeqPrev(t *testing.T) {
 
 // A failed Truncate after a write failure leaves the log broken: the partial
 // line stays, and the next Write would corrupt the chain. Fix: the log marks
-// itself broken and refuses all future Writes until reopened (task review I4).
+// itself broken and refuses all future Writes until reopened.
 func TestFailedTruncateStopsTheLog(t *testing.T) {
 	dir := t.TempDir()
 	c := &clock{t: t0}
@@ -823,7 +822,7 @@ func TestFailedTruncateStopsTheLog(t *testing.T) {
 // A clock step backward across UTC midnight (e.g., NTP correction) must not
 // move a record to an earlier day and fork the chain. Fix: clamp the record's
 // time to be no earlier than the last record's time, so it lands in the same
-// day file and seq continues (task review I4).
+// day file and seq continues.
 func TestClockStepBackwardDoesNotMovePastMidnight(t *testing.T) {
 	dir := t.TempDir()
 	c := &clock{t: time.Date(2026, 9, 26, 0, 0, 5, 0, time.UTC)}
@@ -878,14 +877,14 @@ func TestClockStepBackwardDoesNotMovePastMidnight(t *testing.T) {
 	if rec3.Seq != 3 || rec3.TS.Before(rec2.TS) {
 		t.Fatalf("third record: seq %d (want 3), TS %v (before second %v)", rec3.Seq, rec3.TS, rec2.TS)
 	}
-	// Verify passes: all three records chain correctly after reopen (task review I4).
+	// Verify passes: all three records chain correctly after reopen.
 	if v, err := Verify(dir, time.Time{}); err != nil || v.Problem != nil || v.Checked != 3 || v.Last != 3 {
 		t.Fatalf("verify after reopen: Checked %d (want 3), Last %d (want 3), Problem %+v, err %v", v.Checked, v.Last, v.Problem, err)
 	}
 }
 
 // An audit directory that already exists open to other users is made 0700,
-// like auth/ (auth spec §5.1, final review): MkdirAll leaves an existing one
+// like auth/ (auth spec §5.1): MkdirAll leaves an existing one
 // as it is, and the trail names every principal and address. Tightened says
 // so, for the start to warn.
 func TestOpenTightensALooseDirectory(t *testing.T) {

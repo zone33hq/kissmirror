@@ -93,7 +93,7 @@ func TestHitFromTheFrontDoorKeepsSendfile(t *testing.T) {
 }
 
 // A client that stops reading is dropped about a grace period after its last
-// progress, instead of holding a goroutine for ever (ruling 3).
+// progress, instead of holding a goroutine for ever.
 func TestStalledClientIsDropped(t *testing.T) {
 	g := newRig(t, func(o *rigOptions) {
 		o.WriteGrace = 50 * time.Millisecond
@@ -229,7 +229,7 @@ func TestChunkedReadFromStillHandsOverTheFile(t *testing.T) {
 // with a source of unknown length. It must be chunked like a file: a single
 // deadline armed on the grace alone would drop a client that is keeping up,
 // a grace period into the transfer, because nothing underneath ever re-arms
-// it (ruling 3: a client at the rate is never dropped).
+// it (a client at the rate is never dropped).
 func TestReadFromOfAnUnknownLengthIsChunkedToo(t *testing.T) {
 	const chunk = 1024
 	body := strings.Repeat("kissmirror", 317) // 3170 bytes: three chunks and a tail

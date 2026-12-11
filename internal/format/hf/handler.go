@@ -33,17 +33,17 @@ const readOnly = "this mirror is read-only; uploading is not available"
 const statusClientClosed = 499
 
 // backgroundFills bounds the whole-file fills a repo starts for Range
-// requests on files it does not hold (survey U13): a streamed dataset asks
+// requests on files it does not hold: a streamed dataset asks
 // for many ranges of a few files, and each file is fetched once, in the
 // background, while its ranges are relayed. Past the bound a range is only
 // relayed.
 const backgroundFills = 4
 
-// maxPathsInfoBody caps a paths-info request (survey U9): a form of paths.
+// maxPathsInfoBody caps a paths-info request: a form of paths.
 const maxPathsInfoBody = 1 << 20
 
-// maxForwardBody caps the form a paths-info is relayed as (the review of
-// Plan U, U-M8). The client's body is read up to maxPathsInfoBody; its
+// maxForwardBody caps the form a paths-info is relayed as.
+// The client's body is read up to maxPathsInfoBody; its
 // paths re-encoded as a form take at most three bytes per byte (an escape)
 // and seven per path ("paths=" and "&") where JSON took at least three,
 // so the form is under three times the body, and four leave room.
@@ -69,7 +69,7 @@ type repoHandler struct {
 }
 
 // ServeHTTP routes one request of AI spec §5.2 as amended. The path is the
-// escaped one (survey U12), so that a revision holding a '/' is one
+// escaped one, so that a revision holding a '/' is one
 // segment, as the Hub reads it.
 func (h *repoHandler) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	start := time.Now()
@@ -141,7 +141,7 @@ func (h *repoHandler) method(w http.ResponseWriter, r *http.Request, rt route, s
 
 // resolved is what every route needs of a request: the canonical id, the
 // upstream that answered for it, the commit and its info, and whether the
-// repo is gated, read from the ref when one was asked (survey U18) and from
+// repo is gated, read from the ref when one was asked and from
 // the info always (gatedEither).
 type resolved struct {
 	canon  repoID
@@ -153,8 +153,8 @@ type resolved struct {
 	result cache.Result // the worst of the lookups: a miss if any went upstream
 }
 
-// resolve runs the order of survey U8(d) up to the gated check: the ref,
-// the canonical id and its deny check, the redirect of a variant, the info,
+// resolve runs, in order, the steps up to the gated check: the ref, the
+// canonical id and its deny check, the redirect of a variant, the info,
 // the gated check. ok is false when the request was answered.
 func (h *repoHandler) resolve(w http.ResponseWriter, r *http.Request, rt route, start time.Time) (res resolved, ok bool) {
 	ctx := r.Context()
@@ -198,7 +198,7 @@ func (h *repoHandler) resolve(w http.ResponseWriter, r *http.Request, rt route, 
 			return res, false
 		}
 		// An early refusal, which spares an unlisted gated repo's info
-		// request. The info has the last word below (U-I1).
+		// request. The info has the last word below.
 		res.gated = gatedValue(rf.Gated)
 		if !h.gatedOK(w, r, rt, res, start) {
 			return res, false
@@ -214,12 +214,11 @@ func (h *repoHandler) resolve(w http.ResponseWriter, r *http.Request, rt route, 
 	}
 	res.in, res.page, res.result = in, page, worse(res.result, result)
 	// With no ref, the info is what names the canonical id. The Transform
-	// stores no info under an id it does not name (U-C1), and the store
+	// stores no info under an id it does not name, and the store
 	// reads a sidecar back only under its own key, so this is a safeguard:
 	// an info stored under another id, by a version before that check, is
 	// never trusted as that id's. Its own id is the canonical one, deny is
-	// matched on it and the request is sent to it, as when a ref names it
-	// (U7; the re-review of Plan U, R-M5).
+	// matched on it and the request is sent to it, as when a ref names it.
 	if rf == nil && !h.canonical(w, r, rt, &res, in.id, start) {
 		return res, false
 	}
@@ -236,7 +235,7 @@ func (h *repoHandler) resolve(w http.ResponseWriter, r *http.Request, rt route, 
 
 // canonical takes the id the Hub's own answer names (a ref's or an info's)
 // as the request's canonical id: deny is matched on it, and a request that
-// spelled it otherwise is sent to it on the mirror (survey U7). ok is false
+// spelled it otherwise is sent to it on the mirror. ok is false
 // when the request was answered.
 func (h *repoHandler) canonical(w http.ResponseWriter, r *http.Request, rt route, res *resolved, id string, start time.Time) bool {
 	res.canon = repoID{dataset: rt.repo.dataset, id: id}
@@ -259,7 +258,7 @@ var errHeldInfo = errors.New("hf: a held info does not parse")
 
 // errOtherID is an info that names another repo than the one asked: the
 // Hub's answer for a legacy id or a case variant, reached through its
-// redirect. It is never stored (U7).
+// redirect. It is never stored.
 var errOtherID = errors.New("hf: the upstream's answer names another repo")
 
 // gatedOK answers a gated repo that gated does not list (AI spec §8.1): a
@@ -279,7 +278,7 @@ func (h *repoHandler) gatedOK(w http.ResponseWriter, r *http.Request, rt route, 
 	return false
 }
 
-// ref looks up a revision's ref, "" for the default branch (survey U2).
+// ref looks up a revision's ref, "" for the default branch.
 func (h *repoHandler) ref(ctx context.Context, r repoID, rev string) (ref, *config.Upstream, cache.Result, error) {
 	where := "/revision/" + url.PathEscape(rev)
 	if rev == "" {
@@ -310,12 +309,12 @@ func (h *repoHandler) ref(ctx context.Context, r repoID, rev string) (ref, *conf
 	return got, pg.Upstream, pg.Result, err
 }
 
-// lookupInfo looks up a commit's info, fetched with blobs=true (survey U1), and
+// lookupInfo looks up a commit's info, fetched with blobs=true, and
 // parses it, through the cache of parsed infos. A held info that does not
 // parse, which a fetched one cannot be since the Transform parsed it, was
 // kept by a version that read less of it: it is an immutable page, never
 // revalidated, so it is removed and fetched once more rather than failing
-// the commit for good (the review of Plan U, U-M7).
+// the commit for good.
 func (h *repoHandler) lookupInfo(ctx context.Context, r repoID, up *config.Upstream, sha string) (*info, *cache.Page, cache.Result, error) {
 	in, pg, result, err := h.lookupInfoOnce(ctx, r, up, sha)
 	if !errors.Is(err, errHeldInfo) {
@@ -353,11 +352,11 @@ func (h *repoHandler) lookupInfoOnce(ctx context.Context, r repoID, up *config.U
 				if in.sha != sha {
 					return nil, fmt.Errorf("%w: the info of %s names the commit %s", errJSON, sha, in.sha)
 				}
-				// Keys are built from canonical ids only (U7): the info of a
+				// Keys are built from canonical ids only: the info of a
 				// legacy id or a variant, which the Hub gives through its
 				// redirect, names another id, and stored under the one asked
 				// it would answer for it with no ref asked, past a deny of
-				// the id it names (the review of Plan U, U-C1).
+				// the id it names.
 				if in.id != r.id {
 					return nil, fmt.Errorf("%w: the info of %s names the repo %s", errOtherID, r.id, in.id)
 				}
@@ -381,7 +380,7 @@ func (h *repoHandler) lookupInfoOnce(ctx context.Context, r repoID, up *config.U
 		// Not kept when it names another id than its key's, which only a
 		// version before the Transform's id check could store: the request
 		// is sent to the id it names (resolve), and nothing under the key
-		// is trusted (the re-review of Plan U, R-M5).
+		// is trusted.
 		return in, in.id == r.id, nil
 	})
 	if err != nil {
@@ -448,7 +447,7 @@ func firstCandidate(repo *config.Repo, name string) *config.Upstream {
 	return nil
 }
 
-// hubStatus reads the Hub's statuses as what they mean (survey U8(a)): an
+// hubStatus reads the Hub's statuses as what they mean: an
 // anonymous request for a repo that does not exist is answered 401 with no
 // error code, which is a 404. With a token configured the same answer
 // stays a failure: a wrong token must not look like every repo gone (the
@@ -462,7 +461,7 @@ func hubStatus(up *config.Upstream) func(int, http.Header) int {
 	}
 }
 
-// lookupError answers a lookup that failed (§5.4, survey U8(b)). A ref
+// lookupError answers a lookup that failed (§5.4). A ref
 // that is not found is a RevisionNotFound when the repo's default branch
 // is there, a RepoNotFound otherwise; the engine gives only "not found".
 func (h *repoHandler) lookupError(w http.ResponseWriter, r *http.Request, rt route, err error, start time.Time) {
@@ -495,7 +494,7 @@ func (h *repoHandler) lookupError(w http.ResponseWriter, r *http.Request, rt rou
 	}
 }
 
-// info answers GET /api/<type>/<id>[/revision/<rev>] (survey U16): the
+// info answers GET /api/<type>/<id>[/revision/<rev>]: the
 // stored info, whatever else the query holds (blobs, securityStatus), a
 // superset of what the client asked; a projection by expand[] is relayed,
 // uncached, since the stored info cannot answer for fields it lacks.
@@ -536,7 +535,7 @@ func cacheControl(rt route) string {
 	return "no-cache"
 }
 
-// expandedInfo relays an info asked with expand[] (survey U16).
+// expandedInfo relays an info asked with expand[].
 func (h *repoHandler) expandedInfo(w *guard, r *http.Request, res resolved, expand []string, start time.Time) {
 	if len(expand) > 64 {
 		h.answer(w, r, http.StatusBadRequest, "", "too many expand[] fields", "", "", start)
@@ -555,9 +554,9 @@ func (h *repoHandler) expandedInfo(w *guard, r *http.Request, res resolved, expa
 }
 
 // forward relays a request through Engine.Forward, which answers and
-// counts it, and sends its answer without xetHash (survey U9, U24). An
+// counts it, and sends its answer without xetHash. An
 // upstream's 401 is a gated file the upstream token cannot read, or a
-// token the upstream refuses: the first is GatedRepo (survey U8(e)), the
+// token the upstream refuses: the first is GatedRepo, the
 // second a failure, never a 401, which from the mirror means its own
 // credentials.
 func (h *repoHandler) forward(w *guard, r *http.Request, res resolved, target string, start time.Time) {
@@ -565,8 +564,7 @@ func (h *repoHandler) forward(w *guard, r *http.Request, res resolved, target st
 	fr := r
 	if r.Method == http.MethodHead {
 		// Forward takes GET and POST: a HEAD is asked as a GET, and answered
-		// below with the GET's headers and no body (the review of Plan U,
-		// U-M1).
+		// below with the GET's headers and no body.
 		fr = r.Clone(r.Context())
 		fr.Method = http.MethodGet
 	}
@@ -606,7 +604,7 @@ func (h *repoHandler) forward(w *guard, r *http.Request, res resolved, target st
 	}
 }
 
-// tree answers GET /api/<type>/<id>/tree/<rev>[/<path>] (survey U11): one
+// tree answers GET /api/<type>/<id>/tree/<rev>[/<path>]: one
 // page of the listing, kept under the commit and the query, with its next
 // page on the mirror. A path the info shows is no directory is an
 // EntryNotFound with no upstream request (transformers'
@@ -662,7 +660,7 @@ func (h *repoHandler) tree(w *guard, r *http.Request, rt route, res resolved, st
 		return
 	}
 	if page.Next != "" {
-		// Absolute, since huggingface_hub follows it as it is (survey U11),
+		// Absolute, since huggingface_hub follows it as it is,
 		// and on the commit, since the cursor is the commit's.
 		next := url.Values{}
 		for k, v := range q {
@@ -716,7 +714,7 @@ func parseBool(s string) (bool, bool) {
 	return false, false
 }
 
-// pathsInfo relays POST /api/<type>/<id>/paths-info/<rev> (survey U9),
+// pathsInfo relays POST /api/<type>/<id>/paths-info/<rev>,
 // uncached, to the commit the revision names, with the paths sorted and
 // deduplicated into the form the Hub reads.
 func (h *repoHandler) pathsInfo(w *guard, r *http.Request, rt route, res resolved, start time.Time) {
@@ -750,7 +748,7 @@ func (h *repoHandler) pathsInfo(w *guard, r *http.Request, rt route, res resolve
 	h.forward(w, fr, res, res.up.URL+res.canon.apiPath()+"/paths-info/"+res.sha, start)
 }
 
-// readPathsInfo reads a paths-info body, a form or JSON (survey §8.3),
+// readPathsInfo reads a paths-info body, a form or JSON,
 // into its paths, sorted and deduplicated, and its expand flag.
 func readPathsInfo(contentType string, raw []byte) ([]string, bool, bool) {
 	var paths []string
@@ -788,11 +786,10 @@ func readPathsInfo(contentType string, raw []byte) ([]string, bool, bool) {
 	return slices.Compact(paths), expand, true
 }
 
-// file answers HEAD and GET of /<id>/resolve/<rev>/<path> (AI spec §5.3,
-// §6.2, survey U1, U5, U6, U13). After the gated check: the file's entry
-// in the info (a 404 wins over a refusal, so that datasets' <name>.py
-// probe of a repo without one stays a 404, U22), then the class policy,
-// then the bytes.
+// file answers HEAD and GET of /<id>/resolve/<rev>/<path> (AI spec §5.3, §6.2).
+// After the gated check: the file's entry in the info (a 404 wins over a
+// refusal, so that datasets' <name>.py probe of a repo without one stays a
+// 404), then the class policy, then the bytes.
 func (h *repoHandler) file(w *guard, r *http.Request, rt route, res resolved, start time.Time) {
 	e, ok := res.in.files[rt.path]
 	if !ok {
@@ -821,8 +818,7 @@ func (h *repoHandler) file(w *guard, r *http.Request, rt route, res resolved, st
 			// A relayed answer, which neither the store nor a fill has
 			// checked: one whose size is not the file's (an error page,
 			// another object's bytes) must not go out under the file's
-			// ETag, which a resumed download trusts (the review of Plan U,
-			// U-M4).
+			// ETag, which a resumed download trusts.
 			h.writeError(w.ResponseWriter, r, http.StatusBadGateway, "", "the upstream's answer is not the size of the file", "")
 			return status, true
 		case status == http.StatusOK || status == http.StatusPartialContent || status == http.StatusNotModified:
@@ -831,8 +827,8 @@ func (h *repoHandler) file(w *guard, r *http.Request, rt route, res resolved, st
 				w.Header().Set("Accept-Ranges", "bytes")
 			}
 		case (status == http.StatusUnauthorized || status == http.StatusForbidden) && res.gated:
-			// The engine relays an upstream's 401 or 403 on a pass-through
-			// (survey U8(e)): a gated repo's refusal.
+			// The engine relays an upstream's 401 or 403 on a pass-through: a
+			// gated repo's refusal.
 			h.upstreamGated(w.ResponseWriter, r, res)
 			return status, true
 		case status == http.StatusUnauthorized:
@@ -850,8 +846,7 @@ func (h *repoHandler) file(w *guard, r *http.Request, rt route, res resolved, st
 	out := h.f.deps.Engine.ServeFile(w, r, q)
 	if failed {
 		// Only the upstream's own refusal is GatedRepo; an outage, a broken
-		// fill or a mismatch stays a 502, which a client retries (the review
-		// of Plan U, U-I2).
+		// fill or a mismatch stays a 502, which a client retries.
 		if upstreamRefused(out.Err) {
 			h.upstreamGated(w.ResponseWriter, r, res)
 		} else {
@@ -861,8 +856,8 @@ func (h *repoHandler) file(w *guard, r *http.Request, rt route, res resolved, st
 }
 
 // sizeAgrees reports whether an answer of a file is of the file's size.
-// Only an answer relayed from the upstream is checked (the re-review of
-// Plan U, R-M2): a hit and a fill always agree, the store and the fill's
+// Only an answer relayed from the upstream is checked:
+// a hit and a fill always agree, the store and the fill's
 // check having seen the bytes, and a hit of several ranges is a 206
 // multipart/byteranges that names no total. A relay agrees when it is a
 // 200 whose Content-Length is the size or a 206 whose Content-Range total
@@ -882,7 +877,7 @@ func sizeAgrees(h http.Header, status int, size int64) bool {
 }
 
 // upstreamRefused reports whether a fill failed on the upstream's refusal
-// of a gated file (survey §8.4): a 401 or a 403 whose code is GatedRepo,
+// of a gated file: a 401 or a 403 whose code is GatedRepo,
 // or none (the Hub's answer to a token it does not know).
 func upstreamRefused(err error) bool {
 	var se *cache.UpstreamStatusError
@@ -894,9 +889,8 @@ func upstreamRefused(err error) bool {
 }
 
 // fileRequest describes a file's bytes to the engine: its blob key, and a
-// fill of the commit's resolve URL checked against the info's hash and size
-// (survey U4, U5, U5b). Its Package is the canonical id, which the index
-// credits the blob to (survey U21).
+// fill of the commit's resolve URL checked against the info's hash and size.
+// Its Package is the canonical id, which the index credits the blob to.
 func (h *repoHandler) fileRequest(rt route, res resolved, e entry) cache.FileRequest {
 	algo, want, key := algoGitSHA1, e.oid, gitSHA1Key(e.oid)
 	if e.lfs() {
@@ -915,11 +909,10 @@ func (h *repoHandler) fileRequest(rt route, res resolved, e entry) cache.FileReq
 	}
 }
 
-// head answers a HEAD of a file from the info, with no upstream request
-// (survey U1). Under a branch it is a relative 307 to the commit's URL, as
-// the Hub answers for its own files (survey U6): the client then GETs the
-// commit's URL, and gets the bytes the HEAD described even when the branch
-// moves in between.
+// head answers a HEAD of a file from the info, with no upstream request. Under
+// a branch it is a relative 307 to the commit's URL, as the Hub answers for its
+// own files: the client then GETs the commit's URL, and gets the bytes the HEAD
+// described even when the branch moves in between.
 func (h *repoHandler) head(w http.ResponseWriter, r *http.Request, rt route, res resolved, e entry, start time.Time) {
 	if !isCommit(rt.rev) {
 		h.redirect(w, r, format.Prefix(r, "/"+h.repo.Name)+rt.before+res.canon.id+"/resolve/"+res.sha+"/"+escapePath(rt.path), false, res, start)
@@ -937,7 +930,7 @@ func (h *repoHandler) head(w http.ResponseWriter, r *http.Request, rt route, res
 }
 
 // fillLater starts the whole file's fill for a Range request on a file the
-// store does not hold (survey U13): the range is relayed as step 1 relays
+// store does not hold: the range is relayed as step 1 relays
 // it, and the next request is a hit. At most backgroundFills run per repo;
 // the engine's single flight makes the ranges of one file one download, and
 // its low-disk rule keeps a full disk from filling further. The fill
@@ -976,7 +969,7 @@ func (h *repoHandler) refuse(w http.ResponseWriter, r *http.Request, res resolve
 }
 
 // upstreamGated answers a file of a listed gated repo that the upstream
-// refused (survey U8(e)), with a 401 or a 403 and nothing else
+// refused, with a 401 or a 403 and nothing else
 // (upstreamRefused): 403 GatedRepo, not the Hub's 401, since a 401 from the
 // mirror means the mirror's own credentials. One event per repo tells the
 // operator which token to fix.
@@ -995,7 +988,7 @@ func (h *repoHandler) denied(w http.ResponseWriter, r *http.Request, id repoID, 
 	h.answerRefused(w, r, "", fmt.Sprintf("%s is denied by the %s repo's deny list", id.name(), h.repo.Name), "", start)
 }
 
-// redirect answers a 307 to a path of the mirror's own (survey U6, U7).
+// redirect answers a 307 to a path of the mirror's own.
 func (h *repoHandler) redirect(w http.ResponseWriter, r *http.Request, location string, keepQuery bool, res resolved, start time.Time) {
 	if keepQuery && r.URL.RawQuery != "" {
 		location += "?" + r.URL.RawQuery

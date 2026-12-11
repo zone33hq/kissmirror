@@ -36,7 +36,7 @@ const auditUnwritable = "the audit log cannot be written: identity changes that 
 const auditUnrecorded = "%s of %s by %s is applied, but the audit log could not record it; the log stream has the record"
 
 // anonymousClosed is the warning of a start that recreated the anonymous
-// group with no grants (auth spec §5.2, final review).
+// group with no grants (auth spec §5.2).
 const anonymousClosed = "the anonymous group was missing and has been recreated with no grants: every repo now needs a token; grant anonymous read again if this instance was open"
 
 // unrecordedEvent is the event of a change kept without its record. Only an
@@ -67,8 +67,7 @@ func openAuth(cfg *config.Config, data string, log *slog.Logger, reg *metrics.Re
 	// A store holding records whose anonymous group is gone gets it back
 	// closed (auth spec §5.2): an instance that was open now refuses every
 	// client without a token. The operator is told, on the log and in an
-	// event that only admins see, like the other identity events (final
-	// review).
+	// event that only admins see, like the other identity events.
 	if store.AnonymousClosed() {
 		log.Warn(anonymousClosed)
 		events.Add(metrics.Event{Level: "warn", AdminOnly: true, Message: anonymousClosed})
@@ -91,7 +90,7 @@ func openAuth(cfg *config.Config, data string, log *slog.Logger, reg *metrics.Re
 			}
 		},
 		// A change that only takes access away is kept without its record
-		// (§8.4 as amended, I7): each one is an event of its own, naming it,
+		// (§8.4 as amended): each one is an event of its own, naming it,
 		// since the audit page will never show it.
 		OnUnrecorded: func(r audit.Record) { events.Add(unrecordedEvent(r)) },
 	})
@@ -103,7 +102,7 @@ func openAuth(cfg *config.Config, data string, log *slog.Logger, reg *metrics.Re
 	// a log that was wiped or edited while the instance was down.
 	seq, head := auditLog.Head()
 	log.Info("audit log opened", "seq", seq, "head", head)
-	// Like auth/ above (final review).
+	// Like auth/ above.
 	if auditLog.Tightened() {
 		log.Warn("audit: a directory was open to other users; it is now 0700", "path", filepath.Join(data, "audit"))
 	}

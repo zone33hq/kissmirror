@@ -322,7 +322,7 @@ func uploadFields(name, version, filetype string, file []byte, extra ...formFiel
 }
 
 // sdist is a source distribution: a .tar.gz with its PKG-INFO, which the
-// upload never opens (Plan Q ruling Q10).
+// upload never opens.
 func sdist(t testing.TB, dir, pkgInfo string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -351,7 +351,7 @@ func sha256Hex(b []byte) string {
 // their sha256, the wheel's Requires-Python and core metadata hash from its
 // METADATA, the sdist's from the form; the file downloads as it was sent,
 // and the wheel's .metadata is the METADATA whose sha256 the page
-// advertises (hosted spec §8.2, Plan Q rulings Q9, Q11, Q20, Q21).
+// advertises (hosted spec §8.2).
 func TestHostedPyPIRoundTrip(t *testing.T) {
 	g := newHostedPyPI(t)
 	wheel, _ := zopeWheel(t, zopeMetadata)
@@ -489,7 +489,7 @@ func TestHostedPyPIRoundTrip(t *testing.T) {
 
 // A hosted page and the root listing show what writers uploaded: they run
 // nothing, and a browser that opens them treats them as sandboxed, as it
-// does a hosted file (Plan Q final review M4).
+// does a hosted file.
 func TestHostedPyPIPagesAreSandboxed(t *testing.T) {
 	g := newHostedPyPI(t)
 	src := sdist(t, "demo-1.0", "Name: demo\n")
@@ -506,10 +506,10 @@ func TestHostedPyPIPagesAreSandboxed(t *testing.T) {
 	}
 }
 
-// The page is rendered from the index, never from the sidecars (Plan Q
-// ruling Q20): a sidecar that cannot be read does not stop the page. A
-// change of the project renders it again, with a new ETag (Plan Q ruling
-// Q21), and a yank shows on it with its reason, in both representations.
+// The page is rendered from the index, never from the sidecars:
+// a sidecar that cannot be read does not stop the page. A
+// change of the project renders it again, with a new ETag,
+// and a yank shows on it with its reason, in both representations.
 func TestHostedPyPIPageFollowsTheProject(t *testing.T) {
 	g := newHostedPyPI(t)
 	wheel, _ := zopeWheel(t, zopeMetadata)
@@ -562,7 +562,7 @@ func TestHostedPyPIPageFollowsTheProject(t *testing.T) {
 	g.want(resp, body, http.StatusNotFound)
 }
 
-// The answers of an upload are PyPI.org's (Plan Q ruling Q9), and every
+// The answers of an upload are PyPI.org's, and every
 // refusal of a caller that passed admission is audited (hosted spec §14).
 func TestHostedPyPIUploadAnswers(t *testing.T) {
 	g := newHostedPyPI(t)
@@ -586,8 +586,7 @@ func TestHostedPyPIUploadAnswers(t *testing.T) {
 		t.Errorf("exists: %q", body)
 	}
 	// Held: still PyPI's "File already exists", which twine recognises, not
-	// the hold, which the upload could never have passed anyway (Plan Q
-	// final review M3).
+	// the hold, which the upload could never have passed anyway.
 	if err := g.svc.Hold(context.Background(), admin, g.repo, "demo==1.0", "legal"); err != nil {
 		t.Fatal(err)
 	}
@@ -682,8 +681,8 @@ func TestHostedPyPIReadOnly(t *testing.T) {
 
 // Every refusal of what the client sent is a 400 with its reason, without
 // this package's "pypi: ", audited as a refused publish: before the file has
-// a key through RefuseUpload, after through Publish (Plan Q rulings Q7, Q8,
-// Q9). Nothing is stored.
+// a key through RefuseUpload, after through Publish.
+// Nothing is stored.
 func TestHostedPyPIRefusalsAreAudited(t *testing.T) {
 	g := newHostedPyPI(t)
 	wheel, _ := zopeWheel(t, zopeMetadata)
@@ -793,7 +792,7 @@ func TestHostedPyPIRefusalsAreAudited(t *testing.T) {
 
 // A file past max_upload is refused with 413, audited and counted as too
 // large: a declared length before a byte of the file is read, a streamed
-// body once it passes the bound (Plan Q ruling Q7).
+// body once it passes the bound.
 func TestHostedPyPITooLarge(t *testing.T) {
 	g := newHostedPyPI(t, func(r *config.Repo) { r.MaxUpload = 64 << 10 })
 	big := sdist(t, "demo-1.0", strings.Repeat("x", 10))
@@ -840,7 +839,7 @@ func TestHostedPyPITooLarge(t *testing.T) {
 
 // A wheel whose METADATA is the largest a record carries goes up, and its
 // sidecar, a megabyte of format document, is read back whole: the page and
-// .metadata serve it (Plan Q ruling Q19).
+// .metadata serve it.
 func TestHostedPyPILargestMetadata(t *testing.T) {
 	g := newHostedPyPI(t)
 	head := "Metadata-Version: 2.1\nName: zope.interface\nVersion: 7.0.1\nRequires-Python: " +
@@ -875,9 +874,9 @@ func TestHostedPyPILargestMetadata(t *testing.T) {
 	}
 }
 
-// Pages and listings wait for the index (Plan Q ruling Q20): while it is
+// Pages and listings wait for the index: while it is
 // being built they answer 503, never an empty page; files are served from
-// the store all the same. An upload waits for it too (Plan Q ruling Q28):
+// the store all the same. An upload waits for it too:
 // the files of its project, among which the same file under another name,
 // are read from the index, so it answers 503 with Retry-After, audited,
 // and stores nothing, rather than taking a name the index does not show
@@ -945,7 +944,7 @@ func TestHostedPyPIMadeUpNamesAreBounded(t *testing.T) {
 }
 
 // A stalled upload body is cut by the idle deadline, answered as a body that
-// could not be read, and stores nothing (Plan P ruling R8). The answer is
+// could not be read, and stores nothing. The answer is
 // written: an empty one would be a 200, which twine takes for a publish.
 func TestHostedPyPIStalledBody(t *testing.T) {
 	g := newHostedPyPI(t)
@@ -991,7 +990,7 @@ func TestHostedPyPIStalledBody(t *testing.T) {
 
 // A wheel uploaded into a yanked release is yanked with it, so that pip and
 // uv, which skip a yanked release unless it is pinned, do not pick it again
-// for the new file (Plan Q ruling Q31): the JSON page shows every file of
+// for the new file: the JSON page shows every file of
 // the release yanked, with the reason.
 func TestHostedPyPIFileIntoAYankedRelease(t *testing.T) {
 	g := newHostedPyPI(t)
@@ -1022,7 +1021,7 @@ func TestHostedPyPIFileIntoAYankedRelease(t *testing.T) {
 }
 
 // A wheel's upload waits while maxWheelReads others read theirs, and gives
-// up with its client (Plan Q ruling Q32): nothing is published then, and
+// up with its client: nothing is published then, and
 // the same upload goes through once a read is free.
 func TestHostedPyPIWheelUploadWaitsForARead(t *testing.T) {
 	g := newHostedPyPI(t)
@@ -1046,8 +1045,8 @@ func TestHostedPyPIWheelUploadWaitsForARead(t *testing.T) {
 		t.Fatalf("the upload was answered %d while every read was taken", resp.StatusCode)
 	}
 	// The upload gave up waiting before any read is free: its client left,
-	// which is a body that failed, not a refusal (Plan Q re-review N3,
-	// ruling Q40): nothing audited.
+	// which is a body that failed, not a refusal:
+	// nothing audited.
 	eventually(t, "the upload to give up", func() bool { return g.uploads("failed") == 1 })
 	if n := g.uploads("refused"); n != 0 {
 		t.Errorf("counted refused %d times", n)
@@ -1065,8 +1064,8 @@ func TestHostedPyPIWheelUploadWaitsForARead(t *testing.T) {
 	g.want(resp, body, http.StatusOK)
 }
 
-// A panic while a wheel is read gives its read back (Plan Q re-review N3,
-// ruling Q40): net/http recovers the panic, and a read kept would make
+// A panic while a wheel is read gives its read back:
+// net/http recovers the panic, and a read kept would make
 // every upload wait after maxWheelReads of them.
 func TestHostedPyPIWheelReadPanicGivesTheReadBack(t *testing.T) {
 	g := newHostedPyPI(t)
@@ -1096,8 +1095,7 @@ func TestHostedPyPIWheelReadPanicGivesTheReadBack(t *testing.T) {
 
 // A body that fails after the file's bytes, while the rest of the form is
 // read (UploadForm.Finish), is a body that could not be read, not a
-// refusal: 400 with Connection: close, nothing stored, nothing audited
-// (Plan Q review M1, ruling Q34).
+// refusal: 400 with Connection: close, nothing stored, nothing audited.
 func TestHostedPyPIBodyFailsAfterTheFile(t *testing.T) {
 	g := newHostedPyPI(t)
 	src := sdist(t, "demo-1.0", "Name: demo\n")
@@ -1130,7 +1128,7 @@ func TestHostedPyPIBodyFailsAfterTheFile(t *testing.T) {
 // A body that fails while the head of the form is read, before the file's
 // part, is a body that could not be read too: 400 with Connection: close,
 // nothing audited, and counted as failed, as one that fails during or after
-// the file is (Plan Q final review M2).
+// the file is.
 func TestHostedPyPIBodyFailsDuringTheFormHead(t *testing.T) {
 	g := newHostedPyPI(t)
 	src := sdist(t, "demo-1.0", "Name: demo\n")
@@ -1152,8 +1150,8 @@ func TestHostedPyPIBodyFailsDuringTheFormHead(t *testing.T) {
 	}
 }
 
-// DELETE of a hosted file deletes it through the hosted service (Plan Q
-// ruling Q33): 204, audited, tombstoned, so that its name, and every name
+// DELETE of a hosted file deletes it through the hosted service:
+// 204, audited, tombstoned, so that its name, and every name
 // of the same file, is refused after; 404 for nothing there, 409 for a held
 // file, 401 without credentials, 405 in a read_only repo, audited.
 func TestHostedPyPIDeleteAFile(t *testing.T) {
@@ -1212,8 +1210,8 @@ func TestHostedPyPIDeleteAFile(t *testing.T) {
 	}
 }
 
-// A page cached before an index rebuild is rendered again after it (Plan Q
-// review M4, ruling Q35): the rebuild adds the rows of files written while
+// A page cached before an index rebuild is rendered again after it:
+// the rebuild adds the rows of files written while
 // the index missed them, and the page shows them.
 func TestHostedPyPIPageAfterARebuild(t *testing.T) {
 	g := newHostedPyPI(t)
@@ -1239,8 +1237,7 @@ func TestHostedPyPIPageAfterARebuild(t *testing.T) {
 
 // The page of a project of more than 10,000 files is never served with
 // files missing: its 500 is cached under the project's generation and
-// logged once for it, not read from the index and logged per request (Plan
-// Q review M5, ruling Q35).
+// logged once for it, not read from the index and logged per request.
 func TestHostedPyPIPagePastTheBoundIsCached(t *testing.T) {
 	g := newHostedPyPI(t)
 	src := sdist(t, "demo-1.0", "Name: demo\n")
@@ -1305,8 +1302,7 @@ func (p *panickingHosted) Rows(ctx context.Context, repo, project string) ([]ind
 
 // A panic in a render is recovered, logged once, and answered 500 to the
 // request that ran it and to every one that waited for it: never a dropped
-// connection, and never 404 for a project that exists (Plan Q re-review
-// N2, ruling Q39).
+// connection, and never 404 for a project that exists.
 func TestHostedPyPIPageRenderPanicIs500(t *testing.T) {
 	g := newHostedPyPI(t)
 	src := sdist(t, "demo-1.0", "Name: demo\n")
@@ -1353,13 +1349,12 @@ func TestHostedPyPIPageRenderPanicIs500(t *testing.T) {
 	}
 }
 
-// The identity rule and yank inheritance read the index (Plan Q rulings
-// Q28, Q31): a hosted index write that fails marks its hosted part stale,
+// The identity rule and yank inheritance read the index:
+// a hosted index write that fails marks its hosted part stale,
 // so that a respelling of a file whose row was not written, or of one whose
 // tombstone was not, is not published meanwhile; uploads and pages answer
 // 503 until the hosted resync restores it, and the index stays ready for
-// everything else (Plan Q final review I2, which replaces ruling Q41's
-// instance-wide mark).
+// everything else (no instance-wide mark).
 func TestHostedPyPIIndexWriteFailureFailsClosed(t *testing.T) {
 	g := newHostedPyPI(t)
 	rebuild := func() {
@@ -1425,9 +1420,9 @@ func TestHostedPyPIIndexWriteFailureFailsClosed(t *testing.T) {
 	}
 }
 
-// The requests for a page that is not cached wait for one render of it
-// (Plan Q review M5, ruling Q35): the index is read once, and each gets the
-// page; one that gives up leaves the render to the others.
+// The requests for a page that is not cached wait for one render of it: the
+// index is read once, and each gets the page; one that gives up leaves the
+// render to the others.
 func TestHostedPyPIPageRendersOnce(t *testing.T) {
 	g := newHostedPyPI(t)
 	src := sdist(t, "demo-1.0", "Name: demo\n")

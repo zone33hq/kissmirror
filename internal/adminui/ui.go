@@ -236,8 +236,7 @@ type visit struct {
 	// rights are read from the store's snapshot for this request (§7.1).
 	rights     auth.Rights
 	mustChange bool
-	// az answers which repos are hosted, which rights alone do not know
-	// (Plan P ruling R6).
+	// az answers which repos are hosted, which rights alone do not know.
 	az *authz.Service
 }
 
@@ -264,7 +263,7 @@ func (u *UI) visit(r *http.Request, extend bool) (*visit, bool) {
 		u.sessions.end(c.Value)
 		return nil, false
 	}
-	// The request line names the person, not anonymous (fix wave M1).
+	// The request line names the person, not anonymous.
 	authz.NoteSession(r.Context(), authz.Caller{Principal: s.principal, Via: audit.ViaUI})
 	return &visit{
 		id: c.Value, token: s.token, mustChange: mustChange,
@@ -346,7 +345,7 @@ func (u *UI) readsAny(v *visit) bool {
 }
 
 // reads reports whether the visit can read a repo, and may reports whether it
-// has a level on it, hosted-aware (Plan P ruling R6): anonymous's '*' never
+// has a level on it, hosted-aware: anonymous's '*' never
 // reaches a hosted repo, and '*' is every repo, hosted ones included.
 func (v *visit) reads(repo string) bool               { return v.may(repo, auth.Read) }
 func (v *visit) may(repo string, lvl auth.Level) bool { return v.az.LevelIn(v.rights, repo) >= lvl }

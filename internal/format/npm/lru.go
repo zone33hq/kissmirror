@@ -9,7 +9,7 @@ import (
 // nanosecond stamp of the stored body: it changes exactly when the
 // upstream's bytes change, so an entry is never stale. The client's host
 // and prefix are not in it: a copy holds a sentinel where they go, and one
-// copy serves every client (review 1 C1).
+// copy serves every client.
 type renderKey struct {
 	repo, upstream, name string
 	abbrev               bool

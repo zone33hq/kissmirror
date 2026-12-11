@@ -20,8 +20,8 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// The operations of hosted repos (hosted spec §9.3 to §9.5, §11, Plan P
-// rulings R10, R16, R17, R28) against the real binary, driven by the CLI
+// The operations of hosted repos (hosted spec §9.3 to §9.5, §11)
+// against the real binary, driven by the CLI
 // as an operator drives them. They live in this suite rather than in the
 // client matrix because retention needs a file older than its rule, and
 // making one means stopping the instance, rewriting a record and starting
@@ -205,7 +205,7 @@ func TestHostedOperations(t *testing.T) {
 	}
 
 	// A hold: the plan keeps the file and says why, and a client with the
-	// delete level cannot delete it either (Plan P ruling R28).
+	// delete level cannot delete it either.
 	if code, _, errs := in.cliRun("hold", "tools-ci", "ci/old.bin", "--reason", "incident 7"); code != 0 || !strings.Contains(errs, "is held") {
 		t.Fatalf("hold: %d %s", code, errs)
 	}
@@ -231,7 +231,7 @@ func TestHostedOperations(t *testing.T) {
 	}
 
 	// The Hosted guide's retention snippet as it stands: the plan, then a
-	// pass now (Plan P ruling R23).
+	// pass now.
 	out := in.snippet("hosted.retention", "--admin http://"+in.admin)
 	if !strings.Contains(out, "delete: rule 1, 30 days old") || !strings.Contains(out, "deleted 1 unit (1 objects, ") {
 		t.Errorf("the hosted.retention snippet printed:\n%s", out)
@@ -303,7 +303,7 @@ func TestHostedOperations(t *testing.T) {
 		t.Fatalf("accept-missing:\n%s", out)
 	}
 	// One record before the removal, with the candidates, and one after,
-	// with what was removed (review M8).
+	// with what was removed.
 	if n := auditedRepo(t, in.data, audit.ActionReconcileAcceptMissing, audit.ResultOK, "tools"); n != 2 {
 		t.Errorf("%d reconcile.accept_missing records, want 2", n)
 	}

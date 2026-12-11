@@ -17,7 +17,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// A docker push and pull (hosted spec §8.4, survey §6): each layer HEADed
+// A docker push and pull (hosted spec §8.4): each layer HEADed
 // (404), then POST, one streamed PATCH and the PUT with its digest; the
 // manifest PUT by tag, answered 201 with its Location and digest; then the
 // pull: the manifest by tag (no-cache) and by digest (immutable), a HEAD
@@ -62,7 +62,7 @@ func TestHostedPushAndPull(t *testing.T) {
 			t.Fatalf("GET %s: %d", desc.Digest, resp.StatusCode)
 		}
 	}
-	// A layer is the repo's, whatever image pushed it (Plan S ruling S1):
+	// A layer is the repo's, whatever image pushed it:
 	// another image of the repo sees it; another repo does not.
 	resp, _ = g.do(http.MethodHead, "/v2/apps/other/blobs/"+m.Layers[0].Digest, nil)
 	if resp.StatusCode != http.StatusOK {
@@ -70,8 +70,8 @@ func TestHostedPushAndPull(t *testing.T) {
 	}
 	resp, text = g.do(http.MethodGet, "/v2/secret/app/blobs/"+m.Layers[0].Digest, nil)
 	g.want(resp, text, http.StatusNotFound, CodeBlobUnknown)
-	// The image is as reachable bare, as the default repo (Plan S ruling
-	// S22), and its Locations then carry no repo.
+	// The image is as reachable bare, as the default repo,
+	// and its Locations then carry no repo.
 	resp, text = g.do(http.MethodGet, "/bare/v2/team/app/manifests/v1", nil)
 	g.want(resp, text, http.StatusOK, "")
 	resp, _ = g.do(http.MethodPost, "/bare/v2/team/app/blobs/uploads/", nil)
@@ -93,8 +93,7 @@ func TestHostedPushAndPull(t *testing.T) {
 // A monolithic push (POST ?digest= with the bytes, as oras, helm, crane and
 // BuildKit send a layer after their POST, and the conformance suite in
 // one): 201; the same bytes again, 201, identical; other bytes under the
-// digest, DIGEST_INVALID, audited; a sha512 digest, DIGEST_INVALID (Plan S
-// ruling S29).
+// digest, DIGEST_INVALID, audited; a sha512 digest, DIGEST_INVALID.
 func TestHostedMonolithicPush(t *testing.T) {
 	g := newHostedRig(t)
 	body := "a whole blob"
@@ -170,7 +169,7 @@ func TestHostedChunkedUpload(t *testing.T) {
 	g.want(resp, text, http.StatusNotFound, CodeBlobUploadUnknown)
 }
 
-// A session is its owner's (Plan S ruling S4): another principal, even one
+// A session is its owner's: another principal, even one
 // that may write, is told it does not exist; a DELETE cancels it (204) and
 // its Location is then unknown. Ids that could not be one are unknown.
 func TestHostedUploadSessionsAreOwned(t *testing.T) {
@@ -229,7 +228,7 @@ func TestHostedCrossRepoMount(t *testing.T) {
 	g.want(resp, text, http.StatusBadRequest, CodeDigestInvalid)
 }
 
-// A manifest refers to what the repo holds (Plan S rulings S8, S43): a
+// A manifest refers to what the repo holds: a
 // config or layer it does not hold is MANIFEST_BLOB_UNKNOWN, a child
 // manifest the image does not hold MANIFEST_UNKNOWN, both 400 and audited;
 // a body that is no manifest MANIFEST_INVALID; one past 4 MiB 413 before it
@@ -281,10 +280,9 @@ func (zeros) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// An immutable tag (hosted spec §8.4, Plan S ruling S10): moved to another
+// An immutable tag (hosted spec §8.4): moved to another
 // digest, 409 DENIED "tag v1 is immutable", audited; the same digest again,
-// 201 (docker, helm and skopeo PUT it again); deleted by a client, 409
-// (ruling S27).
+// 201 (docker, helm and skopeo PUT it again); deleted by a client, 409.
 func TestHostedImmutableTags(t *testing.T) {
 	g := newHostedRig(t, func(r *config.Repo) {
 		r.ImmutableTags = &config.Pattern{Source: "v[0-9]+", RE: regexp.MustCompile(`^v[0-9]+$`)}
@@ -304,7 +302,7 @@ func TestHostedImmutableTags(t *testing.T) {
 	g.want(resp, text, http.StatusConflict, CodeDenied)
 }
 
-// Referrers (OCI 1.1, Plan S ruling S15): a manifest with a subject is
+// Referrers (OCI 1.1): a manifest with a subject is
 // answered with OCI-Subject, and listed under its subject's digest with its
 // artifactType, size and annotations; ?artifactType= filters, and says so;
 // a digest nothing refers to is an empty index; a subject need not be in
@@ -360,7 +358,7 @@ func TestHostedReferrers(t *testing.T) {
 	g.want(resp, text, http.StatusBadRequest, CodeUnsupported)
 }
 
-// tags/list (Plan S ruling S16): every tag in byte order without n; n and
+// tags/list: every tag in byte order without n; n and
 // last page it, with a Link to the next page on the path the client used;
 // an image with nothing is NAME_UNKNOWN. _catalog lists the repo's images
 // on its own listener (here, the bare route).
@@ -413,8 +411,8 @@ func TestHostedTagsList(t *testing.T) {
 	}
 }
 
-// Pulls by tag and pushes work while the index is being built (Plan S
-// ruling S7), from the records; what reads the index (tags/list, _catalog,
+// Pulls by tag and pushes work while the index is being built,
+// from the records; what reads the index (tags/list, _catalog,
 // referrers, a delete by digest) answers 503 with Retry-After.
 func TestHostedWhileTheIndexIsNotReady(t *testing.T) {
 	g := newHostedRig(t)
@@ -435,7 +433,7 @@ func TestHostedWhileTheIndexIsNotReady(t *testing.T) {
 	g.want(resp, text, http.StatusServiceUnavailable, CodeUnavailable)
 }
 
-// Deletes (Plan S rulings S14, S28): a tag, 202, and the manifest stays by
+// Deletes: a tag, 202, and the manifest stays by
 // digest; a manifest by digest, 202, with its tags, and it is gone; a tag
 // or a manifest that is not there, 404 MANIFEST_UNKNOWN; a layer, 405
 // UNSUPPORTED, audited.
@@ -466,7 +464,7 @@ func TestHostedDeletes(t *testing.T) {
 	g.wantAudit("tag.delete ok app", "tag.delete ok app",
 		"delete ok manifests/app/-/sha256/"+strings.TrimPrefix(d, "sha256:")+": delete",
 		"delete refused blobs/sha256/"+strings.TrimPrefix(m.Layers[0].Digest, "sha256:")+": layer")
-	// A manifest pushed again after its delete (no tombstone, ruling S2).
+	// A manifest pushed again after its delete (no tombstone).
 	g.mustPut("app", "v1", m)
 }
 
@@ -498,7 +496,7 @@ func TestHostedWriteRefusals(t *testing.T) {
 	g.want(resp, text, http.StatusOK, "")
 }
 
-// Bounds (Plan S ruling S4): 64 sessions for one principal, then 429
+// Bounds: 64 sessions for one principal, then 429
 // TOOMANYREQUESTS with Retry-After; a session held to max_upload, 413
 // SIZE_INVALID, as a monolithic push is, before its body is read when it
 // says its length.
@@ -527,7 +525,7 @@ func TestHostedUploadBounds(t *testing.T) {
 }
 
 // BuildKit's registry cache with image-manifest=false is an index of its
-// layers and its cache config, none a manifest (Plan S ruling S43): each
+// layers and its cache config, none a manifest: each
 // must be a blob of the repo, and the blob collection keeps them.
 func TestHostedBuildKitCacheIndex(t *testing.T) {
 	g := newHostedRig(t)
@@ -544,7 +542,7 @@ func TestHostedBuildKitCacheIndex(t *testing.T) {
 	g.want(resp, text, http.StatusBadRequest, CodeManifestBlobUnknown)
 }
 
-// A pushed name is the distribution grammar's (Plan S ruling S9): the
+// A pushed name is the distribution grammar's: the
 // refusals are NAME_INVALID, audited for a write.
 func TestHostedNames(t *testing.T) {
 	g := newHostedRig(t)
@@ -586,9 +584,9 @@ func TestParseHostedRoute(t *testing.T) {
 	}
 }
 
-// The oci format and the hosted package read a digest the same way (Plan S
-// ruling S44): each refuses what the other refuses, over the conformance
-// suite's digests and the respellings of Plan Q's lesson.
+// The oci format and the hosted package read a digest the same way:
+// each refuses what the other refuses, over the conformance
+// suite's digests and their respellings.
 func TestDigestParsersAgree(t *testing.T) {
 	hexd := strings.Repeat("ab", 32)
 	for _, d := range []string{
@@ -649,8 +647,8 @@ func TestHostedWithoutTheService(t *testing.T) {
 	}
 }
 
-// A client told a layer is there keeps it from the blob collection (Plan S
-// ruling S33): a HEAD stamps it as the engine stamps a GET, and so do the
+// A client told a layer is there keeps it from the blob collection:
+// a HEAD stamps it as the engine stamps a GET, and so do the
 // same bytes pushed again and a mount of a layer the repo holds already.
 func TestHostedBlobUseIsStamped(t *testing.T) {
 	g := newHostedRig(t)

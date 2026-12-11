@@ -191,7 +191,7 @@ func (h *handler) server(r *http.Request) *sdk.Server {
 			// lets any cache between the client and here serve one caller's
 			// answer to another. The tools offered depend on the caller's
 			// rights (an admin's list has audit), so every cacheable result
-			// is private to its caller (final review).
+			// is private to its caller.
 			SetCacheable: func(_ context.Context, _ sdk.Request, c *sdk.Cacheable) { c.CacheScope = "private" },
 		})
 		t := &tools{

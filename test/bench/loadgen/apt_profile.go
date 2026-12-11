@@ -27,7 +27,7 @@ import (
 // that InRelease names by hash, and the .debs: the mirror reads InRelease
 // whole on every hit, resolves the index through its table, and serves a
 // .deb it holds with sendfile. An install here is what a CI job's `apt-get
-// update && apt-get install` does (coordinator's ruling K1): InRelease, the
+// update && apt-get install` does: InRelease, the
 // index by hash, then aptDebsPerInstall .debs.
 
 // aptFormat is the apt package format of the bench.

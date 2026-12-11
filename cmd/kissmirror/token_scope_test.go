@@ -77,7 +77,7 @@ func TestTokenReposFromTheCLI(t *testing.T) {
 }
 
 // Purge and invalidate of a hosted repo from the CLI are refused with the
-// sentence that says what to do instead (Plan P ruling R9).
+// sentence that says what to do instead.
 func TestAdminPurgeRefusesAHostedRepo(t *testing.T) {
 	up := upstreamServing(t, nil)
 	data := t.TempDir()

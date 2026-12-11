@@ -92,8 +92,8 @@ func TestValidationFailures(t *testing.T) {
 	}
 }
 
-// An admin_listen off loopback is refused at load (auth spec §6.6, amended
-// by the fix wave, I4 and N2): `kissmirror config check` says so, and serve
+// An admin_listen off loopback is refused at load (auth spec §6.6):
+// `kissmirror config check` says so, and serve
 // stops before it opens the data directory or audits a start it will not
 // make. The message is the server's, which keeps the check as a backstop.
 func TestAdminListenMustBeLoopback(t *testing.T) {

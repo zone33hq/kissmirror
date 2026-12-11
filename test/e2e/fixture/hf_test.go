@@ -23,10 +23,9 @@ import (
 
 // The fixture Hub is what every hf row of the matrix believes the Hub is.
 // Its answers are checked here against the shapes the live Hub gave on
-// 2026-09-28 (survey §8): a fixture that drifted from them would let a
+// 2026-09-28: a fixture that drifted from them would let a
 // mirror pass the matrix and fail on huggingface.co. The real clients were
-// run against it too (the lane report says which); these tests keep it
-// honest without Python.
+// run against it too; these tests keep it honest without Python.
 
 const hubToken = "hf_fixture_token"
 
@@ -88,7 +87,7 @@ func TestHubHashesAreTheHubs(t *testing.T) {
 	if !st.LFS || st.SHA256 != hexSHA256(st.Bytes) || st.ETag() != st.SHA256 {
 		t.Errorf("model.safetensors: LFS %v, sha256 %s, ETag %s", st.LFS, st.SHA256, st.ETag())
 	}
-	// An LFS file's blob id is the git sha1 of its pointer (survey §8.2).
+	// An LFS file's blob id is the git sha1 of its pointer.
 	pointer := fmt.Sprintf("version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n", st.SHA256, len(st.Bytes))
 	if st.BlobID != fixture.GitBlobSHA1([]byte(pointer)) || st.PointerSize != len(pointer) {
 		t.Errorf("model.safetensors: blobId %s, pointerSize %d", st.BlobID, st.PointerSize)
@@ -229,7 +228,7 @@ func TestHubInfo(t *testing.T) {
 	resp, bare := hubDo(t, "GET", h.URL()+"/api/models/"+n.GPT2)
 	_, main := hubDo(t, "GET", h.URL()+"/api/models/"+n.GPT2+"/revision/main")
 	if resp.StatusCode != 200 || !bytes.Equal(bare, main) {
-		t.Errorf("/api/models/<id> and /revision/main must be the same document (survey §8.2)")
+		t.Errorf("/api/models/<id> and /revision/main must be the same document")
 	}
 	if !expressETag.MatchString(resp.Header.Get("ETag")) || resp.Header.Get("X-Repo-Commit") != "" {
 		t.Errorf("info headers: ETag %q, X-Repo-Commit %q", resp.Header.Get("ETag"), resp.Header.Get("X-Repo-Commit"))
@@ -260,7 +259,7 @@ func TestHubInfo(t *testing.T) {
 		}
 	}
 
-	// The ref query of U2/U18: exactly _id, id and the fields asked, in the
+	// The ref query: exactly _id, id and the fields asked, in the
 	// order asked, as the live Hub answered it.
 	_, ref := hubDo(t, "GET", h.URL()+"/api/models/"+n.GPT2+"/revision/main?expand%5B%5D=sha&expand%5B%5D=gated")
 	want := fmt.Sprintf(`{"_id":%q,"id":%q,"sha":%q,"gated":false}`, repo.MongoID, n.GPT2, doc.SHA)
@@ -334,7 +333,7 @@ func TestHubResolveRegularFile(t *testing.T) {
 	f := repo.Commit(sha).File("config.json")
 	for _, method := range []string{"HEAD", "GET"} {
 		resp, body := hubDo(t, method, h.URL()+"/"+n.GPT2+"/resolve/main/config.json")
-		// The live answer, byte for byte in shape (survey §8.1).
+		// The live answer, byte for byte in shape.
 		want := "/api/resolve-cache/models/" + n.GPT2 + "/" + sha + "/config.json?%2F" +
 			strings.ReplaceAll(n.GPT2, "/", "%2F") + "%2Fresolve%2Fmain%2Fconfig.json=&etag=%22" + f.BlobID + "%22"
 		if resp.StatusCode != 307 || resp.Header.Get("Location") != want {

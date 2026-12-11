@@ -43,8 +43,8 @@ func TestCheckTagName(t *testing.T) {
 			t.Errorf("CheckTagName(%q) = %v, want a 400 saying %q", in, err, want)
 		}
 	}
-	// A case of latest is audited as the core audits it (Plan R ruling
-	// R43): "tag case", not its words.
+	// A case of latest is audited as the core audits it:
+	// "tag case", not its words.
 	var r *Refusal
 	if !errors.As(CheckTagName("LATEST"), &r) || r.reason() != "tag case" {
 		t.Errorf("the refusal of LATEST is audited as %q", r.reason())

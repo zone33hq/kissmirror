@@ -29,7 +29,7 @@ var classWhy = map[string]string{
 }
 
 // classOf is the class of a file path, "" for none. Hub file names are
-// matched without case (survey U7): MODEL.BIN is a pickle too.
+// matched without case: MODEL.BIN is a pickle too.
 func classOf(p string) string {
 	return classes[strings.ToLower(path.Ext(p))]
 }
@@ -37,7 +37,7 @@ func classOf(p string) string {
 // policy is a repo's deny, gated, refuse and allow lists, ready to match
 // (AI spec §8.1, §8.2). Hub ids are case-insensitive (the Hub redirects a
 // case variant to its canonical id), so every pattern is lower-cased here
-// and every id when it is matched (survey U7): what the configuration
+// and every id when it is matched: what the configuration
 // denies or accepts, it does so however a client spells the id.
 type policy struct {
 	deny, gated []string

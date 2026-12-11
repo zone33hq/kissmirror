@@ -311,7 +311,7 @@ func (s *linkingStore) linkCalls() []store.Meta {
 
 // A blob the store holds under another repo is linked, not downloaded (OCI
 // spec §6.1), once the asking repo's own registry has said with a HEAD that
-// it has the digest (auth spec §16, amendment C1): the bytes cross the
+// it has the digest (auth spec §16 as amended): the bytes cross the
 // network once, and a repo never serves a blob its registry does not have.
 // The reference is indexed like a commit, and served as a hit, a HEAD
 // included.
@@ -380,7 +380,7 @@ func TestABlobHeldThroughAnotherRepoIsLinked(t *testing.T) {
 }
 
 // A blob the store holds for another repo is not this repo's until its own
-// registry says so (auth spec §16, amendment C1): a reader of one repo must
+// registry says so (auth spec §16 as amended): a reader of one repo must
 // not get, by digest, a layer only a closed repo brought in. A registry that
 // answers 404, 410 or 403 to the HEAD makes the blob not found here, with no
 // download and no reference; one that fails is asked again the ordinary
@@ -686,8 +686,8 @@ func TestAHeadOfABlobNotHeldIsPassedThrough(t *testing.T) {
 	}
 }
 
-// A HEAD of a blob that is not held is relayed through FetchBlob (review 1,
-// F10): the registry redirects it like the GET, and a redirect from https to
+// A HEAD of a blob that is not held is relayed through FetchBlob:
+// the registry redirects it like the GET, and a redirect from https to
 // plain http is refused for it too. Nothing reaches the plain http host, and
 // the client gets a 502.
 func TestAHeadOfABlobNotHeldFollowsTheBlobRedirectRule(t *testing.T) {
@@ -858,7 +858,7 @@ func TestAManifestNotFoundIsRemembered(t *testing.T) {
 
 // A manifest asked for with the client's own Accept can be missing only for
 // that Accept: a registry answers 404 for a digest whose media type the
-// client did not list. Such a 404 is not remembered (review 1, F7), since it
+// client did not list. Such a 404 is not remembered, since it
 // would answer every other client for not_found_ttl; the one asked with the
 // complete list is, and it answers the narrow requests too.
 func TestAManifestNotFoundForTheClientsAcceptIsNotRemembered(t *testing.T) {
@@ -913,10 +913,10 @@ func (rec *recorder) last(t *testing.T) (Outcome, time.Duration) {
 	return rec.outs[len(rec.outs)-1], rec.took[len(rec.took)-1]
 }
 
-// A tag request is recorded with the tag's result, not the manifest's
-// (review 1, F4): the first request fills the tag, which is a miss, even
-// though the manifest it then serves was stored by that fill; the second
-// finds the tag fresh, a hit. The tallies agree with the log.
+// A tag request is recorded with the tag's result, not the manifest's: the
+// first request fills the tag, which is a miss, even though the manifest it
+// then serves was stored by that fill; the second finds the tag fresh, a hit.
+// The tallies agree with the log.
 func TestATagRequestIsRecordedWithTheTagsResult(t *testing.T) {
 	g := newRigOf(t, repoSpec{name: "docker", ups: []upstreamSpec{{name: "hub"}}})
 	rec := g.record()
@@ -978,8 +978,8 @@ func TestManifestRequestResultAndStarted(t *testing.T) {
 	}
 }
 
-// Names that are prefixes of other names keep their keys apart (review 1,
-// F6): the tag v1 of org/app and the image org/app/v1, the manifest of
+// Names that are prefixes of other names keep their keys apart:
+// the tag v1 of org/app and the image org/app/v1, the manifest of
 // org/app and the image org/app/sha256/<its hex>, would otherwise each need
 // one path as a file and as a directory.
 func TestKeysKeepLongerNamesApart(t *testing.T) {
@@ -1033,7 +1033,7 @@ func TestStatusCarriesTheRateLimit(t *testing.T) {
 // A client that leaves while its repo's registry is asked about a blob the
 // store holds through another repo gets no answer, and nothing more happens:
 // no download of bytes the store already has, on the engine's context, for
-// nobody, and no reference (auth spec §16, C1; task review). The HEAD itself
+// nobody, and no reference (auth spec §16). The HEAD itself
 // is a flight on the engine's context and runs to its end.
 func TestAClientThatLeavesDuringAConfirmationStartsNoDownload(t *testing.T) {
 	g := newRigOf(t,
@@ -1087,7 +1087,7 @@ func TestAClientThatLeavesDuringAConfirmationStartsNoDownload(t *testing.T) {
 
 // A registry that redirects the HEAD of a blob to a storage back end whose
 // signed URL answers 403 to a HEAD has not refused the blob: only its own
-// host can (auth spec §16, C1; task review). The request goes the ordinary
+// host can (auth spec §16). The request goes the ordinary
 // way, and the fill's GET, which the registry serves, decides. A 403 from the
 // registry's own host still refuses (TestABlobHeldThroughAnotherRepoIsNot-
 // LinkedWithoutItsRegistry).

@@ -110,7 +110,7 @@ func TestCommitStagedStoresAndIndexesAHostedObject(t *testing.T) {
 	if row.Version != "1.0" || !row.PublishedAt.Equal(g.clock.now()) || row.SHA256 != sum("first") {
 		t.Errorf("row %+v", row)
 	}
-	// A publish is not a use (hosted spec §9.1, Plan P final review M1).
+	// A publish is not a use (hosted spec §9.1).
 	if !row.LastAccess.IsZero() {
 		t.Errorf("a publish set the last access: %v", row.LastAccess)
 	}
@@ -357,7 +357,7 @@ func TestDeleteHostedIfGoneRemovesOnlyALostObject(t *testing.T) {
 
 // DeleteHostedIfGone judges the bytes by the object's path, not by Stat,
 // which answers "not found" for a sidecar it cannot read: such an object is
-// there and stays, with its sidecar and its row (Plan P re-review N2).
+// there and stays, with its sidecar and its row.
 func TestDeleteHostedIfGoneKeepsBytesUnderAnUnreadableSidecar(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
 	id := hostedID("dir/f.txt")
@@ -393,7 +393,7 @@ func TestDeleteHostedIfGoneKeepsBytesUnderAnUnreadableSidecar(t *testing.T) {
 }
 
 // DeleteHostedWithoutSidecar removes the bytes and the row of a hosted
-// object only while its sidecar is gone (Plan P Task 9 review I1): one with
+// object only while its sidecar is gone: one with
 // its sidecar, readable or not, keeps everything.
 func TestDeleteHostedWithoutSidecarNeedsTheSidecarGone(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
@@ -442,8 +442,8 @@ func TestDeleteHostedWithoutSidecarNeedsTheSidecarGone(t *testing.T) {
 }
 
 // RemoveHostedOrphan removes the bytes of a hosted object only while its
-// sidecar is gone and the file is the one reported (Plan P final review
-// I2): a sidecar that came back, readable or not, keeps them, and so does a
+// sidecar is gone and the file is the one reported:
+// a sidecar that came back, readable or not, keeps them, and so does a
 // file written again since.
 func TestRemoveHostedOrphanNeedsTheSidecarGoneAndTheSameFile(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
@@ -523,7 +523,7 @@ func (x *staleCountingIndex) MarkHostedStale() error {
 // A hosted index write that fails leaves the operation done (the sidecar is
 // the truth) and marks the hosted part of the index stale, which the hosted
 // checks wait for, never the whole index, which cleanup and the proxy
-// listings read (Plan Q final review I2); a write that works marks nothing.
+// listings read; a write that works marks nothing.
 func TestAFailedHostedIndexWriteMarksTheHostedIndexStale(t *testing.T) {
 	g := newRig(t)
 	if _, err := g.ix.Rebuild(ctx, g.st, g.clock.now()); err != nil {
@@ -561,7 +561,7 @@ func TestAFailedHostedIndexWriteMarksTheHostedIndexStale(t *testing.T) {
 }
 
 // The row removals of DeleteHostedIfGone and DeleteHostedWithoutSidecar go
-// the way of every other hosted index write (Plan Q final review I2): the
+// the way of every other hosted index write: the
 // removal stands, answered as done, and a row that could not be removed
 // marks the hosted part stale for the resync to remove.
 func TestAFailedRowRemovalOfALostObjectMarksTheHostedIndexStale(t *testing.T) {
@@ -593,7 +593,7 @@ func TestAFailedRowRemovalOfALostObjectMarksTheHostedIndexStale(t *testing.T) {
 }
 
 // ReindexHosted writes a hosted row as the store has it, under the
-// object's lock (Plan Q final review I2): a missing row comes back, a ghost
+// object's lock: a missing row comes back, a ghost
 // row goes, a row keeps its last access, and the row of a lost object, or
 // of one whose sidecar cannot be read, stays for reconcile to judge.
 func TestReindexHosted(t *testing.T) {

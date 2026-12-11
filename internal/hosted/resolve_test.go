@@ -10,7 +10,7 @@ import (
 )
 
 // resolvedUpload is an npm upload whose key, package, version and tags the
-// format knows only once the body is read (Plan R lane B ruling 1), as a
+// format knows only once the body is read, as a
 // yarn publish sends the tarball before the version.
 func (g *rig) resolvedUpload(body string, r Resolved, err error) (Upload, *Staged) {
 	u := g.upload("", body)
@@ -28,7 +28,7 @@ func (g *rig) resolvedUpload(body string, r Resolved, err error) (Upload, *Stage
 }
 
 // Resolve names the key once the body is staged and hashed, before the
-// package lock (Plan R lane B ruling 1): the upload is then published as
+// package lock: the upload is then published as
 // any other, under its package's lock, with its version's identity, its
 // tags and its record.
 func TestResolveNamesTheKeyOnceTheBodyIsRead(t *testing.T) {

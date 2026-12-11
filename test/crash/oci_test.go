@@ -253,7 +253,7 @@ func TestKillBetweenBlobAndReference(t *testing.T) {
 		t.Fatalf("GET of the orphan's layer: status %d, not the whole layer", status)
 	}
 	// The registry confirms the digest with one HEAD before the orphan is
-	// linked (auth spec §16, amendment C1); its bytes are never asked for.
+	// linked (auth spec §16 as amended); its bytes are never asked for.
 	asked := reg.Snapshot().Since(before)
 	heads := asked.Matching(func(k string) bool { return strings.HasPrefix(k, "HEAD /") && strings.Contains(k, "/blobs/") })
 	gets := asked.Matching(func(k string) bool { return strings.HasPrefix(k, "/") && strings.Contains(k, "/blobs/") })

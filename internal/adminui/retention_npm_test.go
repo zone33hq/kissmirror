@@ -32,12 +32,12 @@ func npmRetentionRig(t *testing.T) (*rig, *fakeHosted) {
 	return g, fh
 }
 
-// An npm repo's page (Plan R rulings R10, R13) shows each version as
-// <package>@<version> with its dist-tags, latest first, even when a hold is
-// what keeps it, and its deprecation with the message, escaped; it has a
-// hold or a release per version, which post the unit as it is named, and no
-// yank, unyank or deprecate form: a deprecation and the dist-tags are the
-// clients' (npm deprecate, npm dist-tag), which the page says.
+// An npm repo's page shows each version as <package>@<version> with its
+// dist-tags, latest first, even when a hold is what keeps it, and its
+// deprecation with the message, escaped; it has a hold or a release per
+// version, which post the unit as it is named, and no yank, unyank or deprecate
+// form: a deprecation and the dist-tags are the clients' (npm deprecate, npm
+// dist-tag), which the page says.
 func TestRetentionPageOfAnNPMRepo(t *testing.T) {
 	g, fh := npmRetentionRig(t)
 	s, token := g.signIn()

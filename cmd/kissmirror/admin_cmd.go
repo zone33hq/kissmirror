@@ -415,7 +415,7 @@ func adminReconcile(ctx context.Context, c *admin.Client, out io.Writer, acceptM
 	}
 	if r.HostedNoSidecar > 0 {
 		// Not a loss: the bytes are there, kept and not served, and only
-		// their sidecar brings them back (Plan P final review I1).
+		// their sidecar brings them back.
 		fmt.Fprintf(out, "kept %d hosted objects that lost their sidecar, not served: the log names them; "+
 			"restore their sidecars from a backup, then run kissmirror index restamp if the copy lost its times\n", r.HostedNoSidecar)
 	}

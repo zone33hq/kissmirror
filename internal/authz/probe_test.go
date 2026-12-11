@@ -8,7 +8,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/config"
 )
 
-// The open probe of Plan S ruling S48: a main listener whose anonymous
+// The open probe: a main listener whose anonymous
 // group reads an oci repo and that serves a hosted oci repo, which is then
 // named with the fix; a hosted repo with a port of its own is not, and the
 // state follows the anonymous group's grants as they change.

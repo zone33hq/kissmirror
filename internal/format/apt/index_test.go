@@ -343,8 +343,8 @@ func TestDecompressRefusesAHugeXZDictionary(t *testing.T) {
 // without checking the compressed size was consumed reads the rest of the
 // declared bytes as the end of the block's data, block padding and a second
 // block, whose header asks for a 1 GiB dictionary; a reader of the framing
-// alone skips them all as the chunk's payload (the re-review's proof of
-// concept against the framing guard of round 1).
+// alone skips them all as the chunk's payload (a proof of concept against
+// an earlier guard that read the framing only).
 func desyncedXZ() []byte {
 	le32 := func(v uint32) []byte { return binary.LittleEndian.AppendUint32(nil, v) }
 	l2 := unhex(lzma2Hello)
@@ -396,8 +396,8 @@ func TestDecompressRefusesADesyncedXZChunk(t *testing.T) {
 
 // A reader allocates one dictionary, not one per block: 200 one-byte blocks
 // that each declare 64 MiB, a stream of a few KiB, read in one allocation
-// of the dictionary at most (the re-review's second proof of concept: a
-// dictionary per block allocated 12 808 MiB).
+// of the dictionary at most (a dictionary per block once allocated
+// 12 808 MiB).
 func TestDecompressAllocatesOneDictionaryPerReader(t *testing.T) {
 	const k = 200
 	texts := make([]string, k)
@@ -418,7 +418,7 @@ func TestDecompressAllocatesOneDictionaryPerReader(t *testing.T) {
 
 // Compressed bytes that decode to nothing are refused once they outrun the
 // text by maxIndexOverhead: xz blocks of delta filters around an empty LZMA2
-// (the re-review's probe: 100 000 blocks, 2.4 MB, held 91 MB and decoded to
+// (100 000 blocks, 2.4 MB, once held 91 MB and decoded to
 // no text without an error, when upstream xi2/xz kept every block's filter
 // states), and gzip members of no text, which cost only time.
 func TestDecompressRefusesCompressedBytesThatOutrunTheText(t *testing.T) {
@@ -461,8 +461,8 @@ const lzma2A200 = "e000c700065d0030ef6600000000"
 // to block, not one per filter of every block read: 50 000 blocks of three
 // delta filters, each carrying 200 bytes of text (so the overhead guard
 // never trips), held 42 MiB and allocated 55 MiB until the reader was
-// dropped when every block's delta states were kept (upstream xi2/xz; the
-// re-review's third probe: 170 MiB live for 200 000 blocks); now about
+// dropped when every block's delta states were kept (upstream xi2/xz:
+// 170 MiB live for 200 000 blocks); now about
 // 40 KiB held and 9 MiB allocated, the closures of each block's chain.
 func TestDecompressReusesFilterStatesPerBlock(t *testing.T) {
 	const k = 50_000

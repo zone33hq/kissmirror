@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// Status is what the dashboard of Plan D reads: one line per repo, one per
+// Status is what the dashboard reads: one line per repo, one per
 // upstream, and nothing that has to be computed twice.
 func TestStatusOfAFreshEngine(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "first"}, upstreamSpec{name: "second"})

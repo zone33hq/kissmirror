@@ -24,7 +24,7 @@ var wantSnippets = map[string][]string{
 	"poetry-publish": {"poetry.publish.token", "poetry.source"},
 }
 
-// hostedEnvs are the environments of a hosted repo (Plan Q ruling Q14), in
+// hostedEnvs are the environments of a hosted repo, in
 // the order its guides are listed; every other one is a proxy repo's.
 var hostedEnvs = []string{"twine", "uv-publish", "poetry-publish"}
 
@@ -58,8 +58,7 @@ func guideData(host string, pinned bool) guides.Data {
 	return guides.Data{Host: host, Repo: repo, Insecure: strings.HasPrefix(host, "http://"), Pinned: pinned}
 }
 
-// The seven environments of spec §11.7 and the three of a hosted repo
-// (Plan Q ruling Q14).
+// The seven environments of spec §11.7 and the three of a hosted repo.
 func TestGuidesCoverTheTenEnvironments(t *testing.T) {
 	reg := guides.New()
 	for _, tpl := range Guides() {

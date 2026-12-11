@@ -32,9 +32,9 @@ type snippetSpec struct {
 type guideSpec struct {
 	env, title string
 	snippets   []snippetSpec
-	// hosted marks the guides of a hosted oci repo (Plan S ruling S20): a
+	// hosted marks the guides of a hosted oci repo: a
 	// hosted environment is a guide of hosted repos only, and every other
-	// one of proxy repos only, as npm's are (Plan R ruling R17). A mirror
+	// one of proxy repos only, as npm's are. A mirror
 	// guide tells a client to pull through a registry's mirror, which a
 	// hosted repo is not; a hosted repo takes pushes, which a proxy repo
 	// refuses.
@@ -77,7 +77,7 @@ var specs = []guideSpec{
 	{env: "dockerfile", title: "Dockerfile", snippets: []snippetSpec{
 		{id: "dockerfile.from", title: "Dockerfile", lang: "dockerfile"},
 	}},
-	// The seven of a hosted repo (Plan S ruling S20), docker first, which
+	// The seven of a hosted repo, docker first, which
 	// the dashboard shows a hosted repo with. Each client logs in with a
 	// token first: anonymous never pushes.
 	{env: "docker-push", title: "Docker: push and pull", hosted: true, snippets: []snippetSpec{
@@ -143,7 +143,7 @@ type guideTemplate struct {
 const commonFile = "guides/common.tmpl"
 
 // hostedFile holds the blocks the guides of a hosted repo share: what it
-// is, and the pitfalls of pushing to it (Plan S ruling S20).
+// is, and the pitfalls of pushing to it.
 const hostedFile = "guides/hosted.tmpl"
 
 // newGuideTemplate parses an environment's template file, with the common
@@ -171,7 +171,7 @@ func (g *guideTemplate) Env() string   { return g.spec.env }
 func (g *guideTemplate) Title() string { return g.spec.title }
 
 // ForRepo scopes the guide (guides.RepoScoped): a hosted environment is a
-// hosted repo's, every other one a proxy repo's (Plan S ruling S20).
+// hosted repo's, every other one a proxy repo's.
 func (g *guideTemplate) ForRepo(r *config.Repo) bool { return r.Hosted() == g.spec.hosted }
 
 // Render produces the guide for one instance and one repo.
@@ -270,13 +270,13 @@ type view struct {
 	// Token is the secret, or the <TOKEN> placeholder (auth spec §11).
 	Token string
 
-	// The guides of a hosted repo (Plan S ruling S20). Push is what its
+	// The guides of a hosted repo. Push is what its
 	// image references start with, host:port/<repo> on the main listener
 	// (host:port for the default repo), or the host and port of its own
 	// listener when it has one: every client pushes and pulls there,
 	// since the main listener's /v2/ asks for no credentials while
 	// anonymous reads an oci repo on it, and podman, skopeo and buildah
-	// then never send theirs (Plan S ruling S48). PushHost is the
+	// then never send theirs. PushHost is the
 	// host:port a login names, and API the URL the registry API of an
 	// image starts with, <API>/<image>/tags/list.
 	Push, PushHost, API string

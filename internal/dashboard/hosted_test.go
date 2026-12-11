@@ -55,7 +55,7 @@ func TestHostedReposAreNotReplicated(t *testing.T) {
 	}
 }
 
-// The warning of Plan S ruling S48: while anonymous reads an oci repo of
+// The open-probe warning: while anonymous reads an oci repo of
 // the main listener, a hosted oci repo pushed to through it is named, with
 // the fix, to a viewer that reads it; one that does not read it is not
 // told; the page follows the anonymous group's grants as they change, and

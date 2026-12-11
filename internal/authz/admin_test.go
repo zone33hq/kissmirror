@@ -66,7 +66,7 @@ func (f *fakeAdmin) Cleanup(context.Context, string) (admin.CleanupResult, error
 }
 
 // A search by a caller who cannot read every repo is filtered after the
-// scan, and the scan is bounded (fix wave M5): ten times the rows asked for,
+// scan, and the scan is bounded: ten times the rows asked for,
 // at most 10,000, so that a reader of one small repo cannot make every
 // search read the whole index. A scan that reached its bound before the page
 // was full says so.

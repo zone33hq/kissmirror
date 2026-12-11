@@ -70,7 +70,7 @@ func TestServiceRefusesAnInvalidRequest(t *testing.T) {
 }
 
 // Every method answers ErrIndexNotReady while the index is rebuilding, and
-// the walk while the caller asks for one (ruling 2).
+// the walk while the caller asks for one.
 func TestServiceWhileTheIndexIsRebuilding(t *testing.T) {
 	g := newRig(t, func(d *Deps) {
 		d.Index = notReadyIndex{d.Index}

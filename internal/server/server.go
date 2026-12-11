@@ -16,7 +16,7 @@
 // The TLS listener negotiates no HTTP/2: tls.NewListener with no NextProtos,
 // and srv.Serve rather than srv.ServeTLS, which would add h2 of its own. That
 // is a decision, not an oversight. One protocol means one deadline model —
-// the rolling write deadline of ruling 3 is set on the connection, and over
+// the rolling write deadline is set on the connection, and over
 // h2 a connection carries many streams whose deadlines would interact — and
 // one code path for sendfile, which is what a cache of large files is for.
 // What clients gain from h2 here is concurrency on one connection, which
@@ -50,10 +50,10 @@ import (
 	"github.com/zone33hq/kissmirror/internal/tunnel"
 )
 
-// Timeouts of the public listener (Plan C ruling 3). ReadTimeout bounds a
+// Timeouts of the public listener. ReadTimeout bounds a
 // client that opened a connection and stalled. The one body read, an upload
 // to a hosted repo, replaces it with a rolling deadline of its own
-// (hosted.IdleBody, Plan P ruling R8), so that a large file on a slow link
+// (hosted.IdleBody), so that a large file on a slow link
 // is not cut after 30 s while it keeps arriving.
 const (
 	readHeaderTimeout = 10 * time.Second
@@ -329,7 +329,7 @@ type routes struct {
 	// probe asks anonymous about (auth spec §6.3).
 	ociNames []string
 	// hostedOCI are the hosted oci repos of the main listener, whose images
-	// /v2/_catalog lists through catalog (Plan S ruling S16).
+	// /v2/_catalog lists through catalog.
 	hostedOCI         []string
 	catalog           ociCatalog
 	aliases           []pathAlias
@@ -471,8 +471,8 @@ func repoHandler(name string, h http.Handler) http.Handler {
 	})
 }
 
-// serveRoot is the one-line page of Plan C: the dashboard of §11.3 is a later
-// step, and an instance must still say what it is and where its guides are.
+// serveRoot is the one-line page at /: an instance must say what it is and
+// where its guides are.
 func (s *Server) serveRoot(w http.ResponseWriter, r *http.Request) {
 	if !allowGetHead(w, r) {
 		return

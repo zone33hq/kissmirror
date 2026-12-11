@@ -6,7 +6,7 @@ import (
 )
 
 // The guard leaves no Xet signal and no Location off the mirror, whoever
-// wrote them (U24).
+// wrote them.
 func TestGuard(t *testing.T) {
 	rec := httptest.NewRecorder()
 	g := &guard{ResponseWriter: rec}

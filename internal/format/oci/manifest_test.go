@@ -66,8 +66,8 @@ func digests(ds []Descriptor) []string {
 	return out
 }
 
-// Every manifest the clients of the survey push parses, with the Content-Type
-// they sent (ruling S8): docker (Docker v2), buildx (OCI index with
+// Every manifest the real clients push parses, with the Content-Type
+// they sent: docker (Docker v2), buildx (OCI index with
 // attestations, Docker manifest list, the registry cache in both forms),
 // oras (artifactType, subject, the image-spec 1.0 form, the referrers
 // fallback index), cosign (the Sigstore bundle referrer and the legacy
@@ -474,7 +474,7 @@ func TestParseManifestAnnotations(t *testing.T) {
 	}
 }
 
-// The bounds of ruling S8: the body's size, the descriptors, the depth.
+// The bounds of a manifest: the body's size, the descriptors, the depth.
 func TestParseManifestBounds(t *testing.T) {
 	// A body of exactly MaxManifest bytes is read; one byte more is a 413.
 	pad := func(n int) []byte {
@@ -513,7 +513,7 @@ func TestParseManifestBounds(t *testing.T) {
 	_, err = ParseManifest([]byte(image("", `,"x":`+nest(MaxManifestDepth))), "")
 	wantCode(t, "too deep", err, CodeManifestInvalid, 400)
 	// The conformance suite's large manifest: 3.9 MB, within MaxManifest,
-	// of annotations the record could not keep (proposed ruling S24).
+	// of annotations the record could not keep.
 	var large []string
 	for i := range 390 {
 		large = append(large, fmt.Sprintf(`"large-annotation-%d":"%s"`, i, strings.Repeat("A", 10000)))
@@ -531,7 +531,7 @@ func TestParseManifestBounds(t *testing.T) {
 // What a refused body costs is bounded, whatever its shape: a body of
 // MaxManifest bytes of the smallest descriptors is refused by its shape,
 // and one that is all accepted descriptors allocates a small multiple of
-// its size (Plan Q's lesson: bound work, not only bytes).
+// its size (bound work, not only bytes).
 func TestParseManifestMemory(t *testing.T) {
 	alloc := func(body []byte) uint64 {
 		var before, after runtime.MemStats
@@ -590,8 +590,8 @@ func conformanceManifests(tb testing.TB) map[string][2]string {
 	return out
 }
 
-// Every manifest of the conformance suites parses but those rulings S1 and
-// S8 refuse: main's sha512 data sets and its non-distributable layers.
+// Every manifest of the conformance suites parses but those ParseManifest
+// refuses on purpose: main's sha512 data sets and its non-distributable layers.
 func TestParseManifestConformance(t *testing.T) {
 	refused := map[string]ErrorCode{
 		"9360e1d7852982b5.json": CodeDigestInvalid,   // a sha512 config

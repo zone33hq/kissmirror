@@ -10,7 +10,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/config"
 )
 
-// The hosted oci repos of hosted spec §8.4 (Plan S), on both instances,
+// The hosted oci repos of hosted spec §8.4, on both instances,
 // laid out as the Hosted guide lays them out: apps, a release repo on a
 // port of its own with immutable release tags, and buildcache, BuildKit's
 // registry cache on the main listener, whose retention removes what each
@@ -19,7 +19,7 @@ import (
 // family's images (<family>, <family>/app, charts/<family>, ...), so that
 // the rows run at the same time. On the open instance anonymous reads the
 // proxy repo docker of the main listener, so its /v2/ is open and its log
-// carries the warning of Plan S ruling S48 for buildcache.
+// carries the open-probe warning for buildcache.
 
 // hostedOCIRepos are the hosted oci repos, in the order of hostedOCIConfig.
 var hostedOCIRepos = []string{"apps", "buildcache"}
@@ -70,7 +70,7 @@ func (in *instance) closeHostedOCI(t *testing.T) {
 
 // hostedOCIVars are the vars of a row of a hosted oci repo: Push, where
 // its images are named as its guides write it, the repo's own port for a
-// repo with a listener (Plan S ruling S48), host:port/<repo> otherwise.
+// repo with a listener, host:port/<repo> otherwise.
 func (v *vars) hostedOCIVars(in *instance, r *Row) {
 	if !r.hostedOCI() {
 		return

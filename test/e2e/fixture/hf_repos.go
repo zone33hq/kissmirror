@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// The repositories of the fixture Hub (AI spec §5, survey §7.2): per family,
+// The repositories of the fixture Hub (AI spec §5): per family,
 // the models and datasets every hf row of the matrix needs, each with its
 // commits, its refs, and files whose hashes are computed the way the Hub
 // computes them.

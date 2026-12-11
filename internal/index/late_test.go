@@ -131,7 +131,7 @@ func TestReconciledAtIsRemembered(t *testing.T) {
 	}
 }
 
-// The heart of the ruling: an index that opens late missed every write since
+// The heart of the matter: an index that opens late missed every write since
 // the process started, so it must be rebuilt even though the file on disk
 // calls itself ready. Without that, everything committed during the outage
 // stays out of the listing until a much later worker notices.
@@ -191,7 +191,7 @@ func TestLateOpenRebuildsEvenWhenTheIndexSaysItIsReady(t *testing.T) {
 	}
 }
 
-// The other half of the same ruling: a rebuild after a late open that is cut
+// The other half: a rebuild after a late open that is cut
 // short by a shutdown must be retried at the next start. The file on disk said
 // "complete" before the walk began, so the flag has to go down first, or the
 // next process opens an index that calls itself ready and has no row for
@@ -303,7 +303,7 @@ func TestCloseStopsTheRetry(t *testing.T) {
 	}
 }
 
-// A process killed with the index open (Plan S lane E): the next one's
+// A process killed with the index open: the next one's
 // Late finds the running mark it left, and marks the hosted part stale, so
 // that the hosted resync repairs a row the kill lost between a hosted
 // commit and its row's write. A process that stopped leaves nothing to
@@ -343,10 +343,9 @@ func TestAKilledProcessLeavesAHostedResync(t *testing.T) {
 }
 
 // A process whose shutdown did not drain every handler abandons the index
-// before closing it (Plan S ruling S107, re-review 1 M-new-2): a handler
-// cut after the grace may commit a hosted object once the index is closed,
-// and its row write goes nowhere, so the stop is not recorded as clean and
-// the next start resyncs the hosted part.
+// before closing it: a handler cut after the grace may commit a hosted object
+// once the index is closed, and its row write goes nowhere, so the stop is not
+// recorded as clean and the next start resyncs the hosted part.
 func TestAnAbandonedIndexLeavesAHostedResync(t *testing.T) {
 	root := t.TempDir()
 	st, err := store.OpenFS(root, store.FSOptions{AllowCaseInsensitive: true})

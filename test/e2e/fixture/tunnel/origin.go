@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-// The names of the e2e tunnel repo (Plan W ruling W4). Origin and Pebble
+// The names of the e2e tunnel repo. Origin and Pebble
 // resolve to an address of this host that is not loopback, which the repo's
 // allow_private lets through; loopback resolves to 127.0.0.1, which no
 // setting lets through (tunnel spec §7.2), and keeps the address rules under
@@ -200,7 +200,7 @@ func (ca *CA) IssueFiles(t testing.TB, dir string, names ...string) (certFile, k
 
 // Origin is the HTTPS server the tunnels lead to (tunnel spec §10): GET /
 // answers OriginLine, and /repo.git/ is a git repository served as static
-// files, which is what git's dumb HTTP protocol reads (Plan W ruling W2).
+// files, which is what git's dumb HTTP protocol reads.
 type Origin struct {
 	addr   string
 	port   int

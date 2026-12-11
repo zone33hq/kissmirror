@@ -517,10 +517,10 @@ func TestTagsListLinkStaysInTheMirror(t *testing.T) {
 	}
 }
 
-// skopeo sends its Accept as one header line per media type, six of them
-// (Plan S ruling S18, survey §6), and so does dockerd; nvcr.io answers a
-// manifest by digest 404 unless the list it reads holds the manifest's own
-// type (checked on 2026-09-28): every line is forwarded, not the first.
+// skopeo sends its Accept as one header line per media type, six of them, and
+// so does dockerd; nvcr.io answers a manifest by digest 404 unless the list it
+// reads holds the manifest's own type (checked on 2026-09-28): every line is
+// forwarded, not the first.
 func TestManifestForwardsEveryAcceptLine(t *testing.T) {
 	g := newRig(t, ociRepo("docker", hubUpstream()))
 	req := httptest.NewRequest(http.MethodGet, "/v2/nginx/manifests/sha256:"+hexA, nil)

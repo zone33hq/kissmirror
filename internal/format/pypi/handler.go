@@ -34,7 +34,7 @@ type Format struct {
 	events Reporter   // deduplicated: one line per misconfiguration, not per request
 	pages  *pageCache // rendered pages (spec §8.3)
 	roots  *rootCache // the /simple/ listing of each repo (30 s, decision 6)
-	// renders are the hosted page renders in progress (Plan Q ruling Q35).
+	// renders are the hosted page renders in progress.
 	renders flights
 	now     func() time.Time
 }
@@ -213,8 +213,8 @@ func validKey(key string) bool { return store.ValidateKey(key) == nil }
 // etagMatches reports whether an If-None-Match header covers etag. Weak
 // validators compare equal to strong ones here (the weak comparison of RFC
 // 9110 §8.8.3.2, which If-None-Match uses): the format's ETag is derived
-// from the body, or a hosted page's from the generation it was rendered at
-// (Plan Q ruling Q21), so a weak match is a match.
+// from the body, or a hosted page's from the generation it was rendered at, so
+// a weak match is a match.
 func etagMatches(header, etag string) bool {
 	etag = strings.TrimPrefix(etag, "W/")
 	for _, part := range strings.Split(header, ",") {

@@ -89,13 +89,12 @@ func TestCloseFlushesTheStampsOneLastTime(t *testing.T) {
 	}
 }
 
-// Two flushes never run at once (Plan S final review M1): the loop's and
+// Two flushes never run at once: the loop's and
 // that of a retention or cleanup pass. A second Drain while the first
 // batch is being written would replace the batch Peek reads, and the first
 // flush's Applied then clear the second's: for a moment a stamp would be
 // neither in the engine nor in the index, and the blob collection would
-// take a layer a client was just told is there for unused (Plan S ruling
-// S87).
+// take a layer a client was just told is there for unused.
 func TestFlushesOfTheStampsDoNotOverlap(t *testing.T) {
 	g := newRig(t)
 	first := g.put("tools", "up", "a.txt", 16)

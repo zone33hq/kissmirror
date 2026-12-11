@@ -4,7 +4,7 @@
 // admin UI signs people in through it and changes identities through it; the
 // admin API, the CLI and MCP do the same. None of them has rules of its own.
 //
-// Changes follow one path (ruling 8): the caller's right is checked, the
+// Changes follow one path: the caller's right is checked, the
 // change is validated and applied, and its audit record is written; if the
 // record cannot be written the change is undone and refused with
 // ErrAuditUnavailable, because a change nobody can see is what the audit log
@@ -60,7 +60,7 @@ type sessionKey struct{}
 
 // WithSessionNote gives a request a place where the admin UI says whose
 // session it carries: the server passes one per request, so that the request
-// line names the person signed in rather than anonymous (fix wave M1). note
+// line names the person signed in rather than anonymous. note
 // is called on the request's own goroutine.
 func WithSessionNote(ctx context.Context, note func(Caller)) context.Context {
 	return context.WithValue(ctx, sessionKey{}, note)
@@ -88,11 +88,11 @@ var (
 	// ErrAuditUnrecorded is the other answer of a log that cannot be
 	// written: a change that only takes access away is kept, since undoing
 	// it would leave a revoked token or a disabled account working, and the
-	// caller is told it is applied but not audited (§8.4 as amended, I7).
+	// caller is told it is applied but not audited (§8.4 as amended).
 	ErrAuditUnrecorded = errors.New("the change is applied, but the audit log could not record it")
 	// ErrInvalidCredentials is a sign-in that failed, or an Authorization
 	// header that is not a valid token: a 401, never an anonymous request,
-	// unless its cause is ErrNotToken (final review).
+	// unless its cause is ErrNotToken.
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	// ErrMalformed is the cause of an ErrInvalidCredentials whose header is
 	// not a token at all: another scheme, bad base64, a password.
@@ -102,7 +102,7 @@ var (
 	// with no km_ in it, such as the password a client still sends to what
 	// was Nexus. The server serves it as anonymous where anonymous has the
 	// level the request needs, and refuses it like any other elsewhere
-	// (auth spec §6.1 as amended, §2; final review).
+	// (auth spec §6.1 as amended, §2).
 	ErrNotToken = fmt.Errorf("%w: no km_ token in them", ErrMalformed)
 )
 
@@ -169,7 +169,7 @@ type Options struct {
 }
 
 // Service is the decision point. It holds no cache beyond the store's
-// snapshot (ruling 6).
+// snapshot.
 type Service struct {
 	store      auth.Store
 	log        *audit.Log
@@ -178,7 +178,7 @@ type Service struct {
 	iterations int
 
 	// root is the digest of the configured password, compared in constant
-	// time whatever the password's length (step-3 spec §6, ruling 12). A
+	// time whatever the password's length (step-3 spec §6). A
 	// plain SHA-256 is enough: the digest is never stored, and the password
 	// itself sits in password_file, so a slow hash would protect nothing an
 	// attacker could take; online guessing is the limiter's to slow.
@@ -229,7 +229,7 @@ func (s *Service) Snapshot() *auth.Snapshot { return s.store.Snapshot() }
 func (s *Service) RootEnabled() bool { return s.rootSet }
 
 // Bootstrap audits the built-in groups the store created at this start,
-// once (ruling 13).
+// once.
 func (s *Service) Bootstrap(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -256,7 +256,7 @@ func (s *Service) Allowed(p auth.Principal, repo string, lvl auth.Level) bool {
 	return s.Level(p, repo) >= lvl
 }
 
-// Level is the caller's level on a repo, hosted-aware (Plan P ruling R6):
+// Level is the caller's level on a repo, hosted-aware:
 // the anonymous group's '*' never reaches a hosted repo, which is readable
 // anonymously only when the group names it (auth spec §4.2, hosted spec
 // §7.1). For auth.AllRepos it is the level on every repo, which a principal
@@ -271,7 +271,7 @@ func (s *Service) Level(p auth.Principal, repo string) auth.Level {
 // answers one request from one snapshot.
 //
 // A tunnel repo is reached only through a grant that names it (tunnel spec
-// §6.3, rulings 2 and 10): the routing is here so that Allowed, Level, the
+// §6.3): the routing is here so that Allowed, Level, the
 // Access report, MCP, the dashboard and the admin UI inherit it.
 //
 // For auth.AllRepos it is the hosted-aware level, which tunnel repos do not
@@ -305,13 +305,13 @@ func (s *Service) Hosted(repo string) bool {
 
 // Configured reports whether repo is in the configuration: the events and
 // rows of a repo that has left it are an admin's to see, not a viewer's
-// that reads it through anonymous's '*' (Plan P final review M5).
+// that reads it through anonymous's '*'.
 func (s *Service) Configured(repo string) bool {
 	return s.cfg.Repo(repo) != nil
 }
 
-// MethodLevel is the level a request of that method needs on a repo (Plan
-// P ruling R7, hosted spec §7.1): on a hosted repo, PUT, POST and PATCH
+// MethodLevel is the level a request of that method needs on a repo (hosted
+// spec §7.1): on a hosted repo, PUT, POST and PATCH
 // write, DELETE deletes, and anything else reads; on a proxy repo every
 // method reads, since a POST the format refuses or passes through (npm's
 // audit) still names only the repo's content.
@@ -329,17 +329,17 @@ func (s *Service) MethodLevel(repo, method string) auth.Level {
 }
 
 // RequestLevel is the level one request needs on a repo: MethodLevel, but
-// for the requests a format serves at a lower level than their method's
-// (Plan R ruling R12). npm's `npm dist-tag rm` is a DELETE of
-// /-/package/<name>/dist-tags/<tag>, which removes a tag and no version: on
-// a hosted npm repo it needs write, as `npm dist-tag add`'s PUT does (hosted
-// spec §7.1). The path is the request's, from /<repo>/ on, as the server
-// routes it; the npm format serves a DELETE of that shape as a tag's removal
-// and nothing else. A request a format escalates (npm's PUT that removes a
-// version) is checked by the format against the level it needs.
+// for the requests a format serves at a lower level than their method's. npm's
+// `npm dist-tag rm` is a DELETE of /-/package/<name>/dist-tags/<tag>, which
+// removes a tag and no version: on a hosted npm repo it needs write, as `npm
+// dist-tag add`'s PUT does (hosted spec §7.1). The path is the request's, from
+// /<repo>/ on, as the server routes it; the npm format serves a DELETE of that
+// shape as a tag's removal and nothing else. A request a format escalates
+// (npm's PUT that removes a version) is checked by the format against the level
+// it needs.
 //
 // npm install's bulk audit and npm search are POSTs that change nothing,
-// sent to every registry a project names (ruling R31): on a hosted npm repo
+// sent to every registry a project names: on a hosted npm repo
 // they read, so that a token with read alone meets the format's 404, which
 // npm install takes quietly, instead of a 403 it reports.
 func (s *Service) RequestLevel(repo string, r *http.Request) auth.Level {
@@ -350,7 +350,7 @@ func (s *Service) RequestLevel(repo string, r *http.Request) auth.Level {
 	cfg := s.cfg.Repo(repo)
 	if cfg != nil && cfg.Format == config.FormatOCI && lvl == auth.Delete && ociUploadPath(r.URL.Path) {
 		// The DELETE of a blob upload session cancels the caller's own
-		// push, and deletes nothing that was published (Plan S ruling S4):
+		// push, and deletes nothing that was published:
 		// it needs what the push needed.
 		return auth.Write
 	}
@@ -443,7 +443,7 @@ func npmDistTagPath(p string) bool {
 // or ResultFailed; the target is repo:<repo>, and key goes into the detail
 // as "key". The caller's token, when it came with one, is named as in every
 // record. detail is copied, never changed; it must not carry a "hash" key,
-// which the audit writer drops as a secret (Plan P ruling R19): sha256,
+// which the audit writer drops as a secret: sha256,
 // old_sha256 and new_sha256 are the names.
 //
 // A record of a failure after the fact (publish.failed) is written with the
@@ -472,8 +472,8 @@ const maxAuthorization = 4096
 // but is not a valid token, a user's password included, is a
 // *CredentialError: the endpoint answers 401 and audits it with AuthFailed,
 // except one whose cause is ErrNotToken where anonymous may do what the
-// request asks, which the server serves as anonymous (final review).
-// An accepted token's use is noted for its record (ruling 7).
+// request asks, which the server serves as anonymous.
+// An accepted token's use is noted for its record.
 func (s *Service) Authenticate(ctx context.Context, authorization, ip string) (auth.Principal, error) {
 	if authorization == "" {
 		return auth.Anonymous, nil
@@ -518,7 +518,7 @@ func parseAuthorization(h string) (string, error) {
 	if _, ok := auth.ParseToken(secret); !ok {
 		// A credential that carries km_ was meant as a token, however
 		// mangled, and its client is told it is wrong; an empty one is no
-		// credential at all (final review).
+		// credential at all.
 		if secret != "" && !strings.Contains(secret, auth.TokenPrefix) {
 			return "", ErrNotToken
 		}
@@ -534,7 +534,7 @@ func parseAuthorization(h string) (string, error) {
 // The aggregation groups by the reason, and by the token id only for a token
 // that exists (expired, revoked, its owner disabled): the id of one that does
 // not is whatever the client made up, and a key it chooses would give it a
-// line of the audit file per request (fix wave I3). The first id of the
+// line of the audit file per request. The first id of the
 // minute stays in the detail.
 func (s *Service) AuthFailed(c Caller, repo string, err error) {
 	why := reason(err)

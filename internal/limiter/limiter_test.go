@@ -171,7 +171,7 @@ func TestLimiterSpacesParallelAttempts(t *testing.T) {
 
 // Attempts are counted when they are admitted, not when they fail: a burst
 // of attempts sent at the same instant, before any has been answered, gets
-// five unpenalised checks and no more (the review's M2). A success still
+// five unpenalised checks and no more. A success still
 // resets the count.
 func TestLimiterCountsAttemptsInFlight(t *testing.T) {
 	c := newClock()

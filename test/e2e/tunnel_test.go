@@ -24,9 +24,9 @@ import (
 // talk plain HTTP to theirs. Each has one tunnel repo, payments, which lists
 // the fixture origin and a name that resolves to loopback, with
 // allow_private: the origin's address is the host's, a private one, and the
-// loopback name keeps the address rules under test (Plan W ruling W4).
+// loopback name keeps the address rules under test.
 // KissMirror resolves both through the fixture DNS server named by
-// tunnel.resolver (spec ruling 12); the containers never resolve them, since
+// tunnel.resolver; the containers never resolve them, since
 // a CONNECT carries the name.
 
 const (
@@ -224,7 +224,7 @@ func (tu *tunnels) launchGateway(t *testing.T) *instance {
 		// The fixture resolver, the one that knows origin.tunnel.test.
 		{`  listen: ":3128"`, fmt.Sprintf("  listen: \"0.0.0.0:0\"\n  resolver: %q", tu.dns.Addr())},
 		// The placeholder host, by the origin; allow_private because the
-		// origin is on a private address of this host (Plan W ruling W4).
+		// origin is on a private address of this host.
 		{"      - api.example.com", "      - " + tu.origin.HostPort()},
 		{"    format: tunnel\n", "    format: tunnel\n    allow_private: true\n"},
 	} {

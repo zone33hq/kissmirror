@@ -64,7 +64,7 @@ repos:
 }
 
 // `client-config` prints each hf guide, the format being registered with
-// the binary (survey §9.3's snippet ids).
+// the binary.
 func TestClientConfigHF(t *testing.T) {
 	path := writeConfig(t, "data: /d\nrepos:\n  huggingface:\n")
 	for env, ids := range map[string][]string{

@@ -164,7 +164,7 @@ func (h *repoHandler) releaseRequest(p string) cache.LookupRequest {
 // serveRelease answers InRelease, Release and Release.gpg (§4.2). The first
 // two are read as they go out: each one served becomes the table its suite's
 // index files are resolved through, and the source of the suite's
-// candidates for package lookups (brief §A.4). Release.gpg is served as it
+// candidates for package lookups. Release.gpg is served as it
 // is stored.
 func (h *repoHandler) serveRelease(w http.ResponseWriter, r *http.Request, l location, start time.Time) {
 	if l.rel == releaseGPG {

@@ -40,12 +40,12 @@ type FileRequest struct {
 	// If-Range against it, and a pass-through evaluates If-Range itself and
 	// sends the upstream no condition of the client's, whose validators are
 	// the upstream's own. The Hub names a regular file by its git blob sha1
-	// (AI spec §5.3, survey U5).
+	// (AI spec §5.3).
 	ETag string
 	// Mutable answers the file no-cache instead of immutable, on a hit, a
 	// fill and a pass-through: the file under a URL that names a branch may
 	// be another one after the next revalidation (the tagURL rule, OCI spec
-	// §6.3; survey U5). OpenFile ignores both fields, which describe an
+	// §6.3). OpenFile ignores both fields, which describe an
 	// answer.
 	Mutable bool
 
@@ -152,8 +152,8 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 			// download, and served like any hit, a HEAD or a Range included.
 			// One that went again in between is looked up again. The bytes
 			// may have come through a repo this client cannot read, so this
-			// repo's own registry must have the digest first (auth spec §16,
-			// amendment C1).
+			// repo's own registry must have the digest first (auth spec §16 as
+			// amended).
 			switch e.confirmBlob(r.Context(), c, id, rawurl, want.hex) {
 			case blobConfirmed:
 				now := e.now()
@@ -173,7 +173,7 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 			// A client that left while the registry was asked gets no
 			// answer, as one that left during Resolve: the fill below would
 			// run on the engine's context and download, for nobody, a blob
-			// the store already holds (auth spec §16, C1; task review).
+			// the store already holds (auth spec §16).
 			if r.Context().Err() != nil {
 				return Outcome{Status: clientClosedRequest, Upstream: id.Upstream}
 			}

@@ -301,7 +301,7 @@ func TestHashOf(t *testing.T) {
 		{"sha1-" + "C+7Hteo/D9vJXQ3UfzxbwnXaijM=", "0BEEC7B5EA3F0FDBC95D0DD47F3C5BC275DA8A33", "sha1:0beec7b5ea3f0fdbc95d0dd47f3c5bc275da8a33", true},
 		{"", "0beec7b5ea3f0fdbc95d0dd47f3c5bc275da8a33", "sha1:0beec7b5ea3f0fdbc95d0dd47f3c5bc275da8a33", true},
 		{"", "", "", true},
-		// An SRI sha256 is the engine's sha256 (review 1 M6): after sha512,
+		// An SRI sha256 is the engine's sha256: after sha512,
 		// before shasum.
 		{sri256([]byte("x")), "", "sha256:" + hex256, true},
 		{sri256([]byte("x")) + " " + sri512([]byte("x")), "", "sha512:" + hex512, true},
@@ -327,7 +327,7 @@ func sri256(b []byte) string {
 	return "sha256-" + base64.StdEncoding.EncodeToString(s[:])
 }
 
-// TestATarballWithASHA256IntegrityIsVerified is review 1 M6: a registry that
+// TestATarballWithASHA256IntegrityIsVerified: a registry that
 // writes a sha256 SRI alone gets its tarballs checked against it.
 func TestATarballWithASHA256IntegrityIsVerified(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "npmjs"})
@@ -352,7 +352,7 @@ func TestATarballWithASHA256IntegrityIsVerified(t *testing.T) {
 	}
 }
 
-// TestListedReadsTheDocumentTheWayTheRewriteDoes is re-review 1 N2: the
+// TestListedReadsTheDocumentTheWayTheRewriteDoes: the
 // version a tarball is fetched for is the one the document advertises,
 // its keys matched exactly and the last of equal keys winning, as the
 // rewrite reads them, where encoding/json's struct decoding folded case
@@ -409,7 +409,7 @@ func TestListedReadsTheDocumentTheWayTheRewriteDoes(t *testing.T) {
 	}
 }
 
-// TestListedCopiesNothingOfTheDocument is re-review 1 N2: a tarball miss
+// TestListedCopiesNothingOfTheDocument: a tarball miss
 // reads the document where it lies, allocating an index of its versions
 // and each version's tarball URL, parsed, and not a copy of it, outside the
 // render slots as it is. The copy alone would be the whole document; the

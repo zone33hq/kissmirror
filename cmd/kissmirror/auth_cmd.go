@@ -340,11 +340,11 @@ func readPassword(stderr io.Writer, name string, fromStdin bool) (string, error)
 	in := bufio.NewReader(stdin)
 	ask := func(prompt string) (string, error) {
 		fmt.Fprint(stderr, prompt)
-		// Turn echo off and refuse if the terminal is restricted (task review).
+		// Turn echo off and refuse if the terminal is restricted.
 		if err := echoTerminal(false); err != nil {
 			return "", fmt.Errorf("cannot turn the terminal's echo off (%v): pass --password-stdin to give the password on standard input", err)
 		}
-		// If the user interrupts, turn echo back on before exiting (task review).
+		// If the user interrupts, turn echo back on before exiting.
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 		done := make(chan struct{})
@@ -814,7 +814,7 @@ func auditVerify(c *cli, since, data string, allowEmpty bool) int {
 		fmt.Fprintf(c.stdout, "%s:%d: %s\n", v.Problem.File, v.Problem.Line, v.Problem.Reason)
 		if v.Problem.Start {
 			// Every record read chains; what is wrong is what was never
-			// read (fix wave I2).
+			// read.
 			fmt.Fprintln(c.stderr, "kissmirror: the log does not start at its first record")
 		} else {
 			fmt.Fprintf(c.stderr, "kissmirror: the audit chain breaks after %d good records\n", v.Checked)

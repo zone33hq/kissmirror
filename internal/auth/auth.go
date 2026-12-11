@@ -103,7 +103,7 @@ var (
 // account by name, root or anonymous. TokenID, ReadOnly and Repos are set
 // when the principal was authenticated by a token; ReadOnly caps its rights
 // at read and removes admin (spec §4.2), Repos narrows them to those repos
-// and removes admin too (hosted spec §7.2, Plan P ruling R5).
+// and removes admin too (hosted spec §7.2).
 //
 // Repos makes a Principal a value that == cannot compare: compare names and
 // kinds, or use reflect.DeepEqual.

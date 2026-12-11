@@ -33,8 +33,7 @@ import (
 var ctx = context.Background()
 
 // hubFile is one file of a fake repo: its bytes, and whether the Hub keeps
-// it in LFS (Xet), which decides every header of its resolve answers
-// (survey §8.1).
+// it in LFS (Xet), which decides every header of its resolve answers.
 type hubFile struct {
 	body []byte
 	lfs  bool
@@ -66,7 +65,7 @@ type fakeHub struct {
 	alter    map[string][]byte
 	log      []hubRequest
 	// pre, when set, sees each request first and answers it when it
-	// returns true (the review of Plan U).
+	// returns true.
 	pre func(w http.ResponseWriter, r *http.Request) bool
 }
 
@@ -236,7 +235,7 @@ func (u *fakeHub) serveAPI(w http.ResponseWriter, r *http.Request, typ string, s
 	repo, n, canon := u.find(typ, segs)
 	if canon != "" {
 		// A legacy id or a case variant: a relative 307 that keeps the
-		// query (survey §8.2).
+		// query.
 		loc := "/api/" + canon + "/" + strings.Join(segs[n:], "/")
 		loc = strings.TrimSuffix(loc, "/")
 		if r.URL.RawQuery != "" {
@@ -419,8 +418,7 @@ func (u *fakeHub) tree(w http.ResponseWriter, r *http.Request, repo *hubRepo, sh
 	writeJSON(w, r, entries[off:end])
 }
 
-// serveResolve answers HEAD and GET of a file the way the Hub does
-// (survey §8.1).
+// serveResolve answers HEAD and GET of a file the way the Hub does.
 func (u *fakeHub) serveResolve(w http.ResponseWriter, r *http.Request, typ string, segs []string) {
 	n := 2
 	if len(segs) > 1 && segs[1] == "resolve" {
@@ -505,7 +503,7 @@ func (u *fakeHub) serveResolveCache(w http.ResponseWriter, r *http.Request, segs
 	http.ServeContent(w, r, "", time.Time{}, strings.NewReader(string(b)))
 }
 
-// serveCDN is the CDN: it names a file by its Xet hash (survey §8.1).
+// serveCDN is the CDN: it names a file by its Xet hash.
 func (u *fakeHub) serveCDN(w http.ResponseWriter, r *http.Request) {
 	u.record(r, "cdn")
 	p := r.URL.Query().Get("p")
@@ -681,7 +679,7 @@ func (g *rig) head(path string, header ...string) *http.Response {
 }
 
 // checkDiscipline is spec §10's check on every answer the tests see: no
-// Xet header, no xet link, no Location off the mirror (U24).
+// Xet header, no xet link, no Location off the mirror.
 func (g *rig) checkDiscipline(path string, resp *http.Response) {
 	g.t.Helper()
 	for k := range resp.Header {

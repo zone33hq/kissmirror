@@ -154,7 +154,7 @@ func (r *runner) act(ctx context.Context, name string, ws []Workload, formats ma
 	close(stop)
 	progress.Wait()
 
-	// The act's time is its builds' (demo spec §8 and D5): the audience waited
+	// The act's time is its builds' (demo spec §8): the audience waited
 	// for them, side by side; what follows is the demo reading figures.
 	took := time.Since(start)
 	buildsEnd := start.Add(took)
@@ -319,7 +319,7 @@ func (r *runner) registryIn(line string) string {
 }
 
 // cut disconnects KissMirror from the egress network, then marks every object
-// of every configured repo for revalidation (brief ruling R3). Without the
+// of every configured repo for revalidation. Without the
 // second step, whether Act 3 shows a stale answer at all depends on timing: a
 // tag looked up in Act 2 less than 30 seconds ago is still fresh and answers
 // hit. Invalidated, every tag, pypi page and raw file is revalidated on its
@@ -389,7 +389,7 @@ func (r *runner) reconnect() {
 //
 // Emptying the volume is complete by construction, and the check after the
 // deletion fails the act if anything is left. The proof that no layer
-// survived is in the figures (R4, Summary.Honest): an Act 2 that asked the
+// survived is in the figures (Summary.Honest): an Act 2 that asked the
 // mirror for less than Act 1 fetched would mean BuildKit kept something.
 func (r *runner) resetBuildKit(ctx context.Context) error {
 	if r.buildkitImage == "" {

@@ -130,7 +130,7 @@ func rebuildIndex(st *store.FS, stdout, stderr io.Writer) (int, error) {
 }
 
 // recordRebuild writes index.rebuild in the data directory's audit log, as
-// root with via cli (auth spec §8.2, fix wave M3): the command runs on the
+// root with via cli (auth spec §8.2): the command runs on the
 // host, with the data directory's lock, which no serve then holds, so the
 // log is this process's alone. The record comes after the rebuild, with what
 // it did, and is best effort: the index is a cache the store can always
@@ -242,10 +242,10 @@ func checkStamp(st *store.FS, m *store.Meta, repair bool) (fault, bool) {
 	}
 	// A hosted object is an original (hosted spec §2): a stamp that does not
 	// match can be an overwrite cut between its two renames, new bytes of the
-	// same size under the old sidecar (Plan P ruling R24). They are hashed
+	// same size under the old sidecar. They are hashed
 	// before anything is stamped, and bytes that are not the ones the sidecar
-	// describes are left undescribed and reported, never blessed (Plan P
-	// ruling R26). A proxy object keeps the size check: the worst a wrong
+	// describes are left undescribed and reported, never blessed.
+	// A proxy object keeps the size check: the worst a wrong
 	// one does is serve what a fresh download would replace.
 	if m.ID().Hosted() {
 		sum, err := fileSHA256(path)

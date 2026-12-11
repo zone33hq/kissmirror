@@ -410,14 +410,14 @@ func TestServeGraceTimeoutIsAWarningNotAFailure(t *testing.T) {
 	// A handler cut after the grace goes on running once the index is
 	// closed, and a hosted commit it makes then has no row that anything
 	// marks stale: the stop is not recorded as clean, so the next start
-	// resyncs the hosted part (Plan S ruling S107, re-review 1 M-new-2).
+	// resyncs the hosted part.
 	if stoppedCleanly(t, in.data) {
 		t.Error("a stop whose grace ran out was recorded as clean")
 	}
 }
 
 // A stop that drained every request records a clean stop: the next start
-// opens the index without a hosted resync (Plan S ruling S73, S107).
+// opens the index without a hosted resync.
 func TestServeADrainedStopIsClean(t *testing.T) {
 	up := upstreamServing(t, nil)
 	in := startServe(t, t.TempDir(), up.URL)

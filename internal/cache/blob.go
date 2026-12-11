@@ -30,7 +30,7 @@ type BlobRequest struct {
 // not held but the store holds the bytes, and this repo's registry confirms
 // the digest with a HEAD, the reference is linked to them and nothing is
 // downloaded (confirmBlob and linkBlob, OCI spec §6.1 as amended by auth spec
-// §16, C1). A registry that says no makes the blob not found here.
+// §16). A registry that says no makes the blob not found here.
 func (e *Engine) ServeBlob(w http.ResponseWriter, r *http.Request, q BlobRequest) (out Outcome) {
 	defer e.finish(r, q.Repo.Name, &out, time.Now())
 	if !isDigestHex(q.Hex) {
@@ -44,12 +44,12 @@ func (e *Engine) ServeBlob(w http.ResponseWriter, r *http.Request, q BlobRequest
 	})
 }
 
-// blobKey is the key of a blob reference (the brief's layout of OCI spec §6).
+// blobKey is the key of a blob reference (OCI spec §6).
 func blobKey(hex string) string { return "blobs/sha256/" + hex }
 
 // isDigestHex reports whether s is the hex of a sha256 digest: 64 lower-case
 // hexadecimal digits, which is how the store records it. sha256 is the only
-// algorithm of this step (the brief's amendment to OCI spec §6.1).
+// algorithm stored (OCI spec §6.1 as amended).
 func isDigestHex(s string) bool {
 	if len(s) != 64 {
 		return false

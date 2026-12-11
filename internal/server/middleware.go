@@ -41,7 +41,7 @@ func dispatched(r *http.Request) {
 // endpoint, formats included; it remembers the path the client asked for; and
 // it writes the log line of every request that named no repo.
 //
-// Until Plan D those requests were silent, because the log was the engine's
+// Those requests were once silent, because the log was the engine's
 // hook and nothing but a repo reaches the engine. An operator debugging a 404
 // on /_guides/, a scrape that never arrives or a dashboard nobody can load
 // had nothing to read (spec §11.5: one line per client request).

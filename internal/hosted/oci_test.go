@@ -133,12 +133,12 @@ func (g *rig) blobThere(digest string) bool {
 	return err == nil
 }
 
-// The names of hosted OCI (Plan S rulings S1, S9): the distribution
+// The names of hosted OCI: the distribution
 // grammar, not canonicalised, no image segment ending in .json, and none
 // longer than a store key's segment (store.MaxSegment, 250 bytes), which
 // each image segment is in its manifests' keys and its tags' records: a
-// GET of a tag of an image with a 255-byte segment answered 500 (Plan S
-// lane E, FuzzHostedOCIRequest).
+// GET of a tag of an image with a 255-byte segment answered 500
+// (FuzzHostedOCIRequest).
 func TestOCINames(t *testing.T) {
 	for name, want := range map[string]bool{
 		"a": true, "library/nginx": true, "a.b": true, "a_b": true, "a__b": true, "a---b": true, "a/b/c": true, "0x": true,
@@ -211,7 +211,7 @@ func TestOCINames(t *testing.T) {
 }
 
 // A layer is published under blobs/sha256/<hex>, its bytes checked against
-// the digest the client named (Plan S ruling S1): other bytes are
+// the digest the client named: other bytes are
 // DIGEST_INVALID, audited, whether or not the digest is held; the same
 // bytes again are identical. A session's staged file is committed as it is,
 // or discarded.
@@ -282,8 +282,8 @@ func TestPublishBlob(t *testing.T) {
 }
 
 // A manifest is stored under manifests/<image>/-/sha256/<hex> once every
-// layer is the repo's and every child the image's (Plan S ruling S8), with
-// a record whose summary names them (ruling S11); a tag pushed with it is
+// layer is the repo's and every child the image's, with
+// a record whose summary names them; a tag pushed with it is
 // set after it; the same bytes again are identical and still set their
 // tag; a digest the bytes do not have is refused.
 func TestPublishManifest(t *testing.T) {
@@ -299,8 +299,8 @@ func TestPublishManifest(t *testing.T) {
 		t.Fatalf("audit %+v", c)
 	}
 	g.blob("cfg")
-	// A layer another repo holds is no layer of this one (Plan S ruling
-	// S8): the manifest would reach bytes its pushers may not read.
+	// A layer another repo holds is no layer of this one:
+	// the manifest would reach bytes its pushers may not read.
 	other := &config.Repo{Name: "other", Type: config.TypeHosted, Format: config.FormatOCI, MaxUpload: 1 << 20}
 	g.cfg.Repos = append(g.cfg.Repos, other)
 	if _, err := g.svc.PublishBlob(ctx, OCIBlobUpload{Repo: other, Digest: layer, Body: strings.NewReader("lay"), Length: 3, Caller: ci}); err != nil {
@@ -394,9 +394,9 @@ func wantTagsOCI(t *testing.T, got, want map[string]string) {
 	}
 }
 
-// A manifest that references more than its summary holds is refused
-// (Plan S ruling S11), rather than stored without what the blob collection
-// must see; so are annotations past 16 KiB.
+// A manifest that references more than its summary holds is refused, rather
+// than stored without what the blob collection must see; so are annotations
+// past 16 KiB.
 func TestAManifestPastItsSummaryIsRefused(t *testing.T) {
 	g := ociRig(t)
 	var layers []string
@@ -444,7 +444,7 @@ func (g *rig) summaryOf(img, digest string) ociSummary {
 	return s
 }
 
-// Tags (Plan S rulings S10, S13, S14): a moved tag writes untagged_at into
+// Tags: a moved tag writes untagged_at into
 // the manifest it leaves; an immutable tag takes the same digest again and
 // refuses another, audited, the manifest by digest still stored; a tag is
 // removed by Untag and by DeletePointer, and an immutable one not; SetPointer
@@ -522,7 +522,7 @@ func TestOCITags(t *testing.T) {
 }
 
 // Tags and manifests are written, and pulled by tag, while the hosted part
-// of the index is stale (Plan S ruling S7): they read the records, and
+// of the index is stale: they read the records, and
 // what reads the index answers ErrIndexNotReady.
 func TestOCIPushesAndPullsWhileTheIndexIsStale(t *testing.T) {
 	g := ociRig(t)
@@ -553,8 +553,8 @@ func TestOCIPushesAndPullsWhileTheIndexIsStale(t *testing.T) {
 }
 
 // A delete by digest removes the manifest and its tags, and leaves no
-// tombstone, so the same bytes can be pushed again (Plan S rulings S2,
-// S14); it is refused while held or listed by an index of the image, each
+// tombstone, so the same bytes can be pushed again;
+// it is refused while held or listed by an index of the image, each
 // audited; a layer is never deleted by itself.
 func TestDeleteManifest(t *testing.T) {
 	g := ociRig(t)
@@ -621,7 +621,7 @@ func TestDeleteManifest(t *testing.T) {
 	}
 }
 
-// Units (Plan S ruling S12): a tag, "<image>:<tag>", and an untagged
+// Units: a tag, "<image>:<tag>", and an untagged
 // manifest, "<image>@sha256:<hex>", from when it lost its last tag; an
 // untagged manifest an index lists, or whose subject the image holds, is
 // kept with them. A hold on a tag unit holds the manifest, its children
@@ -712,7 +712,7 @@ func keepRule(src string, keepDays int) config.RetentionRule {
 	return config.RetentionRule{Match: &config.Pattern{Source: src, RE: regexp.MustCompile(`^(?:` + src + `)$`)}, KeepDays: keepDays}
 }
 
-// Retention of OCI (hosted spec §9.2, Plan S rulings S12, S13): untagged_days
+// Retention of OCI (hosted spec §9.2): untagged_days
 // deletes a manifest a moved tag left behind, from when it lost the tag,
 // with the children and referrers nothing else keeps; a tag deleted by a
 // rule takes its manifest in the same pass when nothing keeps it; a held
@@ -828,7 +828,7 @@ func TestOCIRetentionKeepsAHeldTag(t *testing.T) {
 	}
 }
 
-// A pass skips a unit changed since its plan (Plan S ruling S12): a tag
+// A pass skips a unit changed since its plan: a tag
 // set again, a manifest tagged.
 func TestOCIRetentionSkipsWhatChanged(t *testing.T) {
 	g := ociRig(t, func(r *config.Repo) {
@@ -860,7 +860,7 @@ func TestOCIRetentionSkipsWhatChanged(t *testing.T) {
 	}
 }
 
-// DeleteUnit of oci (Plan S ruling S12): a tag unit loses its tag, then its
+// DeleteUnit of oci: a tag unit loses its tag, then its
 // manifest when nothing keeps it; a digest unit its tags and itself, refused
 // when an index lists it.
 func TestDeleteOCIUnit(t *testing.T) {
@@ -888,7 +888,7 @@ func TestDeleteOCIUnit(t *testing.T) {
 	}
 }
 
-// The blob collection (Plan S ruling S6): in every pass of a hosted oci
+// The blob collection: in every pass of a hosted oci
 // repo, rules or none, a layer no manifest row names and older than a day
 // goes without a tombstone, its bytes with its last reference; a younger
 // one, one a manifest names, and one another repo also references stay (the
@@ -957,10 +957,10 @@ func TestOCIBlobCollection(t *testing.T) {
 		t.Fatal("a collected layer could not be pushed again")
 	}
 	// A record that cannot be read stops the collection:
-	// TestAnUnreadableManifestRecordStopsTheCollection (Plan S ruling S80).
+	// TestAnUnreadableManifestRecordStopsTheCollection.
 }
 
-// A collection a kill cut short (Plan S lane E): a layer whose reference
+// A collection a kill cut short: a layer whose reference
 // went and whose bytes and row stayed, and one whose reference and bytes
 // went and whose row stayed. The next pass finishes both, the bytes and
 // the rows, and counts them; the layers a manifest references stay.
@@ -997,9 +997,9 @@ func TestTheBlobCollectionFinishesWhatAKillCutShort(t *testing.T) {
 	}
 
 	// A sidecar that is there and cannot be read is not a reference that
-	// went (Plan S ruling S106, re-review 1 M-new-1): store.ErrUnreadable
-	// wraps store.ErrNotFound, and the layer is passed over, its sidecar,
-	// bytes and row kept, as everything the collection cannot read.
+	// went: store.ErrUnreadable wraps store.ErrNotFound, and the layer is
+	// passed over, its sidecar, bytes and row kept, as everything the
+	// collection cannot read.
 	garbled := g.blob("its reference cannot be read")
 	g.clock.advance(2 * OCIBlobGrace)
 	if err := os.WriteFile(sidecar(garbled), []byte("{not json"), 0o600); err != nil {
@@ -1020,7 +1020,7 @@ func TestTheBlobCollectionFinishesWhatAKillCutShort(t *testing.T) {
 	}
 }
 
-// A manifest PUT waits for the blob collection (Plan S ruling S5): it takes
+// A manifest PUT waits for the blob collection: it takes
 // the collection's lock after its image's, from its check to its commit.
 func TestAManifestPutWaitsForTheCollection(t *testing.T) {
 	g := ociRig(t)
@@ -1104,8 +1104,7 @@ func TestMountBlob(t *testing.T) {
 	}
 }
 
-// Referrers, images and the image check read the index (Plan S rulings
-// S15, S16).
+// Referrers, images and the image check read the index.
 func TestReferrersAndImages(t *testing.T) {
 	g := ociRig(t)
 	subject := g.simpleImage("app", "v1", "a")
@@ -1155,7 +1154,7 @@ func TestReferrersAndImages(t *testing.T) {
 }
 
 // A hosted layer survives what removes rows and files without an audited
-// delete (Plan S ruling S3): accept-missing, the finish of a delete a crash
+// delete: accept-missing, the finish of a delete a crash
 // cut short, the hosted resync and a rebuild of the index.
 func TestAHostedLayerSurvivesReconcileAndRebuild(t *testing.T) {
 	g := ociRig(t)
@@ -1213,7 +1212,7 @@ func (pointerDeleteFailingIndex) DeletePointer(string, string, string, string) e
 
 // accept-missing's removal of a dangling pointer whose row cannot be
 // removed marks the hosted part stale, as every other failed hosted index
-// write does (an R gap filled by Plan S): the row would otherwise name a tag
+// write does: the row would otherwise name a tag
 // whose record is gone until the next rebuild.
 func TestAFailedDanglingPointerRemovalMarksTheIndexStale(t *testing.T) {
 	g := ociRig(t)

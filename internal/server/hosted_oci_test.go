@@ -33,8 +33,8 @@ func withHostedOCI(more func(*config.Config)) func(*rigOptions) {
 	})
 }
 
-// /v2/_catalog lists the hosted oci repos the caller may read (Plan S
-// ruling S16), each by the prefix a client reaches it with: its name by
+// /v2/_catalog lists the hosted oci repos the caller may read,
+// each by the prefix a client reaches it with: its name by
 // rule 1, none as the default repo. Anonymous, who reads no hosted repo, is
 // challenged; a bad token refused; a token that reads none gets an empty
 // list. The format never sees the credentials. Without hosted oci repos the
@@ -70,8 +70,8 @@ func TestCatalogOfHostedOCIRepos(t *testing.T) {
 	}
 }
 
-// An instance of hosted oci repos alone has no default repo (Plan S ruling
-// S32): the probe is still answered, to anonymous with the challenge (it
+// An instance of hosted oci repos alone has no default repo:
+// the probe is still answered, to anonymous with the challenge (it
 // reads none of them), to a token with 200, so that docker login works;
 // rule 1 reaches the repos.
 func TestProbeOfHostedOCIReposAlone(t *testing.T) {

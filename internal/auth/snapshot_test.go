@@ -50,7 +50,7 @@ func user(name string) Principal { return Principal{Name: name, Kind: KindUser} 
 
 // The rights table of spec §4.2 and §12.1: union, levels, '*', dormant
 // grants, the read-only cap, disabled principals, root, anonymous and its '*'
-// that never matches a hosted repo (ruling 5).
+// that never matches a hosted repo.
 func TestRights(t *testing.T) {
 	s := newSnapshot(fixture())
 	cases := []struct {
@@ -258,8 +258,8 @@ func TestSnapshotAccessorsCopy(t *testing.T) {
 
 // A tunnel repo is reached by a grant that names it: NamedLevel reads the
 // repo's own grant only, never a group's '*' (anonymous's included), never
-// root's everything, and keeps a read-only cap and a token's scope (tunnel
-// spec §6.3, rulings 2 and 10).
+// root's everything, and keeps a read-only cap and a token's scope (tunnel spec
+// §6.3).
 func TestNamedLevel(t *testing.T) {
 	r := newRecords()
 	for _, g := range []Group{

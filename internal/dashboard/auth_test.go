@@ -118,7 +118,7 @@ func TestStatusShowsOnlyReadableRepos(t *testing.T) {
 	}
 }
 
-// Token ids and owners are for admins only (ruling of the brief): /_status
+// Token ids and owners are for admins only: /_status
 // lists the tokens expiring within 14 days to an admin, and the admin-only
 // events with them.
 func TestStatusListsExpiringTokensToAnAdmin(t *testing.T) {
@@ -238,7 +238,7 @@ func TestPageForASessionThatReadsNothing(t *testing.T) {
 		t.Errorf("no top bar:\n%s", body)
 	}
 	// Nor a badge of an index being rebuilt, which the empty document would
-	// claim (final review).
+	// claim.
 	for _, hidden := range []string{"pypi", "tools", "uptime", "recent events", "No repository is enabled", "index rebuilding"} {
 		if strings.Contains(body, hidden) {
 			t.Errorf("the shell shows %q", hidden)
@@ -266,7 +266,7 @@ func (f sessionOperator) NavLinks(*http.Request) []NavLink {
 	return []NavLink{{"tokens", "/_admin/tokens"}}
 }
 
-// A hosted repo is not shown through anonymous's '*' (Plan P ruling R6):
+// A hosted repo is not shown through anonymous's '*':
 // the document of anonymous, or of a principal whose only '*' is
 // anonymous's, has the proxy repos without the hosted one and without its
 // events; naming it in anonymous's grants shows it.
@@ -314,7 +314,7 @@ func TestFilterIsHostedAware(t *testing.T) {
 }
 
 // With no hosted repo configured, the hosted bytes a proxy repo still holds
-// (it was hosted once) are not shown through anonymous's '*' (review M3);
+// (it was hosted once) are not shown through anonymous's '*';
 // root sees them.
 func TestFilterHidesLeftoverHostedBytesFromAnonymous(t *testing.T) {
 	deps, _ := testDeps(t)
@@ -344,7 +344,7 @@ func TestFilterHidesLeftoverHostedBytesFromAnonymous(t *testing.T) {
 }
 
 // The events of a repo that has left the configuration, a removed hosted
-// repo's losses among them, are an admin's only (Plan P final review M5):
+// repo's losses among them, are an admin's only:
 // anonymous's '*' reads the repo's leftover rows, never its events. The
 // events of configured repos are unchanged.
 func TestFilterHidesTheEventsOfAnUnconfiguredRepoFromNonAdmins(t *testing.T) {

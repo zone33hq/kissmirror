@@ -7,12 +7,11 @@ import (
 	"github.com/zone33hq/kissmirror/internal/admin/hostedapi"
 )
 
-// The command of hosted oci repos (Plan S rulings S12, S14, S27): `oci
-// delete`, an admin's delete of a unit. The clients push, tag and delete
-// (docker push, crane tag, crane delete, at the write and delete levels);
-// what they cannot do is remove a tag immutable_tags covers, which this
-// command does, through the admin socket like `hold`; the running
-// instance's hosted service deletes and audits.
+// The command of hosted oci repos: `oci delete`, an admin's delete of a unit.
+// The clients push, tag and delete (docker push, crane tag, crane delete, at
+// the write and delete levels); what they cannot do is remove a tag
+// immutable_tags covers, which this command does, through the admin socket like
+// `hold`; the running instance's hosted service deletes and audits.
 
 func init() {
 	register("oci", "delete a unit of a hosted oci repo, an immutable tag included (delete)", runOCI)

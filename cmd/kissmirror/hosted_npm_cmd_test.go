@@ -17,7 +17,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// The plan's table of an npm repo (Plan R rulings R10, R13) has a DIST-TAGS
+// The plan's table of an npm repo has a DIST-TAGS
 // column, latest first, and a STATE column, a deprecation with its message
 // cut to one short line; a raw repo's table has neither.
 func TestPrintPlanShowsDistTagsAndState(t *testing.T) {
@@ -56,7 +56,7 @@ func TestPrintPlanShowsDistTagsAndState(t *testing.T) {
 }
 
 // The unit commands of an npm repo against a running instance, as root
-// through the socket (Plan R ruling R13): the plan lists each version as
+// through the socket: the plan lists each version as
 // <package>@<version> with its dist-tags and its deprecation; hold and
 // release take a scoped unit as a person types it; tombstone rm takes a
 // deleted version's unit; a unit that is not one, and a pypi command on the
@@ -86,7 +86,7 @@ repos:
 	} {
 		key := hosted.NPMKey(v.pkg, v.version)
 		body := "tarball of " + key
-		// An npm publish reads the package's rows (Plan R ruling R3),
+		// An npm publish reads the package's rows,
 		// which the instance indexes as it starts.
 		deadline := time.Now().Add(10 * time.Second)
 		for {

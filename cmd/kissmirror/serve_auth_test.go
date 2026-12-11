@@ -277,7 +277,7 @@ func authRun(in *instance, args ...string) (int, string, string) {
 
 // A store that holds records but lost its anonymous group recreates it with
 // no grants (auth spec §5.2): every repo then needs a token. The start says
-// so on the log and in an admin-only event (final review), since an
+// so on the log and in an admin-only event, since an
 // instance that was open is now refusing every client that sends none.
 func TestServeWarnsWhenAnonymousComesBackClosed(t *testing.T) {
 	up := upstreamServing(t, map[string]string{"/a.txt": "hello"})
@@ -318,7 +318,7 @@ func TestServeWarnsWhenAnonymousComesBackClosed(t *testing.T) {
 }
 
 // An audit directory found open to other users is made private at the start,
-// which says so on the log as it does for auth/ (final review).
+// which says so on the log as it does for auth/.
 func TestServeTightensALooseAuditDirectory(t *testing.T) {
 	up := upstreamServing(t, nil)
 	data := t.TempDir()

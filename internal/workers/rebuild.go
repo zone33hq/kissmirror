@@ -19,7 +19,7 @@ import "context"
 // later and an event a minute would empty the ring of everything else.
 //
 // Once the index is ready, the same pass runs the hosted resync when a
-// hosted write failed since the last one (Plan Q final review I2): the
+// hosted write failed since the last one: the
 // mark is in the database, so the first pass after a restart runs the
 // resync the stopped process owed. A resync that failed is reported, and
 // the next pass tries again.

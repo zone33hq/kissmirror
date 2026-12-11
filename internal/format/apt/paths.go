@@ -245,7 +245,7 @@ func byHash(rel string) (dir, algo, hex string, ok bool) {
 	return strings.Join(segs[:n-3], "/"), segs[n-2], segs[n-1], true
 }
 
-// indexKey is the store key of an index file (§4.1, brief §C): the by-hash
+// indexKey is the store key of an index file (§4.1): the by-hash
 // name of its hash in the directory the file is listed in, so that a plain
 // path and its by-hash name are one stored object. algo is the by-hash
 // directory of the table the hash comes from, "SHA256", or "SHA512" for a
@@ -299,14 +299,14 @@ func isLowerHex(s string) bool {
 
 // engineHash is the sha256 as the engine's Resolve takes it: "<algo>:<hex>",
 // the algorithm named, the hex in lower case (npm spec §4.4). It is the one
-// place that says so (brief §C).
+// place that says so.
 func engineHash(hex string) string { return "sha256:" + hex }
 
 // tableHash is a hash of a release file's table as the engine's Resolve
 // takes it: algo is the by-hash directory, "SHA256" or "SHA512".
 func tableHash(algo, hex string) string { return strings.ToLower(algo) + ":" + hex }
 
-// Content types, used when the upstream sends none (brief §C).
+// Content types, used when the upstream sends none.
 const (
 	textPlainUTF8 = "text/plain; charset=utf-8"
 	debPackage    = "application/vnd.debian.binary-package"

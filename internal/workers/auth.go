@@ -23,8 +23,8 @@ var (
 	pruneEvery     = time.Minute
 )
 
-// TokenUses writes the last uses a store noted in memory to its records
-// (ruling 7); the auth store satisfies it.
+// TokenUses writes the last uses a store noted in memory to its records; the
+// auth store satisfies it.
 type TokenUses interface {
 	FlushTokenUses(ctx context.Context) error
 }
@@ -47,7 +47,7 @@ type AuditLog interface {
 }
 
 // cleanupRecord writes cleanup.run by system for a pass the workers started
-// themselves, nightly or for the disk (spec §8.2, fix wave M3), with what
+// themselves, nightly or for the disk (spec §8.2), with what
 // it did. The admin API's pass is authz's to record, before it runs. This
 // one is written after the pass and best effort, unlike the fail-closed
 // record of a requested run: the cache is disposable, nothing here changes

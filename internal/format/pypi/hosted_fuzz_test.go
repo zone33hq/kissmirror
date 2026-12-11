@@ -15,11 +15,10 @@ import (
 )
 
 // FuzzHostedPyPIUpload sends a hosted pypi repo any method, path,
-// Content-Type and body, as hostile clients do (Plan Q ruling Q16's rule
-// for the handler): it never panics, never fails (500), answers only the
-// statuses of Plan Q ruling Q9 and of the pages, and a 200 to an upload
-// stored exactly the file the form carried, under the file name's project,
-// which its page then lists and its file URL serves.
+// Content-Type and body, as hostile clients do: it never panics, never
+// fails (500), answers only the statuses of an upload and of the pages,
+// and a 200 to an upload stored exactly the file the form carried, under the
+// file name's project, which its page then lists and its file URL serves.
 func FuzzHostedPyPIUpload(f *testing.F) {
 	wheel, _ := zopeWheel(f, zopeMetadata)
 	src := sdist(f, "demo-1.0", "Name: demo\n")

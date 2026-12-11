@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// The rolling write deadline of Plan C ruling 3. Before every write the
+// The rolling write deadline. Before every write the
 // connection is given `grace` plus the time the bytes need at `rate`: a
 // client that keeps up is never dropped, and one that stopped reading is
 // dropped about a minute after its last progress, instead of holding a
@@ -22,7 +22,7 @@ const (
 	// 1 GiB file, during which a client that stopped reading after the first
 	// megabyte still holds a goroutine, a descriptor and the connection. The
 	// copy is therefore made in chunks, each with its own deadline, which
-	// brings the promise of ruling 3 — "dropped about a minute after its last
+	// brings the deadline's promise — "dropped about a minute after its last
 	// progress" — back to the hit path: a chunk is 8 MiB, so the budget is a
 	// minute plus about two more, and a client keeping up at the rate never
 	// sees it. net.TCPConn.ReadFrom unwraps an *io.LimitedReader around an
@@ -155,7 +155,7 @@ func (w *writer) ReadFrom(src io.Reader) (int64, error) {
 // net/http's own ReadFrom copies straight to the connection and never comes
 // back through Write. Chunking costs nothing here — sendfile applies to a
 // file, not to an upstream's body — and it brings this path back to the
-// promise of ruling 3: dropped about a chunk's budget after the last
+// deadline's promise: dropped about a chunk's budget after the last
 // progress, never while making any.
 func (w *writer) readFromUnknown(src io.Reader) (int64, error) {
 	var total int64

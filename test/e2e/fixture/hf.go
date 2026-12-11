@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-// Hub is the fixture of the hf rows (AI spec §5 to §10, survey §7.2 and §8):
+// Hub is the fixture of the hf rows (AI spec §5 to §10):
 // the read side of the Hugging Face Hub over generated repositories,
 // answering as the live Hub answered on 2026-09-28, header for header where
 // a client reads the header. A second listener is the "CDN" that LFS and Xet
@@ -378,7 +378,7 @@ func (h *Hub) authorised(w http.ResponseWriter, r *http.Request, asJSON bool) (t
 
 // unknownRepo is the Hub's answer for a repository it does not show: to an
 // anonymous client a 401 with no error code, the same as a private
-// repository (survey §8.4); with a token, a 404 RepositoryNotFound.
+// repository; with a token, a 404 RepositoryNotFound.
 func unknownRepo(w http.ResponseWriter, r *http.Request, token, asJSON bool) {
 	if token {
 		hubError(w, r, http.StatusNotFound, "RepoNotFound", "Repository not found", asJSON)
@@ -388,8 +388,7 @@ func unknownRepo(w http.ResponseWriter, r *http.Request, token, asJSON bool) {
 	hubError(w, r, http.StatusUnauthorized, "", "Invalid username or password.", asJSON)
 }
 
-// gatedRefusal is the Hub's refusal of a gated file (survey §8.4: 401, not
-// 403).
+// gatedRefusal is the Hub's refusal of a gated file (401, not 403).
 func gatedRefusal(w http.ResponseWriter, r *http.Request, repo *HFRepo, asJSON bool) {
 	w.Header().Set("WWW-Authenticate", `Bearer realm="Authentication required", charset="UTF-8"`)
 	hubError(w, r, http.StatusUnauthorized, "GatedRepo", fmt.Sprintf("Access to %s %s is restricted. You must have access "+
@@ -431,7 +430,7 @@ func (h *Hub) serveAPI(w http.ResponseWriter, r *http.Request, segs []string) {
 	}
 	if rt.legacy || !rt.canonical() {
 		// A legacy id or a case variant: a relative 307 to the canonical
-		// id that keeps the rest of the path and the query (survey §8.2).
+		// id that keeps the rest of the path and the query.
 		loc := "/api/" + typ + "s/" + rt.repo.ID
 		if len(rt.rawRest) > 0 {
 			loc += "/" + strings.Join(rt.rawRest, "/")
@@ -697,7 +696,7 @@ func (c *HFCommit) listing(dir string, recursive bool) []string {
 }
 
 // treeCursor is the Hub's cursor: base64 of base64({"file_name","tree_oid"})
-// and the offset (survey §8.3), so it is only good for one tree of one
+// and the offset, so it is only good for one tree of one
 // commit.
 func treeCursor(last, treeOID string, offset int) string {
 	inner := base64.StdEncoding.EncodeToString(mustJSON(map[string]string{"file_name": last, "tree_oid": treeOID}))
@@ -775,7 +774,7 @@ func (h *Hub) serveTree(w http.ResponseWriter, r *http.Request, repo *HFRepo, re
 	}
 	if end < len(all) {
 		// The next link is absolute, with the query normalised and the
-		// path and revision percent-encoded (survey §8.3): huggingface_hub
+		// path and revision percent-encoded: huggingface_hub
 		// follows it as it is, with no base URL.
 		next := "http://" + r.Host + "/api/" + repo.Type + "s/" + repo.ID + "/tree/" + pathEscape(rev)
 		if dir != "" {
@@ -820,7 +819,7 @@ func (h *Hub) servePathsInfo(w http.ResponseWriter, r *http.Request, repo *HFRep
 		}
 		req.Paths, req.Expand = form["paths"], form.Get("expand") == "true"
 	}
-	// Unknown paths are dropped silently (survey §8.3).
+	// Unknown paths are dropped silently.
 	entries, seen := []hfEntry{}, map[string]bool{}
 	for _, p := range req.Paths {
 		p = strings.Trim(p, "/")
@@ -919,8 +918,8 @@ func cleanFile(raw []string) (string, bool) {
 }
 
 func (h *Hub) serveResolve(w http.ResponseWriter, r *http.Request, typ string, segs []string) {
-	// /<org>/<name>/resolve/... or the legacy /<name>/resolve/... (survey
-	// U12): "resolve" as the third segment wins.
+	// /<org>/<name>/resolve/... or the legacy /<name>/resolve/...:
+	// "resolve" as the third segment wins.
 	var idLen int
 	switch {
 	case len(segs) > 3 && segs[2] == "resolve":
@@ -959,7 +958,7 @@ func (h *Hub) serveResolve(w http.ResponseWriter, r *http.Request, typ string, s
 	inPlace := rt.legacy && repo.Type == HFModel && rt.canonical()
 	if !rt.canonical() || rt.legacy && !inPlace {
 		// A case variant, or a legacy dataset id: a relative 307 to the
-		// canonical id (survey §8.2).
+		// canonical id.
 		redirect(w, r, http.StatusTemporaryRedirect, repo.webPrefix()+"/"+strings.Join(rt.rawRest, "/"))
 		return
 	}
@@ -1010,7 +1009,7 @@ func (h *Hub) serveResolve(w http.ResponseWriter, r *http.Request, typ string, s
 }
 
 // redirectLFS is the Hub's answer for an LFS file: a 302 to a signed CDN
-// URL, with the hashes in X-Linked-* and the Xet signals (survey §8.1).
+// URL, with the hashes in X-Linked-* and the Xet signals.
 func (h *Hub) redirectLFS(w http.ResponseWriter, r *http.Request, repo *HFRepo, c *HFCommit, f *HFFile) {
 	cdnPath := repo.CDNPath(f)
 	expires := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
@@ -1068,7 +1067,7 @@ func (h *Hub) serveResolveCache(w http.ResponseWriter, r *http.Request, segs []s
 
 // serveRegular answers a regular file's bytes: its git sha1 as a strong
 // ETag, Range and conditional requests through ServeContent, and gzip with
-// a weak ETag when a client asks for it and not for a range (survey §8.1).
+// a weak ETag when a client asks for it and not for a range.
 func serveRegular(w http.ResponseWriter, r *http.Request, f *HFFile) {
 	hdr := w.Header()
 	hdr.Set("Content-Type", hubContentType(f.Path))
@@ -1195,7 +1194,7 @@ func cdnSignature(p, expires string) string {
 
 // notEntry is EntryNotFound on resolve. X-Repo-Commit is on a HEAD, which
 // is what clients cache an absence by; the live Hub's GET did not carry it
-// (survey §8.4, err_file_get).
+// (err_file_get).
 func notEntry(w http.ResponseWriter, r *http.Request, commit string) {
 	if r.Method == http.MethodHead {
 		w.Header().Set("X-Repo-Commit", commit)
@@ -1224,7 +1223,7 @@ func pageNotFound(w http.ResponseWriter, r *http.Request) {
 }
 
 // cannot is the web server's own 404 for a method or path it has no route
-// for, such as a POST on resolve (survey §8.4).
+// for, such as a POST on resolve.
 func cannot(w http.ResponseWriter, r *http.Request) {
 	body := fmt.Sprintf("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Error</title>\n"+
 		"</head>\n<body>\n<pre>Cannot %s %s</pre>\n</body>\n</html>\n", r.Method, r.URL.EscapedPath())

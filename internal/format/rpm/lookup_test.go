@@ -165,7 +165,7 @@ func TestLookupLeavesWhileRepomdIsStored(t *testing.T) {
 	found := make(chan bool, 1)
 	settled := make(chan struct{}, 1)
 	old := testHookSettleWait
-	// The send is non-blocking (final review M6): if storedRepomd enters
+	// The send is non-blocking: if storedRepomd enters
 	// Settle more than once before the test reads, a full channel must
 	// never hang the lookup goroutine, for example through readRepomd's
 	// uncancelable context in the out-of-root scan.

@@ -189,7 +189,7 @@ func pullPinnedBase(t *testing.T, tag string, b *Base) bool {
 const runEnv = "KM_E2E_RUN"
 
 // runArgs are the arguments of a row's `docker run`: the networking that
-// lets the container reach the instance (ruling 7), and the privileges of a
+// lets the container reach the instance, and the privileges of a
 // row that starts a daemon of its own.
 func (in *instance) runArgs(r *Row) []string {
 	args := []string{"run", "--rm", "-i"}
@@ -218,8 +218,8 @@ func (in *instance) runArgs(r *Row) []string {
 
 // buildCommand is the `docker build` a build row runs: the row's own build
 // arguments, already rendered and already checked against what the snippet
-// publishes, its BuildKit secrets (secretArgs), and the networking of
-// ruling 7.
+// publishes, its BuildKit secrets (secretArgs), and the networking that
+// lets the build reach the mirror on the host.
 func buildCommand(r *Row, args map[string]string, secrets []string, ctx, image string) []string {
 	out := []string{"build", "--no-cache", "--progress=plain", "-t", image}
 	if runtime.GOOS == "linux" {

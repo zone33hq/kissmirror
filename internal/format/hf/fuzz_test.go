@@ -51,7 +51,7 @@ func canonical(rt route) string {
 	return rt.before + rt.repo.id + "/revision/" + rev
 }
 
-// FuzzParseRoute checks the path parser and the names together (U12):
+// FuzzParseRoute checks the path parser and the names together:
 // whatever a client sends, an accepted route names keys that are valid,
 // whose repo the index reads back, and that the canonical spelling of the
 // same request gives again, so that no two spellings of one object are two
@@ -92,7 +92,7 @@ func FuzzParseRoute(f *testing.F) {
 	})
 }
 
-// FuzzKeysNoPrefix checks the rule of OCI spec §6.3 for hf (U7, U11): no key
+// FuzzKeysNoPrefix checks the rule of OCI spec §6.3 for hf: no key
 // of any request is a directory of a key of any other, so that no object
 // can sit where another's children are.
 func FuzzKeysNoPrefix(f *testing.F) {
@@ -128,8 +128,8 @@ func FuzzKeysNoPrefix(f *testing.F) {
 func isRefKey(k string) bool { return strings.HasPrefix(k, refsTop+"/") }
 
 // foldedDirsMeet reports whether two keys have a directory that a store
-// ignoring case takes for one and that they spell two ways (the re-review
-// of Plan U, R-M3): the directory the first key made is the other's, and
+// ignoring case takes for one and that they spell two ways:
+// the directory the first key made is the other's, and
 // the store's walk, which reads a sidecar back only under the path its key
 // names, would pass over the objects of one of them.
 func foldedDirsMeet(x, y string) bool {
@@ -160,7 +160,7 @@ func FuzzStripXet(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if len(out) > 2*len(doc) { // the bound stripXet states (review of Task 5)
+		if len(out) > 2*len(doc) { // the bound stripXet states
 			t.Fatalf("%q: len(out)=%d > 2*len(doc)=%d", doc, len(out), 2*len(doc))
 		}
 		var got any
@@ -200,7 +200,7 @@ func hasXet(v any) bool {
 }
 
 // FuzzParseInfo checks that an info from the upstream, whatever it holds,
-// gives only files the mirror can name and verify (U1).
+// gives only files the mirror can name and verify.
 func FuzzParseInfo(f *testing.F) {
 	f.Add([]byte(`{"id":"a/b","sha":"` + sha1Hex + `","gated":"auto","siblings":[{"rfilename":"x/y.bin","blobId":"` + sha1Hex + `","size":3,"lfs":{"sha256":"` + strings.Repeat("0", 64) + `","size":3}}]}`))
 	f.Add([]byte(`{"id":"a","sha":"` + sha1Hex + `","siblings":[{"rfilename":"../x","blobId":"` + sha1Hex + `","size":-1}]}`))
@@ -226,7 +226,7 @@ func FuzzParseInfo(f *testing.F) {
 }
 
 // FuzzRequestInputs checks what a client sends besides the path: a
-// paths-info body (U9), a tree query (U11) and a Link the upstream sends.
+// paths-info body, a tree query and a Link the upstream sends.
 // What is accepted is what the Hub reads, and nothing else.
 func FuzzRequestInputs(f *testing.F) {
 	f.Add("application/x-www-form-urlencoded", "paths=a&paths=b/c&expand=true", "recursive=true&expand=false&limit=5&cursor=abc", `<https://h/x?cursor=ab%3D>; rel="next"`)

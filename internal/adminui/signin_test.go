@@ -316,7 +316,7 @@ func TestAnotherAuthenticator(t *testing.T) {
 	wantPage(t, g.get("/_admin/config", s), http.StatusOK)
 }
 
-// Caller and NavLinks are what the dashboard asks of a session (lane B's
+// Caller and NavLinks are what the dashboard asks of a session (its
 // readable-repos filter and top bar).
 func TestDashboardSeams(t *testing.T) {
 	g := newRig(t)

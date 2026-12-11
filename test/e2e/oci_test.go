@@ -29,7 +29,7 @@ import (
 // API, the way an operator reads it with `kissmirror admin blobs`.
 
 // hostFor is how a row's container reaches the instance, and the arguments
-// that make it so (ruling 7). A row that starts a daemon of its own inside
+// that make it so. A row that starts a daemon of its own inside
 // its container is never on the host's network, even on Linux: a dockerd
 // that shares the host's network namespace would take over the host's own
 // bridge and firewall rules. It reaches the instance through the host
@@ -129,8 +129,8 @@ func (in *instance) moveTag(t *testing.T, r *Row) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	// The tag object's key: tags/<name>/-/<tag>, the "-" keeping a longer
-	// image name from ever colliding with a tag's file (OCI spec §6.3, as
-	// the Plan E fix wave amends it).
+	// image name from ever colliding with a tag's file (OCI spec §6.3 as
+	// amended).
 	res, err := admin.New(in.admin).Invalidate(ctx, admin.InvalidateRequest{
 		Repo: registryRepos[r.Registry], Glob: "tags/" + name + "/-/" + r.MoveTag.Tag,
 	}, true)

@@ -37,8 +37,8 @@ func resolveAPT(raw rawAPT) (APT, error) {
 	return APT{IndexCache: size}, nil
 }
 
-// checkAPTNames refuses names on an upstream of an apt repo (apt spec §5.3,
-// as amended by Plan H). What pins would match is the suite, and a suite
+// checkAPTNames refuses names on an upstream of an apt repo (apt spec §5.3).
+// What pins would match is the suite, and a suite
 // pinned to a private upstream would still share its package paths, its
 // pool and its keys with the public archive of the same repo; one repo per
 // archive says the same thing with nothing to get wrong. Several upstreams

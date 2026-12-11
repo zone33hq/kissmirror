@@ -28,7 +28,7 @@ import (
 //     exists (the cut happened, and the stale answer carried the lookups);
 //  4. in the full run, layers shared between registries were stored once
 //     (dedup_saved_bytes above 0 after Act 1);
-//  5. (brief ruling R4) for every row, Act 2 answered at least as many hits
+//  5. for every row, Act 2 answered at least as many hits
 //     as Act 1 had misses: BuildKit kept nothing between the acts, or Act 2
 //     would have asked the mirror for less.
 //
@@ -159,7 +159,7 @@ func TestDemo(t *testing.T) {
 		t.Error("full run: dedup_saved_bytes is 0 after act 1; the ECR copy of the base image was not stored once")
 	}
 
-	// 5. R4: Act 2 asked for everything Act 1 fetched. A row that failed in
+	// 5. Act 2 asked for everything Act 1 fetched. A row that failed in
 	// either act is not judged (assertion 1 reports it): a failed build
 	// stops asking early.
 	for _, c := range acts["cold"].Rows {

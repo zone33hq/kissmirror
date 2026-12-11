@@ -126,8 +126,8 @@ func (h *harness) auditFile(t *testing.T) string {
 
 // users makes users as root: name → groups. Each has changed the one-time
 // password already, the way a user does at the first sign-in, so that the
-// tests act as them at once (a user whose password must change can do
-// nothing else, fix wave I1); the flag is cleared in the store, not
+// tests act as them at once (a user whose password must change can do nothing
+// else); the flag is cleared in the store, not
 // audited, like any set-up.
 func (h *harness) users(t *testing.T, users map[string][]string) {
 	t.Helper()

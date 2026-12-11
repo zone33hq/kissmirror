@@ -681,7 +681,7 @@ func TestACommitThatFailsStillServesTheReaders(t *testing.T) {
 
 // Every request reaches the hook, whatever became of it: a transfer that was
 // aborted halfway, a method that was refused, a client that left. This is
-// what Plan C's request log is built on.
+// what the request log is built on.
 func TestTheHookSeesEveryKindOfRequest(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
 	var mu sync.Mutex

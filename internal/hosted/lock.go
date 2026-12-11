@@ -9,16 +9,15 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// The package lock of what is already stored (Plan P carry-overs b and c,
-// Plan Q rulings Q3 and Q4). A change of a stored object holds the lock of
-// the package its record names: Publish wrote that name from the upload's,
-// which is PackageOf the key. The name is read before the lock is taken, to
-// know which lock to take, and again under it: a record rewritten in between
-// under another package's lock would otherwise be changed under the wrong
-// lock. The order is always the package lock, then the object's lock, which
-// the engine's primitives take inside: an upload holds its package lock
-// while it waits for the object's, so the reverse order would deadlock
-// against it.
+// The package lock of what is already stored. A change of a stored object
+// holds the lock of the package its record names: Publish wrote that name from
+// the upload's, which is PackageOf the key. The name is read before the lock is
+// taken, to know which lock to take, and again under it: a record rewritten in
+// between under another package's lock would otherwise be changed under the
+// wrong lock. The order is always the package lock, then the object's lock,
+// which the engine's primitives take inside: an upload holds its package lock
+// while it waits for the object's, so the reverse order would deadlock against
+// it.
 
 // lockRecord takes the package lock of one stored object. look reads its
 // sidecar; lockRecord calls it once to learn the package, then again under
@@ -66,11 +65,11 @@ type lockedUnit struct {
 }
 
 // lockUnit takes the package lock of a unit once, for every change of its
-// objects (Plan P carry-over c, Plan Q ruling Q4): a hold, a release, a yank
-// or a retention delete of a PyPI version changes every file of it under one
-// lock, so that no change of one file lands between the changes of two
-// others (a hold between two deletes left a version half deleted). The lock
-// is not reentrant: what runs under it calls the lock-held variants.
+// objects: a hold, a release, a yank or a retention delete of a PyPI version
+// changes every file of it under one lock, so that no change of one file lands
+// between the changes of two others (a hold between two deletes left a version
+// half deleted). The lock is not reentrant: what runs under it calls the
+// lock-held variants.
 //
 // The unit is looked up by name, then again under the lock, fresh from its
 // source, with its objects' sidecars: a file published into the unit since

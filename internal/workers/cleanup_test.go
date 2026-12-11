@@ -504,7 +504,7 @@ func TestCleanupRule3CountsTheInodesAReferenceGivesBack(t *testing.T) {
 	}
 }
 
-// TryCleanup never waits for a pass already running (review I5): an upload
+// TryCleanup never waits for a pass already running: an upload
 // short of room is answered at once, and runs its pass when none runs.
 func TestTryCleanupDoesNotWaitForARunningPass(t *testing.T) {
 	g := newRig(t)

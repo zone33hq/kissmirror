@@ -12,7 +12,7 @@ import (
 
 // setPackage rewrites the package a stored object's record names, as a
 // record written under another name would (by an older version, or a format
-// that named the lock wrongly before Plan Q ruling Q3).
+// that named the lock wrongly).
 func (g *rig) setPackage(key, pkg string) {
 	g.t.Helper()
 	if err := g.eng.UpdateHosted(ctx, g.id(key), func(m *store.Meta) error {
@@ -41,8 +41,8 @@ func (a *fakeAuditor) setBefore(f func(auditCall)) {
 }
 
 // A delete and a hold take the lock of the package the record names, read
-// once to know which lock to take and again under it (Plan P carry-over b,
-// Plan Q ruling Q3): a record rewritten under another package's lock while
+// once to know which lock to take and again under it:
+// a record rewritten under another package's lock while
 // they waited is changed under that lock, never under the stale one.
 func TestAChangeRelocksWhenThePackageChangedWhileItWaited(t *testing.T) {
 	for _, op := range []struct {
@@ -115,8 +115,8 @@ func TestAChangeFailsWhenThePackageChangesTwice(t *testing.T) {
 }
 
 // The files of a PyPI version are one unit, and a change of the unit takes
-// its package lock once for all of them (Plan P carry-over c, Plan Q ruling
-// Q4): from the first file's retention.delete record to the last file's
+// its package lock once for all of them:
+// from the first file's retention.delete record to the last file's
 // removal nobody else takes the project's lock, so a hold asked for in the
 // middle lands before the unit or after it, never between two of its files.
 func TestARetentionDeleteOfAUnitHoldsItsLockOnce(t *testing.T) {
@@ -173,7 +173,7 @@ func TestARetentionDeleteOfAUnitHoldsItsLockOnce(t *testing.T) {
 
 // Every file of a unit is looked at under its lock before the first goes: a
 // hold on any file, or a file published into the version since the plan,
-// skips the whole unit, and nothing of it is deleted (Plan P carry-over c).
+// skips the whole unit, and nothing of it is deleted.
 func TestAUnitIsDeletedWholeOrNotAtAll(t *testing.T) {
 	g := pypiRig(t, func(r *config.Repo) {
 		r.Retention = []config.RetentionRule{{KeepDays: 1}}

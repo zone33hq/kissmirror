@@ -159,7 +159,7 @@ func TestAScopedNameInAllThreeEncodings(t *testing.T) {
 // TestTheClientRevalidatesWithItsETag is npm spec §4.2: the ETag is derived
 // from the rendered body, so a client's If-None-Match answers 304, and the
 // cap on max-age is PyPI's. The body is the one rendered copy with the
-// client's base put in (review 1 C1): the ETag is the sha256 of that copy's
+// client's base put in: the ETag is the sha256 of that copy's
 // sha256 and the base, the same for a host every time, across restarts
 // too, and another for another host.
 func TestTheClientRevalidatesWithItsETag(t *testing.T) {
@@ -436,7 +436,7 @@ func (g *rig) renderWaiters() int {
 	return n
 }
 
-// TestOneRenderedCopyServesEveryHost is review 1 C1: a document is rendered
+// TestOneRenderedCopyServesEveryHost: a document is rendered
 // once, whatever the hosts, proxies and aliases its clients come through,
 // and each of them still gets its own URLs.
 func TestOneRenderedCopyServesEveryHost(t *testing.T) {
@@ -477,7 +477,7 @@ func TestOneRenderedCopyServesEveryHost(t *testing.T) {
 	}
 }
 
-// TestConcurrentRequestsForOneDocumentRenderOnce is review 1 C1: requests
+// TestConcurrentRequestsForOneDocumentRenderOnce: requests
 // that find no rendered copy wait for the one render in progress rather
 // than each doing their own.
 func TestConcurrentRequestsForOneDocumentRenderOnce(t *testing.T) {
@@ -578,7 +578,7 @@ func (g *rig) fetchAll(names []string) *sync.WaitGroup {
 	return &wg
 }
 
-// TestLargeRendersAreBounded is review 1 C1: at most renderSlots renders of
+// TestLargeRendersAreBounded: at most renderSlots renders of
 // a large document run at once, whatever the number of documents asked
 // for, so that the transient memory has a bound an operator can read.
 func TestLargeRendersAreBounded(t *testing.T) {

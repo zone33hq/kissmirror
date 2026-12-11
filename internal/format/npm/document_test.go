@@ -96,7 +96,7 @@ func tarballOf(t *testing.T, doc map[string]any, version string) string {
 }
 
 // rewriteAt is the document a client of base receives: the rendered copy,
-// which names no host, with base put in (review 1 C1).
+// which names no host, with base put in.
 func rewriteAt(doc []byte, name string, keep keepFunc) ([]byte, error) {
 	d, err := rewrite(doc, name, docURL, keep)
 	if err != nil {
@@ -326,7 +326,7 @@ func TestTheDistTagsAreReadFromTheDocument(t *testing.T) {
 	}
 }
 
-// TestTheRenderedCopyNamesNoHost is review 1 C1: one rendered copy serves
+// TestTheRenderedCopyNamesNoHost: one rendered copy serves
 // every host and prefix, so it holds a sentinel where the base goes, one per
 // tarball URL, and nothing of any client.
 func TestTheRenderedCopyNamesNoHost(t *testing.T) {
@@ -368,7 +368,7 @@ func TestTheRenderedCopyNamesNoHost(t *testing.T) {
 
 // TestTheRewriteKeepsTheUpstreamsBytes: only dist.tarball is written by the
 // mirror; every other value is the upstream's text, spacing and spelling
-// included (review 1 C1, the cheaper rewrite).
+// included (the cheaper rewrite).
 func TestTheRewriteKeepsTheUpstreamsBytes(t *testing.T) {
 	out, err := rewriteAt([]byte(fullDoc), "lodash", nil)
 	if err != nil {
@@ -439,11 +439,11 @@ func genDocument(size int) []byte {
 // renderAllocationBound is what rendering may allocate, as a multiple of
 // the document: the rendered copy itself, the index of its versions and a
 // few hundred bytes for each version's tarball URL. It measures 1.20 on
-// the generated document. Review 1 C1 measured about five copies per
-// render before the rewrite kept the upstream's bytes.
+// the generated document. It measured about five copies per render before
+// the rewrite kept the upstream's bytes.
 const renderAllocationBound = 1.3
 
-// TestRenderingA10MiBDocumentAllocatesAboutOneCopy is review 1 C1: with
+// TestRenderingA10MiBDocumentAllocatesAboutOneCopy: with
 // the stored page it reads, a render holds a little over two copies of the
 // document.
 func TestRenderingA10MiBDocumentAllocatesAboutOneCopy(t *testing.T) {

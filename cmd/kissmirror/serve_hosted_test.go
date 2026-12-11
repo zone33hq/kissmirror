@@ -29,7 +29,7 @@ repos:
 		{"group", "create", "publishers"},
 		{"group", "grant", "publishers", "files", "delete"},
 		// With a hosted repo configured, the metrics need read on every
-		// repo, hosted ones included (Plan P ruling R6).
+		// repo, hosted ones included.
 		{"group", "grant", "publishers", "*", "read"},
 		{"sa", "create", "ci-build"},
 		{"sa", "groups", "ci-build", "publishers"},

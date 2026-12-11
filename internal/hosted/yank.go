@@ -13,7 +13,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// Yank and unyank (hosted spec §8.2, PEP 592, Plan Q ruling Q13). A yanked
+// Yank and unyank (hosted spec §8.2, PEP 592). A yanked
 // version stays installable by an exact pin, so that lockfiles keep working,
 // and is skipped by a resolver that picks a version. PyPI has no client API
 // for it: in this plan it is an admin operation, through the admin socket,
@@ -21,7 +21,7 @@ import (
 // later). Like a hold, it changes the records of every file of the unit
 // under the unit's package lock, taken once, after its audit record. An npm
 // version's deprecation is the same change of its one tarball's record
-// (hosted spec §8.3, Plan R ruling R10), which `npm deprecate` asks for at
+// (hosted spec §8.3), which `npm deprecate` asks for at
 // the write level: each version is its own unit, and a version published
 // later inherits nothing.
 
@@ -34,7 +34,7 @@ var (
 	ErrNotDeprecated = errors.New("hosted: the version is not deprecated")
 )
 
-// maxDeprecation bounds an npm deprecation's message (Plan R ruling R10): at
+// maxDeprecation bounds an npm deprecation's message: at
 // most 1 KiB, the record's bound on a state's reason.
 const maxDeprecation = 1 << 10
 
@@ -58,16 +58,15 @@ func (s *Service) Unyank(ctx context.Context, c authz.Caller, repo *config.Repo,
 // SetState sets or clears the state of every object of a unit, under the
 // unit's package lock, taken once, after its audit record, fail closed
 // (ErrUnaudited). The state is the format's: a PyPI release is yanked
-// (store.StateYanked, Plan Q ruling Q13: audited yank and unyank, a reason
-// optional), an npm version deprecated (store.StateDeprecated, Plan R ruling
-// R10: `npm deprecate` at the write level, audited deprecate and
-// undeprecate, a message required, at most 1 KiB, one printable line). A
-// state already set gets the new reason and time, and its record says what
-// it was. state "" clears the format's state: ErrNotYanked or
-// ErrNotDeprecated when no object has it. A state of another format, or a
-// format without states (raw), is ErrInvalid. A held unit's state changes:
-// a hold stops deletes only. A read_only repo is frozen: ErrReadOnly,
-// audited as refused.
+// (store.StateYanked, audited yank and unyank, a reason optional), an npm
+// version deprecated (store.StateDeprecated, `npm deprecate` at the write
+// level, audited deprecate and undeprecate, a message required, at most 1 KiB,
+// one printable line). A state already set gets the new reason and time, and
+// its record says what it was. state "" clears the format's state: ErrNotYanked
+// or ErrNotDeprecated when no object has it. A state of another format, or a
+// format without states (raw), is ErrInvalid. A held unit's state changes: a
+// hold stops deletes only. A read_only repo is frozen: ErrReadOnly, audited as
+// refused.
 func (s *Service) SetState(ctx context.Context, c authz.Caller, repo *config.Repo, unit, state, reason string) error {
 	if err := s.hostedRepo(repo); err != nil {
 		return err

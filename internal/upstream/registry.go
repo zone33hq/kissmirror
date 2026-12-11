@@ -26,8 +26,8 @@ const (
 	// used, so that a request never leaves with a token that expires on the
 	// way (OCI spec §7.1).
 	tokenMargin = 30 * time.Second
-	// tokenLife is the life of a token whose answer gives none. The brief of
-	// Plan E sets it; a registry that meant less answers 401 to the token,
+	// tokenLife is the life of a token whose answer gives none. A registry
+	// that meant less answers 401 to the token,
 	// which is then forgotten and replaced (Client.do).
 	tokenLife = 300 * time.Second
 	// tokenTimeout bounds one token request. It belongs to every request that
@@ -53,8 +53,7 @@ type challenge struct {
 // headers. A challenge without a realm is none: there is nowhere to ask. Nor
 // is one whose realm is no http URL: the Hugging Face Hub challenges every
 // anonymous request it refuses with Bearer realm="Authentication required",
-// a sentence and not a token service, and its 401 is its answer (AI spec
-// §5.4, survey U8).
+// a sentence and not a token service, and its 401 is its answer (AI spec §5.4).
 func parseChallenge(h http.Header) (challenge, bool) {
 	for _, v := range h.Values("WWW-Authenticate") {
 		scheme, rest, _ := strings.Cut(strings.TrimSpace(v), " ")
@@ -211,7 +210,7 @@ func (t *tokens) put(scope, value string, until, now time.Time) {
 // The realm's request starts from an empty context, not from the caller's
 // without its cancellation: nothing the caller's context carries belongs to
 // it. The mark of a blob fetch in particular would apply the blob's redirect
-// rule to the token request (review 1, F11), which OCI spec §7.2 keeps under
+// rule to the token request, which OCI spec §7.2 keeps under
 // step 1's rule, and would make that rule depend on which request of the
 // scope happened to lead the flight.
 func (c *Client) token(ctx context.Context, ch challenge) (string, error) {
@@ -427,7 +426,7 @@ func isBlobFetch(ctx context.Context) bool { return ctx.Value(blobFetchKey{}) !=
 // to plain http, where the signed URL and the bytes would travel in clear.
 // An upstream configured over plain http is not downgraded by a plain http
 // redirect, and follows it. A HEAD takes the same path as the GET it stands
-// for (review 1, F10): the registry redirects it the same way, and the
+// for: the registry redirects it the same way, and the
 // signed URL of the redirect is just as much a secret.
 func (c *Client) FetchBlob(ctx context.Context, method, rawurl string, header http.Header) (*http.Response, error) {
 	if method != http.MethodGet && method != http.MethodHead {

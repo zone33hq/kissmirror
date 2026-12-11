@@ -14,8 +14,8 @@ import (
 	"time"
 )
 
-// The hf case of the live suite (AI spec §9.2, survey U25): the header
-// shapes of survey §8 asked of the real huggingface.co, anonymously, on one
+// The hf case of the live suite (AI spec §9.2): the header shapes the mirror
+// relies on, asked of the real huggingface.co, anonymously, on one
 // tiny public model and one small dataset. The offline matrix runs against
 // test/e2e/fixture's Hub, which answers in these shapes; this case is what
 // notices when the Hub stops answering in them (another CDN host, an ETag
@@ -28,7 +28,7 @@ import (
 // minutes) and downloads no file whole: the CDN is asked for 16 bytes.
 
 // hfModel and hfDataset are the repositories asked about. The model is the
-// one the client logs of the survey were taken with; the dataset has a
+// one the client logs were taken with; the dataset has a
 // parquet conversion under refs/convert/parquet and a legacy id.
 const (
 	hfModel         = "hf-internal-testing/tiny-random-bert"
@@ -38,11 +38,11 @@ const (
 	hfLegacyDataset = "rotten_tomatoes"
 )
 
-// hfCDNHosts are the hosts a resolve redirect was seen to lead to (survey
-// §8.1): a new one is a finding for the guides' firewall list (U14).
+// hfCDNHosts are the hosts a resolve redirect was seen to lead to:
+// a new one is a finding for the guides' firewall list.
 var hfCDNHosts = []string{"us.aws.cdn.hf.co"}
 
-// hfMaxAPI bounds the API requests of one run (U25).
+// hfMaxAPI bounds the API requests of one run.
 const hfMaxAPI = 50
 
 // hfClient asks huggingface.co and counts what it asks.
@@ -121,7 +121,7 @@ func TestLiveHF(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) { h.t = t; liveHFLegacy(h) })
 }
 
-// ref asks the ref query of U2 and U18, checks its exact shape and the 304
+// ref asks the ref query, checks its exact shape and the 304
 // of its revalidation, and returns the commit.
 func (h *hfClient) ref(typ, id, rev string) string {
 	t := h.t
@@ -156,7 +156,7 @@ func (h *hfClient) ref(typ, id, rev string) string {
 	h.want(path, resp, "X-Repo-Commit", "")
 	resp, _ = h.do("GET", path, "If-None-Match", etag)
 	if resp.StatusCode != http.StatusNotModified {
-		t.Errorf("%s with If-None-Match: %d, want 304 (U2: a ref revalidates for free)", path, resp.StatusCode)
+		t.Errorf("%s with If-None-Match: %d, want 304 (a ref revalidates for free)", path, resp.StatusCode)
 	}
 	return sha
 }
@@ -173,10 +173,10 @@ func (h *hfClient) siblings(typ, id, sha string) []hfSibling {
 	}
 	for _, s := range info.Siblings {
 		if s.BlobID == "" || s.Size == nil {
-			h.t.Errorf("sibling %s has no blobId or size: U1 derives every entry from them", s.RFilename)
+			h.t.Errorf("sibling %s has no blobId or size: the mirror derives every entry from them", s.RFilename)
 		}
 		if s.XetHash != nil {
-			h.t.Errorf("sibling %s carries xetHash: the info is served as stored, so the mirror must now strip it (U24)", s.RFilename)
+			h.t.Errorf("sibling %s carries xetHash: the info is served as stored, so the mirror must now strip it", s.RFilename)
 		}
 	}
 	return info.Siblings
@@ -215,7 +215,7 @@ func (h *hfClient) regular(prefix, rev, sha string, f hfSibling) {
 
 // lfs checks an LFS file's resolve: a 302 to the CDN with the hashes in
 // X-Linked-*, the Xet signals, and no ETag; then 16 bytes from the CDN,
-// whose ETag is the Xet hash, not the sha256 (survey §8.1).
+// whose ETag is the Xet hash, not the sha256.
 func (h *hfClient) lfs(prefix, rev, sha string, f hfSibling) {
 	t := h.t
 	t.Helper()
@@ -231,7 +231,7 @@ func (h *hfClient) lfs(prefix, rev, sha string, f hfSibling) {
 		known = known || u.Host == host
 	}
 	if !known {
-		t.Errorf("%s: redirected to %s, not one of %v: add it to the guides' host list (U14) and here", what, u.Host, hfCDNHosts)
+		t.Errorf("%s: redirected to %s, not one of %v: add it to the guides' host list and here", what, u.Host, hfCDNHosts)
 	}
 	h.want(what, resp, "X-Repo-Commit", sha)
 	h.want(what, resp, "X-Linked-Etag", `"`+f.LFS.SHA256+`"`)
@@ -242,10 +242,10 @@ func (h *hfClient) lfs(prefix, rev, sha string, f hfSibling) {
 	xet := resp.Header.Get("X-Xet-Hash")
 	link := resp.Header.Get("Link")
 	if xet == "" || !strings.Contains(link, `rel="xet-auth"`) || !strings.Contains(link, `rel="xet-reconstruction-info"`) {
-		t.Errorf("%s: X-Xet-Hash %q, Link %q: the Xet signals the mirror strips (U24)", what, xet, link)
+		t.Errorf("%s: X-Xet-Hash %q, Link %q: the Xet signals the mirror strips", what, xet, link)
 	}
 	if resp.Header.Get("X-Xet-Refresh-Route") != "" {
-		t.Errorf("%s: X-Xet-Refresh-Route is new: strip it too (U24)", what)
+		t.Errorf("%s: X-Xet-Refresh-Route is new: strip it too", what)
 	}
 	resp, body := h.do("GET", loc, "Range", "bytes=0-15")
 	if resp.StatusCode != http.StatusPartialContent || len(body) != 16 {
@@ -347,7 +347,7 @@ func liveHFDataset(h *hfClient) {
 	h.lfs("/datasets/"+hfDataset, sha, sha, *train)
 
 	// The convert ref: README.md is absent there, and the 404 names the
-	// commit, which is how datasets learns it (survey §8.5 d4). Its train
+	// commit, which is how datasets learns it. Its train
 	// file is main's bytes.
 	resp, _ := h.do("HEAD", "/datasets/"+hfDataset+"/resolve/refs%2Fconvert%2Fparquet/README.md")
 	h.status("README.md on refs/convert/parquet", resp, 404, "EntryNotFound")

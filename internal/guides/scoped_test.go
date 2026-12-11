@@ -11,7 +11,7 @@ import (
 )
 
 // hostedOnly is a guide that applies to hosted repos only, like raw's upload
-// guide (Plan P ruling R18).
+// guide.
 type hostedOnly struct{ fakeTemplate }
 
 func (hostedOnly) ForRepo(r *config.Repo) bool { return r.Hosted() }

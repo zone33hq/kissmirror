@@ -109,7 +109,7 @@ func skipDay(day string, since, until time.Time) bool {
 // readDay reads a file's records that keep accepts, and returns the newest
 // max of them, oldest first. The file is streamed, never held whole, and
 // only max records are: a day of a hundred thousand failures costs a read of
-// the file and a page of memory (fix wave M5).
+// the file and a page of memory.
 func readDay(path string, keep func(Record) bool, max int) ([]Record, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -186,7 +186,7 @@ type Problem struct {
 	File   string `json:"file"`
 	Line   int    `json:"line"`
 	Reason string `json:"reason"`
-	// Start says the problem is the log's start, missing (fix wave I2):
+	// Start says the problem is the log's start, missing:
 	// every record read chains, so no break follows the good ones.
 	Start bool `json:"start,omitempty"`
 }
@@ -304,8 +304,8 @@ func Verify(dir string, since time.Time) (Verification, error) {
 	}
 	// From the oldest file, the first record must be the log's first, or the
 	// one right after files an audit.prune deleted and named: a log whose
-	// start was deleted by hand chains perfectly from what is left (fix wave
-	// I2). Its end cut off is what no file can show; the SIEM's copy does.
+	// start was deleted by hand chains perfectly from what is left.
+	// Its end cut off is what no file can show; the SIEM's copy does.
 	if since.IsZero() && v.Checked > 0 && v.First != 1 && !v.AnchorPruned {
 		start.Reason, start.Start = "the log does not start at its first record and no audit.prune names its anchor", true
 		v.Problem = &start

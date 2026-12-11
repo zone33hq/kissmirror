@@ -136,7 +136,7 @@ type jsonFile struct {
 }
 
 // renderJSONFromHTML renders a page that has no JSON document of its own.
-// A page with versions (a hosted page, Plan Q ruling Q20) declares API
+// A page with versions (a hosted page) declares API
 // version 1.1 and carries PEP 700's versions, sizes and upload times; a page
 // parsed from HTML knows none of them, and declares 1.0.
 func renderJSONFromHTML(p *Page, upstreamName string) ([]byte, error) {

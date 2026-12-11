@@ -70,8 +70,8 @@ repos:
 	}
 }
 
-// A hosted pypi repo is accepted since Plan Q (ruling Q15), with the
-// defaults of hosted spec §4: max_upload 1 GiB, the safety valve at one half.
+// A hosted pypi repo is accepted, with the defaults of hosted spec §4:
+// max_upload 1 GiB, the safety valve at one half.
 func TestHostedPyPIRepo(t *testing.T) {
 	cfg, err := loadString(t, "data: /d\nrepos: { libs: { type: hosted, format: pypi } }\n", nil)
 	if err != nil {
@@ -105,7 +105,7 @@ repos:
 	}
 }
 
-// A hosted npm repo is accepted since Plan R (ruling R19), with the defaults
+// A hosted npm repo is accepted, with the defaults
 // of hosted spec §4: max_upload 256 MiB, the safety valve at one half. The
 // npm upstream's keys (services, file_hosts) have no place on it: a hosted
 // repo has no upstreams at all.
@@ -147,9 +147,9 @@ repos:
 	}
 }
 
-// A hosted oci repo is accepted now that its plan has landed (Plan S): with
-// the defaults of hosted spec §4, and as oci.default_repo (Plan S ruling
-// S22), which an oci repo needs as a proxy one does.
+// A hosted oci repo is accepted now that its plan has landed: with
+// the defaults of hosted spec §4, and as oci.default_repo,
+// which an oci repo needs as a proxy one does.
 func TestHostedOCIRepo(t *testing.T) {
 	cfg, err := loadString(t, "data: /d\noci: { default_repo: apps }\nrepos: { apps: { type: hosted, format: oci } }\n", nil)
 	if err != nil {
@@ -191,7 +191,7 @@ repos:
 	}
 }
 
-// Each refusal of Plan P ruling R2 has its own message, which names the key.
+// Each refusal of a hosted repo's keys has its own message, naming the key.
 func TestHostedRefusals(t *testing.T) {
 	hosted := func(fields string) string {
 		return "data: /d\nrepos:\n  tools:\n    type: hosted\n    format: raw\n" + fields
@@ -307,7 +307,7 @@ func TestHostedRepoNamedLikeACatalogueEntry(t *testing.T) {
 }
 
 // A catalogue entry is a proxy repo: the embedded defaults may not give one a
-// type (Plan P ruling R2).
+// type.
 func TestCatalogueEntryHasNoType(t *testing.T) {
 	defaults := strings.Replace(string(defaultsYAML), "catalogue:\n", "catalogue:\n  mine:\n    type: hosted\n    format: raw\n    note: x\n", 1)
 	if _, err := parseCatalogue([]byte(defaults)); err == nil || !strings.Contains(err.Error(), "catalogue.mine.type: a catalogue entry is a proxy repo and has no type") {
@@ -473,7 +473,7 @@ func FuzzRetentionRules(f *testing.F) {
 	})
 }
 
-// Hosted oci repos alone need no oci.default_repo (Plan S ruling S32): the
+// Hosted oci repos alone need no oci.default_repo: the
 // clients that push name the repo, and only dockerd's registry-mirrors,
 // which pulls through a proxy repo, needs bare /v2/<name>. A proxy oci repo
 // beside them still asks for it.

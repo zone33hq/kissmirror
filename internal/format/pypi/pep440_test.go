@@ -10,7 +10,7 @@ import (
 // str(Version(v)) prints for the same strings ("" when packaging raises
 // InvalidVersion): the PEP 440 spellings, separators, implicit numbers,
 // epochs, local versions and the real versions of numpy, cryptography and
-// zope.interface (hosted spec §8.2, Plan Q ruling Q6).
+// zope.interface (hosted spec §8.2).
 func TestNormalizeVersion(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"1.0", "1.0"},

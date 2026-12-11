@@ -167,7 +167,7 @@ func anyHost(h string) bool {
 // mistake worth stopping for. With proxy oci repos enabled, empty is
 // refused: dockerd's registry-mirrors reaches only bare /v2/<name>, and an
 // owner nobody chose would be worse than a start that says so. Hosted oci
-// repos alone may leave it empty (Plan S ruling S32), and may be it.
+// repos alone may leave it empty, and may be it.
 //
 // The built-in value, docker, is not the user's choice: when it names no
 // enabled oci repo (docker not listed under repos:, or listed disabled), it
@@ -195,7 +195,7 @@ func resolveDefaultRepo(repos []*Repo, name string, userSet bool) (string, error
 		name = ""
 	}
 	switch {
-	// Hosted oci repos alone need no default (Plan S ruling S32): nothing
+	// Hosted oci repos alone need no default: nothing
 	// but dockerd's registry-mirrors needs bare /v2/<name>, and it only
 	// pulls through a mirror. Clients that push name the repo, or its
 	// listener.

@@ -92,7 +92,7 @@ func TestProxyLRUUsesThePartialIndex(t *testing.T) {
 	}
 }
 
-// max_size is held against proxy bytes alone (Plan P ruling R4); the hosted
+// max_size is held against proxy bytes alone; the hosted
 // bytes are counted per repo for their own gauge.
 func TestProxyTotalSizeAndHostedTotals(t *testing.T) {
 	ix := seedHosted(t)
@@ -194,7 +194,7 @@ func TestPointersAndTombstones(t *testing.T) {
 	if len(web) != 2 || web[0].SetBy != "bob" || !web[0].SetAt.Equal(at.Add(time.Hour+7)) {
 		t.Fatalf("web: %+v", web)
 	}
-	// A package's pointers are read bounded (Plan R final review I1): the
+	// A package's pointers are read bounded: the
 	// first limit by name.
 	if one, err := ix.PackagePointers("apps", store.RecordTags, "web", 1); err != nil || !reflect.DeepEqual(names(one), []string{"web:latest=sha256:cc"}) {
 		t.Fatalf("PackagePointers 1: %v, %v", names(one), err)
@@ -246,7 +246,7 @@ func TestPointersAndTombstones(t *testing.T) {
 
 // A pointers or tombstones table that is recreated makes the index
 // incomplete, like the objects table: an empty table beside a complete flag
-// would read as "no tags" or "every name is free" (Plan P ruling R12).
+// would read as "no tags" or "every name is free".
 func TestARecreatedRecordsTableMakesTheIndexIncomplete(t *testing.T) {
 	for _, change := range []string{
 		`UPDATE schema SET version = 0 WHERE name = 'pointers'`,
@@ -266,8 +266,8 @@ func TestARecreatedRecordsTableMakesTheIndexIncomplete(t *testing.T) {
 			t.Errorf("%s: the other tables must survive", change)
 		}
 	}
-	// And an objects table of step 2, or of Plan P (without state_reason
-	// and summary), is dropped: objectsVersion is 4 (Plan Q ruling Q20).
+	// And an objects table of version 2 or 3 (without state_reason and
+	// summary) is dropped: objectsVersion is 4.
 	for _, v := range []int{2, 3} {
 		ix := reopen(t, filepath.Join(t.TempDir(), FileName), func(ix *Index) {
 			mustUpsert(t, ix, row("tools", hosted, "f", "raw", "", 1, t0))
@@ -517,7 +517,7 @@ func TestLateHostedQueriesWithAnIndex(t *testing.T) {
 }
 
 // HostedRowsBare reads what a caller that does not render needs of a
-// package's rows, without their summaries (Plan R ruling R34): a summary is
+// package's rows, without their summaries: a summary is
 // "{}" when it is a JSON object, "" otherwise. HostedPackageSize counts the
 // rows under a prefix and their summaries' bytes, the package's size a
 // publish is held to.
@@ -567,7 +567,7 @@ func TestBareHostedRowsAndPackageSize(t *testing.T) {
 }
 
 // HostedRowsContaining reads the rows of a prefix whose summary holds a
-// substring, after a key, in key order (Plan S ruling S82).
+// substring, after a key, in key order.
 func TestHostedRowsContaining(t *testing.T) {
 	ix := newIndex(t)
 	hosted := store.HostedUpstream
@@ -602,7 +602,7 @@ func TestHostedRowsContaining(t *testing.T) {
 }
 
 // HostedNames pages through the distinct names of a repo's hosted rows
-// under a prefix, in byte order (Plan S ruling S95).
+// under a prefix, in byte order.
 func TestHostedNames(t *testing.T) {
 	ix := newIndex(t)
 	for _, k := range [][2]string{{"manifests/b/-/sha256/1", "b"}, {"manifests/b/-/sha256/2", "b"}, {"manifests/a/x/-/sha256/3", "a/x"},

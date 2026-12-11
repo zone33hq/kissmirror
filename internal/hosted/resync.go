@@ -17,7 +17,7 @@ const resyncPage = 1000
 
 // Resync restores the hosted part of the index from the store after a
 // hosted index write failed (index.MarkHostedStale), and clears the mark
-// (hosted spec §15, Plan Q final review I2). The rebuild worker runs it
+// (hosted spec §15). The rebuild worker runs it
 // every minute while the mark stands, a mark kept in the database included,
 // so that a restart resyncs too. It reports whether it ran and cleared the
 // mark; it does nothing while the index is not ready (the rebuild comes
@@ -32,31 +32,30 @@ const resyncPage = 1000
 // tombstone row whose record is gone removed, under the key's package
 // lock, which every write of a tombstone takes; each pointer found is
 // written, and each pointer row whose record is gone removed, under its
-// package's lock, which every write of a pointer takes (Plan R ruling
-// R18). The rows of lost objects stay, for reconcile to judge.
+// package's lock, which every write of a pointer takes.
+// The rows of lost objects stay, for reconcile to judge.
 //
 // A sidecar it cannot read (a file it may not open or decode, or whose
 // object it cannot look at) whose index row stands it passes over, keeping
-// the row as it is, and counts (Plan R rulings R18, R35, Plan Q re-review
-// R1): the identity checks read that row, and one unreadable sidecar no
+// the row as it is, and counts:
+// the identity checks read that row, and one unreadable sidecar no
 // longer keeps the hosted part stale, every upload and page refused, until
 // an operator fixes it. It says how many once per pass; reconcile reports
 // each. What the identity checks depend on and it cannot read keeps the
-// mark (Plan R ruling R35, fail closed): a tombstone or a pointer record, a
+// mark (fail closed): a tombstone or a pointer record, a
 // sidecar the index has no row for, a directory under meta/<repo>/_hosted
 // or records/ whose contents are unknown. The pass still repairs everything
 // else, then returns an error that names the first path, which the worker
-// logs, once per pass (what it cannot read of a repo that is not a
-// configured hosted repo holds no hosted identity, and is passed over and
-// logged once per pass: Plan R Task 7 review, minor); everything that reads the hosted part of the index
-// (uploads, pages and package documents, listings, yanks, holds and
-// releases, dist-tag adds) answers 503 until an admin makes the file
-// readable or restores it (Plan R ruling R44). The mark is cleared when every step worked for
-// every entry it could judge and no other hosted write failed while it ran
-// (ClearHostedStale): the walk may have passed that object. A pass that
-// fails returns its error, which the worker logs, once. The pages'
-// generations move once it is done, since rows of any project may have
-// changed.
+// logs, once per pass (what it cannot read of a repo that is not a configured
+// hosted repo holds no hosted identity, and is passed over and logged once per
+// pass); everything that reads the hosted part of the index (uploads, pages and
+// package documents, listings, yanks, holds and releases, dist-tag adds)
+// answers 503 until an admin makes the file readable or restores it. The mark
+// is cleared when every step worked for every entry it could judge and no other
+// hosted write failed while it ran (ClearHostedStale): the walk may have passed
+// that object. A pass that fails returns its error, which the worker logs,
+// once. The pages' generations move once it is done, since rows of any project
+// may have changed.
 func (s *Service) Resync(ctx context.Context) (bool, error) {
 	if !s.resyncing.TryLock() {
 		return false, nil
@@ -77,7 +76,7 @@ func (s *Service) Resync(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("hosted: resync: %w", err)
 	}
 	if skips.held > 0 {
-		// One line per pass, the worker's (Plan R ruling R18 c).
+		// One line per pass, the worker's.
 		return false, fmt.Errorf("hosted: resync: %d entries that the identity checks depend on could not be read (a tombstone or "+
 			"pointer record, a sidecar the index has no row for, or a directory whose contents are unknown), so the hosted part "+
 			"of the index stays stale: in every hosted repo the uploads, the pages and package documents, the listings, the "+
@@ -106,12 +105,12 @@ func (s *Service) Resync(ctx context.Context) (bool, error) {
 
 // resyncSkips counts what a resync passed over (n, with the first one's
 // error) and what it could not read and keeps the mark for (held, with the
-// first one's path and error: Plan R ruling R35). counted are the keys of
+// first one's path and error). counted are the keys of
 // the sidecars already counted, which the pass over the rows does not count
 // again; it holds at most store.MaxUnexamined keys. hosted says whether a
 // repo is a configured hosted repo: only what the walks could not read of
 // one keeps the mark, and the rest is passed over (foreign, with the first
-// one's path: Plan R Task 7 review, minor), since the identity checks read
+// one's path), since the identity checks read
 // nothing of another repo.
 type resyncSkips struct {
 	n           int
@@ -196,12 +195,11 @@ func (k *resyncSkips) holdRecord(err error) error {
 	return err
 }
 
-// passHosted judges what the walk of meta/<repo>/_hosted could not examine
-// (Plan R ruling R35): a sidecar whose row the index has is passed over and
-// counted; a sidecar without one, a directory whose contents are unknown,
-// or an entry past those the walk named keeps the mark, unless it is of a
-// repo that is not a configured hosted repo, which is passed over. Any
-// other error is returned as it is.
+// passHosted judges what the walk of meta/<repo>/_hosted could not examine: a
+// sidecar whose row the index has is passed over and counted; a sidecar without
+// one, a directory whose contents are unknown, or an entry past those the walk
+// named keeps the mark, unless it is of a repo that is not a configured hosted
+// repo, which is passed over. Any other error is returned as it is.
 func (s *Service) passHosted(k *resyncSkips, err error) error {
 	var ue *store.UnexaminedError
 	if !errors.As(err, &ue) {
@@ -329,7 +327,7 @@ func (s *Service) resync(ctx context.Context, skips *resyncSkips) error {
 // the record's, or none when there is no record. A record that cannot be
 // decoded, or names another key, leaves the row as it is, as a rebuild
 // skips it; one that cannot be read at all does too, and keeps the mark
-// (store.ErrUnexamined, Plan R ruling R35).
+// (store.ErrUnexamined).
 func (s *Service) resyncTombstone(ctx context.Context, repo *config.Repo, key string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -350,11 +348,10 @@ func (s *Service) resyncTombstone(ctx context.Context, repo *config.Repo, key st
 }
 
 // resyncPointer writes the row of one pointer as records/ has it, under its
-// package's lock, which every write of the pointer holds (Plan R ruling
-// R18): the record's, or none when there is no record. A record that
+// package's lock, which every write of the pointer holds:
+// the record's, or none when there is no record. A record that
 // cannot be decoded, or names another pointer, leaves the row as it is; one
-// that cannot be read at all does too, and keeps the mark (Plan R ruling
-// R35).
+// that cannot be read at all does too, and keeps the mark.
 func (s *Service) resyncPointer(ctx context.Context, repo *config.Repo, kind, scope, name string) error {
 	if err := ctx.Err(); err != nil {
 		return err

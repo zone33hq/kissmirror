@@ -94,7 +94,7 @@ func (c crossSite) String() string {
 // top-level navigation (see fromAPage): such a navigation changes nothing and
 // is let through, so that a link followed from another site (a wiki, a ticket),
 // which SameSite=Strict sends without the cookie, lands signed out and goes
-// to the login like any other visit (the review's ruling M4). The form token
+// to the login like any other visit. The form token
 // and SameSite=Strict are the other two layers.
 func sameOrigin(r *http.Request, trusted guides.Trusted) (crossSite, bool) {
 	c := crossSite{Host: r.Host}

@@ -79,7 +79,7 @@ type ObjectsQuery struct {
 	Glob     string
 	Limit    int
 	// Walk asks for a walk of the store in place of the index, which is the
-	// only answer available while the index is being rebuilt (ruling 2).
+	// only answer available while the index is being rebuilt.
 	Walk bool
 }
 

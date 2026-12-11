@@ -24,7 +24,7 @@ type Upload struct {
 	Repo *config.Repo
 	// Key is the store key the file is committed under.
 	Key string
-	// Package is the package lock's name (ruling R14) and the record's
+	// Package is the package lock's name and the record's
 	// package: PackageOf(Repo, Key), which for raw is the key itself. A
 	// delete takes the lock of the record's package, and a tombstone's
 	// removal that of PackageOf, so all three must be the same name.
@@ -51,17 +51,17 @@ type Upload struct {
 	// Check runs on the staged file under the package lock, after the
 	// tombstone and existence checks and before the audit record: the
 	// format's own checks (names, digests, what the file says it is). What
-	// it derives from the file goes into the record (Plan Q ruling Q2).
+	// it derives from the file goes into the record.
 	// ErrIdentical says that nothing needs writing, and is honoured only
-	// over an object that is stored and described (Plan P carry-over a);
+	// over an object that is stored and described;
 	// ErrBody says that the body failed after the file's bytes (the rest of
 	// a form), which is no refusal: it is returned unaudited, as a body
-	// that failed during the file is (Plan Q ruling Q34). Any other error
+	// that failed during the file is. Any other error
 	// refuses the upload and is returned as it is.
 	Check func(staged Staged) (Derived, error)
 	// SameFile, when set, reports whether another key of the upload's
 	// package names the same file as Key, however it is spelt: pypi's file
-	// identity (Plan Q ruling Q28), where foo-1.0.tar.gz and Foo-1.0.0.tar.gz
+	// identity, where foo-1.0.tar.gz and Foo-1.0.0.tar.gz
 	// are one sdist to pip. Under the package lock, before Check, Publish
 	// asks it of every other key of the package that the index lists, live
 	// or deleted: one it matches refuses the upload, whatever the repo
@@ -69,18 +69,18 @@ type Upload struct {
 	// (ErrIndexNotReady): the keys of a package are listed from it.
 	SameFile func(key string) bool
 	// Tags are the pointers set to the upload's version once it is
-	// committed, under the same package lock: npm's dist-tags (Plan R ruling
-	// R9), the body's one tag, and latest too when the package has none.
+	// committed, under the same package lock: npm's dist-tags,
+	// the body's one tag, and latest too when the package has none.
 	// Each is audited tag.set, fail closed, before the commit.
 	Tags []string
 	// NeedsIndex says that the format's checks read the hosted rows or
-	// tombstones (Plan R, survey §1.7): the upload is refused before a
+	// tombstones: the upload is refused before a
 	// byte is read while the index cannot answer (ErrIndexNotReady), as
 	// one with SameFile, or of a pypi repo, is.
 	NeedsIndex bool
 	// RefuseIdentical refuses the same bytes again under a stored key as
-	// existing, audited, where the public registry does (Plan R ruling R4:
-	// npm answers "cannot publish over" to a retry of the same version), in
+	// existing, audited, where the public registry does (npm answers "cannot
+	// publish over" to a retry of the same version), in
 	// place of ErrIdentical. A restore of lost bytes is still one.
 	RefuseIdentical bool
 	// Resolve, when set, names the upload's key, package, name, version and
@@ -97,17 +97,16 @@ type Upload struct {
 	Resolve func(staged Staged) (Resolved, error)
 	// Staged, when set, is the body already received whole into a file of
 	// the store's tmp/, and hashed while it was written: an OCI upload
-	// session's (Plan S ruling S4), which PATCHes built over many requests.
+	// session's, which PATCHes built over many requests.
 	// Body and Length are then not read; Publish owns the file from the
 	// call, commits it or discards it, whatever it answers.
 	Staged *StagedFile
 	// Touch, when set, runs under the package lock when Publish answers
 	// ErrIdentical: an OCI layer uploaded again is a use, which the blob
-	// collection must see before it can take the layer's lock (Plan S
-	// ruling S87).
+	// collection must see before it can take the layer's lock.
 	Touch func()
 	// Locked says that the caller holds the package lock of Package, and
-	// whatever it takes after it (Plan S ruling S5): an OCI manifest is
+	// whatever it takes after it: an OCI manifest is
 	// published under its image's lock and the repo's blob collection lock,
 	// taken before its checks, and its tag set under them after. Publish
 	// then takes no lock of its own.
@@ -123,8 +122,8 @@ type StagedFile struct {
 	Size   int64
 }
 
-// Resolved is what a format's Resolve read from a staged upload (Plan R
-// lane B ruling 1): the Upload's Key and Package, which must agree
+// Resolved is what a format's Resolve read from a staged upload:
+// the Upload's Key and Package, which must agree
 // (PackageOf), and its Name, Version and Tags, each replacing the Upload's
 // when set.
 type Resolved struct {
@@ -134,7 +133,7 @@ type Resolved struct {
 }
 
 // SameFileError is an upload refused because another key of its package
-// names the same file (Plan Q ruling Q28): Other, stored, which makes it
+// names the same file: Other, stored, which makes it
 // ErrExists, or deleted, whose tombstone stands, which makes it ErrTombstone.
 type SameFileError struct {
 	Key, Other string
@@ -155,13 +154,13 @@ func (e *SameFileError) Unwrap() error {
 	return ErrExists
 }
 
-// Derived is what a format's Check read from the staged file (Plan Q ruling
-// Q2): a wheel's METADATA names its project and version, and carries the
+// Derived is what a format's Check read from the staged file:
+// a wheel's METADATA names its project and version, and carries the
 // core metadata the record keeps. Each field that is set replaces the
 // Upload's before the sidecar is built, so that the record and the index row
 // say what the file says; an empty field leaves the Upload's. Summary is the
 // record's summary, the few fields of Format the format's pages show, which
-// the index row carries (Plan Q ruling Q20); the Upload has none of its own.
+// the index row carries; the Upload has none of its own.
 type Derived struct {
 	Name, Version string
 	Format        json.RawMessage
@@ -203,8 +202,8 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	}
 	repo := u.Repo.Name
 	// The package lock's name is the key's package, which the record names
-	// and every later change of the key locks (Plan P carry-over b, Plan Q
-	// ruling Q3): an upload that names another would publish under a lock
+	// and every later change of the key locks:
+	// an upload that names another would publish under a lock
 	// that a delete or a hold of the key never takes. That is the format's
 	// mistake, not the client's, and nothing is read.
 	packageMismatch := func() error {
@@ -248,18 +247,17 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	}
 	// A read-only repo is frozen (hosted spec §4). The caller passed
 	// admission, holding write: the refusal is audited and counted like
-	// every other, before a byte is read (Plan P final review, ruling R-T8
-	// reversed).
+	// every other, before a byte is read.
 	if u.Repo.ReadOnly {
 		return refuse(resultRefused, "read_only", ErrReadOnly, nil)
 	}
 	if u.Length > limit {
 		return refuse(resultTooLarge, "too large", ErrTooLarge, map[string]any{"size": u.Length, "max_upload": limit})
 	}
-	// The tags are checked before a byte is read (Plan R ruling R9): a
+	// The tags are checked before a byte is read: a
 	// format without tags takes none, and a name no pointer can carry is
-	// refused, as is a case of npm's latest that is not latest (Plan R
-	// ruling R43). Tags that Resolve names are checked once it has.
+	// refused, as is a case of npm's latest that is not latest.
+	// Tags that Resolve names are checked once it has.
 	checkTags := func(detail map[string]any) (*store.Meta, error) {
 		if len(u.Tags) > 0 && pointerKind(u.Repo.Format) == "" {
 			return refuse(resultRefused, "tags", fmt.Errorf("%w: tags for a %s repo, which has none", ErrInternal, u.Repo.Format), detail)
@@ -279,27 +277,27 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		return nil, err
 	}
 
-	// An upload whose checks read the index (the same file, a release's
-	// yank and hold: Plan Q rulings Q28, Q31) is refused before a byte is
-	// read while the index cannot answer them (Plan Q final review M8),
+	// An upload whose checks read the index (the same file, a release's yank
+	// and hold) is refused before a byte is
+	// read while the index cannot answer them,
 	// audited and counted as it is under the lock, where it is read again.
-	// An npm upload's same-version check reads them too (Plan R ruling R3).
+	// An npm upload's same-version check reads them too.
 	if (u.SameFile != nil || u.NeedsIndex || u.Repo.Format == config.FormatPyPI || u.Repo.Format == config.FormatNPM) && !s.IndexReady() {
 		return refuse(resultRefused, "index not ready", ErrIndexNotReady, nil)
 	}
 
 	// The disk before the body: a client is told 507 before it sends a
-	// byte (ruling R22). A body of unknown length asks only for min_free:
+	// byte. A body of unknown length asks only for min_free:
 	// max_upload is a cut, not a size, and asking for it would refuse a
 	// chunked upload of a few bytes whenever the disk has less than
-	// max_upload to spare (review I1). A body that outgrows the disk meets
+	// max_upload to spare. A body that outgrows the disk meets
 	// ENOSPC while it is staged, which is a 507 too.
 	want := u.Length
 	if want < 0 {
 		want = 0
 	}
 	if u.Staged != nil {
-		// A session's bytes are on the disk already (Plan S ruling S4):
+		// A session's bytes are on the disk already:
 		// their commit is a rename, and each chunk asked for its room.
 		want = 0
 	}
@@ -315,7 +313,7 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	var staged Staged
 	var err error
 	if u.Staged != nil {
-		// Received and hashed already (Plan S ruling S4); its size was
+		// Received and hashed already; its size was
 		// held to max_upload above, as a declared length is.
 		stagedTaken = true
 		tmp, staged = u.Staged.File, Staged{SHA256: u.Staged.SHA256, Size: u.Staged.Size, Path: u.Staged.File.Name()}
@@ -340,8 +338,8 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		}
 	}()
 	if u.Resolve != nil {
-		// The key is the format's to name once the body is read (Plan R
-		// lane B ruling 1), before the lock, which is the key's package's.
+		// The key is the format's to name once the body is read,
+		// before the lock, which is the key's package's.
 		r, err := u.Resolve(staged)
 		switch {
 		case errors.Is(err, ErrBody):
@@ -381,7 +379,7 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 
 	// The same file under another spelling of its name, stored or deleted,
 	// is that key's, which neither a new upload nor a reupload of a deleted
-	// release may take (Plan Q ruling Q28). Read under the package lock,
+	// release may take. Read under the package lock,
 	// which every write of the package's keys holds, and before the key's
 	// own tombstone and object: on a case-insensitive filesystem
 	// Foo-1.0.tar.gz is where foo-1.0.tar.gz is stored, or its tombstone,
@@ -416,7 +414,7 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		return refuse(resultRefused, "tombstone", fmt.Errorf("%w: %s", ErrTombstone, u.Key), map[string]any{"sha256": staged.SHA256})
 	}
 	// A key whose tombstone could not be written would be published and
-	// then never deleted (review I3).
+	// then never deleted.
 	if err := s.tombstoneRoom(ctx, repo, u.Key); err != nil {
 		if errors.Is(err, ErrTombstoneConflict) {
 			return refuse(resultRefused, "tombstone conflict", err, map[string]any{"sha256": staged.SHA256})
@@ -431,7 +429,7 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		if existing.SHA256 == staged.SHA256 && existing.Size == staged.Size {
 			if u.RefuseIdentical {
 				// npm refuses a version published before, the same
-				// bytes too (Plan R ruling R4).
+				// bytes too.
 				return refuse(resultRefused, "exists", fmt.Errorf("%w: %s", ErrExists, u.Key),
 					map[string]any{"sha256": staged.SHA256, "old_sha256": existing.SHA256})
 			}
@@ -445,8 +443,8 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		}
 	case errors.Is(err, store.ErrNotDescribed) && existing != nil:
 		// The object is on disk but does not carry its sidecar's stamp: an
-		// overwrite that a crash cut between its two renames (Plan P ruling
-		// R24), or a copy that lost its times.
+		// overwrite that a crash cut between its two renames,
+		// or a copy that lost its times.
 		undescribed = true
 	case errors.Is(err, store.ErrNotDescribed):
 		// A store that says so without the sidecar: nothing tells what is
@@ -456,13 +454,13 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	case errors.Is(err, store.ErrUnreadable):
 		// A sidecar that cannot be read says nothing of what the object
 		// is, or whether it is there: an original all the same, which no
-		// upload replaces, whatever the repo allows (Plan P re-review N1).
+		// upload replaces, whatever the repo allows.
 		return refuse(resultRefused, "unreadable", &UnreadableError{Key: u.Key},
 			map[string]any{"sha256": staged.SHA256})
 	case errors.Is(err, store.ErrNotFound):
-		// No object: a free key, or a lost original whose sidecar stands
-		// (review I4). The sidecar is the evidence of what was published,
-		// read here under the package lock, whatever the object says.
+		// No object: a free key, or a lost original whose sidecar stands. The
+		// sidecar is the evidence of what was published, read here under the
+		// package lock, whatever the object says.
 		existing, err = s.d.Store.Sidecar(ctx, id)
 		switch {
 		case err == nil:
@@ -485,7 +483,7 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	// under the record that was there (who published it and when, a hold).
 	restore := lost && existing.SHA256 == staged.SHA256 && existing.Size == staged.Size
 	// Without overwrite, other bytes over a described object are refused as
-	// existing before its hold is read (Plan Q final review M3): nothing
+	// existing before its hold is read: nothing
 	// could replace it, held or not, and a pypi client recognises PyPI's
 	// "File already exists", not a hold.
 	if existing != nil && !restore && !lost && !undescribed && !u.Overwrite {
@@ -493,7 +491,7 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 			map[string]any{"sha256": staged.SHA256, "old_sha256": existing.SHA256})
 	}
 	// A hold stands against every change of what it holds, an overwrite as
-	// much as a delete (Plan P ruling R28, review C1): a legal hold that the
+	// much as a delete: a legal hold that the
 	// write level could replace would not be one. It is read here, under the
 	// package lock a hold is written under.
 	if existing != nil && !restore && existing.Record != nil && existing.Record.Hold != nil {
@@ -512,7 +510,7 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	case undescribed && !u.Overwrite:
 		// Without overwrite, what is there is an original all the same, and
 		// nothing may replace it unseen: `index restamp` repairs a copy that
-		// lost its times, and a delete removes the pair (Plan P ruling R25).
+		// lost its times, and a delete removes the pair.
 		// A repo that allows overwriting lets a retry replace the pair,
 		// audited as an overwrite of what the sidecar describes.
 		return refuse(resultRefused, "undescribed", fmt.Errorf("%w: %s", ErrUndescribed, u.Key),
@@ -531,7 +529,7 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 			return existing, ErrIdentical
 		case errors.Is(err, ErrIdentical):
 			// Nothing described is stored under the key for the upload to
-			// be identical to (Plan P carry-over a): a free key, a lost
+			// be identical to: a free key, a lost
 			// original or bytes that do not match their sidecar. Answering
 			// "identical" would tell the client that its file is stored
 			// when nothing is, so the upload is refused as the format's
@@ -554,7 +552,7 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 			formatDoc = derived.Format
 		}
 		summary = derived.Summary
-		// The summary is held to its format's bound (Plan R ruling R5):
+		// The summary is held to its format's bound:
 		// npm's render slice may be 64 KiB, every other format's 1 KiB,
 		// which the sidecar alone cannot tell apart. Measured as the
 		// sidecar holds it, before the audit record.
@@ -563,8 +561,8 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 				fmt.Errorf("hosted: the record summary of %s is larger than %d bytes", u.Key, max), map[string]any{"sha256": staged.SHA256})
 		}
 	}
-	// A package holds at most what its format's pages can render (Plan R
-	// ruling R34): a new version past it is refused, audited, before it is
+	// A package holds at most what its format's pages can render:
+	// a new version past it is refused, audited, before it is
 	// written, rather than published into a package whose every packument
 	// and metadata PUT would then fail. Read under the package lock, from
 	// the index, which the same-version check found ready.
@@ -593,10 +591,10 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 				map[string]any{"sha256": staged.SHA256, "versions": n, "summary_bytes": size})
 		}
 	}
-	// A file published into a release takes the release's yank and hold
-	// (Plan Q ruling Q31): a yank is of the version, which a resolver would
-	// otherwise pick again for the new file, and a legal hold covers the
-	// release, whatever is added to it. A restore keeps its own record.
+	// A file published into a release takes the release's yank and hold: a yank
+	// is of the version, which a resolver would otherwise pick again for the
+	// new file, and a legal hold covers the release, whatever is added to it. A
+	// restore keeps its own record.
 	var in inheritance
 	if u.Repo.Format == config.FormatPyPI && !restore && version != "" {
 		if in, err = s.releaseState(ctx, u.Repo, u.Package, u.Key, version); err != nil {
@@ -641,7 +639,7 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		return refuse(resultRefused, "invalid record", fmt.Errorf("hosted: %w", err), nil)
 	}
 	// The tags the version takes, read from their records under the
-	// package lock (Plan R ruling R9): what it is asked for, and npm's
+	// package lock: what it is asked for, and npm's
 	// latest when the package has none.
 	tags, err := s.publishTags(ctx, u.Repo, u.Package, version, u.Tags)
 	switch {
@@ -686,13 +684,13 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	}
 	// The record is written: the tags' records and the commit go through
 	// even if the client has gone in the meantime, which it will see as a
-	// retry refused or identical (Plan R ruling R38): a client that leaves
+	// retry refused or identical: a client that leaves
 	// is no audit log that cannot be written.
 	cctx := context.WithoutCancel(ctx)
 	// So is each tag's, before anything is committed: a tag whose record
 	// cannot be written stops the publish, and the publish record is
 	// followed by the one that says it did not happen, naming the tags
-	// whose records were written (Plan R ruling R39): the log never shows a
+	// whose records were written: the log never shows a
 	// tag moved to a version that does not exist without the record that
 	// says the version was not published.
 	if n, err := s.auditTags(cctx, u.Caller, repo, u.Package, tags); err != nil {
@@ -710,7 +708,7 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	committed = true // CommitStaged owns tmp from here, and removes it on failure
 	err = s.d.Engine.CommitStaged(cctx, id, tmp, m)
 	// The pages of the package are rendered again, after the commit and
-	// under its lock (Plan Q ruling Q12); a commit that failed half way can
+	// under its lock; a commit that failed half way can
 	// have changed what they show too.
 	s.gens.bump(repo, u.Package)
 	if err != nil {
@@ -738,14 +736,13 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 		if err := s.d.Store.DeleteRecord(cctx, store.TombstoneKey(repo, u.Key)); err != nil {
 			s.log.Warn("tombstone not removed after a publish over it", "repo", repo, "key", u.Key, "err", err)
 		} else {
-			// A tombstone row left behind is stale: the resync removes it
-			// (Plan Q final review I2).
+			// A tombstone row left behind is stale: the resync removes it.
 			s.d.Engine.HostedIndexFailed("delete tombstone", id, s.d.Index.DeleteTombstone(repo, u.Key))
 		}
 	}
 	s.setFull(repo, false)
 	s.uploads.Inc(repo, resultPublished)
-	// The tags land with the version, under its lock (Plan R ruling R9). A
+	// The tags land with the version, under its lock. A
 	// crash before them leaves a version without its tags, which loses
 	// nothing: a packument's latest falls back to the highest version.
 	if err := s.applyTagsLocked(cctx, u.Caller, u.Repo, pointerKind(u.Repo.Format), u.Package, tags); err != nil {
@@ -754,7 +751,7 @@ func (s *Service) Publish(ctx context.Context, u Upload) (*store.Meta, error) {
 	return m, nil
 }
 
-// packageBound is the most a package of a format holds (Plan R ruling R34):
+// packageBound is the most a package of a format holds:
 // its versions, and the bytes of their summaries.
 type packageBound struct {
 	versions     int
@@ -775,8 +772,8 @@ func packageBoundOf(format string) (packageBound, bool) {
 	return packageBound{}, false
 }
 
-// summaryBound is the largest record summary of a format (Plan R ruling
-// R5): npm's render slice, or the 1 KiB of every other.
+// summaryBound is the largest record summary of a format:
+// npm's render slice, or the 1 KiB of every other.
 func summaryBound(format string) int {
 	if format == config.FormatNPM {
 		return store.MaxRecordSummaryNPM
@@ -858,7 +855,7 @@ func copyStaged(dst io.Writer, src io.Reader) (int64, error) {
 // ErrTombstoneConflict, or the error of a store that could not look.
 func (s *Service) tombstoneRoom(ctx context.Context, repo, key string) error {
 	if s.noTombstones(repo) {
-		return nil // no tombstone is ever written (Plan S ruling S2)
+		return nil // no tombstone is ever written
 	}
 	switch err := s.d.Store.RecordConflict(ctx, store.TombstoneKey(repo, key)); {
 	case errors.Is(err, store.ErrConflict):
@@ -872,14 +869,14 @@ func (s *Service) tombstoneRoom(ctx context.Context, repo, key string) error {
 // Tombstoned reports whether a key of a hosted repo was deleted and its
 // tombstone stands (hosted spec §9.3). It reads the record file, which is the
 // truth, never the index (a directory of other tombstones at its path is no
-// tombstone, review I3): an index write can fail or be behind a rebuild, and
+// tombstone): an index write can fail or be behind a rebuild, and
 // a name freed by mistake is a republished release.
 func (s *Service) Tombstoned(ctx context.Context, repo, key string) (bool, error) {
 	if _, err := hostedID(repo, key); err != nil {
 		return false, err
 	}
 	if s.noTombstones(repo) {
-		return false, nil // content-addressed: none stands (Plan S ruling S2)
+		return false, nil // content-addressed: none stands
 	}
 	_, err := s.d.Store.GetRecord(ctx, store.TombstoneKey(repo, key))
 	switch {
@@ -892,7 +889,7 @@ func (s *Service) Tombstoned(ctx context.Context, repo, key string) (bool, error
 }
 
 // PackageFullError is a publish refused because its package holds the most
-// a package of its format may (Plan R ruling R34): Versions when it has as
+// a package of its format may: Versions when it has as
 // many versions as it may (Limit), else its summaries would pass Limit
 // bytes. It is ErrPackageFull.
 type PackageFullError struct {
@@ -912,7 +909,7 @@ func (e *PackageFullError) Error() string {
 func (e *PackageFullError) Unwrap() error { return ErrPackageFull }
 
 // noTombstones reports whether the keys of a hosted repo are content
-// addressed, and so leave no tombstone (hosted spec §9.3, Plan S ruling S2):
+// addressed, and so leave no tombstone (hosted spec §9.3):
 // an OCI digest names its bytes, and the same bytes pushed again after a
 // delete, a BuildKit cache's layer or a re-pushed image, are the same object.
 // Its deletes write none, and its publishes read none: a per-format

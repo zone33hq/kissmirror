@@ -36,7 +36,7 @@ func TestValidName(t *testing.T) {
 	}
 }
 
-// Levels are ordered and spelled read, write, delete (ruling 4).
+// Levels are ordered and spelled read, write, delete.
 func TestLevels(t *testing.T) {
 	if !(None < Read && Read < Write && Write < Delete) {
 		t.Fatal("levels are not ordered")
@@ -69,7 +69,7 @@ func TestLevels(t *testing.T) {
 	}
 }
 
-// The hash format of ruling 2, a round trip, a wrong password and every
+// The password hash format, a round trip, a wrong password and every
 // malformed hash.
 func TestPasswords(t *testing.T) {
 	h, err := hashPassword("correct horse battery", 1000)
@@ -104,14 +104,14 @@ func TestPasswords(t *testing.T) {
 	if !ValidPasswordHash(h) {
 		t.Error("ValidPasswordHash of a real hash is false")
 	}
-	// The production cost is the one of ruling 2.
+	// The production cost is 600,000 iterations.
 	full, err := HashPassword("x")
 	if err != nil || !strings.HasPrefix(full, "pbkdf2-sha256$600000$") {
 		t.Fatalf("HashPassword: %q, %v", full, err)
 	}
 }
 
-// The token format of spec §4.3 and ruling 3: the owner survives, even with
+// The token format of spec §4.3: the owner survives, even with
 // the '_' the name grammar allows, and the id and the hash are the sha256's.
 func TestTokens(t *testing.T) {
 	for _, owner := range []string{"alice", "ci_build", "a", "x_y_z", strings.Repeat("b", 63)} {

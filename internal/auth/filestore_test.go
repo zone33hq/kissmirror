@@ -53,7 +53,7 @@ func everything(s *Snapshot) []any {
 }
 
 // An empty directory gets the layout of spec §5.1, private, and the two
-// built-in groups (ruling 13), which the store reports once for authz to
+// built-in groups, which the store reports once for authz to
 // audit.
 func TestOpenFileStoreCreatesTheLayoutAndTheBuiltinGroups(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "auth")
@@ -65,8 +65,7 @@ func TestOpenFileStoreCreatesTheLayoutAndTheBuiltinGroups(t *testing.T) {
 		}
 	}
 	created := s.Bootstrapped()
-	// Anonymous first: the bootstrap writes it before admins (auth spec
-	// §5.2, final review).
+	// Anonymous first: the bootstrap writes it before admins (auth spec §5.2).
 	if len(created) != 2 || created[0].Name != AnonymousGroup || created[1].Name != AdminsGroup {
 		t.Fatalf("bootstrapped %v", created)
 	}
@@ -96,7 +95,7 @@ func TestOpenFileStoreCreatesTheLayoutAndTheBuiltinGroups(t *testing.T) {
 }
 
 // The first start writes anonymous before admins, each in its own commit
-// (auth spec §5.2, final review): a crash or a full disk after the first
+// (auth spec §5.2): a crash or a full disk after the first
 // write leaves anonymous.json alone, never admins.json alone, which would
 // make the next open non-fresh and recreate anonymous closed, so that an
 // upgraded instance came up refusing every client.
@@ -127,7 +126,7 @@ func TestFirstOpenWritesAnonymousBeforeAdmins(t *testing.T) {
 
 // What an interrupted first start leaves, groups/anonymous.json alone, opens
 // with anonymous still reading every repo and admins recreated (auth spec
-// §5.2, final review): the instance stays open to its clients.
+// §5.2): the instance stays open to its clients.
 func TestInterruptedFirstStartKeepsAnonymousOpen(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "auth")
 	if err := os.MkdirAll(filepath.Join(dir, "groups"), 0o700); err != nil {
@@ -181,7 +180,7 @@ func TestMissingAnonymousInStoredWithRecords(t *testing.T) {
 	if b := s2.Bootstrapped(); len(b) != 1 || b[0].Name != AnonymousGroup {
 		t.Fatalf("bootstrapped: %v, want [anonymous]", b)
 	}
-	// And the start can warn that it came back closed (final review).
+	// And the start can warn that it came back closed.
 	if !s2.AnonymousClosed() {
 		t.Fatal("AnonymousClosed is false after a closed recreation")
 	}
@@ -198,7 +197,7 @@ func TestMissingAnonymousInStoredWithRecords(t *testing.T) {
 
 	// A store that holds only custom groups (no users, SAs, tokens, or
 	// built-in groups) is not fresh either: both built-in groups come back
-	// closed (spec §5.2, task review).
+	// closed (spec §5.2).
 	t.Run("only custom group", func(t *testing.T) {
 		dir2 := t.TempDir()
 		s3 := openStore(t, dir2)
@@ -574,8 +573,7 @@ func TestImportValidatesEverythingFirst(t *testing.T) {
 	}
 }
 
-// Last use is kept in memory and written by FlushTokenUses, later uses only
-// (ruling 7).
+// Last use is kept in memory and written by FlushTokenUses, later uses only.
 func TestTokenUses(t *testing.T) {
 	dir := t.TempDir()
 	s := openStore(t, dir)
@@ -618,7 +616,7 @@ func TestTokenUses(t *testing.T) {
 }
 
 // Revert gives the change that takes a snapshot back to an earlier one:
-// what authz applies when an audit record cannot be written (ruling 8).
+// what authz applies when an audit record cannot be written.
 func TestRevert(t *testing.T) {
 	s := openStore(t, t.TempDir())
 	_, tok := newToken(t, "alice")

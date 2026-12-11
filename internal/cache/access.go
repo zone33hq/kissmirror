@@ -26,7 +26,7 @@ type Stamps struct {
 		// inflight is the last batch Drain took, which Peek still reads
 		// until the worker says it is in the index (Applied) or gives it
 		// back (Restore): the blob collection must not see a stamp vanish
-		// between the two (Plan S ruling S87).
+		// between the two.
 		inflight map[store.ID]*stamp
 	}
 }
@@ -112,8 +112,7 @@ func (s *Stamps) Drain() []index.Access {
 }
 
 // Applied says that the batch Drain returned last is in the index, where
-// the blob collection reads it: Peek no longer needs to (Plan S ruling
-// S87).
+// the blob collection reads it: Peek no longer needs to.
 func (s *Stamps) Applied() {
 	for i := range s.shards {
 		shard := &s.shards[i]
@@ -126,7 +125,7 @@ func (s *Stamps) Applied() {
 // Peek returns the latest access recorded for an object and not yet in the
 // index: since the last Drain, or in the batch it took until that is
 // Applied; the zero time for none. The blob collection of hosted oci repos
-// reads it with the index's last access (Plan S rulings S33, S87), so that
+// reads it with the index's last access, so that
 // a layer a client was told about seconds ago, whose stamp the statistics
 // worker has not written yet, or is writing, is not collected.
 func (s *Stamps) Peek(id store.ID) time.Time {

@@ -257,8 +257,8 @@ func TestAuthFailuresAreLimited(t *testing.T) {
 }
 
 // An attempt the limiter refuses outright, with too many already waiting
-// from its address, is answered 429 and counted, never audited (fix wave
-// I3): a client hammering with bad tokens costs the audit file nothing more
+// from its address, is answered 429 and counted, never audited:
+// a client hammering with bad tokens costs the audit file nothing more
 // once it is queued out.
 func TestAuthLimitedAttemptsAreCountedNotAudited(t *testing.T) {
 	g := newRig(t, func(o *rigOptions) { o.Auth = true })
@@ -644,7 +644,7 @@ func TestAuthGuidesShowReadableRepos(t *testing.T) {
 }
 
 // A blob a closed repo brought into the shared tree is not served by digest
-// through a repo its reader can read (auth spec §16, amendment C1): the
+// through a repo its reader can read (auth spec §16 as amended): the
 // open repo links the bytes only once its own registry has confirmed the
 // digest with a HEAD, and answers 404 while it has not. The registry is
 // never asked for the bytes a second time.
@@ -689,8 +689,8 @@ func TestAuthABlobOfAClosedRepoIsNotReadThroughAnother(t *testing.T) {
 	}
 }
 
-// A request of the admin UI names the person signed in, not anonymous (fix
-// wave M1): the UI knows the session, the front door wrote the line, and
+// A request of the admin UI names the person signed in, not anonymous:
+// the UI knows the session, the front door wrote the line, and
 // authz.NoteSession is how the one tells the other. Nothing changes for the
 // request's rights: the note is for the line.
 func TestAuthRequestLineNamesTheSession(t *testing.T) {
@@ -709,7 +709,7 @@ func TestAuthRequestLineNamesTheSession(t *testing.T) {
 }
 
 // An Authorization header that is there but empty, or there twice, is an
-// invalid credential, never an anonymous request (§6.1, fix wave M4): a
+// invalid credential, never an anonymous request (§6.1): a
 // proxy that blanks the header, or a client that sends one of its own beside
 // a proxy's, must not be read as nobody. Neither reaches a format.
 func TestAuthEmptyOrRepeatedAuthorizationIsInvalid(t *testing.T) {
@@ -750,8 +750,8 @@ func TestAuthEmptyOrRepeatedAuthorizationIsInvalid(t *testing.T) {
 
 // A client that still sends the credential it sent to Nexus, a password or
 // another tool's token, is served as anonymous while anonymous reads what it
-// asks for (auth spec §6.1 as amended, final review; §2: nothing breaks on
-// upgrade): counted invalid and named on the request line, but neither
+// asks for (auth spec §6.1 as amended; §2: nothing breaks on upgrade):
+// counted invalid and named on the request line, but neither
 // audited nor held by the limiter, since it is no attempt at a token. Where
 // anonymous lacks the level it keeps its 401, and a token-shaped credential
 // that fails keeps its 401 everywhere.
@@ -851,8 +851,8 @@ func TestAuthNonTokenCredentialsOnAnOpenInstance(t *testing.T) {
 	})
 }
 
-// A path alias is decided as the repo it routes to (auth spec §6.2, final
-// review, Review Focus 2): an alias of a closed repo asks for a token, and a
+// A path alias is decided as the repo it routes to (auth spec §6.2):
+// an alias of a closed repo asks for a token, and a
 // reader's token reads through it.
 func TestAuthAnAliasIsDecidedAsItsRepo(t *testing.T) {
 	g := newRig(t, func(o *rigOptions) {

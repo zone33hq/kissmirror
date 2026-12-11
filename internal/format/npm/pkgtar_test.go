@@ -92,7 +92,7 @@ func fixtureTarball(t testing.TB, file string) []byte {
 }
 
 // TestTheTarballsNPMPNPMAndYarnPack reads the tarballs of the captured
-// publishes (survey §3): npm 11, pnpm 12 and yarn berry 4.
+// publishes: npm 11, pnpm 12 and yarn berry 4.
 func TestTheTarballsNPMPNPMAndYarnPack(t *testing.T) {
 	for file, want := range map[string]TarFacts{
 		"npm-demo-lib.json":   {Name: "demo-lib", Version: "2.0.2", FileCount: 3, UnpackedSize: 123},
@@ -224,7 +224,7 @@ func wantRefusal(t *testing.T, err error, want string) {
 	}
 }
 
-// TestTarballRefusals proves each refusal of ruling R16 with its own
+// TestTarballRefusals proves each refusal of a tarball with its own
 // tarball.
 func TestTarballRefusals(t *testing.T) {
 	ok := pkgJSON(`{"name":"a","version":"1.0.0"}`)
@@ -264,8 +264,8 @@ func gzipOf(t testing.TB, b []byte) []byte {
 }
 
 // sparseTarball is a tarball with a PAX 1.0 sparse entry, which archive/tar
-// reads as a file of 1 GiB of holes from 512 bytes of archive (the Plan L
-// lesson): refused before any of it is read.
+// reads as a file of 1 GiB of holes from 512 bytes of archive: refused
+// before any of it is read.
 func sparseTarball(t testing.TB) []byte {
 	t.Helper()
 	var raw bytes.Buffer
@@ -410,8 +410,8 @@ func gzipTail(t testing.TB, raw *bytes.Buffer, zw *gzip.Writer, tw *tar.Writer) 
 	return raw.Bytes()
 }
 
-// TestCheckComparesNameExactlyAndVersionCleaned is ruling R7 with the
-// survey's §3.6 capture: package.json keeps the version as written.
+// TestCheckComparesNameExactlyAndVersionCleaned checks Check with the
+// versions npm was seen to pack: package.json keeps the version as written.
 func TestCheckComparesNameExactlyAndVersionCleaned(t *testing.T) {
 	for _, raw := range []string{"v3.0.1", " 3.0.1 ", "=3.0.1", "3.0.1+b1", "3.0.1"} {
 		f := &TarFacts{Name: "@corp/lib", Version: raw}

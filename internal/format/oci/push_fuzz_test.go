@@ -13,10 +13,10 @@ import (
 	"testing"
 )
 
-// The fuzz targets of the push parsers (Plan S ruling S23). Each checks,
+// The fuzz targets of the push parsers. Each checks,
 // besides its invariants, that the work an input costs is bounded by the
 // input: what it allocates is at most a constant and a small multiple of
-// its size (Plan Q's lesson: a METADATA of 1 KB once cost 3.6 GiB).
+// its size (a pypi METADATA of 1 KB once cost 3.6 GiB).
 
 // allocatedBy is what fn allocates, in bytes. The fuzz engine runs one
 // input at a time in each worker, so the count is fn's, but for the
@@ -66,7 +66,7 @@ func goDigests(ds []goDescriptor) []string {
 	return out
 }
 
-// FuzzOCIManifest holds ParseManifest to ruling S8 over any body and
+// FuzzOCIManifest holds ParseManifest to its bounds over any body and
 // Content-Type: it refuses with an *Error of MANIFEST_INVALID or
 // DIGEST_INVALID, or accepts a manifest within every bound, whose
 // references are the ones a Go client reads from the same bytes, so that
@@ -94,7 +94,7 @@ func FuzzOCIManifest(f *testing.F) {
 			var e *Error
 			if !errors.As(err, &e) || (e.Code != CodeManifestInvalid && e.Code != CodeDigestInvalid) ||
 				(e.StatusCode() != 400 && e.StatusCode() != 413) {
-				t.Fatalf("%v is not a refusal of ruling S8", err)
+				t.Fatalf("%v is not one of ParseManifest's refusals", err)
 			}
 			return
 		}

@@ -28,7 +28,7 @@ var (
 	// cannot be decoded, or names another object. It wraps ErrNotFound, so
 	// that a proxy object with such a sidecar is simply fetched again; what
 	// it buys is the hosted upload, which must not take the key of an
-	// original it cannot read for a free one (Plan P re-review N1).
+	// original it cannot read for a free one.
 	ErrUnreadable = fmt.Errorf("%w: the sidecar cannot be read", ErrNotFound)
 	// ErrConflict means the object cannot be stored because its path is
 	// both a file and a directory (spec §4.3). The caller serves it
@@ -147,7 +147,7 @@ type Store interface {
 	// that digest, referenced or not. It is a look, not a check: LinkBlob
 	// still decides whether the file is the blob. The engine asks it before
 	// it asks a registry to confirm a digest, so that a blob held nowhere
-	// costs no request (auth spec §16, amendment C1).
+	// costs no request (auth spec §16 as amended).
 	HasBlob(ctx context.Context, hex string) (bool, error)
 	// BlobReferences counts the reference sidecars of a blob across every
 	// repo and upstream. Zero after a Delete of a reference means that the

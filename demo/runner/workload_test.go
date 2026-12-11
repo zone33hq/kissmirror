@@ -116,7 +116,7 @@ func TestLoadWorkloadsErrors(t *testing.T) {
 		{"bad yaml", func(t *testing.T, root string) {
 			writeWorkload(t, root, "raw", "format: [raw\n")
 		}, "raw/workload.yaml"},
-		// R2: a row's figures are per format, so a list of repos would be a
+		// A row's figures are per format, so a list of repos would be a
 		// promise the runner cannot keep. It is refused like any unknown key.
 		{"unknown key", func(t *testing.T, root string) {
 			writeWorkload(t, root, "pypi", "format: pypi\nrepos: [pypi]\n")

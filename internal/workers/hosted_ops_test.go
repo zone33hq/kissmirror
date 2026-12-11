@@ -69,8 +69,8 @@ func keepDays(n int) []config.RetentionRule {
 }
 
 // Retention runs in the nightly pass only, after the three rules, as the
-// system: never in a pass for the disk or for max_size (Plan P ruling R17),
-// nor in `admin cleanup`, which is cleanup only (review M4); its deletions
+// system: never in a pass for the disk or for max_size,
+// nor in `admin cleanup`, which is cleanup only; its deletions
 // leave tombstones and are in the report.
 func TestRetentionRunsInTheNightlyPassOnly(t *testing.T) {
 	g := newHostedRig(t)
@@ -291,7 +291,7 @@ func (d danglingStub) DanglingPointers(_ context.Context, repo *config.Repo) ([]
 
 // The early warning: free space within a tenth of the disk above min_free
 // while hosted bytes exceed proxy bytes raises one event, for admins, listing
-// the hosted repos by size; one more when it ends (Plan P ruling R22).
+// the hosted repos by size; one more when it ends.
 func TestDiskWarnsEarlyWhenHostedReposFillIt(t *testing.T) {
 	g := newHostedRig(t)
 	g.cfg.Repos = append(g.cfg.Repos, &config.Repo{Name: "small", Type: config.TypeHosted, Format: config.FormatRaw})
@@ -320,7 +320,7 @@ func TestDiskWarnsEarlyWhenHostedReposFillIt(t *testing.T) {
 	if warned != 1 {
 		t.Fatalf("%d warnings, want one per state change", warned)
 	}
-	// Hysteresis (review M10): out of the tenth but under a fifth above
+	// Hysteresis: out of the tenth but under a fifth above
 	// min_free it stays, and so it does back and forth across the line;
 	// above the fifth, it ends, once.
 	for _, free := range []uint64{15500, 17000, 14000, 24000} {
@@ -390,7 +390,7 @@ func TestReconcileKeepsAHostedObjectThatLostItsStamp(t *testing.T) {
 	}
 }
 
-// read_only freezes a hosted repo, retention included (review I6): the
+// read_only freezes a hosted repo, retention included: the
 // nightly pass skips it with a note in its report and no audit record, and a
 // pass asked for by hand is refused, ErrInvalid.
 func TestRetentionSkipsAReadOnlyRepo(t *testing.T) {
@@ -425,7 +425,7 @@ func TestRetentionSkipsAReadOnlyRepo(t *testing.T) {
 	}
 }
 
-// Reconcile is tombstone-aware (review M2): a hosted key whose bytes are
+// Reconcile is tombstone-aware: a hosted key whose bytes are
 // gone and whose tombstone names the same sha256 was deleted, the delete cut
 // short by a crash (its sidecar left, or only its row): what is left goes,
 // logged, and it is no data loss. A tombstone of other bytes is no excuse:
@@ -501,7 +501,7 @@ func TestReconcileFinishesADeleteACrashCutShort(t *testing.T) {
 // A hosted object whose sidecar can no longer be read, while its bytes and
 // its row are still there, is reported once, as an unreadable sidecar by the
 // walk of phase 3: phase 2 does not also count it missing, and nothing of it
-// is removed (hosted spec §11, Plan P fix round 2).
+// is removed (hosted spec §11).
 func TestReconcileCountsAnUnreadableSidecarOnce(t *testing.T) {
 	g := newHostedRig(t)
 	id := g.putHosted("releases", "dir/garbled.tgz", 10)
@@ -587,12 +587,12 @@ func (g *rig) dropSidecar(id store.ID) (object string) {
 }
 
 // A published hosted object whose sidecar is gone while its bytes and its
-// row are there is an original, not an unanswered upload (Plan P Task 9
-// review I1, hosted spec §14): with no tombstone, a tombstone of other
-// bytes, or a tombstone older than its publish, reconcile keeps the bytes
-// and the row, counts it as hosted_no_sidecar, not as missing, in one event
-// for the repo, and logs the key with what repairs it. An object without a
-// sidecar and without a row, an upload never answered, still goes.
+// row are there is an original, not an unanswered upload (hosted spec §14):
+// with no tombstone, a tombstone of other bytes, or a tombstone older than its
+// publish, reconcile keeps the bytes and the row, counts it as
+// hosted_no_sidecar, not as missing, in one event for the repo, and logs the
+// key with what repairs it. An object without a sidecar and without a row, an
+// upload never answered, still goes.
 func TestReconcileKeepsAPublishedHostedObjectThatLostItsSidecar(t *testing.T) {
 	g := newHostedRig(t)
 	noTombstone := g.putHosted("releases", "a/no-tombstone.tgz", 10)
@@ -639,8 +639,7 @@ func TestReconcileKeepsAPublishedHostedObjectThatLostItsSidecar(t *testing.T) {
 			continue
 		}
 		n++
-		// The gauge reads 0 for them: the event does not point at it (Plan
-		// P final review F3).
+		// The gauge reads 0 for them: the event does not point at it.
 		want := "releases: 3 published hosted objects have lost their sidecar, kept and not served; the log names their keys, restore their sidecars from a backup, then run kissmirror index restamp if the copy lost its times"
 		if e.Message != want || e.Level != "warn" {
 			t.Errorf("event %+v", e)
@@ -672,8 +671,8 @@ func TestReconcileKeepsAPublishedHostedObjectThatLostItsSidecar(t *testing.T) {
 
 // A delete that removed the sidecar and stopped there, its bytes and its
 // row left behind its tombstone, is finished by reconcile when the tombstone
-// names the row's sha256 and is no older than the publish (Plan P Task 9
-// review I1): the bytes and the row go, the tombstone stays, and it is
+// names the row's sha256 and is no older than the publish:
+// the bytes and the row go, the tombstone stays, and it is
 // neither a loss nor a kept object. Phase 2 does not report its present
 // bytes as gone.
 func TestReconcileFinishesADeleteCutShortAfterItsSidecar(t *testing.T) {
@@ -715,8 +714,8 @@ func TestReconcileFinishesADeleteCutShortAfterItsSidecar(t *testing.T) {
 
 // An index that cannot give a row in phase 3 costs that one file: it is
 // counted as an error and kept, and the walk goes on to the rest of the
-// store (Plan P Task 9 review Minor 1), for a hosted sidecar without its
-// object and for a hosted object without its sidecar alike.
+// store, for a hosted sidecar without its object and for a hosted object
+// without its sidecar alike.
 func TestReconcileWalksOnWhenTheIndexCannotGiveAHostedRow(t *testing.T) {
 	g := newHostedRig(t)
 	lost := g.putHosted("releases", "a/lost.tgz", 10)
@@ -770,7 +769,7 @@ func TestReconcileWalksOnWhenTheIndexCannotGiveAHostedRow(t *testing.T) {
 }
 
 // Reconcile removes an unanswered hosted upload through the hosted service,
-// under the key's package lock (Plan P final review I2): while a publish of
+// under the key's package lock: while a publish of
 // the key holds that lock, the pass waits, and the bytes stay; once it is
 // free, the upload goes.
 func TestReconcileRemovesAnUnansweredUploadUnderItsPackageLock(t *testing.T) {
@@ -821,7 +820,7 @@ func age(t *testing.T, path string, d time.Duration) {
 
 // After a rebuild, a published hosted object that lost its sidecar before
 // the rebuild has no row either (a rebuild indexes described objects only),
-// and it is not an unanswered upload for that (Plan P final review I1):
+// and it is not an unanswered upload for that:
 // bytes older than the index's build are kept and reported, unless their
 // tombstone names their sha256 and is no older than them, which finishes
 // the delete a crash cut short. Bytes newer than the build, with neither

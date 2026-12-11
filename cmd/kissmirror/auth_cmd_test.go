@@ -84,7 +84,7 @@ func TestUserPasswords(t *testing.T) {
 		}
 	}
 	// The admin socket acts as root, the recovery path, which the last-admin
-	// rule does not hold (§4.2 as amended, I7): the operator can disable the
+	// rule does not hold (§4.2 as amended): the operator can disable the
 	// last admin, and enable them again.
 	for _, args := range [][]string{{"user", "disable", "alice"}, {"user", "enable", "alice"}} {
 		if code, _, errs := authRun(in, args...); code != 0 {
@@ -182,7 +182,7 @@ func TestIdentityCommands(t *testing.T) {
 	if code, out, _ := authRun(in, "audit", "verify"); code != 0 || !strings.HasPrefix(out, "ok: ") {
 		t.Fatalf("verify: %d %s", code, out)
 	}
-	// The revocation's confirmation says what changed (final review).
+	// The revocation's confirmation says what changed.
 	if code, out, errs := authRun(in, "group", "revoke", "builders", "gone"); code != 0 || strings.TrimSpace(errs) != "group builders no longer has a grant on gone" {
 		t.Fatalf("group revoke: %d %q %s", code, out, errs)
 	}
@@ -226,7 +226,7 @@ func TestOfflineVerifyAndCheck(t *testing.T) {
 }
 
 // A log whose first lines were deleted still chains from what is left, and
-// verify says the start is missing (fix wave I2): not that the chain breaks
+// verify says the start is missing: not that the chain breaks
 // after the records it checked, which all hold. Offline and through the
 // admin socket alike.
 func TestVerifyNamesAMissingStart(t *testing.T) {

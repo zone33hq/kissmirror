@@ -2,12 +2,12 @@
 // from many concurrent clients, with a mix of small metadata files and large
 // files, over plain HTTP and over HTTPS.
 //
-// It is a separate program rather than a sub-command of the product binary
-// (plan D, ruling 8): a benchmark client has no business in the binary users
-// install, and keeping it out means it can grow flags without growing
-// `kissmirror --help`. `make bench` builds it to bin/loadgen and runs it
-// against a loopback instance; bench/scaleway/run.sh cross-compiles the same
-// program and runs it from the client VM against the server VM.
+// It is a separate program rather than a sub-command of the product binary: a
+// benchmark client has no business in the binary users install, and keeping it
+// out means it can grow flags without growing `kissmirror --help`. `make bench`
+// builds it to bin/loadgen and runs it against a loopback instance;
+// bench/scaleway/run.sh cross-compiles the same program and runs it from the
+// client VM against the server VM.
 //
 // Two phases:
 //

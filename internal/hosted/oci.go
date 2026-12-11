@@ -21,30 +21,30 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// The hosted side of OCI (hosted spec §8.4, Plan S). A layer or a config of
+// The hosted side of OCI (hosted spec §8.4). A layer or a config of
 // a hosted oci repo is a blob reference, blobs/sha256/<hex>, in the repo's
-// _hosted slot, whose bytes are the shared tree's (Plan S ruling S1): one
+// _hosted slot, whose bytes are the shared tree's: one
 // reference per repo, whatever image pushed it, since the repo is the
 // permission boundary. A manifest is stored under
 // manifests/<image>/-/sha256/<hex>, the proxy's key shape ("-" is no segment
 // of an image name, so no other image's keys start there), with its image as
 // its record's package and its digest, sha256:<hex>, as its version. A tag
 // is a pointer of the kind store.RecordTags, whose scope is the image and
-// whose target is the digest (R's pointer API, Plan R ruling R9).
+// whose target is the digest (the pointer API).
 //
 // Only sha256 is stored (the store's blob tree is sha256 only): a digest of
-// another algorithm is refused as invalid (Plan S ruling S1). Nothing that
+// another algorithm is refused as invalid. Nothing that
 // names a digest, an image or a tag is canonicalised: what is not written as
 // the grammar writes it (upper-case hex, an upper-case image, "SHA256:") is
-// refused, so that no name can be spelt two ways (the Plan Q lesson).
+// refused, so that no name can be spelt two ways.
 //
-// This package parses no manifest: the oci format does (Plan S lane B), and
+// This package parses no manifest: the oci format does, and
 // hands what it read as an OCIManifest. What a manifest references is kept
 // in its record's summary, which its index row carries: the blob collection
 // marks from it, retention and deletes read the children and the subject
-// from it, and the referrers API answers from it (Plan S rulings S6, S11).
+// from it, and the referrers API answers from it.
 //
-// The locks (Plan S ruling S5), in the order every path takes them: the
+// The locks, in the order every path takes them: the
 // image's package lock (a manifest, its tags), then the repo's blob
 // collection lock (PackageLock(repo, "_gc"), which no image name can be:
 // names start with a letter or a digit), then a layer's package lock
@@ -63,13 +63,13 @@ const (
 	ociSHA256    = "sha256:"
 	ociBlobs     = "blobs/sha256/"
 	ociGCPackage = "_gc"
-	// ociBlobPackage prefixes a layer's key to make its package lock's name
-	// (Plan S ruling S5): "blobs/sha256/<hex>" is a valid image name, whose
-	// lock a manifest PUT takes before the collection lock, which the
-	// collection takes before a layer's: the two must never be one lock.
+	// ociBlobPackage prefixes a layer's key to make its package lock's name:
+	// "blobs/sha256/<hex>" is a valid image name, whose lock a manifest PUT
+	// takes before the collection lock, which the collection takes before a
+	// layer's: the two must never be one lock.
 	ociBlobPackage = "_"
-	// MaxOCIManifest is the largest manifest a hosted repo takes (Plan S
-	// ruling S8): 4 MiB, what the distribution spec says a registry should
+	// MaxOCIManifest is the largest manifest a hosted repo takes:
+	// 4 MiB, what the distribution spec says a registry should
 	// accept.
 	MaxOCIManifest = 4 << 20
 	// maxOCIImage is the longest image name (the distribution spec's 255
@@ -78,24 +78,24 @@ const (
 	// maxOCITag is the longest tag, the distribution grammar's.
 	maxOCITag = 128
 	// maxOCIAnnotations bounds a manifest's annotations as its record keeps
-	// them (Plan S ruling S11): the referrers API returns a referrer's.
+	// them: the referrers API returns a referrer's.
 	maxOCIAnnotations = 16 << 10
 	// maxOCIMediaType bounds a media type or an artifact type (RFC 6838's
 	// 127 bytes per part, and a suffix).
 	maxOCIMediaType = 255
-	// OCIBlobGrace is how long a layer no manifest references is kept (Plan
-	// S ruling S6): a push sends its layers before its manifest, and an
+	// OCIBlobGrace is how long a layer no manifest references is kept:
+	// a push sends its layers before its manifest, and an
 	// interrupted one is resumed within the day.
 	OCIBlobGrace = 24 * time.Hour
 	// ociPage is how many manifest rows are read at a time: their summaries
 	// may be 64 KiB each.
 	ociPage = 100
 	// ociUntaggedRoom is what a summary keeps free for the untagged_at a tag
-	// move writes into it later (Plan S ruling S13).
+	// move writes into it later.
 	ociUntaggedRoom = 64
 )
 
-// maxOCIImageTags is the most tags an image holds (Plan S ruling S84): CI
+// maxOCIImageTags is the most tags an image holds: CI
 // images keep a tag per commit, more than npm's 1,000 dist-tags, and every
 // read of an image's tags (tags/list, a delete's graph, retention) is
 // bounded by it. A variable, so that a test can lower it.
@@ -113,28 +113,27 @@ var (
 	ErrOCITag      = fmt.Errorf("%w: invalid tag", ErrInvalid)
 	ErrOCIDigest   = fmt.Errorf("%w: invalid digest", ErrInvalid)
 	ErrOCIManifest = fmt.Errorf("%w: invalid manifest", ErrInvalid)
-	// ErrOCITooManyTags is a new tag of an image that holds maxOCIImageTags
-	// (Plan S ruling S84): 400 DENIED.
+	// ErrOCITooManyTags is a new tag of an image that holds maxOCIImageTags:
+	// 400 DENIED.
 	ErrOCITooManyTags = fmt.Errorf("%w: too many tags", ErrInvalid)
 	// ErrOCIBlobUnknown is a manifest one of whose config or layers the
-	// repo does not hold (a reference of its own, never another repo's
-	// bytes: Plan S ruling S8), as an *OCIMissingError.
+	// repo does not hold (a reference of its own, never another repo's bytes),
+	// as an *OCIMissingError.
 	ErrOCIBlobUnknown = errors.New("hosted: a blob the manifest references is not in the repo")
 	// ErrOCIManifestUnknown is an index one of whose manifests the image
 	// does not hold, or a tag set to a manifest it does not hold, as an
 	// *OCIMissingError.
 	ErrOCIManifestUnknown = errors.New("hosted: a manifest it references is not in the image")
 	// ErrImmutableTag is a tag that immutable_tags covers, moved to another
-	// digest or removed by a client (Plan S ruling S10), as an
+	// digest or removed by a client, as an
 	// *ImmutableTagError.
 	ErrImmutableTag = errors.New("hosted: the tag is immutable")
 	// ErrReferenced is a manifest delete refused because an index of the
-	// image references it (Plan S ruling S14), as a *ReferencedError: a
+	// image references it, as a *ReferencedError: a
 	// delete must not break a multi-arch image.
 	ErrReferenced = errors.New("hosted: an index of the image references the manifest")
 	// ErrOCIUnsupported is a delete of a layer: layers go by the blob
-	// collection only, once no manifest of the repo references them (Plan
-	// S ruling S14).
+	// collection only, once no manifest of the repo references them.
 	ErrOCIUnsupported = errors.New("hosted: a layer is never deleted by itself: it goes once no manifest references it")
 )
 
@@ -179,8 +178,8 @@ func (e *ReferencedError) Error() string {
 
 func (e *ReferencedError) Unwrap() error { return ErrReferenced }
 
-// OCIManifest is what the oci format read from a manifest's body (Plan S
-// ruling S8), the parts this package keeps and checks: its media type (the
+// OCIManifest is what the oci format read from a manifest's body,
+// the parts this package keeps and checks: its media type (the
 // Content-Type it was pushed with, which the body's own, if any, equals),
 // its artifactType, its config, layers and child manifests, its subject and
 // its annotations. Every digest is sha256:<64 lower-case hex>.
@@ -206,8 +205,8 @@ type OCIDescriptor struct {
 	Platform  string
 }
 
-// ociFormat is the record's format document of a manifest (Plan S ruling
-// S11): what it is, what it says of itself, and its children's platforms.
+// ociFormat is the record's format document of a manifest:
+// what it is, what it says of itself, and its children's platforms.
 type ociFormat struct {
 	MediaType       string            `json:"media_type"`
 	ArtifactType    string            `json:"artifact_type,omitempty"`
@@ -218,12 +217,11 @@ type ociFormat struct {
 	Platforms       map[string]string `json:"platforms,omitempty"`
 }
 
-// ociSummary is a manifest's record summary, which its index row carries
-// (Plan S ruling S11): its media type, the artifact type the referrers API
-// answers (the manifest's artifactType, else its config's media type), its
-// subject, the hex digests of its config and layers (Blobs) and of its
-// child manifests (Children), its annotations when it has a subject, and
-// when it lost its last tag (Plan S ruling S13).
+// ociSummary is a manifest's record summary, which its index row carries: its
+// media type, the artifact type the referrers API answers (the manifest's
+// artifactType, else its config's media type), its subject, the hex digests of
+// its config and layers (Blobs) and of its child manifests (Children), its
+// annotations when it has a subject, and when it lost its last tag.
 type ociSummary struct {
 	MediaType    string            `json:"media_type"`
 	ArtifactType string            `json:"artifact_type,omitempty"`
@@ -248,11 +246,11 @@ func parseOCISummary(doc string) (ociSummary, error) {
 }
 
 // validOCIImage reports whether name is an image name of the distribution
-// grammar (Plan S ruling S9): segments of lower-case letters and digits
+// grammar: segments of lower-case letters and digits
 // joined by ".", "_", "__" or runs of "-", separated by "/", at most 255
 // bytes, each segment at most store.MaxSegment (250) bytes, since it is a
-// segment of the image's keys, which the store would refuse (Plan S ruling
-// S83; oci.CheckPushName says the same). A segment that ends in ".json" is
+// segment of the image's keys, which the store would refuse (oci.CheckPushName
+// says the same). A segment that ends in ".json" is
 // refused too: its tags' records (records/<repo>/tags/<image>/<tag>.json)
 // would collide with the tag of its parent image that has that name.
 func validOCIImage(name string) bool {
@@ -296,7 +294,7 @@ func validOCISegment(seg string) bool {
 
 // validOCITag reports whether tag is a tag of the distribution grammar:
 // [A-Za-z0-9_][A-Za-z0-9._-]{0,127}. Tags are case-sensitive, and no case
-// folding is checked (Plan S ruling S26): the store refuses a filesystem
+// folding is checked: the store refuses a filesystem
 // that folds case, and a record of another spelling is refused where it is
 // read (pointerTarget).
 func validOCITag(tag string) bool {
@@ -316,7 +314,7 @@ func validOCITag(tag string) bool {
 }
 
 // ParseOCIDigest returns the hex of a digest sha256:<64 lower-case hex>, or
-// ErrOCIDigest: another algorithm (sha512 is not stored, Plan S ruling S1),
+// ErrOCIDigest: another algorithm (sha512 is not stored),
 // upper-case hex or anything else.
 func ParseOCIDigest(digest string) (string, error) {
 	h, ok := strings.CutPrefix(digest, ociSHA256)
@@ -363,8 +361,8 @@ func ociManifestOfKey(key string) (image, hex string, ok bool) {
 	return image, h, true
 }
 
-// ociPackage is the package of a key of a hosted oci repo (Plan S ruling
-// S5): a manifest's image, a layer's own "_blobs/sha256/<hex>", the key
+// ociPackage is the package of a key of a hosted oci repo:
+// a manifest's image, a layer's own "_blobs/sha256/<hex>", the key
 // itself for anything else.
 func ociPackage(key string) string {
 	if image, _, ok := ociManifestOfKey(key); ok {
@@ -376,7 +374,7 @@ func ociPackage(key string) string {
 	return key
 }
 
-// OCITagUnit is the retention unit of a tag (Plan S ruling S12),
+// OCITagUnit is the retention unit of a tag,
 // "<image>:<tag>", and OCIDigestUnit that of a manifest by its digest,
 // "<image>@sha256:<hex>": what holds, deletes and the plan name.
 func OCITagUnit(image, tag string) string { return image + ":" + tag }
@@ -423,7 +421,7 @@ func immutable(repo *config.Repo, tag string) bool {
 
 // OCIBlobUpload is one layer or config arriving for a hosted oci repo: its
 // digest, as the client named it, and its bytes, a body to stream or a
-// session's file already received whole (Plan S ruling S4).
+// session's file already received whole.
 type OCIBlobUpload struct {
 	Repo   *config.Repo
 	Digest string
@@ -442,8 +440,8 @@ type OCIBlobUpload struct {
 // against the digest once they are staged (ErrOCIDigest, audited), under the
 // layer's own package lock. A digest the repo holds already answers
 // ErrIdentical with its sidecar, which the format answers 201 as for a new
-// one, and is a use of it, noted under the layer's lock (Plan S ruling
-// S87). No tombstone is read or written (Plan S ruling S2).
+// one, and is a use of it, noted under the layer's lock.
+// No tombstone is read or written.
 func (s *Service) PublishBlob(ctx context.Context, u OCIBlobUpload) (*store.Meta, error) {
 	if err := s.ociRepo(u.Repo); err != nil {
 		if u.Staged != nil {
@@ -473,7 +471,7 @@ func (s *Service) PublishBlob(ctx context.Context, u OCIBlobUpload) (*store.Meta
 			}
 			return Resolved{Key: key, Package: pkg}, nil
 		},
-		// The same layer again is a use (Plan S rulings S33, S87), noted
+		// The same layer again is a use, noted
 		// under the layer's lock, which the sweep takes to look again.
 		Touch: func() { s.TouchOCIBlob(u.Repo.Name, h) },
 	}
@@ -519,7 +517,7 @@ func (s *Service) MountBlob(ctx context.Context, c authz.Caller, repo, from *con
 	switch {
 	case err == nil:
 		s.uploads.Inc(repo.Name, resultIdentical)
-		// A use (Plan S ruling S87), under the layer's lock.
+		// A use, under the layer's lock.
 		s.TouchOCIBlob(repo.Name, h)
 		return existing, ErrIdentical
 	case errors.Is(err, store.ErrUnreadable):
@@ -583,7 +581,7 @@ func (s *Service) MountBlob(ctx context.Context, c authz.Caller, repo, from *con
 }
 
 // OCIManifestUpload is one manifest arriving for an image of a hosted oci
-// repo (Plan S ruling S8): its bytes as pushed, whole (at most
+// repo: its bytes as pushed, whole (at most
 // MaxOCIManifest), what the oci format read from them, and the tag or the
 // digest the PUT named.
 type OCIManifestUpload struct {
@@ -606,8 +604,8 @@ type OCIPublished struct {
 }
 
 // PublishManifest stores a manifest of an image of a hosted oci repo and,
-// pushed by tag, points the tag at it (hosted spec §8.4, Plan S rulings S8,
-// S10, S11). Its digest is its bytes' sha256, which a PUT by digest must
+// pushed by tag, points the tag at it (hosted spec §8.4).
+// Its digest is its bytes' sha256, which a PUT by digest must
 // name (ErrOCIDigest). Under the image's lock, then the repo's blob
 // collection lock, every config and layer must be the repo's and every
 // child manifest the image's (an *OCIMissingError), its subject need not
@@ -616,7 +614,7 @@ type OCIPublished struct {
 // A tag that immutable_tags covers and that points to another digest is
 // refused (*ImmutableTagError, audited tag.set refused): the manifest by
 // digest stays stored, as helm and buildx push by digest first. Refusals
-// are audited; nothing reads the index (Plan S ruling S7), so that pushes
+// are audited; nothing reads the index, so that pushes
 // work while the hosted index is stale.
 func (s *Service) PublishManifest(ctx context.Context, u OCIManifestUpload) (OCIPublished, error) {
 	var out OCIPublished
@@ -657,7 +655,7 @@ func (s *Service) PublishManifest(ctx context.Context, u OCIManifestUpload) (OCI
 	}
 	key := OCIManifestKey(u.Image, h)
 
-	// The image's lock, then the collection's (Plan S ruling S5): the
+	// The image's lock, then the collection's: the
 	// check that every layer is there and the commit happen under both, so
 	// that the nightly collection cannot remove a layer between them. A
 	// collection holds its lock from its mark to its sweep and never takes
@@ -691,8 +689,8 @@ func (s *Service) PublishManifest(ctx context.Context, u OCIManifestUpload) (OCI
 	return out, s.setTagLocked(ctx, u.Caller, u.Repo, u.Image, u.Tag, out.Digest)
 }
 
-// ociRecord builds a manifest's format document and summary (Plan S ruling
-// S11), and refuses what they cannot carry (ErrOCIManifest): a digest that
+// ociRecord builds a manifest's format document and summary,
+// and refuses what they cannot carry (ErrOCIManifest): a digest that
 // is not sha256 lower-case hex, a media type too long, annotations past 16
 // KiB, and more references than the summary holds with room for its
 // untagged_at, since a manifest stored without them would let the blob
@@ -788,11 +786,11 @@ func ociRecord(man OCIManifest) (formatDoc, summary json.RawMessage, err error) 
 }
 
 // ociPresent checks, under the image's lock and the collection's, that
-// everything a manifest references is there (Plan S ruling S8): its config
+// everything a manifest references is there: its config
 // and layers are the repo's own (a reference in its _hosted slot, never
 // another repo's bytes, which would leak them to whoever reads this repo),
 // and its child manifests are the image's. The store is read, not the
-// index (Plan S ruling S7).
+// index.
 func (s *Service) ociPresent(ctx context.Context, repo *config.Repo, image string, man OCIManifest) error {
 	check := func(key, digest string, manifest bool) error {
 		_, err := s.d.Store.Stat(ctx, store.ID{Repo: repo.Name, Upstream: store.HostedUpstream, Key: key})
@@ -806,7 +804,7 @@ func (s *Service) ociPresent(ctx context.Context, repo *config.Repo, image strin
 		}
 		return fmt.Errorf("hosted: %w", err)
 	}
-	// Each digest is looked at once (Plan S ruling S91): a manifest may name
+	// Each digest is looked at once: a manifest may name
 	// one layer thousands of times, and every manifest PUT of the repo
 	// waits for the collection lock this one holds.
 	seen := map[string]bool{}
@@ -842,7 +840,7 @@ func (s *Service) ociPresent(ctx context.Context, repo *config.Repo, image strin
 }
 
 // ResolveTag returns the digest a tag of an image points to, read from its
-// record, the truth, and never from the index (Plan S ruling S7): a pull by
+// record, the truth, and never from the index: a pull by
 // tag works while the hosted index is stale. A tag that is not set is
 // ErrNotFound.
 func (s *Service) ResolveTag(ctx context.Context, repo *config.Repo, image, tag string) (string, error) {
@@ -866,7 +864,7 @@ func (s *Service) ResolveTag(ctx context.Context, repo *config.Repo, image, tag 
 }
 
 // SetTag points a tag of an image of a hosted oci repo at one of its
-// manifests (Plan S rulings S7, S10), at the write level: SetPointer for
+// manifests, at the write level: SetPointer for
 // oci. Under the image's lock, from the records: the manifest must be the
 // image's (an *OCIMissingError); a tag that already points there changes
 // nothing, audits nothing; one that immutable_tags covers and points
@@ -925,8 +923,8 @@ func (s *Service) setTagLocked(ctx context.Context, c authz.Caller, repo *config
 	}
 	if old == "" && immutable(repo, tag) {
 		// pointerTarget takes a record that does not decode for no tag; an
-		// immutable one may point anywhere, so it is not moved (Plan S
-		// ruling S94). A mutable one is repaired by the set.
+		// immutable one may point anywhere, so it is not moved.
+		// A mutable one is repaired by the set.
 		switch _, err := s.d.Store.GetRecord(ctx, store.PointerKey(repo.Name, store.RecordTags, image, tag)); {
 		case err == nil:
 			return refuse("unreadable", fmt.Errorf("%w: the record of the immutable tag %s of %s does not decode: ask an admin (kissmirror admin reconcile)", ErrUnreadable, tag, image))
@@ -935,7 +933,7 @@ func (s *Service) setTagLocked(ctx context.Context, c authz.Caller, repo *config
 		}
 	}
 	if old == "" {
-		// A new tag takes room (Plan S ruling S84), counted in records/, the
+		// A new tag takes room, counted in records/, the
 		// truth, so that the bound holds while the index is stale.
 		names, err := s.d.Store.PointerNames(ctx, repo.Name, store.RecordTags, image, maxOCIImageTags)
 		switch {
@@ -952,11 +950,11 @@ func (s *Service) setTagLocked(ctx context.Context, c authz.Caller, repo *config
 	})
 }
 
-// Untag removes a tag of an image of a hosted oci repo (Plan S ruling S14):
+// Untag removes a tag of an image of a hosted oci repo:
 // a client's DELETE of a manifest by tag, DeletePointer for oci, at the
 // delete level; the manifest stays. A tag that is not set is ErrNotFound,
 // not audited; one that immutable_tags covers is refused
-// (*ImmutableTagError, Plan S ruling S27), as a read-only repo is, audited.
+// (*ImmutableTagError), as a read-only repo is, audited.
 // Under the image's lock: untagged_at into the manifest, then tag.delete,
 // each fail closed, then the pointer (applyOCITagsLocked).
 func (s *Service) Untag(ctx context.Context, c authz.Caller, repo *config.Repo, image, tag string) error {
@@ -996,22 +994,21 @@ func (s *Service) Untag(ctx context.Context, c authz.Caller, repo *config.Repo, 
 }
 
 // applyOCITagsLocked makes tag changes of an image, its lock held: first
-// the time each manifest a tag leaves lost it (Plan S ruling S13), then the
+// the time each manifest a tag leaves lost it, then the
 // audit record (record, fail closed), then the pointers (applyTagsLocked).
-// untagged_at goes first, and fails closed (Plan S ruling S89): a crash
+// untagged_at goes first, and fails closed: a crash
 // or a refused record after it leaves a tagged manifest with an
 // untagged_at, which nothing reads while it is tagged, where a tag moved
 // without it would leave an untagged manifest counted from its publish,
 // which untagged_days could delete at the next pass. It is written whether
-// or not another tag still points there (Plan S ruling S25): only the last
+// or not another tag still points there: only the last
 // tag's leaving is read, and telling the last needs the index, which a tag
-// write does not read (Plan S ruling S7). So a record that cannot take it
-// refuses every move off its manifest, not only the last (Plan S ruling
-// S101).
+// write does not read. So a record that cannot take it
+// refuses every move off its manifest, not only the last.
 //
-// Each manifest left is marked once, however many of its tags leave it
-// (Plan S ruling S103): a retention or admin delete of a digest unit with
-// N tags rewrote its sidecar N times under the image's lock.
+// Each manifest left is marked once, however many of its tags leave it: a
+// retention or admin delete of a digest unit with N tags rewrote its sidecar N
+// times under the image's lock.
 func (s *Service) applyOCITagsLocked(ctx context.Context, c authz.Caller, repo *config.Repo, image string, changes []tagChange, record func() error) error {
 	marked := map[string]bool{}
 	for _, ch := range changes {
@@ -1029,7 +1026,7 @@ func (s *Service) applyOCITagsLocked(ctx context.Context, c authz.Caller, repo *
 }
 
 // markUntaggedLocked writes the time a tag left a manifest into its record's
-// summary (Plan S rulings S13, S89). A manifest that is gone has nothing to
+// summary. A manifest that is gone has nothing to
 // write; a record that cannot be rewritten, or whose summary does not
 // decode, is an error: the tag stays.
 func (s *Service) markUntaggedLocked(ctx context.Context, repo *config.Repo, image, digest string) error {
@@ -1103,8 +1100,8 @@ type ociNode struct {
 	referrers []string
 }
 
-// ociRow is what a graph keeps of a manifest's index row (Plan S ruling
-// S85): its key, size, digest, times and hold, not its summary or its
+// ociRow is what a graph keeps of a manifest's index row:
+// its key, size, digest, times and hold, not its summary or its
 // names, which the key and the graph already say.
 type ociRow struct {
 	Key                                string
@@ -1123,12 +1120,11 @@ type ociGraph struct {
 // ociGraphs reads the manifests and tags of one image of a hosted oci repo
 // ("" for every image) from the index, which the caller checked is ready.
 // A row whose summary cannot be read fails it closed, the error naming its
-// key (Plan S final review T6-graphs): read as a manifest that references
-// nothing, it would leave its children without their parent and its
-// referrers without their subject, which retention, a client's delete by
-// digest and deleteOCIUnit would then remove from a kept index. The
-// caller refuses, or its pass stops, until the row is written again from
-// its sidecar (an index rebuild, or the hosted resync).
+// key: read as a manifest that references nothing, it would leave its children
+// without their parent and its referrers without their subject, which
+// retention, a client's delete by digest and deleteOCIUnit would then remove
+// from a kept index. The caller refuses, or its pass stops, until the row is
+// written again from its sidecar (an index rebuild, or the hosted resync).
 func ociGraphs(ctx context.Context, ix Index, repo, image string) (map[string]*ociGraph, error) {
 	prefix := ociManifests
 	if image != "" {
@@ -1149,8 +1145,8 @@ func ociGraphs(ctx context.Context, ix Index, repo, image string) (map[string]*o
 		if err != nil {
 			return fmt.Errorf("%w (the index row of %s)", err, row.Key)
 		}
-		// What a graph never reads is dropped as each row is read (Plan S
-		// ruling S85): its layers, its annotations and the summary itself,
+		// What a graph never reads is dropped as each row is read:
+		// its layers, its annotations and the summary itself,
 		// so that a graph holds digests, times and flags, a few hundred
 		// bytes a manifest, however large the summaries are: not the row
 		// either, but what ociRow keeps of it.
@@ -1226,8 +1222,8 @@ func eachRowPaged(ctx context.Context, page func(repo, afterKey string, limit in
 	}
 }
 
-// closure is a manifest with everything that goes with it (Plan S ruling
-// S12): its child manifests and its referrers, and theirs, in the image.
+// closure is a manifest with everything that goes with it:
+// its child manifests and its referrers, and theirs, in the image.
 func (g *ociGraph) closure(root *ociNode) []*ociNode {
 	out := []*ociNode{root}
 	seen := map[string]bool{root.hex: true}
@@ -1244,7 +1240,7 @@ func (g *ociGraph) closure(root *ociNode) []*ociNode {
 }
 
 // untaggedSince is when a manifest lost its last tag, or its publish for one
-// never tagged (Plan S ruling S13).
+// never tagged.
 func (n *ociNode) untaggedSince() time.Time {
 	at := n.row.PublishedAt
 	if at.IsZero() {
@@ -1271,9 +1267,8 @@ func (g *ociGraph) keptBy(n *ociNode) string {
 	return ""
 }
 
-// unit is the unit of a manifest, by its tag p or, p nil, by its digest
-// (Plan S ruling S12): its keys are the manifest's closure, which a hold
-// holds, and its size theirs.
+// unit is the unit of a manifest, by its tag p or, p nil, by its digest: its
+// keys are the manifest's closure, which a hold holds, and its size theirs.
 func (g *ociGraph) unit(repo string, n *ociNode, p *index.Pointer) Unit {
 	u := Unit{Group: g.image, LastUse: n.row.LastAccess}
 	for _, o := range g.closure(n) {
@@ -1323,7 +1318,7 @@ func (g *ociGraph) units(repo string) []Unit {
 	return out
 }
 
-// ociUnits is OCI's unit source (hosted spec §9.1, Plan S ruling S12): a
+// ociUnits is OCI's unit source (hosted spec §9.1): a
 // unit is a tag, "<image>:<tag>", matched by its tag, its time when it was
 // set, kept_last per image; or an untagged manifest, "<image>@sha256:<hex>",
 // which only an untagged_days rule matches, from when it lost its last tag.
@@ -1387,8 +1382,8 @@ func ociFind(ctx context.Context, ix Index, repo, name string) (*ociGraph, *ociN
 	return nil, nil, nil, fmt.Errorf("%w: %s", ErrNotFound, name)
 }
 
-// deleteOCIUnit is retention's delete of an OCI unit (hosted spec §9.2, Plan
-// S ruling S12), under its image's lock, the unit read again from the index
+// deleteOCIUnit is retention's delete of an OCI unit (hosted spec §9.2),
+// under its image's lock, the unit read again from the index
 // and compared with the plan's: a tag moved or set again, a manifest tagged,
 // held or kept by an index or a subject since is skipped. A tag unit loses
 // its tag (retention.delete of the unit, fail closed, then the pointer),
@@ -1401,7 +1396,7 @@ func (s *Service) deleteOCIUnit(ctx context.Context, c authz.Caller, repo *confi
 		return 0, fmt.Errorf("%w: %s", ErrNotFound, u.Name)
 	}
 	defer s.d.Engine.PackageLock(repo.Name, image)()
-	// Asked under the lock (Plan S ruling S81): a write that held it while
+	// Asked under the lock: a write that held it while
 	// this waited, and whose index write failed, leaves a graph without it.
 	if !s.IndexReady() {
 		return 0, ErrIndexNotReady
@@ -1508,10 +1503,10 @@ func (s *Service) deleteOCICascade(ctx context.Context, c authz.Caller, repo *co
 	return n, nil
 }
 
-// deleteOCIUnitAdmin is DeleteUnit for oci (Plan S ruling S12): an admin's
+// deleteOCIUnitAdmin is DeleteUnit for oci: an admin's
 // delete of a tag unit removes the tag, then its manifest as retention
 // would; of a manifest by its digest, removes its tags, then it, a referrer
-// too (Plan S ruling S93), refused when held or when an index of the image
+// too, refused when held or when an index of the image
 // lists it; each with what nothing else keeps, audited delete and
 // tag.delete. It reads the index.
 func (s *Service) deleteOCIUnitAdmin(ctx context.Context, c authz.Caller, repo *config.Repo, unit string) (int, error) {
@@ -1520,7 +1515,7 @@ func (s *Service) deleteOCIUnitAdmin(ctx context.Context, c authz.Caller, repo *
 		return 0, fmt.Errorf("%w: %.300s (an oci unit is <image>:<tag> or <image>@sha256:<hex>)", ErrNotFound, unit)
 	}
 	defer s.d.Engine.PackageLock(repo.Name, image)()
-	// Asked under the lock (Plan S ruling S81).
+	// Asked under the lock.
 	if !s.IndexReady() {
 		return 0, ErrIndexNotReady
 	}
@@ -1571,7 +1566,7 @@ func (s *Service) deleteOCIUnitAdmin(ctx context.Context, c authz.Caller, repo *
 	n.tags = left
 	// A tag unit's manifest goes as retention's would, once nothing keeps
 	// it; a manifest named by its digest goes though it is a referrer whose
-	// subject stays (Plan S ruling S93): its hold and the indexes that list
+	// subject stays: its hold and the indexes that list
 	// it were refused above.
 	if tag != "" && (len(n.tags) > 0 || g.keptBy(n) != "") {
 		return 0, nil
@@ -1580,11 +1575,11 @@ func (s *Service) deleteOCIUnitAdmin(ctx context.Context, c authz.Caller, repo *
 }
 
 // DeleteManifest deletes a manifest of an image of a hosted oci repo by its
-// digest (Plan S ruling S14): a client's DELETE, at the delete level. Under
+// digest: a client's DELETE, at the delete level. Under
 // the image's lock the manifest must be there (ErrNotFound: MANIFEST_UNKNOWN),
 // unheld (a *HeldError), listed by no index of the image (a
 // *ReferencedError) and pointed to by no tag immutable_tags covers (an
-// *ImmutableTagError, Plan S ruling S27); then its tags go, each audited
+// *ImmutableTagError); then its tags go, each audited
 // tag.delete, then it, audited delete, fail closed, with no tombstone. Its
 // children and referrers stay, as distribution's do; retention takes them
 // once nothing keeps them. It reads the index for the tags and the indexes
@@ -1613,7 +1608,7 @@ func (s *Service) DeleteManifest(ctx context.Context, c authz.Caller, repo *conf
 		return refused("read_only", ErrReadOnly, nil)
 	}
 	defer s.d.Engine.PackageLock(repo.Name, image)()
-	// Asked under the lock (Plan S ruling S81): a PUT that held it while this
+	// Asked under the lock: a PUT that held it while this
 	// waited, and whose index write failed, leaves a graph without its index
 	// or its tag, from which a child of a stored index would go.
 	if !s.IndexReady() {
@@ -1650,8 +1645,8 @@ func (s *Service) DeleteManifest(ctx context.Context, c authz.Caller, repo *conf
 		}
 		changes = append(changes, tagChange{name: t.Name, old: t.Target})
 	}
-	// The immutable tags are read again from their records, the truth (Plan
-	// S rulings S27, S81): one whose row the index lost still refuses.
+	// The immutable tags are read again from their records, the truth:
+	// one whose row the index lost still refuses.
 	switch tag, err := s.immutableTagOf(ctx, repo, image, digest); {
 	case err != nil:
 		return refused("unreadable", err, nil)
@@ -1659,7 +1654,7 @@ func (s *Service) DeleteManifest(ctx context.Context, c authz.Caller, repo *conf
 		return refused("immutable", &ImmutableTagError{Tag: tag}, map[string]any{"tag": tag})
 	}
 	// Every check has passed: the tags and the manifest go whatever the
-	// client does (Plan Q final review I1).
+	// client does.
 	cctx := context.WithoutCancel(ctx)
 	if _, err := s.auditTags(cctx, c, repo.Name, image, changes); err != nil {
 		return err
@@ -1671,8 +1666,8 @@ func (s *Service) DeleteManifest(ctx context.Context, c authz.Caller, repo *conf
 }
 
 // immutableTagOf returns a tag of an image that immutable_tags covers and
-// whose record points to digest, read from records/, not the index (Plan S
-// ruling S81), "" for none. A covered tag whose record cannot be read or
+// whose record points to digest, read from records/, not the index,
+// "" for none. A covered tag whose record cannot be read or
 // decoded is ErrUnreadable: it may point there (fail closed).
 func (s *Service) immutableTagOf(ctx context.Context, repo *config.Repo, image, digest string) (string, error) {
 	if repo.ImmutableTags == nil {
@@ -1707,8 +1702,8 @@ func (s *Service) immutableTagOf(ctx context.Context, repo *config.Repo, image, 
 }
 
 // deleteOCIKey is Delete of a key of a hosted oci repo: a manifest's is
-// DeleteManifest, a layer's is ErrOCIUnsupported, audited (Plan S ruling
-// S14); retention deletes units, never keys.
+// DeleteManifest, a layer's is ErrOCIUnsupported, audited;
+// retention deletes units, never keys.
 func (s *Service) deleteOCIKey(ctx context.Context, c authz.Caller, repo *config.Repo, key, reason string) error {
 	if reason != store.TombstoneDelete {
 		return fmt.Errorf("%w: retention deletes oci units, not keys", ErrInvalid)
@@ -1723,7 +1718,7 @@ func (s *Service) deleteOCIKey(ctx context.Context, c authz.Caller, repo *config
 	return fmt.Errorf("%w: %s", ErrNotFound, key)
 }
 
-// OCIReferrer is one referrer of a manifest (Plan S ruling S15): what the
+// OCIReferrer is one referrer of a manifest: what the
 // referrers API lists of it.
 type OCIReferrer struct {
 	Digest       string
@@ -1734,13 +1729,13 @@ type OCIReferrer struct {
 }
 
 // maxOCIReferrerRows bounds the manifests of an image the referrers API
-// looks through (Plan S ruling S15): past it, ErrTooManyFiles, never an
-// answer that silently misses a signature (Plan S ruling S100). A variable,
+// looks through: past it, ErrTooManyFiles, never an
+// answer that silently misses a signature. A variable,
 // so that a test can lower it.
 var maxOCIReferrerRows = 10000
 
-// maxOCIReferrersPage bounds one page of the referrers API (Plan S rulings
-// S82, S100): the manifests' descriptors as the answer writes them, about
+// maxOCIReferrersPage bounds one page of the referrers API:
+// the manifests' descriptors as the answer writes them, about
 // 4 MiB, the largest manifest a client reads, so that a request holds at
 // most that much; the rest is on the next page, which the answer's Link
 // names.
@@ -1748,7 +1743,7 @@ const maxOCIReferrersPage = MaxOCIManifest
 
 // Referrers returns a page of the manifests of an image whose subject is
 // digest, ordered by digest, after the digest after ("" for the first page),
-// those of artifactType only when it is not "" (Plan S rulings S15, S82),
+// those of artifactType only when it is not "",
 // and next, the last digest of the page when more follow, "" otherwise. An
 // image of more than maxOCIReferrerRows manifests is ErrTooManyFiles. Only
 // the rows whose summary names the subject are read from the index, the
@@ -1834,7 +1829,7 @@ func (r OCIReferrer) encodedSize() int {
 
 // OCIImages returns up to limit images of a hosted oci repo that hold a
 // manifest, after the image after ("" for the first), in byte order: a
-// page of what _catalog lists (Plan S rulings S16, S95), read in one query
+// page of what _catalog lists, read in one query
 // of the index's names, however many images the repo holds. It answers
 // ErrIndexNotReady while the index is being built or its hosted part is
 // stale.
@@ -1884,10 +1879,10 @@ func (s *Service) OCIImageExists(ctx context.Context, repo *config.Repo, image s
 }
 
 // OCITags returns the tags of an image of a hosted oci repo in lexical
-// (byte) order, what tags/list pages through (Plan S ruling S16), read from
+// (byte) order, what tags/list pages through, read from
 // the index (ErrIndexNotReady while it cannot answer). It reads the index's
 // pointers itself, not through Pointers, whose npm bound of 1,000 dist-tags
-// is not an image's (Plan S ruling S84): an image holds at most
+// is not an image's: an image holds at most
 // maxOCIImageTags, and every one is listed.
 func (s *Service) OCITags(ctx context.Context, repo *config.Repo, image string) ([]string, error) {
 	if err := s.ociRepo(repo); err != nil {

@@ -9,7 +9,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/config"
 )
 
-// The hosted npm repos of hosted spec §8.3 (Plan R), on both instances:
+// The hosted npm repos of hosted spec §8.3, on both instances:
 // npm-local as a team's registry is configured, npm-local-ro read-only and
 // npm-local-small with a max_upload of 1KiB. The rows publish their own
 // family's packages under the scope the guides name, @corp/<family>-lib,

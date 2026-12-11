@@ -103,9 +103,8 @@ func TestRebuildCancelled(t *testing.T) {
 }
 
 // A finished rebuild records when it started, to the nanosecond, and the
-// record survives a reopen; a cancelled one leaves the last finished one's
-// (Plan P final review I1). A new index has none: reconcile then keeps
-// what it cannot judge.
+// record survives a reopen; a cancelled one leaves the last finished one's. A
+// new index has none: reconcile then keeps what it cannot judge.
 func TestRebuildRecordsItsBuildTime(t *testing.T) {
 	st := newStore(t)
 	path := filepath.Join(t.TempDir(), FileName)
@@ -140,8 +139,8 @@ func TestRebuildRecordsItsBuildTime(t *testing.T) {
 	}
 }
 
-// Builds grows with every rebuild that finishes, and only then (Plan Q
-// ruling Q35): one that is stopped leaves it. Late's is the same count.
+// Builds grows with every rebuild that finishes, and only then:
+// one that is stopped leaves it. Late's is the same count.
 func TestBuildsCountsFinishedRebuilds(t *testing.T) {
 	st := newStore(t)
 	ix := newIndex(t)
@@ -165,8 +164,8 @@ func TestBuildsCountsFinishedRebuilds(t *testing.T) {
 	}
 }
 
-// A hosted write that failed marks the hosted part of the index stale (Plan
-// Q final review I2): at once and after a restart, and never the whole
+// A hosted write that failed marks the hosted part of the index stale:
+// at once and after a restart, and never the whole
 // index, which stays ready for cleanup, search and the proxy listings.
 // Only a resync that no mark ran across clears it, in the database too.
 func TestMarkHostedStale(t *testing.T) {

@@ -14,8 +14,8 @@ import (
 // of the graph, which TestLive covers.
 const tokenProject = "requests"
 
-// A closed repo against the real pypi.org (auth spec §12.1, the live leg of
-// Plan K): the anonymous group closed with the CLI, a service account's
+// A closed repo against the real pypi.org (auth spec §12.1, its live leg):
+// the anonymous group closed with the CLI, a service account's
 // token in pip's index-url as the pip guide writes it, and a real install
 // through it. Without the token the same index is a 401.
 func TestLiveWithAToken(t *testing.T) {

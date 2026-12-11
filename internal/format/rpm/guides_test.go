@@ -868,7 +868,7 @@ func TestNothingTrustedUnchecked(t *testing.T) {
 // the label spelling and the padding before the colon it looks for. This is
 // the check's own evidence, independent of any live repository: previously
 // that evidence came only from fedora-cisco-openh264, which the matrix rows
-// now disable offline (final review I1), so nothing else demonstrated that
+// now disable offline, so nothing else demonstrated that
 // the grep still recognises dnf5's real output. It also covers dnf4's
 // `repolist --enabled -v` labels the same block falls back to.
 func TestDNFCheckMatchesRealLabels(t *testing.T) {

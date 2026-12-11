@@ -53,7 +53,7 @@ type Dist struct {
 
 // ParseDistFilename reads a distribution file name the way pip's packaging
 // library does (parse_wheel_filename, parse_sdist_filename), and refuses
-// every other file (hosted spec §8.2, Plan Q ruling Q6):
+// every other file (hosted spec §8.2):
 //
 //   - a wheel, <name>-<version>[-<build>]-<python>-<abi>-<platform>.whl
 //     (PEP 427, with the escaping of the binary distribution format
@@ -61,7 +61,7 @@ type Dist struct {
 //     none either, the build tag starts with a digit;
 //   - an sdist, <name>-<version>.tar.gz, split at its last "-" (a PEP 440
 //     version has no "-" once written in a file name). A legacy .zip sdist
-//     is refused (Plan Q ruling Q28): PEP 625 made .tar.gz the one sdist
+//     is refused: PEP 625 made .tar.gz the one sdist
 //     format, and PyPI refuses new .zip sdists.
 //
 // It is stricter than packaging in three ways that no real file needs: the
@@ -85,7 +85,7 @@ func ParseDistFilename(filename string) (Dist, error) {
 	return Dist{}, fmt.Errorf("%w: %q does not end in .whl or .tar.gz", ErrBadFilename, filename)
 }
 
-// zipSdistError is the refusal of a legacy .zip sdist (Plan Q ruling Q28),
+// zipSdistError is the refusal of a legacy .zip sdist,
 // in the words a client is told.
 type zipSdistError string
 
@@ -95,8 +95,8 @@ func (e zipSdistError) Error() string {
 
 func (e zipSdistError) Unwrap() error { return ErrBadFilename }
 
-// Identity is what a distribution file is, however its name is spelt (Plan
-// Q ruling Q28): two files of one project with one identity are one file to
+// Identity is what a distribution file is, however its name is spelt:
+// two files of one project with one identity are one file to
 // pip and uv, which normalise the name, compare versions under PEP 440
 // (1.0 == 1.0.0 == 01.0) and read the tags case-insensitively as sets. It is
 // the project, PEP 503 normalised (as PEP 491's escaping lower-cased, which

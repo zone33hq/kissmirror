@@ -230,7 +230,7 @@ func TestStaleAndBreaker(t *testing.T) {
 	}
 }
 
-// P1, found by the demo's Act 3: the network dies under a pooled HTTP/2
+// Found by the demo's Act 3: the network dies under a pooled HTTP/2
 // connection, and a held object that must be revalidated is asked for. The
 // revalidation used to go down the dead connection and wait the whole header
 // timeout, 30 s, before the stale answer (and once per attempt of the page).

@@ -75,7 +75,7 @@ func TestTokenScopeOnThePages(t *testing.T) {
 	}
 }
 
-// A hosted repo (Plan P ruling R9, R6): its objects offer no purge and no
+// A hosted repo: its objects offer no purge and no
 // invalidate, a confirmation asked by hand is refused with the reason, and
 // the rights pages mark it hosted.
 func TestHostedRepoOnTheObjectPages(t *testing.T) {
@@ -107,7 +107,7 @@ func TestHostedRepoOnTheObjectPages(t *testing.T) {
 	}
 }
 
-// The visit's rights are hosted-aware (Plan P ruling R6): a user whose only
+// The visit's rights are hosted-aware: a user whose only
 // '*' is anonymous's does not read the hosted repo, so the objects page
 // refuses it and the account page says none.
 func TestHostedRepoIsNotReadThroughAnonymous(t *testing.T) {
@@ -125,7 +125,7 @@ func TestHostedRepoIsNotReadThroughAnonymous(t *testing.T) {
 }
 
 // The guides page links the Hosted guide once a repo is hosted, and not
-// before (Plan P ruling R27).
+// before.
 func TestGuidesPageLinksTheHostedGuide(t *testing.T) {
 	g := newRig(t)
 	s, _ := g.signIn()

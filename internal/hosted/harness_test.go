@@ -115,7 +115,7 @@ type diskStore struct {
 	// stats counts the Stat calls per key, when set.
 	stats map[string]int
 	// recordDeletes counts the DeleteRecord calls, recordBatches the keys
-	// of each DeleteRecords call (Plan S ruling S103).
+	// of each DeleteRecords call.
 	recordDeletes int
 	recordBatches []int
 	// putMetas counts the sidecar rewrites per key (PutMeta), when set.

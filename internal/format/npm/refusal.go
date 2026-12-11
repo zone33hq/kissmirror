@@ -7,7 +7,7 @@ import (
 )
 
 // ErrRefused is what every Refusal is: a request of a hosted repo that the
-// server refuses for what the client sent (Plan R ruling R15). An error of
+// server refuses for what the client sent. An error of
 // the parsers of this package that is not ErrRefused is not the client's
 // request: the body failed (a client that went away, an idle timeout), or
 // the writer the tarball goes to did.
@@ -15,7 +15,7 @@ var ErrRefused = errors.New("npm: the request is refused")
 
 // Refusal is a refusal of a hosted request, with the status it is answered
 // with and the text of its answer, {"error": Msg}, which npm, pnpm and yarn
-// all print (survey §3.1). Msg is also the reason the refusal is audited
+// all print. Msg is also the reason the refusal is audited
 // with, unless the refusal names another (audit).
 type Refusal struct {
 	Status int // 400, 403, 409 or 413
@@ -24,8 +24,7 @@ type Refusal struct {
 	// ErrBadTarball; nil for none.
 	kind error
 	// audit is the reason the refusal is audited with when it is not Msg:
-	// the core's own words for the same refusal, such as "tag case" (Plan
-	// R ruling R43).
+	// the core's own words for the same refusal, such as "tag case".
 	audit string
 }
 

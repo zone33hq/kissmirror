@@ -16,7 +16,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// The bounds of what a hosted version's record carries (Plan R ruling R5).
+// The bounds of what a hosted version's record carries.
 const (
 	// MaxSummary is the largest record.summary of an npm version: the
 	// render slice every index row of the package carries, from which the
@@ -29,17 +29,17 @@ const (
 )
 
 // dropped are the members of a version manifest as sent that the record
-// does not keep as sent (ruling R5): the readme goes into the record apart,
+// does not keep as sent: the readme goes into the record apart,
 // the tarball URL is the server's, deprecated is the record's state, and
 // the rest the server computes itself.
 var dropped = []string{
 	"readme", "readmeFilename", "dist", "deprecated", "_id", "_npmUser", "hasInstallScript", "_hasShrinkwrap",
 }
 
-// corgiFields are the members of a version in the abbreviated packument
-// (ruling R6, survey D3), the registry's documented set, which npm, pnpm
-// and yarn install from: devDependencies among them (ruling R23), as the
-// registry's documentation of the abbreviated format lists it.
+// corgiFields are the members of a version in the abbreviated packument, the
+// registry's documented set, which npm, pnpm and yarn install from:
+// devDependencies among them, as the registry's documentation of the
+// abbreviated format lists it.
 var corgiFields = []string{
 	"name", "version", "dist", "dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta",
 	"bundleDependencies", "bin", "directories", "engines", "os", "cpu", "libc", "deprecated", "hasInstallScript",
@@ -62,11 +62,11 @@ type VersionRecord struct {
 	Short bool
 }
 
-// BuildVersion builds the record of a publish (ruling R5) from its body,
+// BuildVersion builds the record of a publish from its body,
 // the facts of its tarball, and the principal who published it, the
 // _npmUser. The dist is the server's: the integrity from its sha512, the
 // shasum from its sha1, fileCount and unpackedSize from the tarball; the
-// client's tarball URL is never kept (ruling R1). Its refusals are
+// client's tarball URL is never kept. Its refusals are
 // Refusals: a manifest that stays larger than store.MaxRecordFormat, or
 // whose abbreviated fields alone are larger than MaxSummary (413).
 func BuildVersion(p *Publish, f *TarFacts, publisher string) (*VersionRecord, error) {
@@ -80,8 +80,7 @@ func BuildVersion(p *Publish, f *TarFacts, publisher string) (*VersionRecord, er
 	server.WriteString(`,"_npmUser":{"name":`)
 	server.Write(jsonString(publisher))
 	// An empty email, as no principal has one: npm view prints the
-	// publisher as "name <email>", and "<undefined>" when it is missing
-	// (Plan R ruling R30).
+	// publisher as "name <email>", and "<undefined>" when it is missing.
 	server.WriteString(`,"email":""},"dist":{"integrity":"sha512-`)
 	server.WriteString(base64.StdEncoding.EncodeToString(sum))
 	server.WriteString(`","shasum":"`)
@@ -161,7 +160,7 @@ func truncateUTF8(s string, n int) string {
 }
 
 // appendVersion appends the object of one version of a packument, full or
-// abbreviated (ruling R6), from the summary of its index row: the
+// abbreviated, from the summary of its index row: the
 // summary's members (the abbreviated fields alone for abbrev), with
 // dist.tarball the sentinel then the tarball's path, /<name>/-/<file>, and
 // deprecated when the version is. Each object holds one sentinel, which
@@ -216,7 +215,7 @@ type RevVersion struct {
 	Version, SHA256, State, Reason string
 }
 
-// Rev is a package's _rev (Plan R ruling R8): "1-" and 32 hex digits of the
+// Rev is a package's _rev: "1-" and 32 hex digits of the
 // sha256 of a canonical listing of its versions, each with its sha256,
 // state and reason, sorted by version, and of its dist-tags, sorted by
 // name. It changes with every publish, delete, deprecation and tag change,

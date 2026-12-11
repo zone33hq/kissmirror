@@ -83,8 +83,8 @@ func authRig(t *testing.T) (*rig, *fakeAuth) {
 	return g, f
 }
 
-// The last uses are written every minute and once more at Close (spec §4.3,
-// ruling 7), so that a clean shutdown loses none.
+// The last uses are written every minute and once more at Close (spec §4.3),
+// so that a clean shutdown loses none.
 func TestTokenUsesAreFlushed(t *testing.T) {
 	g, f := authRig(t)
 	w := g.start()
@@ -146,7 +146,7 @@ func TestAuditIsPrunedNightly(t *testing.T) {
 }
 
 // A cleanup pass nobody asked for, nightly or for the disk, is recorded as
-// cleanup.run by system (spec §8.2, fix wave M3), with what it did; the
+// cleanup.run by system (spec §8.2), with what it did; the
 // pass the admin API runs is recorded by authz before it runs, so the
 // workers write nothing for it. The record is best effort: the cache is
 // disposable, and a full disk, when the log cannot be written, is when the

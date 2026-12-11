@@ -1,5 +1,5 @@
-// Package semver reads versions and ranges as npm reads them (Plan R rulings
-// R3, R9, R25): node-semver 7.7, the one npm 11 bundles, whose regular
+// Package semver reads versions and ranges as npm reads them:
+// node-semver 7.7, the one npm 11 bundles, whose regular
 // expressions are ported here as they are written in its internal/re.js. Go's
 // regexp picks the submatches a backtracking engine would, so a version reads
 // here as npm reads it, and in linear time whatever the input. It is a leaf,
@@ -143,8 +143,8 @@ func Parse(s string) (Version, error) {
 }
 
 // Clean is node-semver's clean(s, {loose: true}): the version a tarball's
-// package.json names, as npm reads it when it packs (Plan R ruling R3,
-// survey §3.6): surrounding space, leading "v" and "=" and the build metadata
+// package.json names, as npm reads it when it packs:
+// surrounding space, leading "v" and "=" and the build metadata
 // go, a loose number loses its leading zeros. npm writes the cleaned version
 // into the publish body and leaves package.json as it was, so "v3.0.1",
 // " 3.0.4 " and "3.0.0+b1" in a tarball are 3.0.1, 3.0.4 and 3.0.0. ok is
@@ -164,8 +164,8 @@ func Clean(s string) (string, bool) {
 	return v.String(), true
 }
 
-// Fold is the key under which two versions of a package are one (Plan R
-// ruling R3): ASCII case folded, so that 1.0.0-RC.1 and 1.0.0-rc.1, two
+// Fold is the key under which two versions of a package are one:
+// ASCII case folded, so that 1.0.0-RC.1 and 1.0.0-rc.1, two
 // versions to SemVer, are refused as one, since their tarball keys would be
 // one file on a case-insensitive filesystem.
 func Fold(v string) string { return strings.ToLower(v) }
@@ -234,7 +234,7 @@ func allDigits(s string) bool {
 	return true
 }
 
-// Latest is the version "latest" falls back to (Plan R ruling R9): the
+// Latest is the version "latest" falls back to: the
 // highest of the versions that is not a prerelease, else the highest, else
 // "" when there is none. A version that does not parse is skipped.
 func Latest(versions []string) string {
@@ -261,8 +261,8 @@ func Latest(versions []string) string {
 
 // IsRange reports whether node-semver's validRange(tag) would find a range
 // in a tag made of the characters encodeURIComponent leaves as they are
-// (semver 7.7, classes/range.js), the only ones a dist-tag may hold (Plan R
-// ruling R9). Such a tag has no space, "|", "<", ">", "=", "^" or "+", so it
+// (semver 7.7, classes/range.js), the only ones a dist-tag may hold.
+// Such a tag has no space, "|", "<", ">", "=", "^" or "+", so it
 // is one comparator, which node-semver reads in this order:
 //
 //   - "~" and an x-range (TILDE) is a range;

@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// The fuzz targets of the hosted upload's parsers (Plan Q ruling Q16).
+// The fuzz targets of the hosted upload's parsers.
 
 func FuzzPEP440(f *testing.F) {
 	for _, s := range []string{"1.0", "v1.0RC1", "1!2.0", "1.0+abc", "1.0.post1.dev2", "1.0-1", "1.0a-dev",

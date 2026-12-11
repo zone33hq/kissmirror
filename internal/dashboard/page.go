@@ -52,7 +52,7 @@ func Handler(d Deps) http.Handler {
 			// sign-in worked, and sending them back to it would loop, so the
 			// page says why it is empty, under the top bar of the session.
 			// IndexReady: the shell shows no figure, so it has no index
-			// to call rebuilding (final review).
+			// to call rebuilding.
 			p = build(d, StatusDoc{IndexReady: true}, r)
 			p.ReadsNothing = true
 		case d.Operator != nil:
@@ -127,7 +127,7 @@ type pageData struct {
 	// ReadsNothing is the shell of a signed-in person who can read no
 	// repo: the top bar and a sentence, nothing of the instance.
 	ReadsNothing bool
-	// OpenProbe is the warning of Plan S ruling S48, "" for none: the main
+	// OpenProbe is the open-probe warning, "" for none: the main
 	// listener's /v2/ is open to anonymous while hosted oci repos the
 	// viewer reads are pushed to through it (authz.OpenProbe).
 	OpenProbe string
@@ -391,7 +391,7 @@ func build(d Deps, doc StatusDoc, r *http.Request) pageData {
 	return p
 }
 
-// openProbe is the warning of Plan S ruling S48 for the hosted oci repos
+// openProbe is the open-probe warning for the hosted oci repos
 // of the document, which holds the repos the viewer reads: a viewer who
 // reads none of them is not told about them. It is asked live, since the
 // anonymous group's grants change while the instance runs.
@@ -574,7 +574,7 @@ func guideFor(d Deps, repo, host string) (*pageGuide, []pageLink) {
 		return nil, nil
 	}
 	// Only the guides that apply to this repo: a hosted raw repo's upload
-	// guide is not a proxy repo's (Plan P rulings R18, R27).
+	// guide is not a proxy repo's.
 	envs := d.Guides.RepoEnvs(cfgRepo)
 	links := make([]pageLink, 0, len(envs))
 	for _, env := range envs {

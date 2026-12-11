@@ -16,7 +16,7 @@ import (
 // TestWriteEndpointsAreReadOnly is npm spec §4: publish, unpublish, login,
 // dist-tag writes and every other write answer 405 with one line, never a
 // silent 404, and reach no upstream. The line is the error field of a JSON
-// body, the one field npm prints after the status (review 1 I2).
+// body, the one field npm prints after the status.
 func TestWriteEndpointsAreReadOnly(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "npmjs", services: true})
 	for _, c := range []struct{ method, path string }{
@@ -153,7 +153,7 @@ func TestPingAndWhoami(t *testing.T) {
 	}
 }
 
-// TestARequestWithoutAHostIsRefused is review 1 M4: an HTTP/1.0 client may
+// TestARequestWithoutAHostIsRefused: an HTTP/1.0 client may
 // send no Host, and a document then has no base for its tarball URLs. It
 // gets a 400 that says so, before any upstream is asked, rather than URLs
 // that start with "http:///".

@@ -290,10 +290,10 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 		Config: g.cfg, Engine: g.eng, Registry: reg, Logger: logger, Guides: guideReg,
 		Formats: map[string]format.Format{
 			config.FormatRaw: rawFormat, config.FormatOCI: ociFormat, "stub": stubFormat{h: &g.stub},
-			// A hosted npm repo's front door (Plan R ruling R12): the stub
+			// A hosted npm repo's front door: the stub
 			// stands for the npm format.
 			config.FormatNPM: stubFormat{h: &g.stub},
-			// An hf repo's refusals (AI spec §5.4, survey U19).
+			// An hf repo's refusals (AI spec §5.4).
 			config.FormatHF: stubFormat{h: &g.stub},
 			// A tunnel repo's stub format, for what /_metrics asks once one
 			// is configured (tunnel spec §18.5).

@@ -32,7 +32,7 @@ func readPut(t testing.TB, body, name string, maxUpload int64) (*Put, []byte, er
 
 func hexSum(h interface{ Sum([]byte) []byte }) string { return hex.EncodeToString(h.Sum(nil)) }
 
-// TestThePublishesNPMPNPMAndYarnSend reads the captured bodies (survey §3):
+// TestThePublishesNPMPNPMAndYarnSend reads the captured bodies:
 // npm 11, pnpm 12, and yarn berry 4, which sends _attachments first.
 func TestThePublishesNPMPNPMAndYarnSend(t *testing.T) {
 	for _, c := range []struct {
@@ -169,7 +169,7 @@ func TestTheOrderOfMembersDoesNotMatter(t *testing.T) {
 	}
 }
 
-// TestPublishRefusals proves each check of ruling R15 with its own body.
+// TestPublishRefusals proves each check of a publish with its own body.
 func TestPublishRefusals(t *testing.T) {
 	tgz := testTgz(t)
 	ok := validBody("@corp/lib", "1.0.0", tgz)
@@ -308,7 +308,7 @@ func TestAMetadataPutIsItsDocument(t *testing.T) {
 	}
 }
 
-// TestTheBoundsOfAPut proves each bound of ruling R15 with a body just past
+// TestTheBoundsOfAPut proves each bound of a publish with a body just past
 // it, and the ones at it that are not too costly to build.
 func TestTheBoundsOfAPut(t *testing.T) {
 	tgz := testTgz(t)
@@ -434,8 +434,7 @@ type failingWriter struct{ err error }
 func (f failingWriter) Write([]byte) (int, error) { return 0, f.err }
 
 // TestAFailedBodyOrWriterIsNotARefusal: a client that leaves, or a
-// staging file that cannot be written, is no refusal to audit (Plan Q's
-// lesson).
+// staging file that cannot be written, is no refusal to audit.
 func TestAFailedBodyOrWriterIsNotARefusal(t *testing.T) {
 	body := validBody("@corp/lib", "1.0.0", testTgz(t)).String()
 	gone := errors.New("connection reset")
@@ -468,8 +467,8 @@ func (p *patternReader) Read(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// TestALargeTarballStreamsInBoundedMemory is the work check of ruling
-// R15: a 16 MiB tarball, in a body built as it is read, is decoded with a
+// TestALargeTarballStreamsInBoundedMemory is the work check of a publish:
+// a 16 MiB tarball, in a body built as it is read, is decoded with a
 // few chunks of memory, not a copy of the body.
 func TestALargeTarballStreamsInBoundedMemory(t *testing.T) {
 	const size = 16 << 20

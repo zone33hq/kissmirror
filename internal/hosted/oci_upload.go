@@ -21,8 +21,8 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// The blob upload sessions of hosted oci repos (hosted spec §8.4, Plan S
-// ruling S4). A POST without a digest opens a session; PATCHes append
+// The blob upload sessions of hosted oci repos (hosted spec §8.4).
+// A POST without a digest opens a session; PATCHes append
 // chunks to its file in the store's tmp/, hashed as they arrive; the final
 // PUT names the digest and hands the file to PublishBlob, which checks the
 // sha256 and commits it. docker, podman and skopeo push every layer this
@@ -45,12 +45,12 @@ const (
 	// (hosted spec §8.4).
 	OCIUploadIdle = time.Hour
 	// OCIUploadEmptyIdle is how long a session that received no byte lives
-	// without a request (Plan S ruling S97): a client that opened one goes
+	// without a request: a client that opened one goes
 	// on at once, and sessions opened and left empty must not hold the
 	// repo's maxOCIUploadsRepo for an hour.
 	OCIUploadEmptyIdle = 5 * time.Minute
 	// maxOCIUploadsRepo and maxOCIUploadsPrincipal bound the sessions open
-	// at once (Plan S ruling S4): docker pushes three layers at a time,
+	// at once: docker pushes three layers at a time,
 	// BuildKit a few more, so that 64 is far above a client's need, and 256
 	// bounds the files and hashes a repo holds in tmp/ and in memory.
 	maxOCIUploadsRepo      = 256
@@ -147,10 +147,10 @@ func newUploadID() (string, error) {
 	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:], nil
 }
 
-// OpenOCIUpload opens an upload session for an image of a hosted oci repo
-// (Plan S ruling S4), after the expired sessions are swept. A read-only
-// repo, a disk without room, and a repo or principal with as many sessions
-// as it may are refused, audited and counted as refused uploads.
+// OpenOCIUpload opens an upload session for an image of a hosted oci repo,
+// after the expired sessions are swept. A read-only repo, a disk without room,
+// and a repo or principal with as many sessions as it may are refused, audited
+// and counted as refused uploads.
 func (s *Service) OpenOCIUpload(ctx context.Context, c authz.Caller, repo *config.Repo, image string) (OCIUpload, error) {
 	if err := s.ociRepo(repo); err != nil {
 		return OCIUpload{}, err
@@ -420,7 +420,7 @@ func (s *Service) FinishOCIUpload(ctx context.Context, ch OCIChunk, digest strin
 }
 
 // ExpireOCIUploads ends every session idle for OCIUploadIdle or more, or
-// for OCIUploadEmptyIdle when it received no byte (Plan S ruling S97), and
+// for OCIUploadEmptyIdle when it received no byte, and
 // removes its file; a session in use is not idle, and is passed over. It
 // returns how many ended. The workers run it every minute.
 func (s *Service) ExpireOCIUploads() int {
@@ -465,7 +465,7 @@ func (s *Service) OCIUploads() int {
 }
 
 // TouchOCIBlob notes that a client was told a layer of a hosted oci repo is
-// there (Plan S ruling S33): a HEAD or GET (which the engine's access stamp
+// there: a HEAD or GET (which the engine's access stamp
 // notes already), an upload of the same bytes again, a mount of a layer the
 // repo holds. The blob collection keeps a layer used within OCIBlobGrace,
 // so that a push that found its layer there does not lose it before its

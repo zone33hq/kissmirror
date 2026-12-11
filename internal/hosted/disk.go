@@ -7,16 +7,16 @@ import (
 )
 
 // cleanupWait is the longest CanStore waits for the cleanup another upload
-// runs (review I5): an upload waiting longer would have its client wait for
+// runs: an upload waiting longer would have its client wait for
 // an answer it can have now, 507, and retry.
 var cleanupWait = 5 * time.Second
 
 // CanStore says whether size more bytes fit on the disk above min_free
-// (Plan P ruling R22, hosted spec §6.2): nil, ErrNoSpace, or ctx.Err() when
+// (hosted spec §6.2): nil, ErrNoSpace, or ctx.Err() when
 // the caller goes away while it waits for a cleanup. When they do
 // not, it runs a cleanup pass for a full disk (Deps.Cleanup), which evicts
 // proxy objects only, at most once per minute whoever asks, and looks again.
-// It never waits long for a cleanup (review I5): one another upload runs is
+// It never waits long for a cleanup: one another upload runs is
 // waited for cleanupWait at most, and Deps.Cleanup does not wait for a pass
 // already running (workers.TryCleanup); either way the answer is then
 // ErrNoSpace. A disk whose usage cannot be read refuses nothing: the write
@@ -29,7 +29,7 @@ func (s *Service) CanStore(ctx context.Context, size int64) error {
 	if err != nil || fits {
 		return nil
 	}
-	// A client that has gone is no disk without space (re-review N5): its
+	// A client that has gone is no disk without space: its
 	// upload ends with ctx.Err(), neither audited "no space" nor marking
 	// the repo full.
 	if err := ctx.Err(); err != nil {
@@ -58,8 +58,7 @@ func (s *Service) CanStore(ctx context.Context, size int64) error {
 	if err := s.d.Cleanup(ctx); err != nil {
 		// A cleanup refused because a pass runs (workers.ErrCleanupBusy),
 		// or one that failed, freed nothing: it does not take the
-		// once-a-minute slot, and the next upload short of room asks again
-		// (re-review N6).
+		// once-a-minute slot, and the next upload short of room asks again.
 		s.lastClean = prev
 		s.log.Warn("the cleanup an upload asked for failed", "err", err)
 	}

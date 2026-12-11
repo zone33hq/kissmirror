@@ -75,7 +75,7 @@ func (s *FS) TempFile() (*os.File, error) {
 // blobs/sha256/<m.SHA256>, the bytes go to the shared tree first and the
 // reference second (commitBlob).
 //
-// A hosted object reverses the proxy order (Plan P ruling R24): the object is
+// A hosted object reverses the proxy order: the object is
 // renamed first and the sidecar second (commitHosted).
 func (s *FS) Commit(ctx context.Context, id ID, tmp *os.File, m *Meta) (err error) {
 	name := tmp.Name()
@@ -159,7 +159,7 @@ func (s *FS) Commit(ctx context.Context, id ID, tmp *os.File, m *Meta) (err erro
 	return nil
 }
 
-// commitHosted is the end of a hosted object's commit (Plan P ruling R24):
+// commitHosted is the end of a hosted object's commit:
 // the object is renamed into place first, the sidecar second, the reverse
 // of a proxy fill's order. A crash in between then leaves an object without
 // a sidecar, which reconcile removes after the grace as an upload that was
@@ -185,8 +185,8 @@ func (s *FS) commitHosted(id ID, name, object string, sidecar []byte) (err error
 	if err = s.writeSidecar(id, sidecar); err != nil {
 		// A first publish goes back to nothing. The bytes of an overwrite
 		// have already replaced the old ones: they stay, undescribed and
-		// not served, until the client's retry replaces them (Plan P
-		// ruling R25) or reconcile's report names them.
+		// not served, until the client's retry replaces them
+		// or reconcile's report names them.
 		if !replaced {
 			os.Remove(object)
 		}
@@ -199,7 +199,7 @@ func (s *FS) commitHosted(id ID, name, object string, sidecar []byte) (err error
 }
 
 // ownStamp makes sure that a hosted object about to replace another does not
-// carry the stamp of the sidecar it replaces (Plan P ruling R24): the new
+// carry the stamp of the sidecar it replaces: the new
 // bytes are renamed before the new sidecar, and between the two only a stamp
 // of their own keeps the old sidecar from describing them. Two uploads of one
 // size within the timestamp precision of the filesystem would share it, so
@@ -344,7 +344,7 @@ func (s *FS) Stat(ctx context.Context, id ID) (*Meta, error) {
 		if errors.Is(err, ErrNotDescribed) {
 			// The sidecar is still the truth about what was stored: an
 			// overwrite of a hosted object replaces such a pair and audits
-			// the sha256 it describes (Plan P ruling R25).
+			// the sha256 it describes.
 			return m, err
 		}
 		return nil, err
@@ -355,9 +355,8 @@ func (s *FS) Stat(ctx context.Context, id ID) (*Meta, error) {
 // Sidecar returns the sidecar of id whether its object is there or not,
 // ErrNotFound when there is none, or ErrUnreadable when it is there but
 // cannot be decoded or names another object. It is what a hosted upload
-// reads to tell a lost original from a free key (review I4): Stat answers
-// ErrNotFound for both. Stat answers ErrUnreadable too, whatever the object
-// (Plan P re-review N1).
+// reads to tell a lost original from a free key: Stat answers
+// ErrNotFound for both. Stat answers ErrUnreadable too, whatever the object.
 func (s *FS) Sidecar(ctx context.Context, id ID) (*Meta, error) {
 	if err := id.Validate(); err != nil {
 		return nil, err
@@ -367,24 +366,23 @@ func (s *FS) Sidecar(ctx context.Context, id ID) (*Meta, error) {
 
 // HasObject reports whether a file is at the object path of id, whatever its
 // sidecar says or whether there is one: the look that decides that a hosted
-// original's bytes are gone before what is left of it is removed (Plan P
-// re-review N2). Stat cannot decide it, since it answers ErrNotFound for a
+// original's bytes are gone before what is left of it is removed.
+// Stat cannot decide it, since it answers ErrNotFound for a
 // sidecar it cannot read over bytes that are there. A directory at the path
 // is not the object's bytes.
 //
-// A blob reference's bytes are in the shared tree, not at its object path
-// (Plan S ruling S3): a hosted OCI layer, whose sidecar is a blob reference,
-// is there when blobs/sha256/<hex> is a regular file of the size its
-// sidecar records, the check every read of a blob makes (OCI spec §6.1); a
-// file of another size is not its bytes, and reconcile reports it lost. A
-// sidecar that cannot be read over a blob key says nothing of where its
-// bytes are, so either place counts, which keeps them. Nor does a sidecar
-// that is gone: a layer whose reference was lost (a partial restore of
-// meta/, a damaged directory) while a stored manifest still names it has
-// its bytes in the shared tree, and reconcile must not finish a delete
-// that never happened and remove them (Plan S ruling S105, re-review 1
-// I-new-1). So either place counts there too; a raw repo's file whose key
-// looks like a blob's is still found at its object path.
+// A blob reference's bytes are in the shared tree, not at its object path: a
+// hosted OCI layer, whose sidecar is a blob reference, is there when
+// blobs/sha256/<hex> is a regular file of the size its sidecar records, the
+// check every read of a blob makes (OCI spec §6.1); a file of another size is
+// not its bytes, and reconcile reports it lost. A sidecar that cannot be read
+// over a blob key says nothing of where its bytes are, so either place counts,
+// which keeps them. Nor does a sidecar that is gone: a layer whose reference
+// was lost (a partial restore of meta/, a damaged directory) while a stored
+// manifest still names it has its bytes in the shared tree, and reconcile must
+// not finish a delete that never happened and remove them. So either place
+// counts there too; a raw repo's file whose key looks like a blob's is still
+// found at its object path.
 func (s *FS) HasObject(ctx context.Context, id ID) (bool, error) {
 	if err := id.Validate(); err != nil {
 		return false, err
@@ -407,9 +405,9 @@ func (s *FS) HasObject(ctx context.Context, id ID) (bool, error) {
 }
 
 // bytesPaths are where HasObject and HashObject look for the bytes of id: its
-// object path, or for a blob reference the blob's path in the shared tree
-// (Plan S ruling S3). size is the size a blob reference's sidecar records,
-// which its bytes must have, and -1 when any file counts.
+// object path, or for a blob reference the blob's path in the shared tree. size
+// is the size a blob reference's sidecar records, which its bytes must have,
+// and -1 when any file counts.
 func (s *FS) bytesPaths(id ID) (paths []string, size int64, err error) {
 	digest, blob := IsBlobKey(id.Key)
 	if !blob {
@@ -421,7 +419,7 @@ func (s *FS) bytesPaths(id ID) (paths []string, size int64, err error) {
 		return []string{s.BlobPath(m.SHA256)}, m.Size, nil
 	case errors.Is(err, ErrUnreadable), errors.Is(err, ErrNotFound):
 		// ErrUnreadable wraps ErrNotFound: both keep the bytes wherever
-		// they are (Plan S ruling S105).
+		// they are.
 		return []string{s.objectPath(id), s.BlobPath(digest)}, -1, nil
 	case err == nil:
 		return []string{s.objectPath(id)}, -1, nil
@@ -433,10 +431,9 @@ func (s *FS) bytesPaths(id ID) (paths []string, size int64, err error) {
 // the object path of id, whatever its sidecar says or whether there is one,
 // ErrNotFound when there is none. It is what reconcile hashes a hosted
 // object without a sidecar and without a row by, to tell the bytes of a
-// delete a crash cut short, which its tombstone names, from an original
-// (Plan P final review I1). The time is the open file's, read before the
-// bytes. A blob reference's bytes are read where HasObject looks for them
-// (Plan S ruling S3).
+// delete a crash cut short, which its tombstone names, from an original. The
+// time is the open file's, read before the bytes. A blob reference's bytes are
+// read where HasObject looks for them.
 func (s *FS) HashObject(ctx context.Context, id ID) (string, time.Time, error) {
 	if err := id.Validate(); err != nil {
 		return "", time.Time{}, err
@@ -515,7 +512,7 @@ func (s *FS) PutMeta(ctx context.Context, id ID, m *Meta) error {
 		return err
 	}
 	// A hosted object that does not carry its sidecar's stamp still gets its
-	// record rewritten, a hold or a release (Plan P re-review N4): the stamp
+	// record rewritten, a hold or a release: the stamp
 	// written is the one the sidecar had, so the pair stays undescribed.
 	if err := s.checkObject(m); err != nil && !(id.Hosted() && errors.Is(err, ErrNotDescribed)) {
 		return err
@@ -553,8 +550,8 @@ func (s *FS) Delete(ctx context.Context, id ID) error {
 		{s.objectPath(id), s.objects},
 		{s.metaPath(id), s.meta},
 	}
-	// A hosted object loses its sidecar first (Plan P ruling R24, the
-	// commit's order reversed): a crash in between leaves an object without
+	// A hosted object loses its sidecar first (the commit's order reversed):
+	// a crash in between leaves an object without
 	// a sidecar, which reconcile removes after the grace, and never a
 	// sidecar without its object, which it would report as data loss.
 	if id.Hosted() {

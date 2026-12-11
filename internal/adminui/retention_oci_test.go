@@ -38,7 +38,7 @@ func ociRetentionRig(t *testing.T) (*rig, *fakeHosted) {
 	return g, fh
 }
 
-// An oci repo's page (Plan S rulings S6, S12, S13) shows each unit by its
+// An oci repo's page shows each unit by its
 // image and its tag, or its digest cut short with the whole one as its
 // title; an untagged manifest's age as how long it has been untagged; what
 // keeps a manifest besides a hold; that layers go by the blob collection

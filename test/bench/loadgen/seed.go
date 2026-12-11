@@ -297,7 +297,7 @@ func writeManifest(tree string, m *manifest) error {
 // tree's manifest, a report) whole rather than truncated, which every later
 // phase would fail to read. A target that is not a regular file
 // (--out /dev/stdout), or one whose directory takes no new file, is written
-// directly: there is nothing to keep whole there (review 2 M5).
+// directly: there is nothing to keep whole there.
 func writeJSON(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {

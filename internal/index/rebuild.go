@@ -19,7 +19,7 @@ var builds atomic.Uint64
 // process, of this index or any other: a rebuild adds the rows of objects
 // that were written without one (an index that opened late, one that was
 // replaced), and what was rendered from the rows before it must be
-// rendered again (Plan Q ruling Q35). The hosted pages' generations add
+// rendered again. The hosted pages' generations add
 // it. It only grows.
 func (ix *Index) Builds() uint64 { return builds.Load() }
 
@@ -32,13 +32,13 @@ func (ix *Index) Builds() uint64 { return builds.Load() }
 //
 // now is also recorded as the build time (BuiltAt): a caller passes the time
 // the rebuild starts, so that every object older than it that has a sidecar
-// has a row once it finishes (Plan P final review I1).
+// has a row once it finishes.
 //
 // Rebuild never deletes. Serving continues during a rebuild, and a commit
 // that upserts the same row at the same time is harmless. A delete or a
 // purge during a rebuild is not: the walk may have read the sidecar just
 // before it went, and the row it then writes describes an object that is
-// gone. Such a ghost row lives until reconcile removes it (Plan D).
+// gone. Such a ghost row lives until reconcile removes it.
 //
 // A hosted write that failed while it ran marks the hosted part stale
 // (MarkHostedStale), which the hosted resync, not this, clears: a rebuild

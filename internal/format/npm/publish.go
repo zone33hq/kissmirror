@@ -18,7 +18,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/upstream"
 )
 
-// The bounds of a PUT /<name> body (Plan R ruling R15, survey §5). The body
+// The bounds of a PUT /<name> body. The body
 // is a client's, as hostile as upstream data: each of these bounds what one
 // request can make the server read, hold or do.
 const (
@@ -45,7 +45,7 @@ const (
 )
 
 // MaxPublishBody is the largest publish body for a repo whose max_upload
-// is maxUpload (ruling R15): the base64 of a tarball of maxUpload bytes,
+// is maxUpload: the base64 of a tarball of maxUpload bytes,
 // and publishOverhead for the rest.
 func MaxPublishBody(maxUpload int64) int64 {
 	return (maxUpload+2)/3*4 + publishOverhead
@@ -61,8 +61,8 @@ func MaxPutBody(maxUpload int64) int64 { return max(MaxPublishBody(maxUpload), M
 var ErrTarballWrite = errors.New("npm: writing the tarball")
 
 // Put is the body of a PUT /<name> as ReadPut read it: a publish, or a
-// metadata PUT (npm deprecate, undeprecate and unpublish send the
-// packument back without _attachments, survey §3.4, §3.5).
+// metadata PUT (npm deprecate, undeprecate and unpublish send the packument
+// back without _attachments).
 type Put struct {
 	// Publish is the publish the body is; nil for a metadata PUT.
 	Publish *Publish
@@ -72,7 +72,7 @@ type Put struct {
 	Doc []byte
 }
 
-// Publish is a publish body, checked (ruling R15): one version of one
+// Publish is a publish body, checked: one version of one
 // package, one dist-tag naming it, one tarball, which went to the writer
 // ReadPut was given.
 type Publish struct {
@@ -94,7 +94,7 @@ type Publish struct {
 	// there), else "".
 	Readme string
 	// Attachment is the attachment's name as sent. It is not the key: the
-	// server names the tarball itself (ruling R1).
+	// server names the tarball itself.
 	Attachment string
 	// Size and the digests are the decoded tarball's, which the version
 	// manifest's dist.integrity and dist.shasum were checked against.
@@ -103,8 +103,8 @@ type Publish struct {
 }
 
 // ReadPut reads the body of a PUT /<name>, name being the package the URL
-// names, as a stream (ruling R15), whatever the order of its members: yarn
-// sends _attachments before versions (survey §3.2). The attachment's
+// names, as a stream, whatever the order of its members: yarn
+// sends _attachments before versions. The attachment's
 // base64 data is decoded straight into tarball as it arrives, and hashed
 // (sha1, sha256, sha512) on the way; everything else is held, bounded.
 //
@@ -756,8 +756,8 @@ func (pub *Publish) checkDist(manifest []byte, dist member) error {
 }
 
 // uniqueMembers are the members of the object at b[i] by name, escapes
-// undone; a name written twice is refused (Plan Q's lesson: two spellings
-// of one member would let two readers read two values).
+// undone; a name written twice is refused (two spellings of one member
+// would let two readers read two values).
 func uniqueMembers(b []byte, i int, what string) (map[string]member, error) {
 	out := make(map[string]member)
 	var err error
@@ -781,6 +781,6 @@ func raw(b []byte, m member) []byte {
 }
 
 // maxPackageVersions is the most versions a hosted package holds, the
-// hosted per-package bound: a packument of more is not rendered (ruling
-// R6), and a metadata PUT naming more is refused.
+// hosted per-package bound: a packument of more is not rendered,
+// and a metadata PUT naming more is refused.
 const maxPackageVersions = 10000

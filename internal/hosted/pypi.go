@@ -17,7 +17,7 @@ import (
 // repo is stored under the key files/<project>/<file>, the project
 // normalised (PEP 503) by the format before it writes the key, and its
 // record carries the project as its package and the normalised PEP 440
-// version as its version (Plan Q rulings Q5, Q6). This package parses
+// version as its version. This package parses
 // neither: the pypi format does, and hosted only reads the key's project
 // segment and the index's version column.
 
@@ -38,15 +38,15 @@ func pypiProject(key string) (string, bool) {
 	return project, true
 }
 
-// PyPIUnit is the name of a PyPI retention unit (Plan Q rulings Q5, Q29):
+// PyPIUnit is the name of a PyPI retention unit:
 // a release with all its files, "<project>==<release key>", the project PEP
 // 503 normalised and the version's release key (PyPIReleaseKey). version is
 // a PEP 440 canonical version, as the record holds it. Holds, releases,
 // yanks, unit deletes and the retention plan name units by it.
 func PyPIUnit(project, version string) string { return project + "==" + PyPIReleaseKey(version) }
 
-// PyPIReleaseKey is the release key of a PEP 440 canonical version (Plan Q
-// rulings Q29, Q37): the version with the trailing ".0" segments of its
+// PyPIReleaseKey is the release key of a PEP 440 canonical version:
+// the version with the trailing ".0" segments of its
 // release removed down to two segments, so that the versions PEP 440 calls
 // equal, which pip and uv treat as one release (1, 1.0 and 1.0.0; 2.0rc1
 // and 2.0.0rc1), have one key, and a key reads like a release (1.0, 2.0rc1,
@@ -85,10 +85,10 @@ func PyPIReleaseKey(version string) string {
 func isDigit(c byte) bool { return '0' <= c && c <= '9' }
 
 // maxProjectFiles bounds the files of one package that a page is rendered
-// from (Plan Q ruling Q12), and the files of one release that a unit
-// operation reads (Plan Q ruling Q30): the page of a PyPI project or an npm
-// package past it cannot be rendered whole (an npm package of more than
-// 10,000 versions, Plan R ruling R6), and retention is the remedy, which
+// from, and the files of one release that a unit
+// operation reads: the page of a PyPI project or an npm
+// package past it cannot be rendered whole (an npm package of more than 10,000
+// versions), and retention is the remedy, which
 // reads no more than one release at a time.
 const maxProjectFiles = 10000
 
@@ -130,7 +130,7 @@ func eachProjectRow(ctx context.Context, ix Index, repo, project string, fn func
 // eachPackageRow calls fn with each index row whose key starts with prefix,
 // ordered by key, a page at a time, so that what the caller keeps is all it
 // holds: a unit operation on a project of any size keeps only its release's
-// rows (Plan Q ruling Q30). The keys of one package share a prefix
+// rows. The keys of one package share a prefix
 // (packagePrefix: files/<project>/ for pypi, <name>/-/ for npm), and keys
 // that share a prefix are contiguous in key order: the first key without it
 // ends them. An error of fn stops the walk and is returned.
@@ -138,8 +138,8 @@ func eachPackageRow(ctx context.Context, ix Index, repo, prefix string, fn func(
 	return eachRowOf(ctx, ix.HostedRows, repo, prefix, fn)
 }
 
-// eachPackageRowBare is eachPackageRow without the summaries (Plan R ruling
-// R34): a row's Summary is "{}" for a JSON object, "" otherwise. What reads
+// eachPackageRowBare is eachPackageRow without the summaries:
+// a row's Summary is "{}" for a JSON object, "" otherwise. What reads
 // only keys, versions and states reads it, so that an npm package's 64 KiB
 // summaries are never held a page at a time.
 func eachPackageRowBare(ctx context.Context, ix Index, repo, prefix string, fn func(index.Row) error) error {
@@ -172,8 +172,8 @@ func eachRowOf(ctx context.Context, page func(repo, afterKey string, limit int) 
 	}
 }
 
-// pypiUnits is PyPI's unit source (hosted spec §9.1, Plan Q rulings Q5,
-// Q29): a unit is a release with all its files, the files of the versions
+// pypiUnits is PyPI's unit source (hosted spec §9.1):
+// a unit is a release with all its files, the files of the versions
 // PEP 440 calls equal, named "<project>==<release key>", matched by its
 // release key, kept_last per project. Its time is the earliest
 // publish of its files, its last use the latest download of any, and it is
@@ -225,7 +225,7 @@ func (p pypiUnits) Unit(ctx context.Context, repo *config.Repo, name string) (Un
 	name = PyPIUnit(project, version)
 	// The project's rows go by a page at a time, and only the release's are
 	// kept: an operation on one release of a project of any size needs no
-	// more memory than the release's own files (Plan Q ruling Q30).
+	// more memory than the release's own files.
 	units := map[string]*Unit{}
 	yanked := map[string]int{}
 	key, files := PyPIReleaseKey(version), 0
@@ -297,14 +297,14 @@ func later(a, b time.Time) time.Time {
 var errFound = errors.New("found")
 
 // sameFile looks for a key of a package, other than key, that same calls the
-// same file (Plan Q ruling Q28): among the rows of the package's objects
+// same file: among the rows of the package's objects
 // first, then among its tombstones. It returns the key found, "" for none,
 // and whether it was deleted. The caller holds the package lock, under
 // which every object and tombstone of the package is written, the index
 // row and the tombstone row with them. The keys of a package are those of
 // its prefix (packagePrefix): files/<project>/ for pypi, where it is a
 // file's identity, and <name>/-/ for npm, where it is a version's, the same
-// under ASCII case folding (Plan R ruling R3); a format of no packages has
+// under ASCII case folding; a format of no packages has
 // none.
 func (s *Service) sameFile(ctx context.Context, repo *config.Repo, key, pkg string, same func(string) bool) (string, bool, error) {
 	prefix, ok := packagePrefix(repo, pkg)
@@ -315,7 +315,7 @@ func (s *Service) sameFile(ctx context.Context, repo *config.Repo, key, pkg stri
 		return "", false, ErrIndexNotReady
 	}
 	found := ""
-	// The keys only (Plan R ruling R34).
+	// The keys only.
 	err := eachPackageRowBare(ctx, s.d.Index, repo.Name, prefix, func(row index.Row) error {
 		if row.Key != key && same(row.Key) {
 			found = row.Key
@@ -353,8 +353,8 @@ func (s *Service) sameFile(ctx context.Context, repo *config.Repo, key, pkg stri
 	}
 }
 
-// inheritance is what a file published into a release takes from it (Plan
-// Q ruling Q31): the yank of a release whose files are all yanked (the
+// inheritance is what a file published into a release takes from it:
+// the yank of a release whose files are all yanked (the
 // record of one of them, whose State, StateReason, StateAt and StateBy are
 // copied), and the hold of a release any of whose files is held.
 type inheritance struct {
@@ -363,7 +363,7 @@ type inheritance struct {
 }
 
 // releaseState reads the state of the release of version in a package of a
-// hosted pypi repo, key left out (Plan Q ruling Q31): the rows of its files,
+// hosted pypi repo, key left out: the rows of its files,
 // then the sidecar of one yanked and of one held, which say who did it,
 // when and why. The caller holds the package lock, under which yanks and
 // holds are written. A sidecar that cannot be read gives what its row says,

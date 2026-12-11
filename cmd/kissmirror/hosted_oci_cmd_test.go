@@ -19,7 +19,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/hosted"
 )
 
-// The plan's table of an oci repo (Plan S rulings S6, S12, S13) has a KIND
+// The plan's table of an oci repo has a KIND
 // column, tag or untagged, and says after its totals that the pass also
 // removes layers, which it does not preview; a raw repo's table has
 // neither, and a frozen oci repo's does not promise a collection.
@@ -59,14 +59,13 @@ func TestPrintPlanOfAnOCIRepo(t *testing.T) {
 }
 
 // The unit commands of an oci repo against a running instance, as root
-// through the socket (Plan S rulings S12, S14, S27): the plan lists each
-// tag and each untagged manifest with its kind; hold and release take a
-// tag unit; `oci delete` removes an immutable tag, then the manifest with
-// its last tag, and refuses a held one; a pass run says what the blob
-// collection removed; a malformed unit, tombstone rm and a pypi command on
-// the oci repo are refused with what to do. Every change is in the audit
-// log. The manifests are published through the hosted service itself: the
-// push is the oci format's, tested with it.
+// through the socket: the plan lists each tag and each untagged manifest with
+// its kind; hold and release take a tag unit; `oci delete` removes an immutable
+// tag, then the manifest with its last tag, and refuses a held one; a pass run
+// says what the blob collection removed; a malformed unit, tombstone rm and a
+// pypi command on the oci repo are refused with what to do. Every change is in
+// the audit log. The manifests are published through the hosted service itself:
+// the push is the oci format's, tested with it.
 func TestOCIUnitCommandsAgainstARunningInstance(t *testing.T) {
 	data := t.TempDir()
 	config := fmt.Sprintf(`listen: "127.0.0.1:0"

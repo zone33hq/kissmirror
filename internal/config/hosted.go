@@ -23,9 +23,8 @@ var hostedFormats = []string{FormatRaw, FormatPyPI, FormatNPM, FormatOCI}
 
 // laterHosted are the hosted formats whose plan has not landed yet: config
 // refuses them, so that a file never declares a repo the server cannot
-// serve. Each later plan removes its format from this list: Plan Q took
-// pypi off it (Plan Q ruling Q15), Plan R npm (Plan R ruling R19), Plan S
-// oci.
+// serve. A format leaves this list when its hosted side lands: pypi, npm
+// and oci have.
 var laterHosted = []string{}
 
 // defaultMaxUpload is max_upload when a hosted repo does not set it, per file
@@ -160,7 +159,7 @@ func checkProxyKeys(where string, rr *rawRepo) error {
 	return nil
 }
 
-// resolveHosted builds a hosted repo (hosted spec §4, Plan P ruling R2). The
+// resolveHosted builds a hosted repo (hosted spec §4). The
 // format has already been checked against the list of every format.
 func resolveHosted(where, name string, rr *rawRepo) (*Repo, error) {
 	if err := checkRepoType(where, rr); err != nil {

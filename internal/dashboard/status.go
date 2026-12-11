@@ -208,8 +208,8 @@ type StoreDoc struct {
 	// HostedBytes is the part of Bytes published to the hosted repos the
 	// viewer reads, HostedRepos how many of them there are: originals on
 	// local disk that nothing else holds a copy of, until an S3 store
-	// replicates them (hosted spec §10, the backups). Added in Plan P under
-	// the same version.
+	// replicates them (hosted spec §10, the backups). Added under the same
+	// version.
 	HostedBytes int64 `json:"hosted_bytes"`
 	HostedRepos int   `json:"hosted_repos"`
 }
@@ -220,8 +220,8 @@ type RepoDoc struct {
 	Format string `json:"format"`
 	// Type is "hosted" for a hosted repo and "proxy" for every other
 	// (hosted spec §4); HostedBytes is what was published to it, which a
-	// repo that has left the configuration may still hold. Both added in
-	// Plan P under the same version.
+	// repo that has left the configuration may still hold. Both added under
+	// the same version.
 	Type        string `json:"type"`
 	HostedBytes int64  `json:"hosted_bytes,omitempty"`
 	// Configured is false for a repo whose objects are still in the store

@@ -81,7 +81,7 @@ func crashWheel(t *testing.T, pad int) []byte {
 }
 
 // uploadForm is the legacy upload form twine sends for one file: the fields,
-// then the file, last (hosted spec §8.2, Plan Q ruling Q7).
+// then the file, last (hosted spec §8.2).
 func uploadForm(t *testing.T, filename string, file []byte) (contentType string, body []byte) {
 	t.Helper()
 	return distForm(t, "demo", "1.0", "bdist_wheel", filename, file)
@@ -251,7 +251,7 @@ func TestKillDuringAPyPIUploadCommitsNothing(t *testing.T) {
 }
 
 // TestAYankOutlivesAKill: kissmirror pypi yank, as an admin runs it against
-// the running instance (Plan Q ruling Q13), is answered once every file's
+// the running instance, is answered once every file's
 // record holds it, so a kill right after it keeps the yank, which the
 // restarted instance's page shows; unyank then clears it, and a second
 // unyank is refused.
@@ -326,11 +326,10 @@ func pkgWheel(t *testing.T, mod, name, version string) []byte {
 }
 
 // TestTheHostedGuidesPyPISnippet runs the Hosted guide's hosted.pypi
-// snippet as it stands against a repo that holds its releases (Plan Q
-// rulings Q13, Q31, Q33, Q37): demo-pkg 1.2.0 is yanked and held as the
-// unit demo-pkg==1.2, and 1.3.0 is deleted whole. A wheel uploaded later
-// into 1.2, spelt 1.2, is yanked and held with the release; 1.3, spelt
-// without its .0, meets the tombstones of 1.3.0.
+// snippet as it stands against a repo that holds its releases:
+// demo-pkg 1.2.0 is yanked and held as the unit demo-pkg==1.2, and 1.3.0 is
+// deleted whole. A wheel uploaded later into 1.2, spelt 1.2, is yanked and held
+// with the release; 1.3, spelt without its .0, meets the tombstones of 1.3.0.
 func TestTheHostedGuidesPyPISnippet(t *testing.T) {
 	in, token := newHostedPyPIInstance(t)
 	for _, v := range []string{"1.2.0", "1.3.0"} {

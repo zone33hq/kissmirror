@@ -11,7 +11,7 @@ import (
 // delete and create, §4.1), and the directory a file is in says its kind. A
 // token's id is its public id.
 //
-// Membership is kept on the principal (ruling 1): a group record has no
+// Membership is kept on the principal: a group record has no
 // member list, and the members of a group are computed from the snapshot.
 
 // User is a person who signs in to the admin UI with a password.
@@ -72,7 +72,7 @@ type Token struct {
 	ReadOnly bool   `json:"read_only,omitempty"`
 	// Repos is the token's scope (hosted spec §7.2): exact repo names,
 	// sorted, without duplicates, at most MaxTokenRepos. The owner's rights
-	// are narrowed to them, and the admin right goes (Plan P ruling R5).
+	// are narrowed to them, and the admin right goes.
 	// Empty is every repo of the owner, as before scopes existed. A repo
 	// that is not configured is kept, dormant, like a group's grant (auth
 	// spec §4.2).
@@ -85,7 +85,7 @@ type Token struct {
 	CreatedBy string    `json:"created_by"`
 	ExpiresAt time.Time `json:"expires_at"`
 	// LastUsedAt and LastUsedIP are written at most once a minute from
-	// memory (spec §4.3, ruling 7).
+	// memory (spec §4.3).
 	LastUsedAt time.Time `json:"last_used_at,omitzero"`
 	LastUsedIP string    `json:"last_used_ip,omitempty"`
 	RevokedAt  time.Time `json:"revoked_at,omitzero"`
@@ -127,7 +127,7 @@ func (t Token) State(now time.Time) string {
 //
 // Two consequences are applied by the store itself, in the same change, so
 // that no caller can forget them: deleting a group removes it from every
-// principal that lists it (ruling 1), and deleting a user clears it as the
+// principal that lists it, and deleting a user clears it as the
 // owner of the service accounts that name it. A principal cannot be deleted
 // while it still owns tokens: the change must delete them too.
 type Change struct {

@@ -38,8 +38,8 @@ func (g *rig) mustPublishPyPI(project, file, version string) *store.Meta {
 	return m
 }
 
-// A PyPI file's package is its project, the key's segment as written (Plan Q
-// ruling Q3); a key of no project is its own package.
+// A PyPI file's package is its project, the key's segment as written;
+// a key of no project is its own package.
 func TestPackageOfAPyPIKey(t *testing.T) {
 	pypi := &config.Repo{Name: "libs", Type: config.TypeHosted, Format: config.FormatPyPI}
 	raw := &config.Repo{Name: "tools", Type: config.TypeHosted, Format: config.FormatRaw}
@@ -61,8 +61,8 @@ func TestPackageOfAPyPIKey(t *testing.T) {
 	}
 }
 
-// A PyPI unit is a release with all its files (hosted spec §9.1, Plan Q
-// rulings Q5, Q29): named <project>==<release key>, matched by its release
+// A PyPI unit is a release with all its files (hosted spec §9.1):
+// named <project>==<release key>, matched by its release
 // key, kept_last
 // per project, published when its first file was, last used when any of its
 // files was, held when any is, yanked when every file is.
@@ -198,8 +198,8 @@ func TestProjectRowsPage(t *testing.T) {
 }
 
 // The release key drops the trailing .0 segments of a canonical version's
-// release down to two segments, and nothing else (Plan Q rulings Q29,
-// Q37): the versions PEP 440 calls equal have one key, which reads like a
+// release down to two segments, and nothing else:
+// the versions PEP 440 calls equal have one key, which reads like a
 // release.
 func TestPyPIReleaseKey(t *testing.T) {
 	for v, want := range map[string]string{
@@ -241,8 +241,8 @@ func TestPyPIReleaseKey(t *testing.T) {
 }
 
 // The files of 1.0 and 1.0.0 are one release, pip's and uv's: one unit,
-// which a hold, a yank and a lookup by either spelling find whole (Plan Q
-// ruling Q29). Each record keeps its version as uploaded.
+// which a hold, a yank and a lookup by either spelling find whole.
+// Each record keeps its version as uploaded.
 func TestPyPIUnitsGroupEqualVersions(t *testing.T) {
 	g := pypiRig(t)
 	g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
@@ -268,7 +268,7 @@ func TestPyPIUnitsGroupEqualVersions(t *testing.T) {
 }
 
 // A unit operation reads no more than its release's rows, whatever the size
-// of its project (Plan Q ruling Q30): in a project of more than 10,000
+// of its project: in a project of more than 10,000
 // files, whose page cannot be rendered, retention deletes a release, and a
 // hold and a yank find theirs, which is the remedy. A release of more than
 // 10,000 files is ErrTooManyFiles.
@@ -317,9 +317,9 @@ func TestUnitOperationsOfAProjectPastTheBound(t *testing.T) {
 // A file whose SameFile names another key of its package is refused under
 // the package lock, before its check, whatever the repo allows: a stored
 // one as a *SameFileError that is ErrExists, a deleted one as one that is
-// ErrTombstone, each audited as a refused publish that names the other key
-// (Plan Q ruling Q28). Keys of other projects, and the key itself, are not
-// asked about; nothing is published while the index is being built.
+// ErrTombstone, each audited as a refused publish that names the other key.
+// Keys of other projects, and the key itself, are not asked about; nothing is
+// published while the index is being built.
 func TestPublishRefusesTheSameFileUnderAnotherName(t *testing.T) {
 	g := pypiRig(t, func(r *config.Repo) { r.Overwrite = true })
 	g.mustPublishPyPI("demo", "demo-1.0.tar.gz", "1.0")
@@ -391,8 +391,8 @@ func TestPublishRefusesTheSameFileUnderAnotherName(t *testing.T) {
 	}
 }
 
-// A file published into a release takes the release's yank and hold (Plan
-// Q ruling Q31): yanked with the release's reason, time and actor when all
+// A file published into a release takes the release's yank and hold:
+// yanked with the release's reason, time and actor when all
 // its files are, held with its hold when any is, each said in the publish's
 // audit record; a release only partly yanked yanks nothing new, and a
 // restore keeps its own record.
@@ -447,7 +447,7 @@ func TestPublishIntoAReleaseInheritsItsYankAndHold(t *testing.T) {
 
 // Other bytes under the name of a held file, in a repo that does not allow
 // overwriting, are refused as existing, PyPI's "File already exists", not
-// as held (Plan Q final review M3): no upload could replace the file held
+// as held: no upload could replace the file held
 // or not, and twine and uv recognise the first. Under overwrite, the hold
 // is what refuses.
 func TestOtherBytesOverAHeldFileAreRefusedAsExisting(t *testing.T) {

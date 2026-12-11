@@ -9,7 +9,7 @@ import (
 )
 
 // OpenProbe is a main listener whose /v2/ probe is open while it serves
-// hosted oci repos (Plan S ruling S48). The main listener serves every oci
+// hosted oci repos. The main listener serves every oci
 // repo, and its probe answers without credentials while anonymous may read
 // one of them (auth spec §6.3). podman, skopeo and buildah (containers/
 // image) send their login only after the probe asks for it, so they never
@@ -28,7 +28,7 @@ type OpenProbe struct {
 	Hosted []string
 }
 
-// OpenProbe reports the main listener's state of Plan S ruling S48, from
+// OpenProbe reports whether the main listener's /v2/ probe is open, from
 // the configuration and the anonymous group's grants as they are now: ok
 // is false when no hosted oci repo is reached through an open probe.
 func (s *Service) OpenProbe() (OpenProbe, bool) {

@@ -73,8 +73,8 @@ func (t *tools) log(tool string, err error) {
 	t.d.Logger.Info("mcp", attrs...)
 }
 
-// readable reports whether the caller reads a repo, hosted-aware (Plan P
-// ruling R6): anonymous's '*' never reaches a hosted repo.
+// readable reports whether the caller reads a repo, hosted-aware:
+// anonymous's '*' never reaches a hosted repo.
 func (t *tools) readable(repo string) bool { return t.d.Authz.LevelIn(t.rights, repo) >= auth.Read }
 
 // visible is readable, and for an admin every tunnel repo too, as on the

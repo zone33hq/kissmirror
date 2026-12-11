@@ -25,8 +25,8 @@ type pkgRunFlags struct {
 
 // runPkgCmd is `run --format <f>` (bench packages spec §5): no upstream
 // runs, and the clients install warm packages for the duration — or, with
-// --metadata-only, loop on the installs' metadata requests (review 1 C2:
-// the headline, which whole installs bound by the link on the cloud).
+// --metadata-only, loop on the installs' metadata requests (the headline, which
+// whole installs bound by the link on the cloud).
 func runPkgCmd(f pkgFormat, o pkgRunFlags, stdout io.Writer) error {
 	if err := checkPkgMirror(o.Mirror); err != nil {
 		return err
@@ -139,7 +139,7 @@ type pkgTally struct {
 	installs int64
 	bytes    int64
 	// installed is the bytes of the completed installs alone, from which
-	// report.py reads the exact mean size of an install (review 2 M3).
+	// report.py reads the exact mean size of an install.
 	installed int64
 	times     hist
 }
@@ -156,7 +156,7 @@ func newPkgClientStats() *pkgClientStats {
 }
 
 // idleWarning is one line for the packages that completed nothing in the
-// window (review 2 M1): their number and a few of them, worded for the run.
+// window: their number and a few of them, worded for the run.
 // An overflow set is hundreds of packages, and a warning each would bury the
 // table.
 func idleWarning(idle []string, packages int, seconds float64, metadataOnly bool) string {
@@ -173,7 +173,7 @@ func idleWarning(idle []string, packages int, seconds float64, metadataOnly bool
 }
 
 // deadMirror is how long every client may get nothing but connection
-// errors before the run gives up (review 1 M10): a mirror that died or
+// errors before the run gives up: a mirror that died or
 // restarted must fail the run, not fold an outage into its figures. A
 // variable for the tests.
 var deadMirror = 5 * time.Second

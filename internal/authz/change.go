@@ -12,7 +12,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/auth"
 )
 
-// The one path of every identity change (ruling 8). An op is what a public
+// The one path of every identity change. An op is what a public
 // method builds once the caller's right is checked: the change, and the
 // record that says it.
 type op struct {
@@ -22,7 +22,7 @@ type op struct {
 	// removes says that the change only takes access away: a token revoked,
 	// an account disabled or deleted, a grant revoked, a group's admin flag
 	// off, members or groups removed, a group deleted. Such a change stays
-	// applied when its record cannot be written (§8.4 as amended, I7).
+	// applied when its record cannot be written (§8.4 as amended).
 	removes bool
 }
 
@@ -59,7 +59,7 @@ func (s *Service) apply(ctx context.Context, c Caller, o op) error {
 		// The request may be gone by now; the undo must still happen.
 		if rerr := s.store.Apply(context.WithoutCancel(ctx), back); rerr != nil {
 			// The change stays applied with no record: the same state as a
-			// removal's, so the same answer (auth spec §8.4, final review).
+			// removal's, so the same answer (auth spec §8.4).
 			// The log stream gets the record at error level and the event
 			// is raised, and the caller is told it is applied, never that
 			// it was not made.
@@ -116,7 +116,7 @@ func (s *Service) guard(c Caller, before, after *auth.Snapshot) error {
 		}
 	}
 	// Root is the recovery path, and not held by the last-admin rule (§4.2
-	// as amended, I7): an operator with the password file must be able to
+	// as amended): an operator with the password file must be able to
 	// undo any state, a lost admin included.
 	//
 	// It is a backstop: no user caller reaches it today. A change is made by
@@ -182,8 +182,7 @@ func (s *Service) RequireAdmin(ctx context.Context, c Caller, action, repo strin
 // mustChange reports whether the caller is a user whose password must
 // change (spec §4.1: "the next sign-in leads to the password page and
 // nothing else"). Such a user changes identities and tokens only once it
-// has: the page is the UI's rule, this is the one every front shares (fix
-// wave I1).
+// has: the page is the UI's rule, this is the one every front shares.
 func (s *Service) mustChange(c Caller) bool {
 	if c.Principal.Kind != auth.KindUser {
 		return false

@@ -7,7 +7,7 @@ import (
 
 // The functions of this file walk JSON text that json.Valid has accepted,
 // without decoding it: a registry document is megabytes, and what the
-// mirror changes in it is a few bytes per version (review 1 C1). Every
+// mirror changes in it is a few bytes per version. Every
 // position they return is an index into the text they were given, so that
 // a caller copies the upstream's bytes rather than a re-encoding of them.
 // On text that is not valid JSON their results mean nothing: they are never
@@ -46,8 +46,7 @@ func eachMember(b []byte, i int, fn func(member)) {
 // and walkMembers returns the index just past the object. Unlike
 // eachMember, it never finds a value's end before fn has read the value: a
 // caller that descends into the values reads each byte of the text once,
-// where finding every end first read a subtree once per level above it
-// (re-review 1 N1).
+// where finding every end first read a subtree once per level above it.
 func walkMembers(b []byte, i int, fn func(key []byte, at, start int) (end int)) int {
 	j := skipSpace(b, i+1)
 	if b[j] == '}' {

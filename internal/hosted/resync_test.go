@@ -12,11 +12,10 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// The hosted resync restores the hosted rows and tombstones from the store
-// (Plan Q final review I2): a row whose write failed comes back, a ghost row
-// whose removal failed goes, a row keeps its last access and its hits, a
-// tombstone row comes back or goes as records/ says, and the mark is
-// cleared, in the database too.
+// The hosted resync restores the hosted rows and tombstones from the store: a
+// row whose write failed comes back, a ghost row whose removal failed goes, a
+// row keeps its last access and its hits, a tombstone row comes back or goes as
+// records/ says, and the mark is cleared, in the database too.
 func TestResyncRestoresTheHostedIndex(t *testing.T) {
 	g := newRig(t)
 	g.mustPublish("a", "a")
@@ -94,7 +93,7 @@ func TestResyncRestoresTheHostedIndex(t *testing.T) {
 }
 
 // A hosted write that fails while the resync walks the store leaves the
-// mark (Plan Q final review I2): the walk may have passed its object. The
+// mark: the walk may have passed its object. The
 // next resync clears it.
 func TestResyncAcrossAFailedWriteLeavesTheMark(t *testing.T) {
 	g := newRig(t)
@@ -121,8 +120,8 @@ func TestResyncAcrossAFailedWriteLeavesTheMark(t *testing.T) {
 }
 
 // While the hosted part of the index is stale, everything that reads the
-// hosted rows or tombstones to decide answers ErrIndexNotReady (Plan Q
-// final review I2): the same-file check and inheritance of a pypi upload,
+// hosted rows or tombstones to decide answers ErrIndexNotReady:
+// the same-file check and inheritance of a pypi upload,
 // the pages, the listings, the unit operations and retention. The index
 // stays ready for the rest.
 func TestHostedChecksWaitForTheResync(t *testing.T) {
@@ -171,7 +170,7 @@ func (tombstoneFailingIndex) DeleteTombstone(repo, key string) error {
 
 // A tombstone row that could not be removed, by a publish over the
 // tombstone or by `tombstone rm`, marks the hosted part stale like every
-// other failed hosted write (Plan Q final review I2): the key is free, and
+// other failed hosted write: the key is free, and
 // the row left behind would refuse it until the resync removes it.
 func TestAFailedTombstoneRemovalMarksTheHostedIndexStale(t *testing.T) {
 	for _, viaPublish := range []bool{true, false} {
@@ -205,7 +204,7 @@ func TestAFailedTombstoneRemovalMarksTheHostedIndexStale(t *testing.T) {
 }
 
 // An upload whose checks read the index is refused before its body is read
-// while the index cannot answer them (Plan Q final review M8): audited and
+// while the index cannot answer them: audited and
 // counted as refused, as it is under the lock, and not a byte staged.
 func TestAnUploadThatNeedsTheIndexIsRefusedBeforeItsBody(t *testing.T) {
 	for _, stale := range []bool{true, false} {

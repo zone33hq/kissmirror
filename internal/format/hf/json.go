@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 )
 
-// xetKey is the member every JSON answer loses (AI spec §5.3, survey U24):
+// xetKey is the member every JSON answer loses (AI spec §5.3):
 // a client that finds it in a tree entry downloads the file from Xet,
 // around the mirror, without asking the mirror for it.
 const xetKey = "xetHash"
@@ -170,7 +170,7 @@ func appendString(out []byte, v string) []byte {
 	return append(out, bytes.TrimSuffix(b.Bytes(), []byte("\n"))...)
 }
 
-// treePage is a stored tree page (survey U11): the Hub's entries, without
+// treePage is a stored tree page: the Hub's entries, without
 // xetHash, and the cursor of the next page, which the Hub sends only in its
 // Link header, "" on the last page. The cursor is tied to the page's
 // commit, so the page never changes.
@@ -219,7 +219,7 @@ func readTreePage(b []byte) (treePage, error) {
 // an upstream failure: a listing cut short would look complete, and the page
 // is stored for good. The rel parameter is matched as RFC 8288 has it: its
 // name and its values are case-insensitive, its value may be quoted or not,
-// and it may list several relations (the final review of Plan U).
+// and it may list several relations.
 func nextCursor(link string) (string, error) {
 	for _, part := range splitLinks(link) {
 		start, end := strings.IndexByte(part, '<'), strings.LastIndexByte(part, '>')
@@ -287,9 +287,8 @@ func splitLinks(link string) []string {
 // maxRef bounds a ref: the Hub's is about 150 bytes.
 const maxRef = 64 << 10
 
-// ref is the Hub's answer for a revision with expand[]=sha&expand[]=gated
-// (survey U2, U18): the canonical id, the commit, and whether the repo is
-// gated today.
+// ref is the Hub's answer for a revision with expand[]=sha&expand[]=gated: the
+// canonical id, the commit, and whether the repo is gated today.
 type ref struct {
 	ID    string          `json:"id"`
 	SHA   string          `json:"sha"`
@@ -305,7 +304,7 @@ func readRef(b []byte) (ref, error) {
 	return r, nil
 }
 
-// gatedValue reads the Hub's gated field (survey §8.2): false, "auto" or
+// gatedValue reads the Hub's gated field: false, "auto" or
 // "manual". Absent, null or false is not gated; anything else is, so that
 // a value the Hub adds later is not read as an open door.
 func gatedValue(v json.RawMessage) bool {
@@ -314,9 +313,9 @@ func gatedValue(v json.RawMessage) bool {
 }
 
 // gatedEither is whether a repo is gated at a commit reached through a
-// ref (AI spec §8.1, survey U18): when the ref says so, fresher than the
+// ref (AI spec §8.1): when the ref says so, fresher than the
 // info, or when the info does. A ref that lacks the member reads as not
 // gated, and must not overrule the info: the fail-closed reading wins. A
 // repo un-gated since stays refused at the commits whose info says gated,
-// which is the info's frozen answer (the review of Plan U, U-I1).
+// which is the info's frozen answer.
 func gatedEither(ref json.RawMessage, info bool) bool { return gatedValue(ref) || info }

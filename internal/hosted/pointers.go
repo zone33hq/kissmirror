@@ -13,7 +13,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// Pointers (hosted spec §5.1, Plan R ruling R9): npm's dist-tags, and OCI's
+// Pointers (hosted spec §5.1): npm's dist-tags, and OCI's
 // tags in its plan. A pointer is a record, records/<repo>/<kind>/<package>/
 // <name>.json, the truth, and a row of the index's pointers table, what a
 // page and retention read. Every change of one is made under its package's
@@ -23,12 +23,12 @@ import (
 // the hosted part stale, for the resync), then the package's generation.
 
 var (
-	// ErrLatest is a removal of npm's latest dist-tag (Plan R ruling R9):
+	// ErrLatest is a removal of npm's latest dist-tag:
 	// npm installs a bare name from it, so it is only moved. It is
 	// ErrInvalid: 400.
 	ErrLatest = fmt.Errorf("%w: the latest dist-tag cannot be removed, only moved to another version", ErrInvalid)
 	// ErrPointerNotSet is a publish whose version was committed and one of
-	// whose tags could not be written after it (Plan R ruling R9): the
+	// whose tags could not be written after it: the
 	// version is published, and Publish returns its sidecar with this
 	// error; the tag is not set, and the client sets it again (npm
 	// dist-tag add).
@@ -38,12 +38,12 @@ var (
 	// it, as a hold does.
 	ErrTagged = errors.New("hosted: a dist-tag points to the version")
 	// ErrTooManyTags is a new tag of a package that holds maxPackageTags
-	// already (Plan R final review I1). It is ErrInvalid: 400.
+	// already. It is ErrInvalid: 400.
 	ErrTooManyTags = fmt.Errorf("%w: too many tags", ErrInvalid)
 )
 
-// maxPackageTags is the most dist-tags a package holds (Plan R final review
-// I1): a new one past it is refused, and the reads of one package's tags,
+// maxPackageTags is the most dist-tags a package holds:
+// a new one past it is refused, and the reads of one package's tags,
 // which every packument, _rev and delete of the package make, are bounded
 // by it. npm documents no bound; real packages have a handful, and without
 // one a write token could grow a package's packument past what a page
@@ -52,7 +52,7 @@ var (
 var maxPackageTags = 1000
 
 // TooManyTagsError is a new tag refused because its package holds
-// maxPackageTags (Plan R final review I1): its message is what npm prints.
+// maxPackageTags: its message is what npm prints.
 // It is ErrTooManyTags, which is ErrInvalid.
 type TooManyTagsError struct {
 	Package string
@@ -78,14 +78,14 @@ func pointerKind(format string) string {
 }
 
 // maxPointerName is the longest pointer name: npm's bound on a tag, which is
-// its bound on a name (Plan R ruling R9).
+// its bound on a name.
 const maxPointerName = 214
 
 // maxPointerTarget bounds a pointer's target, a version: the record's bound.
 const maxPointerTarget = 256
 
-// validPointerName reports whether name can name a pointer (Plan R ruling
-// R9): 1 to 214 bytes of the characters encodeURIComponent leaves as they
+// validPointerName reports whether name can name a pointer:
+// 1 to 214 bytes of the characters encodeURIComponent leaves as they
 // are (letters, digits and -_.!~*'()), so that the name is one segment of a
 // URL, a record key and a file name, and not "." or "..". The format refuses
 // what its clients refuse besides (a tag that is a SemVer range).
@@ -125,15 +125,15 @@ type tagChange struct {
 }
 
 // Pointers returns the pointers of one package of a hosted repo, ordered by
-// name: npm's dist-tags, what a packument and `npm dist-tag ls` show (Plan R
-// ruling R9). It reads the index, so it answers ErrIndexNotReady while the
+// name: npm's dist-tags, what a packument and `npm dist-tag ls` show.
+// It reads the index, so it answers ErrIndexNotReady while the
 // index is being built or its hosted part is stale; read the package's
 // Generation first, as for Rows. A format without pointers, or a name that
 // is no package of its format, is ErrInvalid. It reads at most
-// maxPackageTags of them (Plan R final review I1): a package over the
+// maxPackageTags of them: a package over the
 // bound, which only records written before it can make, is given its first
 // maxPackageTags by name, and logged once. An OCI image's tags are all
-// given: npm's bound is not an image's (Plan S rulings S84, S120).
+// given: npm's bound is not an image's.
 func (s *Service) Pointers(ctx context.Context, repo, pkg string) ([]index.Pointer, error) {
 	r := s.d.Config.Repo(repo)
 	if err := s.hostedRepo(r); err != nil {
@@ -157,8 +157,8 @@ func (s *Service) Pointers(ctx context.Context, repo, pkg string) ([]index.Point
 		return nil, ErrIndexNotReady
 	}
 	if kind == store.RecordTags {
-		// An image's tags are not held to npm's dist-tag bound (Plan S
-		// rulings S84, S120): an image holds at most maxOCIImageTags, which
+		// An image's tags are not held to npm's dist-tag bound:
+		// an image holds at most maxOCIImageTags, which
 		// its tag writes count in records/, and every one is given, as
 		// tags/list gives them (OCITags).
 		ps, err := s.d.Index.Pointers(repo, kind, pkg)
@@ -182,7 +182,7 @@ func (s *Service) Pointers(ctx context.Context, repo, pkg string) ([]index.Point
 }
 
 // packagePointers reads the pointers of one package from the index, ordered
-// by name, at most maxPackageTags+1 of them (Plan R final review I1): one
+// by name, at most maxPackageTags+1 of them: one
 // more than a package holds, so that a caller can tell a package over the
 // bound. The caller checked the index is ready.
 func (s *Service) packagePointers(repo, kind, pkg string) ([]index.Pointer, error) {
@@ -194,7 +194,7 @@ func (s *Service) packagePointers(repo, kind, pkg string) ([]index.Pointer, erro
 }
 
 // tagRoom refuses adding new tags to a package that would then hold more
-// than maxPackageTags (Plan R final review I1): a *TooManyTagsError. It
+// than maxPackageTags: a *TooManyTagsError. It
 // reads the index, under the package's lock: ErrIndexNotReady while the
 // index cannot answer. A tag moved, which is there already, adds nothing.
 func (s *Service) tagRoom(repo, kind, pkg string, adding int) error {
@@ -214,8 +214,8 @@ func (s *Service) tagRoom(repo, kind, pkg string, adding int) error {
 	return nil
 }
 
-// SetPointer points a tag of a package of a hosted repo at a version (Plan R
-// ruling R9): `npm dist-tag add`, at the write level. Under the package's
+// SetPointer points a tag of a package of a hosted repo at a version:
+// `npm dist-tag add`, at the write level. Under the package's
 // lock the version must be there, a live tarball whose record names it (a
 // deleted version is ErrNotFound), then the tag.set record is written with
 // the old and the new target, fail closed (ErrUnaudited), then the pointer.
@@ -227,7 +227,7 @@ func (s *Service) SetPointer(ctx context.Context, c authz.Caller, repo *config.R
 		return err
 	}
 	if repo.Format == config.FormatOCI {
-		return s.SetTag(ctx, c, repo, pkg, name, target) // Plan S rulings S7, S10
+		return s.SetTag(ctx, c, repo, pkg, name, target)
 	}
 	kind := pointerKind(repo.Format)
 	if kind == "" {
@@ -250,14 +250,14 @@ func (s *Service) SetPointer(ctx context.Context, c authz.Caller, repo *config.R
 	if repo.ReadOnly {
 		return refuse("read_only", ErrReadOnly)
 	}
-	// The tags of the package are read from the index (Plan R ruling R37).
+	// The tags of the package are read from the index.
 	if !s.IndexReady() {
 		return refuse("index not ready", ErrIndexNotReady)
 	}
 	defer s.d.Engine.PackageLock(repo.Name, pkg)()
 	// A version that is another's under ASCII case folding is none, read
 	// from the index before the store, whose case-insensitive filesystem
-	// would find the other's files (Plan R final review M4).
+	// would find the other's files.
 	switch folded, err := s.FoldedVersion(ctx, repo, NPMKey(pkg, target)); {
 	case errors.Is(err, ErrIndexNotReady):
 		return refuse("index not ready", err)
@@ -292,7 +292,7 @@ func (s *Service) SetPointer(ctx context.Context, c authz.Caller, repo *config.R
 		return nil
 	}
 	// A new tag takes room, which a package has maxPackageTags of; a tag
-	// moved takes none (Plan R final review I1).
+	// moved takes none.
 	if old == "" {
 		switch err := s.tagRoom(repo.Name, kind, pkg, 1); {
 		case errors.Is(err, ErrTooManyTags), errors.Is(err, ErrIndexNotReady):
@@ -308,8 +308,8 @@ func (s *Service) SetPointer(ctx context.Context, c authz.Caller, repo *config.R
 	return s.applyTagsLocked(context.WithoutCancel(ctx), c, repo, kind, pkg, changes)
 }
 
-// DeletePointer removes a tag of a package of a hosted repo (Plan R ruling
-// R9): `npm dist-tag rm`, at the write level. npm's latest is never removed
+// DeletePointer removes a tag of a package of a hosted repo:
+// `npm dist-tag rm`, at the write level. npm's latest is never removed
 // (ErrLatest): it is moved. Under the package's lock the tag.delete record
 // is written with the target it had, fail closed, then the pointer goes. A
 // tag that is not there is ErrNotFound. A read_only repo is ErrReadOnly;
@@ -319,7 +319,7 @@ func (s *Service) DeletePointer(ctx context.Context, c authz.Caller, repo *confi
 		return err
 	}
 	if repo.Format == config.FormatOCI {
-		return s.Untag(ctx, c, repo, pkg, name) // Plan S ruling S14
+		return s.Untag(ctx, c, repo, pkg, name)
 	}
 	kind := pointerKind(repo.Format)
 	if kind == "" {
@@ -376,7 +376,7 @@ func (s *Service) checkPointer(repo *config.Repo, pkg, name string) error {
 // "" when there is none. A record that cannot be decoded is taken for none,
 // and is replaced by the next change: a pointer is no original, it is
 // rebuilt by the next `npm dist-tag add`. A record of another pointer is
-// ErrInvalid (Plan R ruling R37): what a case-insensitive filesystem answers
+// ErrInvalid: what a case-insensitive filesystem answers
 // for LATEST is latest's record, which a change of LATEST must not replace
 // or remove.
 func (s *Service) pointerTarget(ctx context.Context, repo, kind, pkg, name string) (string, error) {
@@ -400,7 +400,7 @@ func (s *Service) pointerTarget(ctx context.Context, repo, kind, pkg, name strin
 }
 
 // tagCaseClash refuses a pointer name that differs from another pointer of
-// the package only by ASCII case (Plan R ruling R37), as ErrInvalid: the
+// the package only by ASCII case, as ErrInvalid: the
 // index tells LATEST from latest, and a case-insensitive filesystem keeps
 // one record for both, whose change would change the other's behind the
 // index's back. It reads the index, under the package's lock:
@@ -423,11 +423,10 @@ func (s *Service) tagCaseClash(repo, kind, pkg, name string) error {
 }
 
 // latestCase refuses a dist-tag that is npm's latest under ASCII case
-// folding but is not latest (Plan R ruling R43, re-review 1 I1), as
-// ErrInvalid: every package has latest, or takes it with its first
-// version, so such a tag always differs only by case from one the package
-// has or is given. A package's first publish tagged LATEST would otherwise
-// set LATEST and latest together, one record on a case-insensitive
+// folding but is not latest, as ErrInvalid: every package has latest, or takes
+// it with its first version, so such a tag always differs only by case from one
+// the package has or is given. A package's first publish tagged LATEST would
+// otherwise set LATEST and latest together, one record on a case-insensitive
 // filesystem, and every later publish with the default tag would be
 // refused. A removal is not refused: the tag cannot be set any more, and
 // on a case-sensitive filesystem one set before can still go.
@@ -440,7 +439,7 @@ func latestCase(kind, name string) error {
 }
 
 // changeSetCase refuses a change set of a publish two of whose names differ
-// only by ASCII case (Plan R ruling R43), as ErrInvalid: the tags asked for
+// only by ASCII case, as ErrInvalid: the tags asked for
 // and, for npm, latest, which the package has or the publish gives it. The
 // index cannot see such a clash, as none of the names is there yet.
 func changeSetCase(kind, pkg string, names []string) error {
@@ -474,7 +473,7 @@ func refusalOf(err error) string {
 // be written none is made (ErrUnaudited). The key of the record is the
 // package, and its detail the tag, its old and its new target. It returns
 // how many records were written, the first changes', which a publish that
-// fails names in its publish.failed (Plan R ruling R39).
+// fails names in its publish.failed.
 func (s *Service) auditTags(ctx context.Context, c authz.Caller, repo, pkg string, changes []tagChange) (int, error) {
 	for i, ch := range changes {
 		action, detail := audit.ActionTagSet, map[string]any{"tag": ch.name, "new": ch.new}
@@ -502,12 +501,12 @@ func tagNames(changes []tagChange) []string {
 
 // applyTagsLocked makes changes audited by auditTags, the package's lock
 // held: each pointer's record with the commit protocol, then its index row,
-// whose failed write marks the hosted part stale (Plan Q final review I2).
-// The package's pages are rendered again after (Plan Q ruling Q12). A
+// whose failed write marks the hosted part stale.
+// The package's pages are rendered again after. A
 // record that cannot be written stops there: that change is recorded
 // failed, best effort, and the error returned; the changes before it stand.
 //
-// A run of removals is one store batch (Plan S ruling S103): every record
+// A run of removals is one store batch: every record
 // of the run is removed, each directory synced once, then the rows of the
 // ones removed are deleted. A delete by digest of a manifest with N tags
 // otherwise synced four directories per tag under the image's lock. The
@@ -549,8 +548,8 @@ func (s *Service) applyTagsLocked(ctx context.Context, c authz.Caller, repo *con
 	return nil
 }
 
-// deleteTagsLocked removes a run of pointers, applyTagsLocked's batch (Plan
-// S ruling S103): their records in one store batch, then the rows of those
+// deleteTagsLocked removes a run of pointers, applyTagsLocked's batch:
+// their records in one store batch, then the rows of those
 // it removed. A record the batch could not remove is recorded failed and
 // the error returned; the ones after it are left as they are.
 func (s *Service) deleteTagsLocked(ctx context.Context, c authz.Caller, repo *config.Repo, kind, pkg string, run []tagChange) error {
@@ -582,14 +581,13 @@ func (s *Service) tagChangeFailed(ctx context.Context, c authz.Caller, repo *con
 }
 
 // publishTags are the changes a publish of version makes to its package's
-// pointers (Plan R ruling R9), read from the records under the package's
+// pointers, read from the records under the package's
 // lock: each tag asked for that does not point there yet, and npm's latest
 // when the package has none and it was not asked for. A format without
 // pointers takes no tags (ErrInternal: the format's mistake); a tag that
 // differs from another only by case, one the index holds or one of the
-// change set, latest included, is ErrInvalid (Plan R rulings R37, R43), and
-// so are new tags past maxPackageTags, a *TooManyTagsError (Plan R final
-// review I1).
+// change set, latest included, is ErrInvalid, and
+// so are new tags past maxPackageTags, a *TooManyTagsError.
 func (s *Service) publishTags(ctx context.Context, repo *config.Repo, pkg, version string, tags []string) ([]tagChange, error) {
 	kind := pointerKind(repo.Format)
 	if kind == "" {
@@ -601,7 +599,7 @@ func (s *Service) publishTags(ctx context.Context, repo *config.Repo, pkg, versi
 	if kind == store.RecordTags {
 		// An OCI blob or manifest publish sets no tag itself: a manifest's
 		// is set after it, under the same locks, where immutable_tags is
-		// read (Plan S ruling S10).
+		// read.
 		if len(tags) > 0 {
 			return nil, fmt.Errorf("%w: an oci publish sets its tag with SetTag", ErrInternal)
 		}
@@ -610,8 +608,8 @@ func (s *Service) publishTags(ctx context.Context, repo *config.Repo, pkg, versi
 	if !validPointerTarget(version) {
 		return nil, fmt.Errorf("%w: tags for the version %.80q", ErrInternal, version)
 	}
-	// The case check runs over the whole change set first (Plan R ruling
-	// R43): the index holds none of its new names yet.
+	// The case check runs over the whole change set first:
+	// the index holds none of its new names yet.
 	if err := changeSetCase(kind, pkg, tags); err != nil {
 		return nil, err
 	}
@@ -655,13 +653,13 @@ func (s *Service) publishTags(ctx context.Context, repo *config.Repo, pkg, versi
 }
 
 // retagPlan is what a delete of the versions gone does to the pointers of
-// their package (Plan R ruling R9), read under the package's lock from the
+// their package, read under the package's lock from the
 // index: every tag that points to a gone version goes, except npm's
 // latest, which moves to the version the format's LatestOf picks among
 // those that remain, and goes only with the last version. A format that
 // registered no LatestOf cannot move it: ErrInternal, before anything is
 // audited. The index is asked for again here, under the lock, as
-// SetPointer and Publish ask for it (Plan R final review M1): a caller's
+// SetPointer and Publish ask for it: a caller's
 // check before the lock does not say that it is still ready, and a plan
 // read from a stale index would move tags by rows that may be wrong, so
 // it is ErrIndexNotReady and nothing changes.
@@ -673,8 +671,7 @@ func (s *Service) retagPlan(ctx context.Context, repo *config.Repo, kind, pkg st
 	if !s.IndexReady() {
 		return nil, ErrIndexNotReady
 	}
-	// Bounded (Plan R final review I1): a package holds at most
-	// maxPackageTags.
+	// Bounded: a package holds at most maxPackageTags.
 	ps, err := s.packagePointers(repo.Name, kind, pkg)
 	if err != nil {
 		return nil, err
@@ -713,7 +710,7 @@ func (s *Service) retagPlan(ctx context.Context, repo *config.Repo, kind, pkg st
 	if len(left) > 0 {
 		// A pick of none while versions are left would remove latest from
 		// a package that still installs, so it is the format's mistake as
-		// an unknown pick is (Plan R Task 8 review, minor).
+		// an unknown pick is.
 		next = latestOf(left)
 		if next == "" {
 			return nil, fmt.Errorf("%w: the %s format's LatestOf picked none of the %d versions left", ErrInternal, repo.Format, len(left))
@@ -752,7 +749,7 @@ func (s *Service) retagLocked(ctx context.Context, c authz.Caller, repo *config.
 // taggedLocked says which of the package's pointers point to one of the
 // versions, the package's lock held, from the index: "" for none, or the
 // reason a retention delete is skipped (tagReason, latest first). The index
-// is asked for under the lock (Plan R final review M1): ErrIndexNotReady
+// is asked for under the lock: ErrIndexNotReady
 // while it cannot answer, and nothing is deleted.
 func (s *Service) taggedLocked(repo *config.Repo, pkg string, versions map[string]bool) (string, error) {
 	kind := pointerKind(repo.Format)

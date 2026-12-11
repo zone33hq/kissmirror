@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// A hosted OCI layer is a blob reference in the repo's _hosted slot (Plan S
-// ruling S1): its bytes are in the shared tree.
+// A hosted OCI layer is a blob reference in the repo's _hosted slot:
+// its bytes are in the shared tree.
 func putHostedBlob(t *testing.T, s *FS, repo, body string) ID {
 	t.Helper()
 	id := ID{Repo: repo, Upstream: HostedUpstream, Key: "blobs/sha256/" + digestOf(body)}
@@ -25,7 +25,7 @@ func putHostedBlob(t *testing.T, s *FS, repo, body string) ID {
 }
 
 // HasObject and HashObject look at a blob reference's bytes where they are,
-// the shared tree (Plan S ruling S3): at the object path a hosted layer is
+// the shared tree: at the object path a hosted layer is
 // never there, and accept-missing would take every layer of a hosted oci
 // repo for lost and remove its reference, and the layer with it.
 func TestHasObjectFindsAHostedBlobInTheSharedTree(t *testing.T) {
@@ -61,7 +61,7 @@ func TestHasObjectFindsAHostedBlobInTheSharedTree(t *testing.T) {
 	}
 
 	// Without a sidecar, a blob of the digest in the shared tree still
-	// counts (Plan S ruling S105): the reference may be what was lost, and
+	// counts: the reference may be what was lost, and
 	// a stored manifest may still name the bytes. Once the blob is gone
 	// too, nothing is there.
 	must(t, os.Remove(s.metaPath(id)))
@@ -83,7 +83,7 @@ func TestHasObjectFindsAHostedBlobInTheSharedTree(t *testing.T) {
 }
 
 // A hosted blob commit makes the blob's rename durable before its reference
-// is written, and the reference after (Plan S ruling S3), as a hosted
+// is written, and the reference after, as a hosted
 // object's commit does; a proxy's does neither.
 func TestAHostedBlobCommitSyncsItsDirectories(t *testing.T) {
 	s := newFS(t)
@@ -121,7 +121,7 @@ func TestAHostedBlobCommitSyncsItsDirectories(t *testing.T) {
 	}
 }
 
-// A hosted blob and its reference are never orphans (Plan S ruling S3): the
+// A hosted blob and its reference are never orphans: the
 // walk finds the bytes where the reference says, and the reference counts
 // for the shared blob.
 func TestAHostedBlobIsNoOrphan(t *testing.T) {

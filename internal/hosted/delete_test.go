@@ -128,14 +128,13 @@ func TestDeleteRules(t *testing.T) {
 	g.repo.ReadOnly = true
 	before := len(g.audit.recorded())
 	wantErr(t, g.svc.Delete(ctx, ci, g.repo, "a.txt", store.TombstoneDelete), ErrReadOnly)
-	// A client's delete of a read-only repo is audited as refused (Plan P
-	// final review, ruling R-T8 reversed).
+	// A client's delete of a read-only repo is audited as refused.
 	calls := g.audit.recorded()
 	if len(calls) != before+1 || calls[before].action != audit.ActionDelete || calls[before].result != audit.ResultRefused ||
 		calls[before].detail["reason"] != "read_only" {
 		t.Errorf("records %+v", calls[before:])
 	}
-	// read_only freezes retention too (review I6), which skips it unaudited.
+	// read_only freezes retention too, which skips it unaudited.
 	wantErr(t, g.svc.Delete(ctx, ci, g.repo, "a.txt", store.TombstoneRetention), ErrReadOnly)
 	if n := len(g.audit.recorded()); n != before+1 {
 		t.Errorf("retention's skip of a read-only repo was audited: %+v", g.audit.recorded()[before:])
@@ -239,8 +238,8 @@ func TestListReadsTheIndexWhenItIsReady(t *testing.T) {
 	var _ Index = (*index.Late)(nil)
 }
 
-// A hold blocks a client's delete as it blocks retention (Plan P ruling
-// R28): the delete level does not lift a legal hold. The refusal is audited
+// A hold blocks a client's delete as it blocks retention:
+// the delete level does not lift a legal hold. The refusal is audited
 // and names the hold; the object and the name stay; after a release the
 // delete goes through.
 func TestAHoldBlocksEveryDelete(t *testing.T) {
@@ -277,7 +276,7 @@ func TestAHoldBlocksEveryDelete(t *testing.T) {
 }
 
 // The tombstones of "a" and "a.json/b" would be a file and a directory of
-// one name (review I3); the sidecars of the two keys are too, so the two
+// one name; the sidecars of the two keys are too, so the two
 // objects never live at once, and the conflict is a tombstone outliving its
 // object. In both orders: a key whose tombstone could never be written is
 // not published, refused before any ok record, and a directory of
@@ -329,7 +328,7 @@ func TestTombstoneRecordConflictBothOrders(t *testing.T) {
 }
 
 // A delete whose tombstone could not be written does not start: refused
-// before its ok record, the object kept (review I3). The collision is made
+// before its ok record, the object kept. The collision is made
 // by hand here; in service it takes a publish racing a delete of the other
 // key.
 func TestADeleteThatCouldLeaveNoTombstoneIsRefused(t *testing.T) {
@@ -356,7 +355,7 @@ func TestADeleteThatCouldLeaveNoTombstoneIsRefused(t *testing.T) {
 
 // A client's delete of an object that does not match its sidecar removes the
 // pair, and its record says so: the sha256 it names is the sidecar's, not
-// that of the bytes removed (Plan P re-review N4b). A described one's record
+// that of the bytes removed. A described one's record
 // does not carry the flag.
 func TestDeleteOfAnUndescribedObjectSaysSo(t *testing.T) {
 	g := newRig(t)
@@ -389,8 +388,7 @@ func TestDeleteOfAnUndescribedObjectSaysSo(t *testing.T) {
 // A delete of a key whose sidecar cannot be read is an *UnreadableError,
 // like a PUT, a hold and a release of it, not ErrNotFound: something was
 // published there. A client's is audited as refused; retention's is not,
-// and skips the unit. Nothing is removed and no tombstone is written (Plan
-// P final review M3).
+// and skips the unit. Nothing is removed and no tombstone is written.
 func TestDeleteOfAnUnreadableSidecarIsUnreadable(t *testing.T) {
 	g := newRig(t)
 	g.mustPublish("d/f", "bytes")
@@ -424,7 +422,7 @@ func TestDeleteOfAnUnreadableSidecarIsUnreadable(t *testing.T) {
 	}
 }
 
-// A unit is deleted whole (Plan Q ruling Q33): every file of a release,
+// A unit is deleted whole: every file of a release,
 // each audited as a delete before it goes and tombstoned, under one lock;
 // a hold on any file keeps them all, a read_only repo refuses, both
 // audited; a unit not there is ErrNotFound.
@@ -477,7 +475,7 @@ func TestDeleteUnit(t *testing.T) {
 }
 
 // A unit delete whose request is cancelled after its first file's record
-// still deletes and audits every file of the unit (Plan Q final review I1):
+// still deletes and audits every file of the unit:
 // once every object is checked, the unit goes whole, as a yank or a hold
 // does, and is never left half deleted by a client that went away.
 func TestAUnitDeleteIsNotCutShortByACancelledRequest(t *testing.T) {
@@ -533,7 +531,7 @@ func TestAUnitDeleteIsNotCutShortByACancelledRequest(t *testing.T) {
 
 // An npm delete of a key whose sidecar record names Package "" or another
 // valid package is refused with ErrInternal, deletes nothing, and changes no
-// dist-tag of any package (Plan R review I1): the record's package must
+// dist-tag of any package: the record's package must
 // match the key's, checked before any lock.
 func TestAnNPMDeleteRefusesABadRecordPackage(t *testing.T) {
 	for _, testName := range []string{"Delete", "DeleteUnit"} {

@@ -110,7 +110,7 @@ func TestCleanupRefusals(t *testing.T) {
 }
 
 // An instance without a cleanup worker answers the API's 503, not a 500:
-// it is a state of the instance, not a failure (the review's M3).
+// it is a state of the instance, not a failure.
 func TestCleanupWithoutAWorkerIsUnavailable(t *testing.T) {
 	g := newRig(t)
 	s, token := g.signIn()

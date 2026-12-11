@@ -26,8 +26,8 @@ type ManifestRequest struct {
 
 	// Result and Started describe the request this manifest answers when it
 	// is more than the manifest: a tag request, whose result is the tag
-	// lookup's (TagInfo.Result) and whose duration starts before ResolveTag
-	// (review 1, F4). Empty, the request is the manifest's own.
+	// lookup's (TagInfo.Result) and whose duration starts before ResolveTag.
+	// Empty, the request is the manifest's own.
 	Result  Result
 	Started time.Time
 }
@@ -45,7 +45,7 @@ type ManifestRequest struct {
 // negative entry per manifest key, but only when it was asked for with the
 // complete list: a 404 for the client's own Accept can mean that the
 // manifest exists in a media type that client did not list, and would then
-// answer every other client too (review 1, F7). A fresh entry answers any
+// answer every other client too. A fresh entry answers any
 // Accept. A manifest is never looked for under another reference: its bytes
 // are one image's, not shared like a layer.
 //
@@ -103,8 +103,8 @@ func (e *Engine) ServeManifest(w http.ResponseWriter, r *http.Request, q Manifes
 	})
 }
 
-// manifestKey is the key of a manifest by digest (OCI spec §6.2, review 1,
-// F6): manifests/<name>/-/sha256/<hex>. The "-" segment ends the name, which
+// manifestKey is the key of a manifest by digest (OCI spec §6.2):
+// manifests/<name>/-/sha256/<hex>. The "-" segment ends the name, which
 // no name segment can be, so that the key of one image is never a directory
 // on the way to the key of a longer name: org/app and org/app/sha256/<hex>
 // would otherwise need one path as a file and as a directory.

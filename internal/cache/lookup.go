@@ -25,7 +25,7 @@ type LookupRequest struct {
 	// Negative is the name the negative cache remembers a "not found" under,
 	// Name when empty: a revision of a repo that does not exist says nothing
 	// about the repo's other revisions, whose deny and pin name is the same
-	// (AI spec §6.1, survey U3). It is what FileRequest's private negative is
+	// (AI spec §6.1). It is what FileRequest's private negative is
 	// for a file.
 	Negative string
 	// The three fields below are honoured by Page and PageFrom, the lookups
@@ -39,7 +39,7 @@ type LookupRequest struct {
 	// Status, when set, remaps the upstream's status before the lookup acts
 	// on it, as imageStatus does for a registry (tag.go): the Hub answers an
 	// anonymous request for a repo that does not exist with a 401 that
-	// carries no error code, which the hf format reads as a 404 (survey U8).
+	// carries no error code, which the hf format reads as a 404.
 	// A remap must never produce 200: the body of an error would be committed
 	// as the page.
 	Status func(status int, h http.Header) int
@@ -47,9 +47,9 @@ type LookupRequest struct {
 	// returns is what is stored and served, under the ETag, Last-Modified and
 	// Content-Type of the header it returns (the upstream's, as a rule, so
 	// that the copy is revalidated like any other). A tree page keeps the
-	// next page's cursor, which the upstream sends only in Link, this way
-	// (survey U11). An error, a nil page or a status other than 200 is an
-	// upstream failure: nothing is stored and the last known answer wins.
+	// next page's cursor, which the upstream sends only in Link, this way. An
+	// error, a nil page or a status other than 200 is an upstream failure:
+	// nothing is stored and the last known answer wins.
 	Transform func(*upstream.PageResponse) (*upstream.PageResponse, error)
 
 	// fetch, when set, replaces the page request of a flight (flyPage): a tag

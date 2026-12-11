@@ -60,9 +60,8 @@ func (r *Row) hostedPyPI() bool { return r.Format == "pypi" && r.Repo != "" }
 
 // between runs the row's admin commands between its first and second runs,
 // as an operator would through the CLI on the admin listener: a yank
-// (kissmirror pypi yank, Plan Q ruling Q13), a release's delete (kissmirror
-// pypi delete, Plan Q ruling Q33), or a retention pass that leaves a
-// tombstone (kissmirror retention run).
+// (kissmirror pypi yank), a release's delete (kissmirror pypi delete),
+// or a retention pass that leaves a tombstone (kissmirror retention run).
 func (in *instance) between(t *testing.T, r *Row, v vars) {
 	t.Helper()
 	for i, args := range r.Between {

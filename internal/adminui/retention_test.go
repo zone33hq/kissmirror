@@ -257,8 +257,8 @@ func pypiRetentionRig(t *testing.T, frozen bool) (*rig, *fakeHosted) {
 // A pypi repo's page has a yank column: Unyank for the yanked version, a
 // Yank form with an optional reason for the other, each with the session's
 // form token; both go to the hosted operations as the session's principal,
-// and their refusals come back with their statuses (hosted spec §8.2, Plan Q
-// ruling Q13). A raw repo's page has no such column.
+// and their refusals come back with their statuses (hosted spec §8.2).
+// A raw repo's page has no such column.
 func TestRetentionPageYanksPyPIVersions(t *testing.T) {
 	g, fh := pypiRetentionRig(t, false)
 	s, token := g.signIn()

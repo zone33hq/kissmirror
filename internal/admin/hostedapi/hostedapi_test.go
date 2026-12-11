@@ -290,7 +290,7 @@ func TestOpsNeedTheAdminRight(t *testing.T) {
 	if _, err := g.st.Stat(ctx, store.ID{Repo: "files", Upstream: store.HostedUpstream, Key: "ci/a"}); err != nil {
 		t.Errorf("a refused run deleted: %v", err)
 	}
-	// A refused release delete leaves the release (Plan Q final review M6).
+	// A refused release delete leaves the release.
 	if _, err := g.st.Stat(ctx, store.ID{Repo: "libs", Upstream: store.HostedUpstream, Key: "files/demo/demo-1.0.tar.gz"}); err != nil {
 		t.Errorf("a refused release delete deleted: %v", err)
 	}
@@ -314,8 +314,8 @@ func TestOpsNeedTheAdminRight(t *testing.T) {
 	}
 }
 
-// A reconcile asked for while one runs is a conflict (review M5), and a
-// retention pass of a read-only repo a request to correct (review I6).
+// A reconcile asked for while one runs is a conflict, and a
+// retention pass of a read-only repo a request to correct.
 func TestStatusOfTheRefusedPasses(t *testing.T) {
 	if got := Status(fmt.Errorf("x: %w", workers.ErrReconcileRunning)); got != http.StatusConflict {
 		t.Errorf("a reconcile already running: %d", got)
@@ -323,8 +323,7 @@ func TestStatusOfTheRefusedPasses(t *testing.T) {
 	if got := Status(fmt.Errorf("x: %w", hosted.ErrInvalid)); got != http.StatusBadRequest {
 		t.Errorf("an invalid request: %d", got)
 	}
-	// A hold or a release of a unit whose sidecar cannot be read (Plan P
-	// re-review N4).
+	// A hold or a release of a unit whose sidecar cannot be read.
 	if got := Status(&hosted.UnreadableError{Key: "d/f"}); got != http.StatusConflict {
 		t.Errorf("an unreadable sidecar: %d", got)
 	}
@@ -334,7 +333,7 @@ func TestStatusOfTheRefusedPasses(t *testing.T) {
 // version as a person types them are normalised to the unit the plan lists,
 // every file of the version is yanked with the reason, the answer names the
 // unit, and a hold and a release take the same spelling; each refusal has
-// its status (hosted spec §8.2, Plan Q rulings Q5, Q13).
+// its status (hosted spec §8.2).
 func TestYankEndpoints(t *testing.T) {
 	g := newRig(t)
 	g.publishPyPI("demo-pkg", "demo_pkg-1.0-py3-none-any.whl", "1.0")
@@ -442,7 +441,7 @@ func TestStatusOfTheYankRefusals(t *testing.T) {
 		fmt.Errorf("x: %w", hosted.ErrInvalid):   http.StatusBadRequest,
 		fmt.Errorf("x: %w", hosted.ErrUnaudited): http.StatusServiceUnavailable,
 		// A release too large for a unit operation, and one whose package
-		// changed twice while its lock was taken (Plan Q review M3).
+		// changed twice while its lock was taken.
 		fmt.Errorf("x: %w", hosted.ErrTooManyFiles): http.StatusInsufficientStorage,
 		fmt.Errorf("x: %w", hosted.ErrChanged):      http.StatusConflict,
 		fmt.Errorf("x: %w", hosted.ErrInternal):     http.StatusInternalServerError,
@@ -453,8 +452,8 @@ func TestStatusOfTheYankRefusals(t *testing.T) {
 	}
 }
 
-// A release is deleted whole through the socket, as root (Plan Q ruling
-// Q33): the project and the version as a person types them name the
+// A release is deleted whole through the socket, as root:
+// the project and the version as a person types them name the
 // release, every file of it goes, each audited as a delete, and the answer
 // says how many; a held release is 409, a read_only repo's 409, a raw repo
 // 400, a release not there 404.
@@ -529,7 +528,7 @@ func (s *recordFailingStore) PutRecord(ctx context.Context, key string, doc []by
 
 // A release delete that fails after some of its files went says how many
 // went, in the answer's error, which `kissmirror pypi delete` prints as it
-// is (Plan Q final review M7): the operator knows the release is partly
+// is: the operator knows the release is partly
 // deleted, and that running the delete again finishes it.
 func TestAPartialReleaseDeleteSaysWhatWent(t *testing.T) {
 	g := newRig(t)

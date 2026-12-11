@@ -34,7 +34,7 @@ type Row struct {
 	Hold        string
 	// StateReason is why the state was set, and Summary the record's
 	// summary, compacted and HTML-escaped, "" when it has none: what a hosted pypi page shows
-	// of a file besides its name and hash (Plan Q ruling Q20), so that a page
+	// of a file besides its name and hash, so that a page
 	// is rendered from the index without reading a sidecar.
 	StateReason string
 	Summary     string
@@ -220,7 +220,7 @@ func (ix *Index) ApplyAccess(batch []Access) error {
 // which cannot be checkpointed until the cursor is closed. A long scan that
 // writes must page by key instead — read a page, close the cursor, write,
 // then read the next page from the last key. That is a requirement on the
-// reconcile worker of Plan D.
+// reconcile worker.
 func (ix *Index) Each(ctx context.Context, fn func(Row) error) error {
 	rows, err := ix.r.QueryContext(ctx, `SELECT `+rowColumns+` FROM objects ORDER BY repo, upstream, key`)
 	if err != nil {

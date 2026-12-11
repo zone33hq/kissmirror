@@ -21,7 +21,7 @@ import (
 // places must agree with them:
 //
 //	/_metrics      the in-memory counters of §11.4, read while the instance runs
-//	/_status       the same counters as the dashboard draws them (ruling 3)
+//	/_status       the same counters as the dashboard draws them
 //	the stats table the hourly rows the stats worker writes, read from the
 //	                index after an orderly shutdown, which is when the last
 //	                flush happens (§10)

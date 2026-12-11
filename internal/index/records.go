@@ -114,8 +114,8 @@ func (ix *Index) Pointers(repo, kind, scope string) ([]Pointer, error) {
 
 // PackagePointers returns at most limit pointers of one kind of one scope
 // (a package, an image) in a repo, ordered by name: the bounded read of a
-// package's dist-tags that a page, a _rev, a tag change and retention make
-// (Plan R final review I1). A limit of zero or less reads none.
+// package's dist-tags that a page, a _rev, a tag change and retention make. A
+// limit of zero or less reads none.
 func (ix *Index) PackagePointers(repo, kind, scope string, limit int) ([]Pointer, error) {
 	if limit <= 0 {
 		return nil, nil
@@ -223,7 +223,7 @@ const bareRowColumns = "repo, upstream, key, kind, name, size, sha256, fetched_a
 	"version, published_at, state, hold, state_reason, " +
 	"CASE WHEN json_valid(summary) THEN CASE WHEN json_type(summary) = 'object' THEN '{}' ELSE '' END ELSE '' END"
 
-// HostedRowsBare is HostedRows without the summaries (Plan R ruling R34):
+// HostedRowsBare is HostedRows without the summaries:
 // each row's Summary is "{}" when the summary it has is a JSON object, and
 // "" otherwise, which is all that a caller that does not render a page
 // needs to know of it. An npm package's summaries may be 64 KiB each, and a
@@ -236,8 +236,8 @@ func (ix *Index) HostedRowsBare(repo, afterKey string, limit int) ([]Row, error)
 
 // HostedRowsContaining returns up to limit hosted rows of a repo whose keys
 // start with prefix and follow afterKey, ordered by key, whose summary holds
-// needle as a substring: what the referrers API reads of an image (Plan S
-// ruling S82), the rows whose summary may name a subject, filtered where
+// needle as a substring: what the referrers API reads of an image,
+// the rows whose summary may name a subject, filtered where
 // the rows are, so that the others' summaries are never read into memory.
 // A match is a candidate only: the caller decodes it. The prefix must not
 // be empty.
@@ -256,9 +256,9 @@ func (ix *Index) HostedRowsContaining(repo, prefix, needle, afterKey string, lim
 
 // HostedNames returns up to limit distinct names (the name column: an OCI
 // manifest's image) of the hosted rows of a repo whose keys start with
-// prefix, after afterName, in byte order: what _catalog pages through
-// (Plan S ruling S95), one query a page, read from the (repo, name) index
-// rather than one query per name. The prefix must not be empty.
+// prefix, after afterName, in byte order: what _catalog pages through, one
+// query a page, read from the (repo, name) index rather than one query per
+// name. The prefix must not be empty.
 func (ix *Index) HostedNames(repo, prefix, afterName string, limit int) ([]string, error) {
 	if prefix == "" || prefix[len(prefix)-1] == 0xff {
 		return nil, fmt.Errorf("index: package prefix %q", prefix)
@@ -284,7 +284,7 @@ func (ix *Index) HostedNames(repo, prefix, afterName string, limit int) ([]strin
 
 // HostedPackageSize counts the hosted rows of a repo whose keys start with
 // prefix, one package's, and the bytes of their summaries: what a publish
-// into the package is held to (Plan R ruling R34). The prefix must not be
+// into the package is held to. The prefix must not be
 // empty.
 func (ix *Index) HostedPackageSize(repo, prefix string) (rows int, summaryBytes int64, err error) {
 	if prefix == "" || prefix[len(prefix)-1] == 0xff {

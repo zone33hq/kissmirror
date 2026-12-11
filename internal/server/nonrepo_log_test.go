@@ -38,8 +38,8 @@ func (h *logRecorder) lineFor(path string) (map[string]any, bool) {
 	return nil, false
 }
 
-// A request that names no repo never reached the engine, so until Plan D it
-// was not logged at all. One line per client request (spec §11.5).
+// A request that names no repo never reached the engine, so it was once not
+// logged at all. One line per client request (spec §11.5).
 func TestNonRepoRequestsAreLogged(t *testing.T) {
 	g := newRig(t, func(o *rigOptions) { o.Status = textHandler(`{"v":1}`) })
 	for _, path := range []string{"/", "/_metrics", "/_status", guides.Path, "/nope/a"} {
@@ -51,7 +51,7 @@ func TestNonRepoRequestsAreLogged(t *testing.T) {
 		level  slog.Level
 	}{
 		// /_metrics is a scrape, like /_health: a machine asking every fifteen
-		// seconds for ever is not news (M7).
+		// seconds for ever is not news.
 		{"/", 200, slog.LevelInfo},
 		{"/_metrics", 200, slog.LevelDebug},
 		{"/_status", 200, slog.LevelInfo},

@@ -326,7 +326,7 @@ func TestBlobReferences(t *testing.T) {
 }
 
 // HasBlob is the cheap look the engine takes before it asks a registry to
-// confirm a digest (auth spec §16, amendment C1): the file is there, whether
+// confirm a digest (auth spec §16 as amended): the file is there, whether
 // or not a reference names it; a directory in its place is not a blob.
 func TestHasBlob(t *testing.T) {
 	s := newFS(t)
@@ -702,7 +702,7 @@ func writeOrphan(t *testing.T, s *FS, digest, body string) string {
 }
 
 // A blob with no reference and an unknown size is only as good as its
-// digest: a truncated orphan is not linked (review 1, F3), because its size
+// digest: a truncated orphan is not linked, because its size
 // would become the truth of every reference linked to it afterwards. The
 // file is left alone for reconcile, and the caller downloads.
 func TestLinkBlobRefusesATruncatedOrphan(t *testing.T) {

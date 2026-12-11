@@ -12,7 +12,7 @@ import (
 	"github.com/zone33hq/kissmirror/internal/config"
 )
 
-// The classes of AI spec §8.2, matched without case (U7).
+// The classes of AI spec §8.2, matched without case.
 func TestClassOf(t *testing.T) {
 	for file, want := range map[string]string{
 		"pytorch_model.bin": config.HFClassPickle, "MODEL.BIN": config.HFClassPickle, "a/b/c.pt": config.HFClassPickle,
@@ -30,7 +30,7 @@ func TestClassOf(t *testing.T) {
 	}
 }
 
-// deny, gated and allow match any spelling of an id (U7), and allow lifts
+// deny, gated and allow match any spelling of an id, and allow lifts
 // only the classes it lists for the repos it names (§8.2).
 func TestPolicy(t *testing.T) {
 	p := newPolicy(&config.Repo{
@@ -65,7 +65,7 @@ func TestPolicy(t *testing.T) {
 	}
 }
 
-// The verifier of U5b: a git blob sha1 or a sha256, and the size, with a
+// The verifier: a git blob sha1 or a sha256, and the size, with a
 // body that runs past the size cut at the first byte over.
 func TestHashVerifier(t *testing.T) {
 	body := []byte("{\"model_type\":\"bert\"}\n")

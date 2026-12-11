@@ -53,10 +53,10 @@ func (g *rig) putHosted(repo, key, body string) store.ID {
 	return id
 }
 
-// A purge or an invalidate of a hosted repo is refused as an invalid request
-// (Plan P ruling R9), whoever calls the service; and a purge never deletes a
-// hosted object of a repo that is no longer configured as hosted, refusing
-// the whole selection before it deletes anything (hosted spec §2).
+// A purge or an invalidate of a hosted repo is refused as an invalid request,
+// whoever calls the service; and a purge never deletes a hosted object of a
+// repo that is no longer configured as hosted, refusing the whole selection
+// before it deletes anything (hosted spec §2).
 func TestPurgeAndInvalidateRefuseHosted(t *testing.T) {
 	g := newRig(t, func(d *Deps) { d.Engine = hostedEngine{Engine: d.Engine, hosted: "uploads"} })
 	seed(g)

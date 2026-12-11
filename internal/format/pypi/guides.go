@@ -32,8 +32,8 @@ type snippetSpec struct {
 
 // guideSpec declares one environment: its template file, and the snippets it
 // renders, in the order they are shown. A hosted environment is a guide of
-// hosted repos only, and every other one of proxy repos only (Plan Q ruling
-// Q14): a proxy repo takes no upload, and a hosted repo is never an index to
+// hosted repos only, and every other one of proxy repos only:
+// a proxy repo takes no upload, and a hosted repo is never an index to
 // use alone in place of PyPI.
 type guideSpec struct {
 	env, title string
@@ -141,7 +141,7 @@ func (g *guideTemplate) Env() string   { return g.spec.env }
 func (g *guideTemplate) Title() string { return g.spec.title }
 
 // ForRepo scopes the guide (guides.RepoScoped): a hosted environment is a
-// hosted repo's, every other one a proxy repo's (Plan Q ruling Q14).
+// hosted repo's, every other one a proxy repo's.
 func (g *guideTemplate) ForRepo(r *config.Repo) bool { return r.Hosted() == g.spec.hosted }
 
 // Render produces the guide for one instance and one repo.

@@ -42,7 +42,7 @@ type ActSummary struct {
 }
 
 // RowSummary is one workload in one act. Its byte and request figures are
-// those of every repo of its format (ruling R2), so the base images every
+// those of every repo of its format, so the base images every
 // build pulls through the docker repo count in the oci row.
 type RowSummary struct {
 	Workload      string  `json:"workload"`
@@ -134,8 +134,9 @@ func (s Summary) act(name string) *ActSummary {
 	return nil
 }
 
-// Honest checks ruling R4 and returns what violates it, one sentence per
-// row; empty means the run is honest.
+// Honest checks that the warm act fetched no less than the cold one, and
+// returns what violates it, one sentence per row; empty means the run is
+// honest.
 //
 // Every act starts BuildKit with an empty state and builds with --no-cache,
 // so the warm act must ask KissMirror for at least everything the cold act
