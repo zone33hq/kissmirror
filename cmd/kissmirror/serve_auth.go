@@ -98,6 +98,11 @@ func openAuth(cfg *config.Config, data string, log *slog.Logger, reg *metrics.Re
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	// Where the chain stands at start (auth spec §19): a SIEM that sees seq
+	// go back, or the head change between a stop and the next start, sees
+	// a log that was wiped or edited while the instance was down.
+	seq, head := auditLog.Head()
+	log.Info("audit log opened", "seq", seq, "head", head)
 	// Like auth/ above (final review).
 	if auditLog.Tightened() {
 		log.Warn("audit: a directory was open to other users; it is now 0700", "path", filepath.Join(data, "audit"))

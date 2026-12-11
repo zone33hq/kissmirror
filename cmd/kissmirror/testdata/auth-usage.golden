@@ -85,10 +85,11 @@ Flags of every command:
   --config file   the configuration file to read admin_listen from
 
 Usage: kissmirror audit [flags]
-       kissmirror audit verify [--since time] [--data dir]
+       kissmirror audit verify [--since time] [--allow-empty] [--data dir]
 
 Prints the audit log, newest first, one page at a time; verify recomputes the
-chain and names the first line that does not follow.
+chain and names the first line that does not follow. A log with no record to
+check fails verify, since a wiped log looks like that, unless --allow-empty.
 
 Flags:
   --actor name     only this actor's records
@@ -99,6 +100,7 @@ Flags:
   --limit n        at most n records (1 to 100, default 100)
   --cursor c       the page after the one that printed this cursor
   --json           one JSON record per line, as the files hold them
+  --allow-empty    a log with no record to check is expected (verify)
   --data dir       verify the files of this data directory, with no instance running (verify)
 
 Flags of every command:

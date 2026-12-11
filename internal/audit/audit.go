@@ -659,6 +659,17 @@ func (l *Log) Close() error {
 	return err
 }
 
+// Head is the seq and the hash of the last record on disk when the log was
+// opened, or since written: 0 and the hash of nothing for a new log. The
+// start logs it (auth spec §19), so that a SIEM holding the stream sees a
+// chain that went back to seq 1, which the files alone cannot show once
+// they were all removed.
+func (l *Log) Head() (seq uint64, hash string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.seq, l.prev
+}
+
 // Tightened reports whether Open found the directory open to other users
 // and made it 0700, for the start to warn about, as the auth store's
 // Tightened does: a sign that the data directory was copied or created by

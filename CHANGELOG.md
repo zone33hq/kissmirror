@@ -38,6 +38,12 @@ may break what a major one would, and its "Upgrade notes" say how to move.
 
 ### Fixed
 
+- `kissmirror audit verify` fails on an audit log with no record, which is
+  what a wiped log looks like, instead of answering "ok: 0 records"; pass
+  `--allow-empty` when an empty log is expected. `serve` logs `audit log
+  opened` with the chain's `seq` and `head` at start, so that a log
+  collector sees a chain that started over.
+
 - At most 64 index pages (PyPI project pages, npm documents, tags, …) are
   fetched from upstreams at once; further requests wait their turn. A burst
   of requests for many different packages could otherwise hold up to 64 MiB

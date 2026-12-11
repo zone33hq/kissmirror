@@ -80,6 +80,9 @@ func TestWriteChainsAndRestartContinues(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "audit")
 	c := &clock{t: t0}
 	f := open(t, dir, c)
+	if seq, head := f.log.Head(); seq != 0 || head != sum("") {
+		t.Fatalf("Head of a new log = %d %s, want 0 and the hash of nothing", seq, head)
+	}
 	ctx := context.Background()
 	for _, a := range []string{ActionUserCreate, ActionGroupGrant} {
 		if err := f.log.Write(ctx, rec(a)); err != nil {
@@ -97,6 +100,10 @@ func TestWriteChainsAndRestartContinues(t *testing.T) {
 
 	c.Add(time.Hour)
 	g := open(t, dir, c)
+	// What the start logs, so that a SIEM sees a chain that restarted.
+	if seq, head := g.log.Head(); seq != 2 || head != sum(lines(t, dir, "2026-09-25")[1]) {
+		t.Fatalf("Head after a restart = %d %s, want the second record and its hash", seq, head)
+	}
 	if err := g.log.Write(ctx, rec(ActionTokenCreate)); err != nil {
 		t.Fatal(err)
 	}

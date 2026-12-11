@@ -252,6 +252,23 @@ func TestVerifyNamesAMissingStart(t *testing.T) {
 	check("through the socket", code, out, errs)
 }
 
+// A wiped log holds no record, and verify says so rather than "ok: 0
+// records" (auth spec §19); --allow-empty is for a log that is meant to be
+// empty.
+func TestVerifyFailsOnAnEmptyLog(t *testing.T) {
+	data := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(data, "audit"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runCLI("audit", "verify", "--data", data)
+	if code != 1 || strings.HasPrefix(out, "ok") || !strings.Contains(errs, "no record") {
+		t.Errorf("verify an empty log: %d\nstdout %q\nstderr %q", code, out, errs)
+	}
+	if code, out, _ := runCLI("audit", "verify", "--allow-empty", "--data", data); code != 0 || !strings.HasPrefix(out, "ok: 0 records") {
+		t.Errorf("verify --allow-empty: %d %q", code, out)
+	}
+}
+
 // export then import into an empty data directory gives the same records
 // (acceptance criterion 7); import refuses a directory with identities.
 func TestExportImportCommands(t *testing.T) {

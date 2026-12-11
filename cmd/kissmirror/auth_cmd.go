@@ -140,10 +140,11 @@ const accessUsage = `Usage: kissmirror access <user|service-account|token-id> [f
 Prints the effective rights per repo and the group each comes from.` + socketFlags
 
 const auditUsage = `Usage: kissmirror audit [flags]
-       kissmirror audit verify [--since time] [--data dir]
+       kissmirror audit verify [--since time] [--allow-empty] [--data dir]
 
 Prints the audit log, newest first, one page at a time; verify recomputes the
-chain and names the first line that does not follow.
+chain and names the first line that does not follow. A log with no record to
+check fails verify, since a wiped log looks like that, unless --allow-empty.
 
 Flags:
   --actor name     only this actor's records
@@ -154,6 +155,7 @@ Flags:
   --limit n        at most n records (1 to 100, default 100)
   --cursor c       the page after the one that printed this cursor
   --json           one JSON record per line, as the files hold them
+  --allow-empty    a log with no record to check is expected (verify)
   --data dir       verify the files of this data directory, with no instance running (verify)` + socketFlags
 
 const authUsage = `Usage: kissmirror auth <command> [flags]
@@ -729,14 +731,15 @@ func runAudit(args []string, stdout, stderr io.Writer) int {
 	cursor := c.fs.String("cursor", "", "the page after this cursor")
 	asJSON := c.fs.Bool("json", false, "one JSON record per line")
 	data := c.fs.String("data", "", "the data directory (verify)")
+	allowEmpty := c.fs.Bool("allow-empty", false, "a log with no record is expected (verify)")
 	pos, ok := c.parse(args)
 	if !ok {
 		return 2
 	}
 	if len(pos) == 1 && pos[0] == "verify" {
-		return auditVerify(c, *since, *data)
+		return auditVerify(c, *since, *data, *allowEmpty)
 	}
-	if len(pos) != 0 || *data != "" {
+	if len(pos) != 0 || *data != "" || *allowEmpty {
 		return c.usageError()
 	}
 	q := url.Values{}
@@ -782,8 +785,11 @@ func runAudit(args []string, stdout, stderr io.Writer) int {
 
 // auditVerify is `audit verify`: from the data directory when --data is
 // given, through the socket otherwise. Exit 1 names the first line whose seq
-// or prev does not follow.
-func auditVerify(c *cli, since, data string) int {
+// or prev does not follow, or says that there was no record to check: every
+// start of an instance with auth writes records, so a log with none (or a
+// --since window with none) is more likely wiped than quiet, and "ok" would
+// tell a check run by cron that all is well (auth spec §19).
+func auditVerify(c *cli, since, data string, allowEmpty bool) int {
 	var v audit.Verification
 	if data != "" {
 		t, err := authapi.ParseTime(since, time.Now())
@@ -812,6 +818,10 @@ func auditVerify(c *cli, since, data string) int {
 		} else {
 			fmt.Fprintf(c.stderr, "kissmirror: the audit chain breaks after %d good records\n", v.Checked)
 		}
+		return 1
+	}
+	if v.Checked == 0 && !allowEmpty {
+		fmt.Fprintln(c.stderr, "kissmirror: the audit log holds no record to verify: a log that was wiped looks like this; compare with the copy the SIEM holds, or pass --allow-empty if it is meant to be empty")
 		return 1
 	}
 	anchor := "the start of the log"
