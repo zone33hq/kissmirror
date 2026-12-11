@@ -38,6 +38,11 @@ may break what a major one would, and its "Upgrade notes" say how to move.
 
 ### Fixed
 
+- At most 64 index pages (PyPI project pages, npm documents, tags, …) are
+  fetched from upstreams at once; further requests wait their turn. A burst
+  of requests for many different packages could otherwise hold up to 64 MiB
+  of memory each.
+
 - The sign-in rate limit can no longer be reset by signing in to another
   account, or by using a valid tunnel token: a success forgives only its own
   account's failed attempts from that address. Failed sign-ins are also

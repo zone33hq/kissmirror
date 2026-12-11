@@ -20,6 +20,15 @@ import (
 // client: a client that leaves does not fail the others.
 const pageTimeout = 2 * time.Minute
 
+// maxPageFlights bounds the page requests in flight across the engine (step-1
+// spec §17). A page is read whole into memory, up to upstream.MaxPage, and
+// flights only coalesce requests for one key: without a bound, a burst of
+// distinct pages (a lockfile's thousand packages, or a client asking for
+// made-up names) could hold that much per request. A flight past the bound
+// waits for a slot, as a fill waits for its upstream's max_downloads; its
+// callers keep their own contexts, so one that gives up is not held.
+const maxPageFlights = 64
+
 // fetchPage asks the upstream for a page, conditionally when a copy is
 // held, or joins the request already in progress for it. It returns
 // errLookAgain when the store changed under the caller, and the caller's
@@ -68,6 +77,15 @@ func (e *Engine) fetchPage(ctx context.Context, q LookupRequest, up *config.Upst
 
 // flyPage performs the request of a flight and acts on the answer.
 func (e *Engine) flyPage(fl *flight, q LookupRequest, up *config.Upstream, header http.Header, held *store.Meta) {
+	// The slot is taken before the timeout starts: pageTimeout is for the
+	// upstream, not for the queue.
+	select {
+	case e.pageSlots <- struct{}{}:
+		defer func() { <-e.pageSlots }()
+	case <-e.ctx.Done():
+		fl.err = ErrClosed
+		return
+	}
 	ctx, cancel := context.WithTimeout(e.ctx, pageTimeout)
 	defer cancel()
 	id := q.id(up)

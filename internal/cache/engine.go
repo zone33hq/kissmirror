@@ -64,6 +64,7 @@ type Engine struct {
 
 	clients    map[clientKey]*upstream.Client
 	slots      map[clientKey]chan struct{} // max_downloads per upstream
+	pageSlots  chan struct{}               // maxPageFlights, engine-wide
 	negative   *negative
 	unstorable *negative // the paths of spec §4.3, which are proxied
 	keys       *keyLocks
@@ -113,7 +114,8 @@ func New(o Options) (*Engine, error) {
 		cfg: o.Config, store: o.Store, index: o.Index, tallies: o.Tallies, events: o.Events,
 		log: o.Logger, now: o.Now, onRequest: o.OnRequest,
 		clients: map[clientKey]*upstream.Client{}, slots: map[clientKey]chan struct{}{},
-		negative: newNegative(negativeEntries), unstorable: newNegative(unstorableEntries),
+		pageSlots: make(chan struct{}, maxPageFlights),
+		negative:  newNegative(negativeEntries), unstorable: newNegative(unstorableEntries),
 		keys: newKeyLocks(), pkgs: newLockMap[packageKey](), stamps: newStamps(),
 		writes: map[string]*[2]atomic.Int64{},
 		fills:  map[store.ID]*fill{}, flights: map[store.ID]*flight{}, confirms: map[store.ID]*flight{},
