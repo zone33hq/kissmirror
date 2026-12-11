@@ -143,8 +143,8 @@ const auditUsage = `Usage: kissmirror audit [flags]
        kissmirror audit verify [--since time] [--allow-empty] [--data dir]
 
 Prints the audit log, newest first, one page at a time; verify recomputes the
-chain and names the first line that does not follow. A log with no record to
-check fails verify, since a wiped log looks like that, unless --allow-empty.
+chain and names the first line that does not follow. A log with no record at
+all fails verify, since a wiped log looks like that, unless --allow-empty.
 
 Flags:
   --actor name     only this actor's records
@@ -155,7 +155,7 @@ Flags:
   --limit n        at most n records (1 to 100, default 100)
   --cursor c       the page after the one that printed this cursor
   --json           one JSON record per line, as the files hold them
-  --allow-empty    a log with no record to check is expected (verify)
+  --allow-empty    a log with no record at all is expected (verify)
   --data dir       verify the files of this data directory, with no instance running (verify)` + socketFlags
 
 const authUsage = `Usage: kissmirror auth <command> [flags]
@@ -785,10 +785,11 @@ func runAudit(args []string, stdout, stderr io.Writer) int {
 
 // auditVerify is `audit verify`: from the data directory when --data is
 // given, through the socket otherwise. Exit 1 names the first line whose seq
-// or prev does not follow, or says that there was no record to check: every
-// start of an instance with auth writes records, so a log with none (or a
-// --since window with none) is more likely wiped than quiet, and "ok" would
-// tell a check run by cron that all is well (auth spec §19).
+// or prev does not follow, or says that the log holds no record at all:
+// every start of an instance with auth writes records, so a log with none is
+// more likely wiped than new, and "ok" would tell a check run by cron that
+// all is well (auth spec §19). A --since window with no record is a quiet
+// instance, and passes.
 func auditVerify(c *cli, since, data string, allowEmpty bool) int {
 	var v audit.Verification
 	if data != "" {
@@ -820,9 +821,13 @@ func auditVerify(c *cli, since, data string, allowEmpty bool) int {
 		}
 		return 1
 	}
-	if v.Checked == 0 && !allowEmpty {
-		fmt.Fprintln(c.stderr, "kissmirror: the audit log holds no record to verify: a log that was wiped looks like this; compare with the copy the SIEM holds, or pass --allow-empty if it is meant to be empty")
+	if v.Checked == 0 && v.LogLast == 0 && !allowEmpty {
+		fmt.Fprintln(c.stderr, "kissmirror: the audit log holds no record at all: a log that was wiped looks like this; compare with the copy the SIEM holds, or pass --allow-empty if it is meant to be empty")
 		return 1
+	}
+	if v.Checked == 0 && v.LogLast > 0 {
+		fmt.Fprintf(c.stdout, "ok: no record since %s; the log ends at seq %d\n", since, v.LogLast)
+		return 0
 	}
 	anchor := "the start of the log"
 	if v.AnchorPruned {

@@ -203,6 +203,10 @@ type Verification struct {
 	Anchor       string   `json:"anchor"`
 	AnchorPruned bool     `json:"anchor_pruned"`
 	Problem      *Problem `json:"problem,omitempty"`
+	// LogLast is the seq of the log's last record, 0 when the log holds
+	// none: what tells a quiet --since window from a wiped log (auth spec
+	// §19).
+	LogLast uint64 `json:"log_last"`
 }
 
 // Verify recomputes the chain from the first record at or after since (the
@@ -282,6 +286,22 @@ func Verify(dir string, since time.Time) (Verification, error) {
 		}
 	}
 	v.AnchorPruned = v.Checked > 0 && pruned[v.Anchor]
+	v.LogLast = v.Last
+	if v.Checked == 0 {
+		// Nothing in the window: the newest file with a record says whether
+		// the log holds any at all.
+		for _, day := range slices.Backward(days) {
+			line, err := lastLine(filepath.Join(dir, day+fileExt), false)
+			if err != nil {
+				return v, err
+			}
+			var r Record
+			if line != nil && json.Unmarshal(line, &r) == nil && r.Seq != 0 {
+				v.LogLast = r.Seq
+				break
+			}
+		}
+	}
 	// From the oldest file, the first record must be the log's first, or the
 	// one right after files an audit.prune deleted and named: a log whose
 	// start was deleted by hand chains perfectly from what is left (fix wave

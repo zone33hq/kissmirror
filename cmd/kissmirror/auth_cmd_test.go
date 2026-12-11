@@ -261,11 +261,23 @@ func TestVerifyFailsOnAnEmptyLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, errs := runCLI("audit", "verify", "--data", data)
-	if code != 1 || strings.HasPrefix(out, "ok") || !strings.Contains(errs, "no record") {
+	if code != 1 || strings.HasPrefix(out, "ok") || !strings.Contains(errs, "no record at all") {
 		t.Errorf("verify an empty log: %d\nstdout %q\nstderr %q", code, out, errs)
 	}
 	if code, out, _ := runCLI("audit", "verify", "--allow-empty", "--data", data); code != 0 || !strings.HasPrefix(out, "ok: 0 records") {
 		t.Errorf("verify --allow-empty: %d %q", code, out)
+	}
+}
+
+// A --since window with no record is a quiet instance, not a wiped log: it
+// passes, and says how far the whole chain goes (auth spec §19).
+func TestVerifyPassesOnAnEmptyWindow(t *testing.T) {
+	up := upstreamServing(t, nil)
+	data := t.TempDir()
+	startServe(t, data, up.URL).stop()
+	code, out, errs := runCLI("audit", "verify", "--since", "2099-01-01", "--data", data)
+	if code != 0 || !strings.HasPrefix(out, "ok: no record since") || !strings.Contains(out, "the log ends at seq ") {
+		t.Errorf("verify an empty window: %d\nstdout %q\nstderr %q", code, out, errs)
 	}
 }
 
