@@ -18,7 +18,7 @@
 - Many on-prem CIs use **Sonatype Nexus OSS/Community Edition** as a proxy cache and internal registry for **PyPI, Maven, npm, Docker and apt/raw**.
 - The Community Edition now has usage quotas that a busy CI hits.
 - There is **no easy replacement**, especially for Python. npm has Verdaccio. Everything else means one tool per format, which is 4–5 separate tools to run, patch, back up and monitor.
-- Large uploads through Nexus on S3 (MinIO) are slow: a 4 GB Docker layer reaches 100%, then stalls for minutes before being validated (see the "no copy after upload" rule in §6).
+- Large uploads to a repository manager backed by S3 can be slow: a multi-gigabyte Docker layer reaches 100%, then stalls for minutes before it is accepted (see the "no copy after upload" rule in §6).
 
 Short-term workaround, so this pressure doesn't rush the design: run **proxpi** (PyPI cache only) or **devpi** (cache plus private indexes). Use a persistent uv or pip cache on the CI runners.
 
@@ -120,9 +120,9 @@ Each format adapter therefore has two modes: *record via proxy* and *replay from
 
 ## 8. Open questions
 
-- License: Apache-2.0 vs AGPL.
+- License: Apache-2.0 vs AGPL. *Resolved: Apache-2.0 ([LICENSING.md](../LICENSING.md)).*
 - Metadata store: SQLite-only v1, or Postgres from the start for HA?
 - Should blobs live only in S3, or also on local filesystem for tiny installs?
 - Where KissMirror stops and KISS3 starts (shared libraries? shared auth?).
 - Bundle format for air-gap mode (OCI artifacts as the container format?).
-- Naming: "KissMirror" undersells the hosted/registry side. Keep it or rename?
+- Naming: "KissMirror" undersells the hosted/registry side. Keep it or rename? *Resolved: the name was kept.*
