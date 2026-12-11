@@ -1,9 +1,32 @@
 # Recorded benchmark figures
 
+## Run it yourself first
+
+    make bench                     # raw files; SCENARIO=oci, npm, pypi, apt or tunnel
+
+`make bench` is the reproducible one: the real binary on loopback, its
+upstream and the load generator (`test/bench/loadgen`) on the same machine,
+30 seconds, a table on standard output and nothing else to set up. It
+measures your machine, not a network, and is the way to check a figure
+below or a change of your own. `test/bench/local.sh` lists its tunables. The
+cloud runs (`bench/scaleway/`, `make bench-cloud`) are what this directory
+records per release; they need a Scaleway account.
+
+These are KissMirror's figures alone. There is no comparative benchmark
+against Nexus, Artifactory or any other product, and none is claimed.
+
+## The records
+
 One file per measured release: `<version>-<date>.md`, for example
 `v0.2.0-2026-10-14.md`. Spec §13.1: *"throughput is recorded per release, so
 that a regression is noticed."* This directory is the record; a regression is
 read by comparing two files of it.
+
+No release has been measured yet. `archive/` holds the runs made while the
+code was being written: every one of them was measured on a development
+tree with uncommitted changes (`-dirty` in its name), so they are kept for
+history and are not release figures. `79367a5-2026-12-07-tunnel.md` is a
+local run of the tunnel scenario on a laptop, recorded by hand.
 
 An oci record (`SCENARIO=oci`, bench OCI spec) is `<version>-<date>-oci.md`:
 container-image pulls, not files. Its rows are `manifest` and `blob` plus pulls

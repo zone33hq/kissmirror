@@ -13,8 +13,10 @@ item 10: *"on the reference node (16 cores, 64 GiB of RAM, local NVMe, 10 GbE),
 cache hits saturate the link over plain HTTP with at least 200 concurrent
 clients. The figure over HTTPS is measured and published."*
 
-`make bench` is the local smoke run (a loopback instance, 30 seconds, recorded
-nowhere). This directory is where the published figure comes from.
+`make bench` is the local run (a loopback instance, 30 seconds, recorded
+nowhere) and the one anyone can reproduce: start there
+([bench/results/README.md](../results/README.md)). This directory is where the
+published figure comes from. Neither compares KissMirror with another product.
 
 ## Prerequisites
 
