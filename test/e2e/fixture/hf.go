@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-// Hub is the fixture of the hf rows (AI spec §5 to §10, survey §7.2 and §8):
+// Hub is the fixture of the hf rows (AI spec §5 to §10):
 // the read side of the Hugging Face Hub over generated repositories,
 // answering as the live Hub answered on 2026-09-28, header for header where
 // a client reads the header. A second listener is the "CDN" that LFS and Xet

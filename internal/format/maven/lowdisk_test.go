@@ -13,7 +13,7 @@ import (
 // spec §12), and no "no checksum" event is raised, even when the disk
 // recovers between the anchor and the fill. The hook clears the low-disk
 // flag right after the anchor is looked for, the window in which the
-// review's probe stored tampered artifacts with no hash.
+// engine once stored tampered artifacts with no hash.
 func TestLowDiskAnchorNeverStoresUnverified(t *testing.T) {
 	for _, ups := range [][]string{{"up"}, {"a", "b"}} {
 		t.Run(fmt.Sprint(len(ups)), func(t *testing.T) {

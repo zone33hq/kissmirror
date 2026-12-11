@@ -389,7 +389,7 @@ func (c *Client) checkURL(rawurl string) error {
 
 // OwnHost reports whether u is on the upstream's own scheme and host, the
 // port included: the one place credentials go, and the one host whose answer
-// speaks for the upstream (auth spec §16, C1), rather than for a storage back
+// speaks for the upstream (auth spec §16), rather than for a storage back
 // end a redirect led to.
 func (c *Client) OwnHost(u *url.URL) bool {
 	return u != nil && u.Scheme == c.base.Scheme && strings.EqualFold(u.Host, c.base.Host)

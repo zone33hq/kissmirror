@@ -170,12 +170,11 @@ func TestTheWorkersExpireIdleUploadSessions(t *testing.T) {
 }
 
 // A hosted layer whose reference sidecar is lost while a stored manifest
-// may still name it keeps its bytes through a whole reconcile pass (Plan S
-// ruling S105, re-review 1 I-new-1): phase 2 finds its bytes in the shared
-// tree and reports it for repair, as any hosted object without a sidecar,
-// and phase 3 does not remove the blob as an orphan, although no sidecar
-// references it. The blob collection, which reads the manifest records, is
-// what judges an unreferenced one.
+// may still name it keeps its bytes through a whole reconcile pass: phase 2
+// finds its bytes in the shared tree and reports it for repair, as any hosted
+// object without a sidecar, and phase 3 does not remove the blob as an orphan,
+// although no sidecar references it. The blob collection, which reads the
+// manifest records, is what judges an unreferenced one.
 func TestReconcileKeepsTheBytesOfAHostedLayerThatLostItsSidecar(t *testing.T) {
 	g := newOCIRig(t)
 	id, digest := g.putHostedBlob("apps", "a layer whose reference is lost")

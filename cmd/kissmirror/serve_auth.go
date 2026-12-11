@@ -90,7 +90,7 @@ func openAuth(cfg *config.Config, data string, log *slog.Logger, reg *metrics.Re
 			}
 		},
 		// A change that only takes access away is kept without its record
-		// (§8.4 as amended, I7): each one is an event of its own, naming it,
+		// (§8.4 as amended): each one is an event of its own, naming it,
 		// since the audit page will never show it.
 		OnUnrecorded: func(r audit.Record) { events.Add(unrecordedEvent(r)) },
 	})

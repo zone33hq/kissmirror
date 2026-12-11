@@ -159,7 +159,7 @@ func TestDemo(t *testing.T) {
 		t.Error("full run: dedup_saved_bytes is 0 after act 1; the ECR copy of the base image was not stored once")
 	}
 
-	// 5. R4: Act 2 asked for everything Act 1 fetched. A row that failed in
+	// 5. Act 2 asked for everything Act 1 fetched. A row that failed in
 	// either act is not judged (assertion 1 reports it): a failed build
 	// stops asking early.
 	for _, c := range acts["cold"].Rows {

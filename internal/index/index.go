@@ -355,8 +355,7 @@ func (ix *Index) markIncomplete() error {
 
 // MarkHostedStale records that a write to the index about a hosted object
 // failed (a row, a row's removal, a tombstone), so that the hosted part of
-// the index no longer describes the store (Plan Q final review I2, which
-// replaces ruling Q41's instance-wide mark). HostedStale is true at once,
+// the index no longer describes the store. HostedStale is true at once,
 // whatever the database answers, and the mark is kept in the database too,
 // so that a restart resyncs as well. The hosted resync
 // (hosted.Service.Resync, which the rebuild worker runs every minute while

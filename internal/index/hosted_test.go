@@ -266,8 +266,8 @@ func TestARecreatedRecordsTableMakesTheIndexIncomplete(t *testing.T) {
 			t.Errorf("%s: the other tables must survive", change)
 		}
 	}
-	// And an objects table of step 2, or of Plan P (without state_reason
-	// and summary), is dropped: objectsVersion is 4.
+	// And an objects table of version 2 or 3 (without state_reason and
+	// summary) is dropped: objectsVersion is 4.
 	for _, v := range []int{2, 3} {
 		ix := reopen(t, filepath.Join(t.TempDir(), FileName), func(ix *Index) {
 			mustUpsert(t, ix, row("tools", hosted, "f", "raw", "", 1, t0))

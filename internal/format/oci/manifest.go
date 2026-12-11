@@ -26,7 +26,7 @@ import (
 // Any other is refused, Docker schema 1 included, since the
 // references of a manifest of another type cannot be read, and a manifest
 // whose references are not checked could name layers of a repo its pusher
-// cannot read (survey §9 item 18).
+// cannot read.
 const (
 	MediaTypeImageManifest  = "application/vnd.oci.image.manifest.v1+json"
 	MediaTypeImageIndex     = "application/vnd.oci.image.index.v1+json"

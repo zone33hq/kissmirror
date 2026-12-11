@@ -544,7 +544,7 @@ func TestAPackageThatDoesNotMatchIsRefused(t *testing.T) {
 }
 
 // An index the engine cannot hold now — a nearly full disk — is no match:
-// the file is proxied (brief §A.1).
+// the file is proxied.
 func TestLowDiskProxiesPackageFiles(t *testing.T) {
 	g := newRig(t, rigOptions{})
 	s := g1()

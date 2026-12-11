@@ -756,8 +756,8 @@ func (pub *Publish) checkDist(manifest []byte, dist member) error {
 }
 
 // uniqueMembers are the members of the object at b[i] by name, escapes
-// undone; a name written twice is refused (Plan Q's lesson: two spellings
-// of one member would let two readers read two values).
+// undone; a name written twice is refused (two spellings of one member
+// would let two readers read two values).
 func uniqueMembers(b []byte, i int, what string) (map[string]member, error) {
 	out := make(map[string]member)
 	var err error

@@ -8,7 +8,7 @@ import (
 	"sync"
 )
 
-// infoBytes bounds the parsed infos held in memory (ruled a constant):
+// infoBytes, a constant, bounds the parsed infos held in memory:
 // 64 MiB of entries, counted in bytes. A parsed info is what
 // answers every HEAD, every file's hash and size and every EntryNotFound
 // of a commit without an upstream request; a repo of 28 000

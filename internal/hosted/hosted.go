@@ -32,7 +32,7 @@ import (
 // Errors of the hosted operations. The formats map them to statuses: 409 for
 // ErrExists, ErrTombstone, ErrTombstoneConflict and ErrUnreadable, 200 for ErrIdentical, 405 for ErrReadOnly, 413
 // for ErrTooLarge, 507 for ErrNoSpace, 503 for ErrUnaudited, 400 for ErrBody,
-// 404 for ErrNotFound. Plan R adds 403 for ErrForbidden, 400 for ErrLatest
+// 404 for ErrNotFound. npm adds 403 for ErrForbidden, 400 for ErrLatest
 // (an ErrInvalid) and ErrNotDeprecated, and npm's own texts: 403 for a
 // version published before (ErrExists, ErrTombstone, a *SameFileError),
 // never 404 in an unpublish, and ErrPointerNotSet for a version published
@@ -170,7 +170,7 @@ type Index interface {
 	PointersTo(repo, kind, target string) ([]index.Pointer, error)
 }
 
-// Auditor writes one audit record of a hosted action (Plan P design §5.1):
+// Auditor writes one audit record of a hosted action:
 // *authz.Service implements it. It is fail closed: an error means nothing was
 // recorded, and the caller makes no change.
 type Auditor interface {

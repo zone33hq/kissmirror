@@ -173,7 +173,7 @@ type Options struct {
 	maxKeys int
 }
 
-// maxFailureKeys is how many failure keys a minute holds (fix wave I3): each
+// maxFailureKeys is how many failure keys a minute holds: each
 // is a few hundred bytes, and a client that varies what it controls (its
 // address behind a proxy, the repo it names) must not grow the map, nor the
 // file, without bound.
@@ -439,7 +439,7 @@ func (l *Log) failed(err error) error {
 
 // Unrecorded says, on the log stream at error level and with every field of
 // the record, that a change was applied although Write could not record it
-// (auth spec §8.4 as amended, I7): a change that only takes access away is
+// (auth spec §8.4 as amended): a change that only takes access away is
 // kept rather than undone, and the stream is then the one place it is
 // written. The SIEM's copy has it; the file does not, and `audit verify`
 // cannot miss what the chain never held. Write has already counted the
@@ -542,7 +542,7 @@ type aggEntry struct {
 //
 // group is what else tells two failures of one address, actor, target and
 // action apart: the caller chooses it, so that what a client invents freely
-// is not in it (fix wave I3). authz gives the reason, and the token id only
+// is not in it. authz gives the reason, and the token id only
 // for a token that exists; the detail keeps whatever the first failure of
 // the minute carried.
 func (l *Log) Failure(r Record, group string) {

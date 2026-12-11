@@ -28,7 +28,7 @@ type OpenProbe struct {
 	Hosted []string
 }
 
-// OpenProbe reports the main listener's state of Plan S ruling S48, from
+// OpenProbe reports whether the main listener's /v2/ probe is open, from
 // the configuration and the anonymous group's grants as they are now: ok
 // is false when no hosted oci repo is reached through an open probe.
 func (s *Service) OpenProbe() (OpenProbe, bool) {

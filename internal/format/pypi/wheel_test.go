@@ -206,7 +206,7 @@ func TestParseWheelMetadataSizeBound(t *testing.T) {
 
 // TestMaxMetadataFitsTheRecord proves why MaxMetadata is not the 1 MiB of
 // store.MaxRecordFormat but some three quarters of it, less 8 KiB: the
-// record's format document of Plan Q ruling Q11, with the largest METADATA
+// record's format document, with the largest METADATA
 // base64-encoded and the worst Requires-Python (every byte one that JSON
 // escapes to six), still fits the record.
 func TestMaxMetadataFitsTheRecord(t *testing.T) {
@@ -720,7 +720,7 @@ func allocated(f func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
-// Prepended data (Plan Q re-review N1 (a)): the end record declares a
+// Prepended data: the end record declares a
 // directory at offset 0 whose first header archive/zip cannot parse, so it
 // reads the directory at the end record's offset less its size instead,
 // where 131,200 small headers wait (a count equal to the declared one
@@ -750,7 +750,7 @@ func TestParseWheelMetadataPrependedDirectory(t *testing.T) {
 }
 
 // archive/zip reads a 32-bit directory size of 0xffff as a zip64 marker
-// (Plan Q re-review N1 (b)) and preallocates its entries from the zip64
+// and preallocates its entries from the zip64
 // end record's count, bounded only by the file's size: 80 MiB for a 300
 // MiB upload. checkDirectory follows the same marker, and bounds that
 // count.

@@ -1354,8 +1354,7 @@ func TestHostedPyPIPageRenderPanicIs500(t *testing.T) {
 // so that a respelling of a file whose row was not written, or of one whose
 // tombstone was not, is not published meanwhile; uploads and pages answer
 // 503 until the hosted resync restores it, and the index stays ready for
-// everything else (Plan Q final review I2, which replaces ruling Q41's
-// instance-wide mark).
+// everything else (no instance-wide mark).
 func TestHostedPyPIIndexWriteFailureFailsClosed(t *testing.T) {
 	g := newHostedPyPI(t)
 	rebuild := func() {

@@ -149,7 +149,7 @@ func TestTunnelSnippetsAreFixed(t *testing.T) {
 	}
 }
 
-// Review Focus 3: a tunnel.listen with no host is no URL; the one the client
+// A tunnel.listen with no host is no URL; the one the client
 // reached the instance by is used, and the port is the tunnel's.
 func TestTunnelGuideAnyHostBind(t *testing.T) {
 	d := dataFor(t, true, "api.stripe.com")

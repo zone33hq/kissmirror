@@ -60,7 +60,7 @@ type sessionKey struct{}
 
 // WithSessionNote gives a request a place where the admin UI says whose
 // session it carries: the server passes one per request, so that the request
-// line names the person signed in rather than anonymous (fix wave M1). note
+// line names the person signed in rather than anonymous. note
 // is called on the request's own goroutine.
 func WithSessionNote(ctx context.Context, note func(Caller)) context.Context {
 	return context.WithValue(ctx, sessionKey{}, note)
@@ -88,7 +88,7 @@ var (
 	// ErrAuditUnrecorded is the other answer of a log that cannot be
 	// written: a change that only takes access away is kept, since undoing
 	// it would leave a revoked token or a disabled account working, and the
-	// caller is told it is applied but not audited (§8.4 as amended, I7).
+	// caller is told it is applied but not audited (§8.4 as amended).
 	ErrAuditUnrecorded = errors.New("the change is applied, but the audit log could not record it")
 	// ErrInvalidCredentials is a sign-in that failed, or an Authorization
 	// header that is not a valid token: a 401, never an anonymous request,
@@ -534,7 +534,7 @@ func parseAuthorization(h string) (string, error) {
 // The aggregation groups by the reason, and by the token id only for a token
 // that exists (expired, revoked, its owner disabled): the id of one that does
 // not is whatever the client made up, and a key it chooses would give it a
-// line of the audit file per request (fix wave I3). The first id of the
+// line of the audit file per request. The first id of the
 // minute stays in the detail.
 func (s *Service) AuthFailed(c Caller, repo string, err error) {
 	why := reason(err)

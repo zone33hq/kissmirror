@@ -153,8 +153,8 @@ type resolved struct {
 	result cache.Result // the worst of the lookups: a miss if any went upstream
 }
 
-// resolve runs the order of survey U8(d) up to the gated check: the ref,
-// the canonical id and its deny check, the redirect of a variant, the info,
+// resolve runs, in order, the steps up to the gated check: the ref, the
+// canonical id and its deny check, the redirect of a variant, the info,
 // the gated check. ok is false when the request was answered.
 func (h *repoHandler) resolve(w http.ResponseWriter, r *http.Request, rt route, start time.Time) (res resolved, ok bool) {
 	ctx := r.Context()
@@ -447,7 +447,7 @@ func firstCandidate(repo *config.Repo, name string) *config.Upstream {
 	return nil
 }
 
-// hubStatus reads the Hub's statuses as what they mean (survey U8(a)): an
+// hubStatus reads the Hub's statuses as what they mean: an
 // anonymous request for a repo that does not exist is answered 401 with no
 // error code, which is a 404. With a token configured the same answer
 // stays a failure: a wrong token must not look like every repo gone (the
@@ -461,7 +461,7 @@ func hubStatus(up *config.Upstream) func(int, http.Header) int {
 	}
 }
 
-// lookupError answers a lookup that failed (§5.4, survey U8(b)). A ref
+// lookupError answers a lookup that failed (§5.4). A ref
 // that is not found is a RevisionNotFound when the repo's default branch
 // is there, a RepoNotFound otherwise; the engine gives only "not found".
 func (h *repoHandler) lookupError(w http.ResponseWriter, r *http.Request, rt route, err error, start time.Time) {
@@ -556,7 +556,7 @@ func (h *repoHandler) expandedInfo(w *guard, r *http.Request, res resolved, expa
 // forward relays a request through Engine.Forward, which answers and
 // counts it, and sends its answer without xetHash. An
 // upstream's 401 is a gated file the upstream token cannot read, or a
-// token the upstream refuses: the first is GatedRepo (survey U8(e)), the
+// token the upstream refuses: the first is GatedRepo, the
 // second a failure, never a 401, which from the mirror means its own
 // credentials.
 func (h *repoHandler) forward(w *guard, r *http.Request, res resolved, target string, start time.Time) {
@@ -827,8 +827,8 @@ func (h *repoHandler) file(w *guard, r *http.Request, rt route, res resolved, st
 				w.Header().Set("Accept-Ranges", "bytes")
 			}
 		case (status == http.StatusUnauthorized || status == http.StatusForbidden) && res.gated:
-			// The engine relays an upstream's 401 or 403 on a pass-through
-			// (survey U8(e)): a gated repo's refusal.
+			// The engine relays an upstream's 401 or 403 on a pass-through: a
+			// gated repo's refusal.
 			h.upstreamGated(w.ResponseWriter, r, res)
 			return status, true
 		case status == http.StatusUnauthorized:
@@ -969,7 +969,7 @@ func (h *repoHandler) refuse(w http.ResponseWriter, r *http.Request, res resolve
 }
 
 // upstreamGated answers a file of a listed gated repo that the upstream
-// refused (survey U8(e)), with a 401 or a 403 and nothing else
+// refused, with a 401 or a 403 and nothing else
 // (upstreamRefused): 403 GatedRepo, not the Hub's 401, since a 401 from the
 // mirror means the mirror's own credentials. One event per repo tells the
 // operator which token to fix.

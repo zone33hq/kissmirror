@@ -14,11 +14,11 @@ import (
 	"github.com/zone33hq/kissmirror/internal/hosted"
 )
 
-// Ruling R8 through the whole stack: the server's own ResponseWriter wrappers
-// let an upload's ResponseController move the connection's read deadline, so
-// a body that keeps arriving outlives ReadTimeout, and one that stalls is
-// cut. The stack is served here with a ReadTimeout of 300 ms, standing for
-// the listener's 30 s.
+// The idle deadline through the whole stack: the server's own
+// ResponseWriter wrappers let an upload's ResponseController move the
+// connection's read deadline, so a body that keeps arriving outlives
+// ReadTimeout, and one that stalls is cut. The stack is served here with a
+// ReadTimeout of 300 ms, standing for the listener's 30 s.
 func TestAnUploadOutlivesTheReadTimeoutThroughTheStack(t *testing.T) {
 	g := newRig(t)
 	g.setStub(func(w http.ResponseWriter, r *http.Request) {

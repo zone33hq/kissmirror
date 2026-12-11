@@ -159,7 +159,7 @@ func xzStream(texts []string, dictCodes []byte) []byte {
 }
 
 // deltaBlocks is one stream of k empty blocks, each with three delta filters
-// before its LZMA2 (the re-review's probe): 26 bytes a block, its index
+// before its LZMA2: 26 bytes a block, its index
 // entry included, that decode to nothing (upstream xi2/xz kept a delta
 // filter's state for each filter of each block for as long as the stream
 // lasted; internal/xz reuses them).

@@ -38,8 +38,7 @@ import (
 // maxFormOverhead is the most bytes an upload's body holds besides its file:
 // the form's head (its fields, their part headers, the boundaries) and its
 // tail. A declared Content-Length past max_upload by more than it is a file
-// past max_upload, which Publish refuses before a byte of it is read (Plan Q
-// ruling Q7; Q17 raised the head bound to 3 MiB).
+// past max_upload, which Publish refuses before a byte of it is read.
 const maxFormOverhead = maxFormHead + maxFormTail
 
 // hostedPageAPIVersion is what a hosted JSON page declares: it carries the
@@ -47,7 +46,7 @@ const maxFormOverhead = maxFormHead + maxFormTail
 const hostedPageAPIVersion = "1.1"
 
 // hostedFileCSP is what every hosted answer carries that holds what a writer
-// uploaded (Plan P's hosted raw rule, hosted spec §14): it is served from
+// uploaded (hosted spec §14, as for raw): it is served from
 // the mirror's own origin, where the admin UI lives, so it must never run as
 // that origin, nor be sniffed into something it was not declared as.
 const hostedFileCSP = "default-src 'none'; sandbox"

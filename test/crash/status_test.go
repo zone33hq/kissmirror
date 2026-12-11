@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// /_status is plan D's ruling 3: one versioned JSON document ("v": 1) carrying
+// /_status is one versioned JSON document ("v": 1) carrying
 // what the dashboard draws — the store, the repos, their counters, and whether
 // the index is ready. This file is the suite's view of it: only the fields two
 // tests read, so that a field added to the document does not touch this file,
@@ -92,7 +92,7 @@ func fetchStatus(t *testing.T, in *instance) statusDoc {
 		t.Fatalf("GET /_status: the body is not the document this suite expects: %v\n%s", err, body)
 	}
 	if doc.V != 1 {
-		t.Fatalf("GET /_status: document version %d, want 1 (plan D ruling 3)", doc.V)
+		t.Fatalf("GET /_status: document version %d, want 1", doc.V)
 	}
 	return doc
 }

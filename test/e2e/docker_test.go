@@ -218,8 +218,8 @@ func (in *instance) runArgs(r *Row) []string {
 
 // buildCommand is the `docker build` a build row runs: the row's own build
 // arguments, already rendered and already checked against what the snippet
-// publishes, its BuildKit secrets (secretArgs), and the networking of
-// ruling 7.
+// publishes, its BuildKit secrets (secretArgs), and the networking that
+// lets the build reach the mirror on the host.
 func buildCommand(r *Row, args map[string]string, secrets []string, ctx, image string) []string {
 	out := []string{"build", "--no-cache", "--progress=plain", "-t", image}
 	if runtime.GOOS == "linux" {

@@ -653,8 +653,8 @@ func TestWarnPlainHTTP(t *testing.T) {
 	}
 }
 
-// A signed-in page's request line names the person, not anonymous (fix wave
-// M1): the admin UI notes its session for the front door's line.
+// A signed-in page's request line names the person, not anonymous:
+// the admin UI notes its session for the front door's line.
 func TestServeAdminUIRequestLineNamesTheSession(t *testing.T) {
 	_, up := newCountingUpstream(t, nil)
 	in := startServeWithUI(t, up.URL)

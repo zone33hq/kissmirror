@@ -101,7 +101,7 @@ func (g *guarded) Objects(ctx context.Context, q admin.ObjectsQuery) (admin.Obje
 }
 
 // searchScan and searchScanMax bound the search a filtered caller is served
-// by: ten rows read for each one asked for, at most 10,000 (fix wave M5).
+// by: ten rows read for each one asked for, at most 10,000.
 const (
 	searchScan    = 10
 	searchScanMax = 10_000

@@ -152,8 +152,8 @@ func (e *Engine) serveFile(w http.ResponseWriter, r *http.Request, q FileRequest
 			// download, and served like any hit, a HEAD or a Range included.
 			// One that went again in between is looked up again. The bytes
 			// may have come through a repo this client cannot read, so this
-			// repo's own registry must have the digest first (auth spec §16,
-			// amendment C1).
+			// repo's own registry must have the digest first (auth spec §16 as
+			// amended).
 			switch e.confirmBlob(r.Context(), c, id, rawurl, want.hex) {
 			case blobConfirmed:
 				now := e.now()

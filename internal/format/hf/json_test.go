@@ -299,8 +299,8 @@ func TestInfoParsedOncePerFlight(t *testing.T) {
 }
 
 // The weight the info cache's bound counts is honest: what a parsed
-// info of 100 000 files holds in memory is not far above it (the review of
-// Plan U measured x1.25).
+// info of 100 000 files holds in memory is not far above it (x1.25 when
+// last measured).
 func TestInfoWeightBoundsItsHeap(t *testing.T) {
 	var b strings.Builder
 	b.WriteString(`{"id":"org/big","sha":"` + sha1Hex + `","gated":false,"siblings":[`)

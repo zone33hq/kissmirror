@@ -131,7 +131,7 @@ func TestReconciledAtIsRemembered(t *testing.T) {
 	}
 }
 
-// The heart of the ruling: an index that opens late missed every write since
+// The heart of the matter: an index that opens late missed every write since
 // the process started, so it must be rebuilt even though the file on disk
 // calls itself ready. Without that, everything committed during the outage
 // stays out of the listing until a much later worker notices.
@@ -191,7 +191,7 @@ func TestLateOpenRebuildsEvenWhenTheIndexSaysItIsReady(t *testing.T) {
 	}
 }
 
-// The other half of the same ruling: a rebuild after a late open that is cut
+// The other half: a rebuild after a late open that is cut
 // short by a shutdown must be retried at the next start. The file on disk said
 // "complete" before the walk began, so the flag has to go down first, or the
 // next process opens an index that calls itself ready and has no row for

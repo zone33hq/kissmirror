@@ -121,8 +121,8 @@ func ReadPackageTar(ctx context.Context, path string) (*TarFacts, error) {
 //     entries skipped unread count too;
 //   - holds at most MaxTarEntries entries, each under package/, none with
 //     a ".." segment, none sparse (a GNU sparse entry, or a PAX one with
-//     GNU.sparse records, whose holes archive/tar fabricates from nothing,
-//     the Plan L lesson), each a file, a directory or a link (links are
+//     GNU.sparse records, whose holes archive/tar fabricates from nothing),
+//     each a file, a directory or a link (links are
 //     skipped and not counted: npm's installs ignore them);
 //   - has exactly one package/package.json, a regular file of at most
 //     MaxPackageJSON bytes, a JSON object nested at most 64 deep whose
@@ -297,7 +297,7 @@ func (f *TarFacts) readManifest(b []byte, gyp bool) error {
 	return nil
 }
 
-// Check is the comparison of ruling R7 between a publish and its tarball:
+// Check is the comparison between a publish and its tarball:
 // the tarball's package.json names the same package, exactly, and the same
 // version once cleaned as npm cleans it when it packs. Its
 // refusals are 400 Refusals wrapping ErrBadTarball.

@@ -9,8 +9,8 @@ import (
 	"github.com/zone33hq/kissmirror/internal/guides"
 )
 
-// wantSnippets is the fixed vocabulary of OCI spec §10 and of the drafting
-// brief: the client matrix runs each identifier, so a guide that loses one
+// wantSnippets is the fixed vocabulary of OCI spec §10: the client matrix
+// runs each identifier, so a guide that loses one
 // breaks the matrix. daemon.json.port is added for a repo with a listener.
 var wantSnippets = map[string][]string{
 	"dockerd":    {"daemon.json", "docker.pull", "docker.login"},

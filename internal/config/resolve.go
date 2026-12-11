@@ -193,12 +193,11 @@ func resolve(raw *rawConfig, opts Options) (*Config, error) {
 // it.
 var serviceRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
 
-// AdminNotLoopback is why an admin listener off loopback is refused (auth
-// spec §6.6, amended by the fix wave, I4; it was a warning in step 1,
-// §11.1). The admin API acts as root, with no authentication of its own:
-// "loopback is the credential" holds only on loopback. It is exported
-// because server.New refuses the same address with the same sentence, for a
-// Config that was not loaded from a file.
+// AdminNotLoopback is why an admin listener off loopback is refused (auth spec
+// §6.6; it was a warning in step 1, §11.1). The admin API acts as root, with no
+// authentication of its own: "loopback is the credential" holds only on
+// loopback. It is exported because server.New refuses the same address with the
+// same sentence, for a Config that was not loaded from a file.
 const AdminNotLoopback = "is not a loopback address: the admin API acts as root over users and tokens, and over the cache, " +
 	"with no authentication of its own, so anyone who reached it would be root. Bind admin_listen to loopback " +
 	"(127.0.0.1:8081 or [::1]:8081) and reach it from another machine through SSH (ssh -L 8081:127.0.0.1:8081 <host>)"

@@ -23,8 +23,8 @@ import (
 // suiteKey names a suite as one upstream of one repo publishes it.
 type suiteKey struct{ repo, upstream, root, suite string }
 
-// heldSuite is the release file of a suite the format served or read last
-// (brief §A.4): the table its index files are resolved through, and the
+// heldSuite is the release file of a suite the format served or read last:
+// the table its index files are resolved through, and the
 // Packages and Sources indexes the package lookup reads (apt spec §4.4 step
 // 1).
 type heldSuite struct {
@@ -119,7 +119,7 @@ const maxHeldSuites = 1024
 // the store still holds is read all the same.
 const maxServed = 4096
 
-// registry is the in-memory table of held suites of brief §A.4. It is empty
+// registry is the in-memory table of held suites. It is empty
 // after a start until the clients run apt-get update again; until then a
 // package-file miss is proxied uncached (§4.4 step 4), and a hit is served
 // as ever.

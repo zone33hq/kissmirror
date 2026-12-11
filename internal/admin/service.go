@@ -38,10 +38,11 @@ type Service interface {
 // repo, a bad glob, a limit out of range, Keys together with Glob or All.
 var ErrInvalid = errors.New("admin: invalid request")
 
-// ErrIndexNotReady is the 503 of ruling 2. It is exported because the pieces
-// this package calls out to have their own "not ready" error (the workers'
-// cleanup does), and the wiring maps theirs onto this one, so that every
-// endpoint answers the same status and the same sentence.
+// ErrIndexNotReady is the 503 of a question asked of the index while it is
+// being rebuilt. It is exported because the pieces this package calls out to
+// have their own "not ready" error (the workers' cleanup does), and the
+// wiring maps theirs onto this one, so that every endpoint answers the same
+// status and the same sentence.
 //
 // Its text carries no "admin: " prefix, alone among this package's errors, on
 // purpose: it is not a message about a failure inside this package but the

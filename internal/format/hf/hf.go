@@ -1,5 +1,5 @@
-// Package hf is the Hugging Face Hub format (AI spec §5 to §10, as the
-// survey's rulings U1 to U26 amend them): the read side of the Hub's API
+// Package hf is the Hugging Face Hub format (AI spec §5 to §10, as amended
+// by what the real Hub was found to do): the read side of the Hub's API
 // and of its resolve downloads, which huggingface_hub and everything built
 // on it (transformers, datasets, the hf CLI, vLLM) reach through
 // HF_ENDPOINT. What the mirror keeps:
@@ -16,7 +16,7 @@
 // signal downloads with one plain GET, through the mirror. Uploads answer
 // 405. Like every format it talks to the engine only (spec §12).
 //
-// Plan U implements no air-gap code: the keys only keep the
+// This package implements no air-gap code: the keys only keep the
 // companions of AI spec §7.1 derivable, a blob's commits through the infos
 // that list it and a commit's refs by key prefix.
 package hf

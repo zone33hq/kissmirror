@@ -98,8 +98,8 @@ const maxOCITagsLeft = 32
 // Content-Type, Content-Range and body, as hostile clients do,
 // sometimes on an upload session opened for it: it never
 // panics, never fails (500), answers only the statuses of the distribution
-// API, allocates no more than a bounded multiple of what it was sent (Plan
-// Q's lesson), and what it answers 201 to is stored: a manifest by digest
+// API, allocates no more than a bounded multiple of what it was sent, and
+// what it answers 201 to is stored: a manifest by digest
 // serves the bytes that were PUT, a blob by digest the bytes that were
 // POSTed.
 func FuzzHostedOCIRequest(f *testing.F) {

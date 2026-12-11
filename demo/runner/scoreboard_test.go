@@ -41,7 +41,7 @@ func TestRenderScoreboardDishonest(t *testing.T) {
 	}
 }
 
-// D5: the jobs of an act run side by side, so the total row is the act's own
+// The jobs of an act run side by side, so the total row is the act's own
 // wall time (ActSummary.Seconds), never the sum of the rows: 102 + 58 + 21
 // seconds of cold builds took 1m44s, not 3m02s.
 func TestRenderScoreboardTotalIsWallTime(t *testing.T) {

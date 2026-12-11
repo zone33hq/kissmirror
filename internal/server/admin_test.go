@@ -128,8 +128,8 @@ func TestAdminListenerClosesOnShutdown(t *testing.T) {
 	})
 }
 
-// Binding the admin API away from loopback stops the start (auth spec §6.6,
-// amended by the fix wave, I4): it acts as root over users, tokens and the
+// Binding the admin API away from loopback stops the start (auth spec §6.6):
+// it acts as root over users, tokens and the
 // cache with no authentication of its own, so the address is the whole of
 // its protection. The refusal says why and what to do instead.
 func TestAdminListenerRefusesANonLoopbackAddress(t *testing.T) {

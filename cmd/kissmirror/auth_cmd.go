@@ -814,7 +814,7 @@ func auditVerify(c *cli, since, data string, allowEmpty bool) int {
 		fmt.Fprintf(c.stdout, "%s:%d: %s\n", v.Problem.File, v.Problem.Line, v.Problem.Reason)
 		if v.Problem.Start {
 			// Every record read chains; what is wrong is what was never
-			// read (fix wave I2).
+			// read.
 			fmt.Fprintln(c.stderr, "kissmirror: the log does not start at its first record")
 		} else {
 			fmt.Fprintf(c.stderr, "kissmirror: the audit chain breaks after %d good records\n", v.Checked)

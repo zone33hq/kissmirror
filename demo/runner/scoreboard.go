@@ -236,7 +236,7 @@ func renderTable(b *strings.Builder, s Summary, acts []*ActSummary) {
 	if dedup > 0 {
 		fmt.Fprintf(b, "  Layers shared between registries: %s stored once\n", HumanBytes(dedup))
 	}
-	// Ruling R2: the builds run side by side, and every one of them pulls its
+	// The builds run side by side, and every one of them pulls its
 	// base image — and the pypi build its uv binary, copied from ghcr.io —
 	// through the oci repos, so a row is a format, not a build.
 	oci, others := false, false

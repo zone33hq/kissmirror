@@ -258,7 +258,7 @@ func (e *Engine) heldTagDigest(ctx context.Context, id store.ID, held *store.Met
 //
 // The body is verified against Docker-Content-Digest when the upstream sends
 // one, and otherwise named by its own digest. A digest that is not sha256 is
-// an upstream error (the brief's amendment to OCI spec §6.1), and so is a
+// an upstream error (OCI spec §6.1 as amended), and so is a
 // mismatch, which is counted and announced like a hash mismatch of a fill.
 func (e *Engine) fillTag(ctx context.Context, q TagRequest, up *config.Upstream, rawurl string, page *upstream.PageResponse) (*upstream.PageResponse, error) {
 	sum := sha256.Sum256(page.Body)

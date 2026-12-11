@@ -65,7 +65,7 @@ func TestPolicy(t *testing.T) {
 	}
 }
 
-// The verifier of U5b: a git blob sha1 or a sha256, and the size, with a
+// The verifier: a git blob sha1 or a sha256, and the size, with a
 // body that runs past the size cut at the first byte over.
 func TestHashVerifier(t *testing.T) {
 	body := []byte("{\"model_type\":\"bert\"}\n")

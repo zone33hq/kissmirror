@@ -1056,7 +1056,7 @@ func TestCAFile(t *testing.T) {
 	}
 }
 
-// N1, the same leak by another door: the upstream itself redirects to plain
+// The same leak by another door: the upstream itself redirects to plain
 // http on its own host name, which Go would follow with the credentials
 // because it compares host names only.
 func TestCredentialsDoNotFollowARedirectToPlainHTTP(t *testing.T) {
@@ -1120,7 +1120,7 @@ func TestCredentialsFollowAnUpgradeToHTTPS(t *testing.T) {
 // OwnHost is the upstream's scheme and host, port included, compared as the
 // credential rule compares them: a file host, a storage back end on another
 // port or the same host over plain http do not speak for the upstream (auth
-// spec §16, C1).
+// spec §16).
 func TestOwnHost(t *testing.T) {
 	c := newClient(t, newDeps(), "https://Registry.example:8443/v2", nil, config.Egress{}, "files.example")
 	for raw, want := range map[string]bool{

@@ -116,7 +116,7 @@ type ObjectsResult struct {
 	Objects []Object `json:"objects"`
 	// Truncated says that a search filtered by the caller's rights stopped
 	// reading at its bound before its page was full: there may be more
-	// objects the caller can read (authz, fix wave M5).
+	// objects the caller can read (authz).
 	Truncated bool `json:"truncated,omitempty"`
 }
 

@@ -20,7 +20,7 @@ import (
 // The fuzz targets of the hosted parsers. Each checks,
 // besides its invariants, that the work an input costs is bounded by the
 // input: what it allocates is at most a constant and a small multiple of
-// its size (Plan Q's lesson: a METADATA of 1 KB once cost 3.6 GiB).
+// its size (a METADATA of 1 KB once cost 3.6 GiB).
 
 // allocated is what fn allocates, in bytes. The fuzz engine runs one input
 // at a time in each worker, so the count is fn's.

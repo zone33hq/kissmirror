@@ -31,7 +31,7 @@ func TestParseRoute(t *testing.T) {
 		{"/gpt2/resolve/main/config.json", route{kind: routeResolve, repo: repoID{id: "gpt2"}, rev: "main", path: "config.json", before: "/", after: "/resolve/main/config.json"}},
 		{"/org/m/resolve/main/onnx%2Fmodel.onnx", route{kind: routeResolve, repo: repoID{id: "org/m"}, rev: "main", path: "onnx/model.onnx", before: "/", after: "/resolve/main/onnx%2Fmodel.onnx"}},
 		{"/datasets/o/d/resolve/refs%2Fconvert%2Fparquet/default/train/0000.parquet", route{kind: routeResolve, repo: repoID{dataset: true, id: "o/d"}, rev: "refs/convert/parquet", path: "default/train/0000.parquet", before: "/datasets/", after: "/resolve/refs%2Fconvert%2Fparquet/default/train/0000.parquet"}},
-		// The ambiguity of U12: segment 2 wins.
+		// The ambiguous path: segment 2 wins.
 		{"/org/resolve/resolve/main/f", route{kind: routeResolve, repo: repoID{id: "org/resolve"}, rev: "main", path: "f", before: "/", after: "/resolve/main/f"}},
 		{"/resolve/resolve/main/f", route{kind: routeResolve, repo: repoID{id: "resolve"}, rev: "main", path: "f", before: "/", after: "/resolve/main/f"}},
 		// Paths the mirror does not serve.
@@ -129,7 +129,7 @@ func TestRevisionSpellings(t *testing.T) {
 	}
 }
 
-// The keys of §6.1 as U2, U4 and U11 fix them, and each is a valid store key.
+// The keys of §6.1 as amended, and each is a valid store key.
 func TestKeys(t *testing.T) {
 	m := repoID{id: "org/m"}
 	d := repoID{dataset: true, id: "o/d"}

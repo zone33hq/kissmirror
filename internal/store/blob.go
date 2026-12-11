@@ -18,8 +18,8 @@ import (
 // meta/<repo>/<upstream>/blobs/sha256/<hex>.json whose kind is blob. The
 // sidecar says which bytes; the digest says where they are.
 //
-// Only sha256 is stored in this step (the drafting brief's amendment to OCI
-// spec §6.1): the distribution spec requires it, makes sha512 optional, and no
+// Only sha256 is stored (OCI spec §6.1 as amended): the distribution spec
+// requires it, makes sha512 optional, and no
 // public registry serves the latter.
 
 // blobPrefix is the key of a blob reference without its digest.
@@ -83,7 +83,7 @@ func (s *FS) HasBlob(ctx context.Context, hex string) (bool, error) {
 
 // BlobReferences counts the reference sidecars of a blob across every repo
 // and upstream: meta/*/*/blobs/sha256/<hex>.json, at most repos × upstreams
-// stats (the drafting brief's amendment to OCI spec §6.4). The store answers
+// stats (OCI spec §6.4 as amended). The store answers
 // it, never the index: the store is the truth, and a question that decides
 // whether bytes are deleted must not depend on a cache of it.
 //

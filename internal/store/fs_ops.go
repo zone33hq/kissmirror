@@ -380,9 +380,9 @@ func (s *FS) Sidecar(ctx context.Context, id ID) (*Meta, error) {
 // which keeps them. Nor does a sidecar that is gone: a layer whose reference
 // was lost (a partial restore of meta/, a damaged directory) while a stored
 // manifest still names it has its bytes in the shared tree, and reconcile must
-// not finish a delete that never happened and remove them (Plan S ruling S105,
-// re-review 1 I-new-1). So either place counts there too; a raw repo's file
-// whose key looks like a blob's is still found at its object path.
+// not finish a delete that never happened and remove them. So either place
+// counts there too; a raw repo's file whose key looks like a blob's is still
+// found at its object path.
 func (s *FS) HasObject(ctx context.Context, id ID) (bool, error) {
 	if err := id.Validate(); err != nil {
 		return false, err

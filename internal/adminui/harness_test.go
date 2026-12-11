@@ -212,7 +212,7 @@ func (f fakeTemplate) Env() string   { return f.env }
 func (f fakeTemplate) Title() string { return "Use " + f.env }
 
 // Render gives an anonymous snippet and a "with a token" one, which carries
-// the <TOKEN> placeholder unless Data.Token is set, as lane D's are written.
+// the <TOKEN> placeholder unless Data.Token is set, as the real guides do.
 func (f fakeTemplate) Render(d guides.Data) (guides.Guide, error) {
 	token := d.Token
 	if token == "" {

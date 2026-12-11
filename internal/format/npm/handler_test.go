@@ -153,7 +153,7 @@ func TestPingAndWhoami(t *testing.T) {
 	}
 }
 
-// TestARequestWithoutAHostIsRefused is review 1 M4: an HTTP/1.0 client may
+// TestARequestWithoutAHostIsRefused: an HTTP/1.0 client may
 // send no Host, and a document then has no base for its tarball URLs. It
 // gets a 400 that says so, before any upstream is asked, rather than URLs
 // that start with "http:///".

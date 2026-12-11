@@ -195,8 +195,7 @@ func TestOCITagsAreBounded(t *testing.T) {
 // npm's dist-tag bound, maxPackageTags, is not an
 // image's: an image over it takes new tags, Pointers and tags/list give every
 // one, the resync writes every row back, and a delete by digest removes every
-// tag, record and row. Before S120, Pointers cut an oci image's tags at npm's
-// bound.
+// tag, record and row. Pointers once cut an oci image's tags at npm's bound.
 func TestOCITagsAreNotHeldToTheDistTagBound(t *testing.T) {
 	defer func(n int) { maxPackageTags = n }(maxPackageTags)
 	maxPackageTags = 2
@@ -246,13 +245,12 @@ func TestOCITagsAreNotHeldToTheDistTagBound(t *testing.T) {
 	}
 }
 
-// The resync's rules for what it cannot read (Plan R rulings R35, R44 and
-// its final review's hold limited to configured hosted repos) hold for an
-// oci tag record: a hosted oci repo is a configured hosted repo, so an
-// unreadable tag record keeps the hosted part stale, and what reads the
-// index (tags/list) answers ErrIndexNotReady, while a pull by another tag,
-// read from its record, still resolves. Once readable,
-// the next resync clears the mark and the row is back.
+// The resync's rules for what it cannot read (its hold limited to
+// configured hosted repos) hold for an oci tag record: a hosted oci repo is a
+// configured hosted repo, so an unreadable tag record keeps the hosted part
+// stale, and what reads the index (tags/list) answers ErrIndexNotReady, while a
+// pull by another tag, read from its record, still resolves. Once readable, the
+// next resync clears the mark and the row is back.
 func TestAnUnreadableOCITagRecordKeepsTheResyncMark(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads every file")
@@ -295,7 +293,7 @@ func TestAnUnreadableOCITagRecordKeepsTheResyncMark(t *testing.T) {
 
 // ociRows writes n manifest rows of the image app into the index, each a
 // referrer of subject whose summary carries annotations of annBytes: what a
-// writer can push (review 1 probes W4).
+// writer can push.
 func ociRows(t *testing.T, g *rig, n int, subject string, annBytes int) {
 	t.Helper()
 	ann := map[string]string{"org.example.note": strings.Repeat("x", annBytes)}
@@ -543,11 +541,10 @@ func TestReconcileFinishesACutOCIDelete(t *testing.T) {
 }
 
 // A layer whose reference sidecar is lost while its bytes stay in the
-// shared tree is not a delete cut short (Plan S ruling S105, re-review 1
-// I-new-1): the bytes are there, so FinishDeleted leaves the row and the
-// bytes, and reconcile reports the layer for repair instead of removing
-// what a stored manifest still names. Accept-missing does not take it for
-// lost either.
+// shared tree is not a delete cut short: the bytes are there, so
+// FinishDeleted leaves the row and the bytes, and reconcile reports the layer
+// for repair instead of removing what a stored manifest still names.
+// Accept-missing does not take it for lost either.
 func TestReconcileKeepsAReferencedLayerThatLostItsSidecar(t *testing.T) {
 	g := ociRig(t)
 	d := g.simpleImage("app", "v1", "a")

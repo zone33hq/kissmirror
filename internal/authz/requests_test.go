@@ -214,8 +214,8 @@ func TestRefusedAndAuthFailed(t *testing.T) {
 	if recs[1].Detail["reason"] != "invalid token" || recs[1].Detail["token"] != auth.TokenID("km_alice_"+strings.Repeat("B", 43)) {
 		t.Fatalf("failed: %+v", recs[1])
 	}
-	// Tokens that do not exist are one key whatever their ids (fix wave
-	// I3): a client inventing them writes no line per attempt. A token that
+	// Tokens that do not exist are one key whatever their ids:
+	// a client inventing them writes no line per attempt. A token that
 	// exists, revoked here, keeps its id in the key.
 	for i := range 4 {
 		_, err := h.s.Authenticate(ctx, fmt.Sprintf("Bearer km_alice_%043d", i), "10.0.0.6")

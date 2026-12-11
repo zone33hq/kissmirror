@@ -294,8 +294,8 @@ func TestPurgeAndInvalidateRefuseHosted(t *testing.T) {
 }
 
 // Objects of a repo that is not configured as hosted hides the hosted rows
-// it still holds from a principal whose '*' is anonymous's (lane B's open
-// issue); a principal that reads it as hosted sees them.
+// it still holds from a principal whose '*' is anonymous's; a principal
+// that reads it as hosted sees them.
 func TestObjectsHidesHostedRowsOfAnUnconfiguredRepo(t *testing.T) {
 	h := newHarness(t)
 	withHosted(h)

@@ -281,7 +281,7 @@ func TestSignalDuringPreflightSaysInterrupted(t *testing.T) {
 	}
 }
 
-// C1 and D5. KissMirror refreshes the dedup gauge in its aggregates pass, as
+// KissMirror refreshes the dedup gauge in its aggregates pass, as
 // rarely as every 30 seconds; after Act 1 the runner waits for a pass that
 // began after the builds, then reads the gauge. Here a pass comes 12 s after
 // the last one — longer than the 10 s the closing read may take — and the
@@ -314,7 +314,7 @@ func TestDedupAfterASlowFiguresPass(t *testing.T) {
 	}
 }
 
-// M1: the closing /_metrics read fails. The act's rows are kept — the builds
+// The closing /_metrics read fails. The act's rows are kept — the builds
 // ran and passed — with empty figures, and the run stops on the error.
 func TestClosingFiguresFailureKeepsTheAct(t *testing.T) {
 	h := newHarness(t)
@@ -336,7 +336,7 @@ func TestClosingFiguresFailureKeepsTheAct(t *testing.T) {
 	}
 }
 
-// M6: a first attempt refused by an upstream's rate limit says which
+// A first attempt refused by an upstream's rate limit says which
 // registry, on the terminal and in the log, before the retry.
 func TestThrottledRetryNamesTheRegistry(t *testing.T) {
 	h := newHarness(t)
@@ -410,7 +410,7 @@ func TestRetryOnlyInColdAct(t *testing.T) {
 	}
 }
 
-// R4: an Act 2 asking the mirror for less than Act 1 fetched means BuildKit
+// An Act 2 asking the mirror for less than Act 1 fetched means BuildKit
 // kept something between the acts, and the run fails.
 func TestHonestyViolationFails(t *testing.T) {
 	h := newHarness(t)

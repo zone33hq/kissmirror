@@ -33,7 +33,7 @@ import (
 // that field.
 
 // hostedFileCSP is what every hosted answer carries that holds what a writer
-// published (Plan P's hosted raw rule, hosted spec §14): it is served from
+// published (hosted spec §14, as for raw): it is served from
 // the mirror's own origin, where the admin UI lives, so it must never run as
 // that origin, nor be sniffed into something it was not declared as.
 const hostedFileCSP = "default-src 'none'; sandbox"

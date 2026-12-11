@@ -75,7 +75,7 @@ type CandidateDoc struct {
 //
 // The candidates and the verdict over them are Decide's own (Candidates,
 // verdict), and each repo's answer is TunnelAllowed's, so that the check
-// tells an operator what the listener would do: §18.3 and ruling 10
+// tells an operator what the listener would do: §18.3 and root's refusal
 // included. What Explain adds is the reason, read from the grants.
 //
 // Explain connects nowhere (§9.4): it takes no Dialer and no resolver, and
@@ -185,8 +185,9 @@ func Explain(cfg *config.Config, az CheckAuthorizer, hostport, as string, from n
 }
 
 // candidateLine says why TunnelAllowed answered res for p on r, naming the
-// rule when one is what refused: ruling 10 for root, §18.3 for a grant of
-// the anonymous group on a repo without clients, ruling 2 for a '*' grant.
+// rule when one is what refused: root never opens a tunnel, §18.3 for a
+// grant of the anonymous group on a repo without clients, and a '*' grant
+// never covers a tunnel repo.
 func candidateLine(p auth.Principal, rights auth.Rights, r *config.Repo, grant string, from netip.Addr, res string) string {
 	switch res {
 	case "":

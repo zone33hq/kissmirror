@@ -26,8 +26,8 @@ const (
 	// used, so that a request never leaves with a token that expires on the
 	// way (OCI spec §7.1).
 	tokenMargin = 30 * time.Second
-	// tokenLife is the life of a token whose answer gives none. The brief of
-	// Plan E sets it; a registry that meant less answers 401 to the token,
+	// tokenLife is the life of a token whose answer gives none. A registry
+	// that meant less answers 401 to the token,
 	// which is then forgotten and replaced (Client.do).
 	tokenLife = 300 * time.Second
 	// tokenTimeout bounds one token request. It belongs to every request that

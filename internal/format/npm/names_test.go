@@ -11,7 +11,7 @@ func TestValidNames(t *testing.T) {
 		"socket.io", "@myco/lib_x", "json5", "a-b_c.d~e", "@a/b",
 		// Names from before npm refused capitals and a few punctuation marks
 		// for new packages are still in the registry, and installs name them
-		// (npm spec §4.1, the ruling on the old names).
+		// (npm spec §4.1, the old names).
 		"JSONStream", "Base64", "@Scope/Name", "highlight.js(old)", "stars*",
 		strings.Repeat("a", 214),
 	} {

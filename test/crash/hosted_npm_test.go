@@ -418,7 +418,7 @@ func dropPointerRows(t *testing.T, data string, tags ...[2]string) {
 // points a tag at nothing: the tag stays on the version before, a package
 // without latest gets its highest version as latest, and npm installs it.
 // The client's retry is refused as a version already published, and `npm
-// dist-tag add` sets the tag, as the 500 of ruling R26 says to.
+// dist-tag add` sets the tag, as the 500 of a tag left unset says to.
 func TestAKillBetweenAVersionAndItsDistTag(t *testing.T) {
 	in, token := newHostedNPMInstance(t)
 	const name, first = "@corp/lib", "@corp/first"

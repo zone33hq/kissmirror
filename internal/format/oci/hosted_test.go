@@ -586,7 +586,7 @@ func TestParseHostedRoute(t *testing.T) {
 
 // The oci format and the hosted package read a digest the same way:
 // each refuses what the other refuses, over the conformance
-// suite's digests and the respellings of Plan Q's lesson.
+// suite's digests and their respellings.
 func TestDigestParsersAgree(t *testing.T) {
 	hexd := strings.Repeat("ab", 32)
 	for _, d := range []string{

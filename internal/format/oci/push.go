@@ -25,7 +25,7 @@ import (
 // Nothing is canonicalised: "SHA256:AB..." names other bytes to a client
 // that verifies, and a respelling accepted here would reach the key, the
 // exists check or an immutable tag's comparison as a digest the client did
-// not send (Plan Q's lesson on respelled names).
+// not send.
 func ParseDigest(s string) (string, error) {
 	hex, err := parseDigest(s)
 	switch err {
@@ -48,7 +48,7 @@ func ParseDigest(s string) (string, error) {
 //     records/<repo>/tags/<image>/<tag>.json (store.PointerKey), so the
 //     tag b of the image a and every tag of the image a/b.json would share
 //     the path records/<repo>/tags/a/b.json, one as a file and one as a
-//     directory (Plan S survey §1.7).
+//     directory.
 //
 // A segment is at most store.MaxSegment (250) bytes, not the name's 255:
 // it is a segment of the image's store keys (manifests/<image>/-/...,

@@ -64,7 +64,7 @@ type hostedOCI interface {
 var _ hostedOCI = (*hosted.Service)(nil)
 
 // hostedFileCSP is what every hosted answer carries that holds what a writer
-// pushed (Plan P's hosted raw rule, hosted spec §14): it is served from the
+// pushed (hosted spec §14, as for raw): it is served from the
 // mirror's own origin, where the admin UI lives, so it must never run as
 // that origin, nor be sniffed into something it was not declared as.
 const hostedFileCSP = "default-src 'none'; sandbox"
@@ -378,7 +378,7 @@ func (h *hostedHandler) hostedFail(w http.ResponseWriter, r *http.Request, err e
 		w.Header().Set("Retry-After", "60")
 		return fail(w, &Error{Code: CodeTooManyRequests, Message: clientText(err)}, cache.Refused)
 	case errors.Is(err, hosted.ErrOCITooManyTags):
-		// Plan S ruling S84: the client can do nothing but delete tags.
+		// The client can do nothing but delete tags.
 		return fail(w, &Error{Status: http.StatusBadRequest, Code: CodeDenied, Message: clientText(err)}, cache.Refused)
 	case errors.Is(err, hosted.ErrOCIDigest):
 		return fail(w, errorOf(err, http.StatusBadRequest, CodeDigestInvalid), cache.Refused)

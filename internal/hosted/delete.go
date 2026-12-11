@@ -467,11 +467,11 @@ func (s *Service) DeletePackage(ctx context.Context, c authz.Caller, repo *confi
 	return n, nil
 }
 
-// PartialError is a package's delete that stopped after some of it went
-// (Plan R ruling R36, as Plan Q final review M7 for a pypi release): its
-// dist-tags were removed, and Deleted of its Total versions deleted, each
-// with its record and its tombstone. Err is what stopped it, whose kind, and
-// so whose answer, the error keeps; the delete run again finishes it.
+// PartialError is a package's delete that stopped after some of it went, as
+// a pypi release's can: its dist-tags were removed, and Deleted of its Total
+// versions deleted, each with its record and its tombstone. Err is what
+// stopped it, whose kind, and so whose answer, the error keeps; the delete
+// run again finishes it.
 type PartialError struct {
 	Package        string
 	Deleted, Total int

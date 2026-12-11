@@ -45,7 +45,7 @@ const (
 	authRefused   = "refused"
 	// authLimited is an invalid credential the limiter refused outright,
 	// with too many from its address already waiting: counted here, never
-	// audited (fix wave I3).
+	// audited.
 	authLimited = "limited"
 )
 
@@ -122,7 +122,7 @@ func (s *Server) authenticate(r *http.Request) (*http.Request, *authState) {
 	ip := ClientAddr(r, s.trusted)
 	var p auth.Principal
 	var err error
-	// Only no header at all is anonymous (§6.1, fix wave M4): one that is
+	// Only no header at all is anonymous (§6.1): one that is
 	// there but empty, or there more than once, is worth nothing, and which
 	// of two a client meant is not this server's guess.
 	switch h := r.Header.Values("Authorization"); {
@@ -322,7 +322,7 @@ func (s *Server) hold(w http.ResponseWriter, r *http.Request, st *authState) boo
 // §8.3). The wait happens before the answer: that is what slows a client
 // trying tokens. An attempt the limiter refuses outright is not audited: it
 // is a 429 and a count, so that a flood from one address writes nothing
-// more once it is queued out (fix wave I3).
+// more once it is queued out.
 func (s *Server) refuseCredentials(w http.ResponseWriter, r *http.Request, st *authState, repo string, v2 bool, scheme string) {
 	ok := s.hold(w, r, st)
 	if st.limited {
@@ -439,7 +439,7 @@ func ociError(w http.ResponseWriter, status int, code, msg string) {
 // pass-through can forward a client's credential, whatever header list a
 // format copies. The request is copied only when there is something to
 // remove, which on the hot path of an anonymous hit is never; a header that
-// is there empty is something (fix wave M4).
+// is there empty is something.
 func withoutCredentials(r *http.Request) *http.Request {
 	h := r.Header
 	if len(h.Values("Authorization")) == 0 && len(h.Values("Cookie")) == 0 && len(h.Values("Proxy-Authorization")) == 0 {

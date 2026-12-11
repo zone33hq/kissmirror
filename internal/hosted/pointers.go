@@ -227,7 +227,7 @@ func (s *Service) SetPointer(ctx context.Context, c authz.Caller, repo *config.R
 		return err
 	}
 	if repo.Format == config.FormatOCI {
-		return s.SetTag(ctx, c, repo, pkg, name, target) // Plan S rulings S7, S10
+		return s.SetTag(ctx, c, repo, pkg, name, target)
 	}
 	kind := pointerKind(repo.Format)
 	if kind == "" {
@@ -319,7 +319,7 @@ func (s *Service) DeletePointer(ctx context.Context, c authz.Caller, repo *confi
 		return err
 	}
 	if repo.Format == config.FormatOCI {
-		return s.Untag(ctx, c, repo, pkg, name) // Plan S ruling S14
+		return s.Untag(ctx, c, repo, pkg, name)
 	}
 	kind := pointerKind(repo.Format)
 	if kind == "" {

@@ -138,7 +138,7 @@ func get(t *testing.T, c *Client, url string) (string, string) {
 	return body(t, resp), resp.Proto
 }
 
-// P1: the network dies under a pooled HTTP/2 connection. The next request
+// The network dies under a pooled HTTP/2 connection. The next request
 // goes down that connection, which nothing has closed, and used to wait the
 // whole response header timeout (30 s, and 90 s over the three attempts of a
 // page) before the engine could answer stale. The health check of the

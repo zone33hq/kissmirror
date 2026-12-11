@@ -186,7 +186,7 @@ func TestThePitfallsOfSpec91(t *testing.T) {
 		text := strings.Join(g.Pitfalls, "\n")
 		for _, want := range []string{
 			"replace-registry-host", "registry.npmjs.org", "m.example:8080", "@myco:registry=", "services", "audit",
-			// Review 1 I1: what an install sends by default, and how to keep it in.
+			// What an install sends by default, and how to keep it in.
 			"`npm install` and `npm ci` run `npm audit` by default", "pinned to other upstreams", "`audit=false`", "`--no-audit`",
 		} {
 			if !strings.Contains(text, want) {
@@ -196,7 +196,7 @@ func TestThePitfallsOfSpec91(t *testing.T) {
 	}
 }
 
-// TestTheNPMGuideSaysPublishingStopsAtTheClient is review 1 I2: npm publish
+// TestTheNPMGuideSaysPublishingStopsAtTheClient: npm publish
 // and npm login fail before they reach the mirror, with npm's own message.
 func TestTheNPMGuideSaysPublishingStopsAtTheClient(t *testing.T) {
 	text := strings.Join(renderAll(t, guideData("https://m.example", false))["npm"].Pitfalls, "\n")
@@ -205,7 +205,7 @@ func TestTheNPMGuideSaysPublishingStopsAtTheClient(t *testing.T) {
 	}
 }
 
-// TestTheDockerfileLooksLikeARealOne is review 1 M10: the final stage runs
+// TestTheDockerfileLooksLikeARealOne: the final stage runs
 // an application, with a comment that says to put the project's own there.
 func TestTheDockerfileLooksLikeARealOne(t *testing.T) {
 	df := snippet(renderAll(t, guideData("https://m.example", false))["docker"], "dockerfile.node")

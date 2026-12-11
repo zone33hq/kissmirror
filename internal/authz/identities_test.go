@@ -247,7 +247,7 @@ func TestGuards(t *testing.T) {
 	// Another admin may do it to them, while one admin is left.
 	must(t, h.s.DisableUser(ctx, carol, "erin"))
 	// Now carol is the last enabled admin. Root is the recovery path and the
-	// guard does not hold it (auth spec §4.2, amended by the fix wave, I7):
+	// guard does not hold it (auth spec §4.2 as amended):
 	// it can take the right from her, and give it back. A user can only
 	// lose the right through another admin, who keeps theirs, or through
 	// themself, which the guards above refuse.
@@ -401,7 +401,7 @@ func TestChangesRollBackWhenTheAuditLogFails(t *testing.T) {
 }
 
 // A user whose password must change changes it before anything else (spec
-// §4.1, fix wave I1): no token of their own, created or revoked, and no
+// §4.1): no token of their own, created or revoked, and no
 // identity change even with the admin right; their own password change is
 // what stays open, and clears the flag.
 func TestMustChangeComesFirst(t *testing.T) {
@@ -437,8 +437,8 @@ func TestMustChangeComesFirst(t *testing.T) {
 }
 
 // Changes that only take access away stay applied when their record cannot
-// be written (auth spec §8.4, amended by the fix wave, I7): refusing them
-// would leave a revoked token working because a disk is full. The record
+// be written (auth spec §8.4 as amended): refusing them would leave a revoked
+// token working because a disk is full. The record
 // goes to the log stream at error level, whole, and the caller is told the
 // change is applied but not audited (ErrAuditUnrecorded). Everything that
 // grants or creates still rolls back (TestChangesRollBackWhenTheAuditLogFails).

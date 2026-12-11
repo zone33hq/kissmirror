@@ -1063,7 +1063,7 @@ func TestPointerTargetRefusesAnotherTagsRecord(t *testing.T) {
 // refused, audited "tag case", and so is a publish whose tags differ only by
 // case among themselves: the case check runs over the whole change set, the
 // tags asked for and the automatic latest, not only over the tags the index
-// holds. Before the ruling, a package's first publish tagged LATEST set LATEST
+// holds. Before that, a package's first publish tagged LATEST set LATEST
 // and latest together (one record on a case-insensitive filesystem), and every
 // later publish with the default tag latest was refused.
 func TestAFirstPublishTaggedLATESTIsRefused(t *testing.T) {

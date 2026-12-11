@@ -130,7 +130,7 @@ func rebuildIndex(st *store.FS, stdout, stderr io.Writer) (int, error) {
 }
 
 // recordRebuild writes index.rebuild in the data directory's audit log, as
-// root with via cli (auth spec §8.2, fix wave M3): the command runs on the
+// root with via cli (auth spec §8.2): the command runs on the
 // host, with the data directory's lock, which no serve then holds, so the
 // log is this process's alone. The record comes after the rebuild, with what
 // it did, and is best effort: the index is a cache the store can always

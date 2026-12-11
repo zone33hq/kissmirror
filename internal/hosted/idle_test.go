@@ -61,7 +61,7 @@ func trickle(t *testing.T, addr string, chunks int, gap time.Duration) (string, 
 	return fmt.Sprintf("%d %s", resp.StatusCode, strings.TrimSpace(string(b))), nil
 }
 
-// Ruling R8: an upload that keeps sending outlives the server's ReadTimeout
+// An upload that keeps sending outlives the server's ReadTimeout
 // (the 3-minute upload over a 30 s timeout, scaled down), and one that
 // stalls past the idle deadline is cut.
 func TestIdleBodyOutlivesTheReadTimeoutWhileTheBodyFlows(t *testing.T) {

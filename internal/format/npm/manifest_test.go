@@ -40,7 +40,7 @@ func decodeObject(t *testing.T, b []byte) map[string]any {
 	return m
 }
 
-// TestTheRecordOfNPMsNormalisedManifest is ruling R5 on the captured
+// TestTheRecordOfNPMsNormalisedManifest checks the record of the captured
 // demo-shape publish, whose manifest npm normalised.
 func TestTheRecordOfNPMsNormalisedManifest(t *testing.T) {
 	body, err := os.ReadFile(filepath.Join("testdata/publish", "npm-demo-shape.json"))
@@ -196,7 +196,7 @@ func TestALargeManifestKeepsItsInstallFieldsInTheSummary(t *testing.T) {
 	}
 }
 
-// TestTheVersionObjectsOfThePackuments are ruling R6's two field sets,
+// TestTheVersionObjectsOfThePackuments are the two field sets of a version,
 // rendered from a summary with the tarball's URL where the base goes.
 func TestTheVersionObjectsOfThePackuments(t *testing.T) {
 	body, _ := os.ReadFile(filepath.Join("testdata/publish", "npm-demo-shape.json"))
@@ -268,7 +268,7 @@ func TestTheVersionObjectsOfThePackuments(t *testing.T) {
 	}
 }
 
-// TestRevIsDeterministicAndFollowsEveryChange is ruling R8.
+// TestRevIsDeterministicAndFollowsEveryChange checks a document's _rev.
 func TestRevIsDeterministicAndFollowsEveryChange(t *testing.T) {
 	vs := []RevVersion{{"1.0.0", "aa", "", ""}, {"1.1.0", "bb", "deprecated", "use 2"}}
 	tags := map[string]string{"latest": "1.1.0", "next": "1.1.0"}

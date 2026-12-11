@@ -311,7 +311,7 @@ func (s *linkingStore) linkCalls() []store.Meta {
 
 // A blob the store holds under another repo is linked, not downloaded (OCI
 // spec §6.1), once the asking repo's own registry has said with a HEAD that
-// it has the digest (auth spec §16, amendment C1): the bytes cross the
+// it has the digest (auth spec §16 as amended): the bytes cross the
 // network once, and a repo never serves a blob its registry does not have.
 // The reference is indexed like a commit, and served as a hit, a HEAD
 // included.
@@ -380,7 +380,7 @@ func TestABlobHeldThroughAnotherRepoIsLinked(t *testing.T) {
 }
 
 // A blob the store holds for another repo is not this repo's until its own
-// registry says so (auth spec §16, amendment C1): a reader of one repo must
+// registry says so (auth spec §16 as amended): a reader of one repo must
 // not get, by digest, a layer only a closed repo brought in. A registry that
 // answers 404, 410 or 403 to the HEAD makes the blob not found here, with no
 // download and no reference; one that fails is asked again the ordinary

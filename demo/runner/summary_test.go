@@ -125,7 +125,7 @@ func TestSummaryWriteFails(t *testing.T) {
 	}
 }
 
-// R4: a warm act that asks the mirror for fewer things than the cold act
+// A warm act that asks the mirror for fewer things than the cold act
 // fetched means something between the builds and KissMirror kept a cache,
 // and the warm figures measure that instead.
 func TestSummaryHonest(t *testing.T) {

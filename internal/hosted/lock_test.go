@@ -12,7 +12,7 @@ import (
 
 // setPackage rewrites the package a stored object's record names, as a
 // record written under another name would (by an older version, or a format
-// that named the lock wrongly before Plan Q ruling Q3).
+// that named the lock wrongly).
 func (g *rig) setPackage(key, pkg string) {
 	g.t.Helper()
 	if err := g.eng.UpdateHosted(ctx, g.id(key), func(m *store.Meta) error {

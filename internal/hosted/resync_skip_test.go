@@ -167,9 +167,9 @@ func TestResyncFailsClosedOnWhatIdentityDependsOn(t *testing.T) {
 			if cleared || err == nil || !strings.Contains(err.Error(), path) {
 				t.Fatalf("resync: cleared %v, %v", cleared, err)
 			}
-			// The error says what stays refused and for how long:
-			// not only the uploads, and not
-			// until the next resync, but until an admin fixes the file.
+			// The error says what stays refused and for how long: not only the
+			// uploads, and not until the next resync, but until an admin fixes
+			// the file.
 			for _, want := range []string{"uploads", "pages and package documents", "listings", "yanks, holds and releases",
 				"dist-tag adds", "answer 503 until an admin makes the file readable (its owner or permissions) or restores it"} {
 				if !strings.Contains(err.Error(), want) {

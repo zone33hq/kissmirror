@@ -11,7 +11,7 @@ import (
 // dnsFixture answers A and AAAA queries over UDP from a name table, the
 // smallest DNS server a Go resolver will talk to. A known name without
 // records of the asked type gets an empty answer, an unknown one NXDOMAIN.
-// Plan W's e2e fixture copies this shape.
+// The e2e fixture copies this shape.
 func dnsFixture(t *testing.T, zone map[string][]netip.Addr) string {
 	t.Helper()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")

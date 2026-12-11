@@ -719,7 +719,7 @@ func (a api) importDoc(w http.ResponseWriter, r *http.Request) {
 		rec.Result, rec.Detail = audit.ResultFailed, map[string]any{"error": err.Error()}
 		if werr := a.o.Audit.Write(context.WithoutCancel(r.Context()), rec); werr != nil {
 			// The ok record above says the import ran; the failure must reach the log
-			// stream even when the file cannot take it (auth spec §8.4 as amended, I7).
+			// stream even when the file cannot take it (auth spec §8.4 as amended).
 			a.o.Audit.Unrecorded(rec, werr)
 		}
 		failErr(w, err)

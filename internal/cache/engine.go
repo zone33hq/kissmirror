@@ -310,7 +310,7 @@ const (
 
 // confirmBlob asks this repo's registry, with a HEAD, whether it has the
 // blob of hex, when the store holds bytes that a link could reuse (auth spec
-// §16, amendment C1). The shared tree is filled by every repo: without the
+// §16 as amended). The shared tree is filled by every repo: without the
 // question, a reader of one repo would get by digest a layer that only a
 // closed repo, or another registry, brought in. The bytes are still never
 // downloaded twice; only the reference waits for the registry's word.

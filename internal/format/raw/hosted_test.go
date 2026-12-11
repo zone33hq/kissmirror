@@ -570,8 +570,9 @@ func TestHostedListingIsBounded(t *testing.T) {
 	}
 }
 
-// Ruling R8 through the handler: an upload that keeps sending outlives the
-// server's ReadTimeout, and one that stalls past the idle deadline is cut.
+// The idle deadline through the handler: an upload that keeps sending
+// outlives the server's ReadTimeout, and one that stalls past the idle
+// deadline is cut.
 func TestHostedUploadDeadline(t *testing.T) {
 	g := newHostedRig(t)
 	g.handler.idle = 250 * time.Millisecond

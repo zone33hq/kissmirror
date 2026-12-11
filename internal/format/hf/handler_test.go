@@ -141,7 +141,7 @@ func TestInfoExpandRelayed(t *testing.T) {
 	}
 }
 
-// The errors of §5.4 as U8 corrects them.
+// The errors of §5.4 as the Hub really answers them.
 func TestLookupErrors(t *testing.T) {
 	g := newRig(t, nil)
 	_, _, sha := tiny(g)
@@ -166,7 +166,7 @@ func TestLookupErrors(t *testing.T) {
 			t.Errorf("%s: %d %q %q", c.path, resp.StatusCode, resp.Header.Get(headerErrorCode), resp.Header.Get(headerErrorMessage))
 		}
 	}
-	// The client remembers an absent file by the commit (U8(c)).
+	// The client remembers an absent file by the commit.
 	if resp := g.head("/hf/org/tiny/resolve/main/generation_config.json"); resp.StatusCode != 404 || resp.Header.Get(headerRepoCommit) != sha {
 		t.Errorf("an absent file: %d %v", resp.StatusCode, resp.Header)
 	}
@@ -179,7 +179,7 @@ func TestLookupErrors(t *testing.T) {
 }
 
 // With a token, a 401 with no code is the token's failure, not a repo
-// that does not exist (U8(a)).
+// that does not exist.
 func TestAuthenticated401IsAFailure(t *testing.T) {
 	g := newRig(t, func(r *config.Repo) { r.Upstreams[0].Auth = tokenAuth(t, "wrong") })
 	if resp, _ := g.get("/hf/api/models/org/none/revision/main"); resp.StatusCode != http.StatusBadGateway {
@@ -256,7 +256,7 @@ func TestGetFile(t *testing.T) {
 			t.Errorf("%s: %d %s", p, resp.StatusCode, resp.Header.Get(cache.CacheHeader))
 		}
 	}
-	// A conditional GET with the git sha1 is a 304 (the ETag of U5).
+	// A conditional GET with the git sha1, the file's ETag, is a 304.
 	if resp, _ := g.get("/hf/org/tiny/resolve/main/config.json", "If-None-Match", `"`+gitSHA1(configV2)+`"`); resp.StatusCode != 304 {
 		t.Errorf("If-None-Match: %d", resp.StatusCode)
 	}
@@ -478,7 +478,7 @@ func TestMethods(t *testing.T) {
 
 // A gated repo that gated does not list is 403 GatedRepo before any file
 // (§8.1); a listed one without an upstream token is 403 GatedRepo too, and
-// an event (U8(e)); with the token, the file comes.
+// an event; with the token, the file comes.
 func TestGated(t *testing.T) {
 	files := map[string]hubFile{"config.json": {body: configV1}, "model.safetensors": {body: weights, lfs: true}, "README.md": {body: []byte("# gated")}}
 	g := newRig(t, nil)
@@ -549,8 +549,8 @@ func TestARefWithoutGatedLeavesItToTheInfo(t *testing.T) {
 
 // A listed gated repo whose files cannot be had because the upstream is
 // down is a 502, which a client retries, not a GatedRepo 403 that blames
-// the token: only the upstream's 401 or 403 is its refusal (survey U8(e);
-// the review of Plan U, U-I2). The upstream's refusal stays a GatedRepo.
+// the token: only the upstream's 401 or 403 is its refusal. The upstream's
+// refusal stays a GatedRepo.
 func TestAnOutageOfAGatedRepoIsNoGatedRefusal(t *testing.T) {
 	files := map[string]hubFile{"config.json": {body: configV1}, "model.safetensors": {body: weights, lfs: true}}
 	g := newRig(t, func(r *config.Repo) {
@@ -956,7 +956,7 @@ func TestARelayOfAnotherSizeIsRefused(t *testing.T) {
 	}
 }
 
-// Every route's answer passes the header discipline of U24; the rig checks
+// Every route's answer passes the header discipline; the rig checks
 // it on each (checkDiscipline), and this sweeps the routes once more with
 // the Hub's own headers in play: a pass-through of an LFS file relays the
 // CDN's answer, whose hop carried every Xet signal.

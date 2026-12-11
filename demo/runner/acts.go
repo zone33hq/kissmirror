@@ -154,7 +154,7 @@ func (r *runner) act(ctx context.Context, name string, ws []Workload, formats ma
 	close(stop)
 	progress.Wait()
 
-	// The act's time is its builds' (demo spec §8 and D5): the audience waited
+	// The act's time is its builds' (demo spec §8): the audience waited
 	// for them, side by side; what follows is the demo reading figures.
 	took := time.Since(start)
 	buildsEnd := start.Add(took)

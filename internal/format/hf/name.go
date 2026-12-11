@@ -10,12 +10,11 @@ import (
 	"unicode/utf8"
 )
 
-// The names of AI spec §5.1 and §5.2, and the store keys of §6.1 as the
-// survey's rulings U4, U7, U11 and U12 amend them. Every name a client can
-// spell two ways is brought to one spelling here, before any check or key:
-// a revision is decoded once and escaped once, a file path is decoded
-// segment by segment and checked, and a repo id is taken as written, with
-// no escape allowed in it (its characters need none).
+// The names of AI spec §5.1 and §5.2, and the store keys of §6.1 as
+// amended. Every name a client can spell two ways is brought to one spelling
+// here, before any check or key: a revision is decoded once and escaped once, a
+// file path is decoded segment by segment and checked, and a repo id is taken
+// as written, with no escape allowed in it (its characters need none).
 
 // errBadName is a request whose id, revision or path cannot name anything
 // the Hub holds: a 400, before anything else is asked.
@@ -233,7 +232,7 @@ func escapePath(p string) string {
 	return strings.Join(segs, "/")
 }
 
-// The keys of AI spec §6.1 as the survey's rulings U2, U4 and U11 fix them.
+// The keys of AI spec §6.1 as amended.
 // Only a canonical id (the one the Hub's own answer names) is ever passed
 // to infoKey, treeKey and the blob keys; refKey takes the id as
 // the client spelled it, lowercased, since the ref is what finds the
@@ -322,8 +321,8 @@ type route struct {
 
 // apiWords are the words that follow an id in an API path. When the second
 // segment after the type is one of them, the id is a legacy one; when the
-// third is, the id has two segments (survey U12's rule, in the API's
-// terms). Words the mirror does not serve are listed too, so that
+// third is, the id has two segments (the path rule, in the API's terms).
+// Words the mirror does not serve are listed too, so that
 // api/models/gpt2/parquet is gpt2's parquet, a 404, and not an id.
 var apiWords = map[string]bool{
 	"revision": true, "tree": true, "paths-info": true, "xet-read-token": true,

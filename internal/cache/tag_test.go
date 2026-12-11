@@ -430,7 +430,7 @@ func TestAnOddRealmIsReadAsNotFound(t *testing.T) {
 
 // A body that does not match the Docker-Content-Digest the upstream sent is
 // an upstream failure, and so is a digest that is not sha256: nothing is
-// stored (the brief's ruling on spec §6.1: sha256 only).
+// stored (spec §6.1 as amended: sha256 only).
 func TestATagWhoseDigestDoesNotHold(t *testing.T) {
 	for name, digest := range map[string]string{
 		"mismatch": "sha256:" + sum("something else"),

@@ -19,7 +19,7 @@ import (
 // family's images (<family>, <family>/app, charts/<family>, ...), so that
 // the rows run at the same time. On the open instance anonymous reads the
 // proxy repo docker of the main listener, so its /v2/ is open and its log
-// carries the warning of Plan S ruling S48 for buildcache.
+// carries the open-probe warning for buildcache.
 
 // hostedOCIRepos are the hosted oci repos, in the order of hostedOCIConfig.
 var hostedOCIRepos = []string{"apps", "buildcache"}

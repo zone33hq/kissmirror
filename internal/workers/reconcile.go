@@ -145,8 +145,8 @@ func (r *ReconcileReport) noteMissing(repo string) {
 // removed. An unreadable hosted sidecar is reported and kept too. Only a
 // hosted object without a sidecar, older than the grace period, without an
 // index row, and newer than the index's build is removed: an upload that
-// never committed (Plan P ruling R24 writes the row after the sidecar,
-// final review I1). Otherwise its bytes may be an original: they go only
+// never committed (a commit writes the row after the sidecar). Otherwise
+// its bytes may be an original: they go only
 // as the end of a delete a crash cut short, its tombstone naming their
 // sha256, and are otherwise kept and reported. A
 // fourth phase reports the tags and dist-tags whose target is gone.
@@ -361,15 +361,14 @@ func (w *Workers) removeOrphans(ctx context.Context, rep *ReconcileReport) error
 }
 
 // keepLayer keeps a blob no sidecar references when it is the bytes of a
-// hosted layer whose row phase 2 found without its reference sidecar (Plan
-// S ruling S105, re-review 1 I-new-1): a stored manifest may still name it,
-// so it is reported for repair, as a hosted object without a sidecar is,
-// and never removed here. A layer that lost its row too (an index rebuild,
-// or the hosted resync after a kill, removes the row of a key whose sidecar
-// is gone) is kept and reported the same when the manifest records of a
-// hosted oci repo name it; when they cannot be
-// read, every such blob is kept for the pass, which fails closed. An
-// unreferenced layer no manifest names is the blob collection's to judge.
+// hosted layer whose row phase 2 found without its reference sidecar: a
+// stored manifest may still name it, so it is reported for repair, as a hosted
+// object without a sidecar is, and never removed here. A layer that lost its
+// row too (an index rebuild, or the hosted resync after a kill, removes the row
+// of a key whose sidecar is gone) is kept and reported the same when the
+// manifest records of a hosted oci repo name it; when they cannot be read,
+// every such blob is kept for the pass, which fails closed. An unreferenced
+// layer no manifest names is the blob collection's to judge.
 func (r *ReconcileReport) keepLayer(ctx context.Context, w *Workers, o store.Orphan) bool {
 	hex, ok := store.IsBlobKey("blobs/sha256/" + filepath.Base(o.Path))
 	if !ok {

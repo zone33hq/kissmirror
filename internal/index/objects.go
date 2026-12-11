@@ -220,7 +220,7 @@ func (ix *Index) ApplyAccess(batch []Access) error {
 // which cannot be checkpointed until the cursor is closed. A long scan that
 // writes must page by key instead — read a page, close the cursor, write,
 // then read the next page from the last key. That is a requirement on the
-// reconcile worker of Plan D.
+// reconcile worker.
 func (ix *Index) Each(ctx context.Context, fn func(Row) error) error {
 	rows, err := ix.r.QueryContext(ctx, `SELECT `+rowColumns+` FROM objects ORDER BY repo, upstream, key`)
 	if err != nil {

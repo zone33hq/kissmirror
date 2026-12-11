@@ -110,7 +110,7 @@ func TestBlobsRefusesABadCursor(t *testing.T) {
 }
 
 // While the index is rebuilt, the answer it would give counts a fraction of
-// the references. The operator gets the 503 of ruling 2, or asks for the
+// the references. The operator gets ErrIndexNotReady's 503, or asks for the
 // walk, which counts the reference sidecars themselves.
 func TestBlobsWhileTheIndexIsRebuilding(t *testing.T) {
 	g := newRig(t, func(d *Deps) { d.Index = notReadyIndex{d.Index} })

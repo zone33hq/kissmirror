@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// serve logs the warning of Plan S ruling S48 at start: a fresh instance's
+// serve logs the open-probe warning at start: a fresh instance's
 // anonymous group reads every proxy repo, so the main listener's /v2/ is
 // open, and the hosted oci repo pushed to through it is named with the
 // fix; the one with a port of its own is not.

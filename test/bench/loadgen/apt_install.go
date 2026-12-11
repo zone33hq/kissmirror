@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// One apt install (bench packages spec §4.3, as ruled by the coordinator),
+// One apt install (bench packages spec §4.3),
 // as a CI job's `apt-get update && apt-get install` does it in a fresh
 // container: the suite's InRelease, then the Packages.gz its SHA256 table
 // lists, by hash (the suite says Acquire-By-Hash: yes), then three .debs at

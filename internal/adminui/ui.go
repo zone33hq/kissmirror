@@ -263,7 +263,7 @@ func (u *UI) visit(r *http.Request, extend bool) (*visit, bool) {
 		u.sessions.end(c.Value)
 		return nil, false
 	}
-	// The request line names the person, not anonymous (fix wave M1).
+	// The request line names the person, not anonymous.
 	authz.NoteSession(r.Context(), authz.Caller{Principal: s.principal, Via: audit.ViaUI})
 	return &visit{
 		id: c.Value, token: s.token, mustChange: mustChange,

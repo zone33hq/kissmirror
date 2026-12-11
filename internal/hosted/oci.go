@@ -36,7 +36,7 @@ import (
 // another algorithm is refused as invalid. Nothing that
 // names a digest, an image or a tag is canonicalised: what is not written as
 // the grammar writes it (upper-case hex, an upper-case image, "SHA256:") is
-// refused, so that no name can be spelt two ways (the Plan Q lesson).
+// refused, so that no name can be spelt two ways.
 //
 // This package parses no manifest: the oci format does, and
 // hands what it read as an OCIManifest. What a manifest references is kept

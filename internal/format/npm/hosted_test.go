@@ -511,7 +511,7 @@ func TestHostedVersionsAreNeverPublishedTwice(t *testing.T) {
 	}
 }
 
-// What the body says wrong is refused 400 with lane B's words, audited as a
+// What the body says wrong is refused 400 with npm's words, audited as a
 // refused publish: before its tarball (npm's order) under the package, after
 // it (yarn's) by Publish; a tarball that is not the version, by the check
 // under the lock. Nothing is stored and nothing is left staged.
@@ -661,7 +661,7 @@ type failing struct{}
 
 func (failing) Read([]byte) (int, error) { return 0, errors.New("connection reset by peer") }
 
-// I2 test: Deprecation and unpublish refusals are audited with correct action
+// Deprecation and unpublish refusals are audited with correct action
 // and reason. Tests that the audit records have the expected
 // action (ActionDeprecate/ActionUndeprecate) and reason strings.
 func TestHostedDeprecationUnpublishRefusalsAudited(t *testing.T) {

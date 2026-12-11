@@ -30,7 +30,7 @@ func loadVectors(t *testing.T) vectors {
 	return v
 }
 
-// TestVersionsReadAsNodeSemverReadsThem is ruling R3's premise: a version
+// TestVersionsReadAsNodeSemverReadsThem: a version
 // reads here as npm reads it, strict and loose.
 func TestVersionsReadAsNodeSemverReadsThem(t *testing.T) {
 	vec := loadVectors(t)
@@ -60,7 +60,7 @@ func TestVersionsReadAsNodeSemverReadsThem(t *testing.T) {
 	}
 }
 
-// TestTagRangesAsNodeSemverReadsThem is ruling R9's range rule against
+// TestTagRangesAsNodeSemverReadsThem checks the dist-tag range rule against
 // node-semver's own validRange: a tag npm reads as a range is always one
 // here. The one way the two may differ is a range whose numbers are too
 // large for JavaScript, a range here and not to npm; none of the vectors has
@@ -85,7 +85,7 @@ func TestTagRangesAsNodeSemverReadsThem(t *testing.T) {
 	}
 }
 
-// TestCleanOfWhatNPMPacks is the survey's §3.6 capture: the versions a
+// TestCleanOfWhatNPMPacks is what npm was seen to pack: the versions a
 // tarball's package.json kept, and what npm sent in the body.
 func TestCleanOfWhatNPMPacks(t *testing.T) {
 	for in, want := range map[string]string{

@@ -25,8 +25,7 @@ import (
 // Its answers are checked here against the shapes the live Hub gave on
 // 2026-09-28: a fixture that drifted from them would let a
 // mirror pass the matrix and fail on huggingface.co. The real clients were
-// run against it too (the lane report says which); these tests keep it
-// honest without Python.
+// run against it too; these tests keep it honest without Python.
 
 const hubToken = "hf_fixture_token"
 
@@ -229,7 +228,7 @@ func TestHubInfo(t *testing.T) {
 	resp, bare := hubDo(t, "GET", h.URL()+"/api/models/"+n.GPT2)
 	_, main := hubDo(t, "GET", h.URL()+"/api/models/"+n.GPT2+"/revision/main")
 	if resp.StatusCode != 200 || !bytes.Equal(bare, main) {
-		t.Errorf("/api/models/<id> and /revision/main must be the same document (survey §8.2)")
+		t.Errorf("/api/models/<id> and /revision/main must be the same document")
 	}
 	if !expressETag.MatchString(resp.Header.Get("ETag")) || resp.Header.Get("X-Repo-Commit") != "" {
 		t.Errorf("info headers: ETag %q, X-Repo-Commit %q", resp.Header.Get("ETag"), resp.Header.Get("X-Repo-Commit"))
@@ -260,7 +259,7 @@ func TestHubInfo(t *testing.T) {
 		}
 	}
 
-	// The ref query of U2/U18: exactly _id, id and the fields asked, in the
+	// The ref query: exactly _id, id and the fields asked, in the
 	// order asked, as the live Hub answered it.
 	_, ref := hubDo(t, "GET", h.URL()+"/api/models/"+n.GPT2+"/revision/main?expand%5B%5D=sha&expand%5B%5D=gated")
 	want := fmt.Sprintf(`{"_id":%q,"id":%q,"sha":%q,"gated":false}`, repo.MongoID, n.GPT2, doc.SHA)

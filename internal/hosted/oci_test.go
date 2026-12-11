@@ -1212,7 +1212,7 @@ func (pointerDeleteFailingIndex) DeletePointer(string, string, string, string) e
 
 // accept-missing's removal of a dangling pointer whose row cannot be
 // removed marks the hosted part stale, as every other failed hosted index
-// write does (an R gap filled by Plan S): the row would otherwise name a tag
+// write does: the row would otherwise name a tag
 // whose record is gone until the next rebuild.
 func TestAFailedDanglingPointerRemovalMarksTheIndexStale(t *testing.T) {
 	g := ociRig(t)

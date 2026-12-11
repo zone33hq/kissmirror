@@ -32,9 +32,9 @@ type snippetSpec struct {
 
 // guideSpec declares one environment: its template file, and the snippets
 // it renders, in the order they are shown. A hosted environment is a guide
-// of hosted repos only, and every other one of proxy repos only (Plan R
-// ruling R17, as Plan Q ruling Q14 for pypi): a proxy repo takes no
-// publish, and a hosted repo holds only what is published to it.
+// of hosted repos only, and every other one of proxy repos only, as for pypi: a
+// proxy repo takes no publish, and a hosted repo holds only what is published
+// to it.
 type guideSpec struct {
 	env, title string
 	snippets   []snippetSpec

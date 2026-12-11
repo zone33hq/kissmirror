@@ -70,8 +70,8 @@ repos:
 	}
 }
 
-// A hosted pypi repo is accepted since Plan Q, with the
-// defaults of hosted spec §4: max_upload 1 GiB, the safety valve at one half.
+// A hosted pypi repo is accepted, with the defaults of hosted spec §4:
+// max_upload 1 GiB, the safety valve at one half.
 func TestHostedPyPIRepo(t *testing.T) {
 	cfg, err := loadString(t, "data: /d\nrepos: { libs: { type: hosted, format: pypi } }\n", nil)
 	if err != nil {
@@ -105,7 +105,7 @@ repos:
 	}
 }
 
-// A hosted npm repo is accepted since Plan R, with the defaults
+// A hosted npm repo is accepted, with the defaults
 // of hosted spec §4: max_upload 256 MiB, the safety valve at one half. The
 // npm upstream's keys (services, file_hosts) have no place on it: a hosted
 // repo has no upstreams at all.
@@ -191,7 +191,7 @@ repos:
 	}
 }
 
-// Each refusal of Plan P ruling R2 has its own message, which names the key.
+// Each refusal of a hosted repo's keys has its own message, naming the key.
 func TestHostedRefusals(t *testing.T) {
 	hosted := func(fields string) string {
 		return "data: /d\nrepos:\n  tools:\n    type: hosted\n    format: raw\n" + fields

@@ -146,7 +146,7 @@ func TestAuditIsPrunedNightly(t *testing.T) {
 }
 
 // A cleanup pass nobody asked for, nightly or for the disk, is recorded as
-// cleanup.run by system (spec §8.2, fix wave M3), with what it did; the
+// cleanup.run by system (spec §8.2), with what it did; the
 // pass the admin API runs is recorded by authz before it runs, so the
 // workers write nothing for it. The record is best effort: the cache is
 // disposable, and a full disk, when the log cannot be written, is when the

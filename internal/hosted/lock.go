@@ -9,16 +9,15 @@ import (
 	"github.com/zone33hq/kissmirror/internal/store"
 )
 
-// The package lock of what is already stored (Plan P carry-overs b and c,
-// Plan Q rulings Q3 and Q4). A change of a stored object holds the lock of
-// the package its record names: Publish wrote that name from the upload's,
-// which is PackageOf the key. The name is read before the lock is taken, to
-// know which lock to take, and again under it: a record rewritten in between
-// under another package's lock would otherwise be changed under the wrong
-// lock. The order is always the package lock, then the object's lock, which
-// the engine's primitives take inside: an upload holds its package lock
-// while it waits for the object's, so the reverse order would deadlock
-// against it.
+// The package lock of what is already stored. A change of a stored object
+// holds the lock of the package its record names: Publish wrote that name from
+// the upload's, which is PackageOf the key. The name is read before the lock is
+// taken, to know which lock to take, and again under it: a record rewritten in
+// between under another package's lock would otherwise be changed under the
+// wrong lock. The order is always the package lock, then the object's lock,
+// which the engine's primitives take inside: an upload holds its package lock
+// while it waits for the object's, so the reverse order would deadlock against
+// it.
 
 // lockRecord takes the package lock of one stored object. look reads its
 // sidecar; lockRecord calls it once to learn the package, then again under

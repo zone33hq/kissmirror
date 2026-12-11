@@ -288,8 +288,8 @@ func TestVerifyFindsTampering(t *testing.T) {
 			ls[0] = strings.Replace(ls[0], sum(""), strings.Repeat("0", 64), 1)
 			return ls
 		}, 1, "the first record's prev is not the hash of nothing"},
-		// The start cut off with no audit.prune naming where it ends (fix
-		// wave I2): the rest still chains, and the log is still broken.
+		// The start cut off with no audit.prune naming where it ends:
+		// the rest still chains, and the log is still broken.
 		{"start deleted", func(ls []string) []string { return ls[2:] }, 1,
 			"the log does not start at its first record and no audit.prune names its anchor"},
 	}
@@ -368,8 +368,8 @@ func TestFailureAggregation(t *testing.T) {
 	}
 }
 
-// The group, not the detail, tells two failures of one address apart (fix
-// wave I3): tokens that do not exist, each with an id of its own, are one
+// The group, not the detail, tells two failures of one address apart:
+// tokens that do not exist, each with an id of its own, are one
 // key, so a client inventing tokens cannot write a line per request; the
 // first id stays in the record's detail.
 func TestFailureGroupIsTheKey(t *testing.T) {
@@ -388,7 +388,7 @@ func TestFailureGroupIsTheKey(t *testing.T) {
 	}
 }
 
-// The keys of a minute are bounded (fix wave I3): past the bound, a new key
+// The keys of a minute are bounded: past the bound, a new key
 // is only counted, and the minute's overflow is one auth.failed record by
 // system with the number in its detail.
 func TestFailureKeysAreBounded(t *testing.T) {
@@ -508,7 +508,7 @@ func TestPrune(t *testing.T) {
 }
 
 // The reader holds no more than a page of a day's records and a bounded
-// line (fix wave M5): a line longer than the bound, which this log never
+// line: a line longer than the bound, which this log never
 // writes, is skipped by Read without being held whole, and Verify reports
 // it where it is.
 func TestReadBoundsWhatItHolds(t *testing.T) {
@@ -669,7 +669,7 @@ func TestWriteAfterClose(t *testing.T) {
 // Unrecorded is called for changes that were applied although their record
 // could not be written: the record goes to the log stream at error level, and
 // a detail key that would hold a secret is dropped (the same as append does)
-// so that secrets never reach the SIEM (fix wave I4).
+// so that secrets never reach the SIEM.
 func TestUnrecordedDropsSecretAndHasNoSeqPrev(t *testing.T) {
 	dir := t.TempDir()
 	f := open(t, dir, &clock{t: t0})

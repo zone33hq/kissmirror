@@ -228,7 +228,7 @@ func TestTheSeriesExistFromTheStart(t *testing.T) {
 }
 
 // Every answered request goes through one hook, aborted transfers included:
-// it is where Plan C's request log hangs.
+// it is where the request log hangs.
 func TestOnRequestSeesEveryRequest(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
 	var mu sync.Mutex

@@ -79,7 +79,7 @@ func TestPreflightQuickDiskAndNoRateLimit(t *testing.T) {
 	}
 }
 
-// M3: an upstream's last error is sticky in /_status. One from before the
+// An upstream's last error is sticky in /_status. One from before the
 // preflight's probes (a blip an hour ago, on a mirror kept with --keep) says
 // nothing about the internet now; the probes just went through.
 func TestPreflightOldUpstreamErrorIsNotFatal(t *testing.T) {

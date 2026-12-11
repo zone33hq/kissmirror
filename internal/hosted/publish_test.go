@@ -62,7 +62,7 @@ func TestPublishStoresTheFileItsRecordAndItsRow(t *testing.T) {
 		t.Errorf("audit %+v", c)
 	}
 	if _, ok := c.detail["hash"]; ok {
-		t.Error("the audit writer drops a hash key: sha256 it is (ruling R19)")
+		t.Error("the audit writer drops a hash key: sha256 it is")
 	}
 	if g.uploads(resultPublished) != 1 {
 		t.Errorf("published %d", g.uploads(resultPublished))
