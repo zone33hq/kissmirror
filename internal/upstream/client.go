@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -164,7 +163,7 @@ func New(repo string, up *config.Upstream, egress config.Egress, o Options) (*Cl
 	}
 	tr := &http.Transport{
 		Proxy:                 proxy,
-		DialContext:           (&net.Dialer{Timeout: connectTimeout, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:           dialFunc(configuredHosts(base, up, egress), localHost(base.Hostname())),
 		TLSHandshakeTimeout:   tlsTimeout,
 		ResponseHeaderTimeout: headerTimeout,
 		MaxIdleConnsPerHost:   up.MaxDownloads,

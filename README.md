@@ -13,9 +13,14 @@ a JSON sidecar saying where it came from.
 ## Quickstart
 
 ```sh
-docker run -d --name kissmirror -p 8080:8080 -v kissmirror-data:/data \
+docker run -d --name kissmirror -p 127.0.0.1:8080:8080 -v kissmirror-data:/data \
   ghcr.io/zone33hq/kissmirror
 ```
+
+Out of the box anyone who reaches the port can pull through it (the built-in
+`anonymous` group reads every proxy repository), so the quickstart binds to
+loopback. Before opening it to a network, close that group in the admin UI
+or read [Limits](#limits-as-of-this-release).
 
 Open <http://localhost:8080/>: the dashboard shows every repository, its
 figures, and a guide per client. Out of the box two repositories are on,

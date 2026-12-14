@@ -35,7 +35,7 @@ Short-term workaround, so this pressure doesn't rush the design: run **proxpi** 
    - apk, for Alpine images
 2. **Operationally trivial:**
    - one static Go binary, with no JVM, no Elasticsearch and no embedded OrientDB
-   - blobs in S3 (**KISS3** or any S3-compatible store), content-addressed
+   - blobs in S3 (**KISS3**, the author's object-storage project, not public, or any S3-compatible store), content-addressed
    - a small metadata store: SQLite first, Postgres optional
    - HA by running stateless nodes behind a load balancer (target, not v1)
 3. **Configuration as code:** repos, groups, cleanup rules and permissions in a YAML file kept in git. The UI is for browsing and search, not configuration.

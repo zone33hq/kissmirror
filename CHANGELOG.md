@@ -83,6 +83,9 @@ The first public release. Everything below is new.
   at once. `kissmirror audit verify` fails on an audit log with no record,
   what a wiped log looks like, unless `--allow-empty`; `serve` logs the
   chain's `seq` and `head` at start.
+- A redirect from an upstream cannot reach this machine or its link: a
+  host the configuration does not name is refused loopback, unspecified
+  and link-local addresses (the admin API, cloud metadata).
 - An image pulled through one container repo, then through `ecr-public`, is
   served: ECR Public answers 401 to every HEAD of a blob, so the blob is
   downloaded through `ecr-public` rather than taken for refused.
