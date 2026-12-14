@@ -89,7 +89,7 @@ carry:
 - **What each row means**: *small* is metadata service under load — small files
   per second and the latency of one while the link is busy; *large* is the link
   — the throughput the large clients pulled through the cache, which is the
-  figure HA design §8's 10 GbE acceptance is read against; *total* is their sum
+  figure the reference node's 10 GbE target is read against; *total* is their sum
   (its throughput is the large clients', its p50 the small clients').
 - **Both legs**: plain HTTP and HTTPS. §13.2 item 10 asks for the TLS figure to
   be measured and published; a record with `HTTPS=0` says so, and is
@@ -100,8 +100,8 @@ carry:
   with what the clients counted (§13.2 item 9).
 - **`sar` and `iostat`** averages, so that a figure short of the link can be
   read against the link and the disk.
-- **How the machine differs from the reference node** (16 cores, 64 GiB, 10 GbE
-  of HA design §8). The default Scaleway type has three times the cores and
+- **How the machine differs from the reference node** (16 cores, 64 GiB, 10 GbE:
+  the machine the throughput target is set for). The default Scaleway type has three times the cores and
   96 % of the link, which flatters the HTTPS leg; `report.py` prints that note
   and it must stay in the record.
 
@@ -115,5 +115,5 @@ Read the plain-HTTP **large** throughput first (the link), then the **small**
 row's requests/s and p99 (metadata under load), then the HTTPS totals. A drop in throughput with the same instance types and the same
 tree is the regression the record exists to catch — most often a
 `http.ResponseWriter` wrapper that lost `io.ReaderFrom` and took the hit path
-off `sendfile` (HA design §8; `TestHitFromTheFrontDoorKeepsSendfile` in
+off `sendfile` (`TestHitFromTheFrontDoorKeepsSendfile` in
 `internal/server` is the unit test that catches it before a benchmark has to).

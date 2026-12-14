@@ -38,8 +38,6 @@ The first user is an on-prem CI that must stop depending on a Nexus Community Ed
 
 ## 3. Conventions
 
-Same as KISS3.
-
 - Module `github.com/jonhicks/kissmirror`, Go 1.26, `CGO_ENABLED=0`.
 - Dependencies: `modernc.org/sqlite`, `gopkg.in/yaml.v3`, the standard library otherwise. Logging with `log/slog`. Prometheus text format written by hand in `internal/metrics`.
 - Layout: `cmd/kissmirror`, `internal/…`, `contrib/`, `test/e2e/`, `testdata/`, `docs/`.
@@ -325,6 +323,7 @@ One `http.Client` per upstream.
 - Page requests are retried twice on transport errors and on 502, 503 and 504, after 200 ms and 1 s. Fills are not retried.
 - `User-Agent: kissmirror/<version>`.
 - Basic or bearer credentials from `auth`. Up to 10 redirects are followed; Go drops the `Authorization` header when a redirect changes host, so credentials do not leak to storage back ends.
+- A host the configuration does not name (the upstream's host, its `file_hosts` and `token_realms`, the proxy) is refused a loopback, unspecified or link-local address, checked on the address the connection goes to. A redirect from an upstream therefore cannot reach the admin API on loopback or a cloud metadata service; private ranges stay allowed, for mirrors inside a network. An upstream configured on `localhost` or a loopback address keeps its local redirects. *(Amended 2026-12-14 before the public release.)*
 - Pages are requested with transparent gzip. Fills use `Accept-Encoding: identity`, so sizes and hashes describe the stored bytes.
 
 ### 7.2 Circuit breaker
@@ -588,7 +587,7 @@ The `Store` interface is written for a second backend: `Commit` takes ownership 
 
 Each gets its own spec, plan and implementation cycle, in this order unless real use says otherwise:
 
-1. **S3 backend** for the store (KISS3 or any S3-compatible service).
+1. **S3 backend** for the store (any S3-compatible service).
 2. **Docker/OCI** pull-through, with presets for Docker Hub and the other public registries.
 3. **npm.**
 4. **apt**, with presets for Ubuntu and Debian archives, tested per distribution.
