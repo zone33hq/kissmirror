@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -43,9 +42,9 @@ import (
 // and in every process listing. `user create` and `user passwd` read it from
 // the terminal without echo, twice, when standard input is one, and from the
 // first line of standard input with --password-stdin otherwise. Echo is
-// turned off with stty, which every Unix has, because the terminal calls of
-// the standard library's syscall package differ by system and
-// golang.org/x/term is not a dependency of this module.
+// turned off with the termios ioctls of golang.org/x/sys (already built in
+// through the SQLite driver), not with stty, which the `scratch` release image
+// does not have.
 
 func init() {
 	register("user", "manage users (list, create, disable, enable, passwd, delete, groups)", runUser)
@@ -61,10 +60,7 @@ func init() {
 // them.
 var (
 	stdin           io.Reader = os.Stdin
-	stdinIsTerminal           = func() bool {
-		fi, err := os.Stdin.Stat()
-		return err == nil && fi.Mode()&os.ModeCharDevice != 0
-	}
+	stdinIsTerminal           = isTerminal
 )
 
 const socketFlags = `
@@ -360,7 +356,7 @@ func readPassword(stderr io.Writer, name string, fromStdin bool) (string, error)
 		defer close(done)
 		defer signal.Stop(sig)
 		// Restore echo before leaving, ignoring an error: the terminal was left
-		// in -echo by stty before the password was read (if reading failed), and
+		// with its echo off before the password was read (if reading failed), and
 		// restoring it is best-effort when one command already failed.
 		defer func() { _ = echoTerminal(true); fmt.Fprintln(stderr) }()
 		line, err := in.ReadString('\n')
@@ -383,19 +379,9 @@ func readPassword(stderr io.Writer, name string, fromStdin bool) (string, error)
 	return pw, nil
 }
 
-// echoTerminal turns the terminal's echo off or on (see the file comment);
+// echoTerminal turns the terminal's echo off or on (term_unix.go);
 // the tests replace it.
 var echoTerminal func(on bool) error = echo
-
-func echo(on bool) error {
-	arg := "-echo"
-	if on {
-		arg = "echo"
-	}
-	cmd := exec.Command("stty", arg)
-	cmd.Stdin = os.Stdin
-	return cmd.Run()
-}
 
 func runSA(args []string, stdout, stderr io.Writer) int {
 	c := newCLI("sa", saUsage, stdout, stderr)

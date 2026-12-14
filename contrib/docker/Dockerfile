@@ -2,7 +2,11 @@
 # the CA certificates it needs to reach an HTTPS upstream and nothing else.
 #
 #   docker build -f contrib/docker/Dockerfile -t kissmirror:dev .
-#   docker run --rm -p 127.0.0.1:8080:8080 -v kissmirror-data:/data kissmirror:dev
+#   docker run --rm -p 127.0.0.1:8080:8080 -v kissmirror-data:/data \
+#     --stop-timeout 50 kissmirror:dev
+#
+# --stop-timeout 50: on SIGTERM the health check fails for shutdown_drain (10 s),
+# then downloads in flight get 30 s; Docker's default 10 s would kill it first.
 #
 # The admin listener has no authentication (spec §11.1) and stays on the
 # container's loopback: reach it with `docker exec <container> /kissmirror ...`.

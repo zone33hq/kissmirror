@@ -14,7 +14,7 @@ a JSON sidecar saying where it came from.
 
 ```sh
 docker run -d --name kissmirror -p 127.0.0.1:8080:8080 -v kissmirror-data:/data \
-  ghcr.io/zone33hq/kissmirror
+  --stop-timeout 50 ghcr.io/zone33hq/kissmirror
 ```
 
 Out of the box anyone who reaches the port can pull through it (the built-in
