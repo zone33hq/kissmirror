@@ -8,6 +8,8 @@ may break what a major one would, and its "Upgrade notes" say how to move.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-14
+
 The first public release. Everything below is new.
 
 ### Added
