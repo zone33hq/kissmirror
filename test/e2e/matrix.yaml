@@ -816,7 +816,7 @@ rows:
     title: "podman 5.8.7 on quay.io/podman/stable: registries.conf with a mirror for docker.io, pulled twice"
     image: quay.io/podman/stable
     tag: v5.8.7
-    digest: sha256:0da679a76d0ec35880419caeaf89b3627c3fbbc8e6cbf5456b69368b58bac628
+    digest: sha256:2fb39ca923dd9e0ee33f9e319c3a107a2bfde022a6a31560cbd56a862821e7d3
     privileged: true
     format: oci
     guide: podman
@@ -843,7 +843,7 @@ rows:
     title: "skopeo 1.22.3 on quay.io/skopeo/stable: copy --all of a whole index through the ghcr repo, then inspect --raw"
     image: quay.io/skopeo/stable
     tag: v1.22.3
-    digest: sha256:6cc6b5002dc40f2adf2b3b32e775c9d50c3cf63e15100f15581be6971ab0c9e5
+    digest: sha256:2681eccb8b02c495b013c2669cbf7f41d5c0b0b0e644e7c69bd3ea9bcb20641f
     format: oci
     guide: podman
     snippets: [registries.conf]
@@ -1118,7 +1118,7 @@ rows:
     title: "skopeo 1.22.3 through the docker repo: Bearer tokens once per scope, blobs from a CDN that never sees a credential"
     image: quay.io/skopeo/stable
     tag: v1.22.3
-    digest: sha256:6cc6b5002dc40f2adf2b3b32e775c9d50c3cf63e15100f15581be6971ab0c9e5
+    digest: sha256:2681eccb8b02c495b013c2669cbf7f41d5c0b0b0e644e7c69bd3ea9bcb20641f
     format: oci
     guide: podman
     snippets: [registries.conf]
@@ -4123,7 +4123,7 @@ rows:
     title: "podman 5.8.7 with a token: podman login to the mirror, registries.conf's mirror for docker.io"
     image: quay.io/podman/stable
     tag: v5.8.7
-    digest: sha256:0da679a76d0ec35880419caeaf89b3627c3fbbc8e6cbf5456b69368b58bac628
+    digest: sha256:2fb39ca923dd9e0ee33f9e319c3a107a2bfde022a6a31560cbd56a862821e7d3
     privileged: true
     auth: token
     format: oci
@@ -4207,7 +4207,7 @@ rows:
     title: "podman login with a revoked token: the login fails, and the mirror says 401"
     image: quay.io/podman/stable
     tag: v5.8.7
-    digest: sha256:0da679a76d0ec35880419caeaf89b3627c3fbbc8e6cbf5456b69368b58bac628
+    digest: sha256:2fb39ca923dd9e0ee33f9e319c3a107a2bfde022a6a31560cbd56a862821e7d3
     privileged: true
     auth: revoked
     format: oci
@@ -4866,7 +4866,7 @@ rows:
     title: "a mixed listener: podman 5.8.7 pulls the open repo with no login, not the closed one after podman login"
     image: quay.io/podman/stable
     tag: v5.8.7
-    digest: sha256:0da679a76d0ec35880419caeaf89b3627c3fbbc8e6cbf5456b69368b58bac628
+    digest: sha256:2fb39ca923dd9e0ee33f9e319c3a107a2bfde022a6a31560cbd56a862821e7d3
     privileged: true
     auth: token
     probe: mixed
@@ -5092,7 +5092,7 @@ rows:
     title: "CentOS Stream 9 — metalink only, $stream in the path"
     image: quay.io/centos/centos
     tag: "stream9"
-    digest: sha256:0996d37c69b3a8c33042932d415ad7bf5a8122270264e835e5c0153615aef0e4
+    digest: sha256:712c1f756bf584e0cdb32c8455040904dee860b4b06167aa6c8bebabd34a7b39
     format: rpm
     rpm_preset: mirror.stream.centos.org
     repo: centos-stream
@@ -5122,7 +5122,7 @@ rows:
     title: "CentOS Stream 10"
     image: quay.io/centos/centos
     tag: "stream10"
-    digest: sha256:fd6b1e14d330489aac4624aeb6269428163b6fd557cfb572fd1098c73109e84b
+    digest: sha256:fa5985a9820c44fa81a329a8c0d5fbe2dcc38b82ae9baeb38e7eeaaee68b14fe
     format: rpm
     rpm_preset: mirror.stream.centos.org
     guide: centos-stream
@@ -7162,7 +7162,7 @@ rows:
     title: "podman 5.8.7 logs in to a hosted oci repo's own port (Plan S ruling S48), pushes an image it built, is refused another image under a release tag, and pulls the first back"
     image: quay.io/podman/stable
     tag: v5.8.7
-    digest: sha256:0da679a76d0ec35880419caeaf89b3627c3fbbc8e6cbf5456b69368b58bac628
+    digest: sha256:2fb39ca923dd9e0ee33f9e319c3a107a2bfde022a6a31560cbd56a862821e7d3
     privileged: true
     auth: token
     format: oci
@@ -7197,7 +7197,7 @@ rows:
     title: "skopeo 1.22.3 logs in to a hosted oci repo's own port and copies a two-platform image into it from an OCI layout; inspect --raw and list-tags read it back"
     image: quay.io/skopeo/stable
     tag: v1.22.3
-    digest: sha256:6cc6b5002dc40f2adf2b3b32e775c9d50c3cf63e15100f15581be6971ab0c9e5
+    digest: sha256:2681eccb8b02c495b013c2669cbf7f41d5c0b0b0e644e7c69bd3ea9bcb20641f
     auth: token
     format: oci
     repo: apps

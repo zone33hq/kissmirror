@@ -10,12 +10,14 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,6 +37,12 @@ import (
 // bridge and firewall rules. It reaches the instance through the host
 // gateway instead, which is what every row does on macOS.
 //
+// On Linux that gateway is named by its address, not by host.docker.internal:
+// the name exists only in the row's own /etc/hosts, and the containers the
+// row's daemon starts in turn (the BuildKit container of `buildx create
+// --driver docker-container`) ask DNS for it and fail. An address needs no
+// name at any depth. On macOS Docker Desktop resolves the name everywhere.
+//
 // A no_route row's container is on the internal network alone, where
 // host.docker.internal names its instance's relay (tunnel_acme_test.go).
 func (in *instance) hostFor(r *Row) (string, []string) {
@@ -43,10 +51,29 @@ func (in *instance) hostFor(r *Row) (string, []string) {
 	}
 	if runtime.GOOS == "linux" && r.Privileged {
 		_, port, _ := net.SplitHostPort(in.addr)
+		if gw := bridgeGateway(); gw != "" {
+			return "http://" + net.JoinHostPort(gw, port), nil
+		}
 		return "http://host.docker.internal:" + port, []string{"--add-host=host.docker.internal:host-gateway"}
 	}
 	return in.host, in.netArgs
 }
+
+// bridgeGateway is the address of Docker's default bridge on the host, the
+// one host-gateway stands for; "" when Docker does not say.
+var bridgeGateway = sync.OnceValue(func() string {
+	out, err := exec.Command("docker", "network", "inspect", "bridge",
+		"--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}").Output()
+	if err != nil {
+		return ""
+	}
+	for _, f := range strings.Fields(string(out)) {
+		if ip := net.ParseIP(f); ip != nil && ip.To4() != nil {
+			return f
+		}
+	}
+	return ""
+})
 
 // nativePlatform is the host's own platform, which is what a client pulls
 // when it is not told otherwise; otherPlatform is the other one every
