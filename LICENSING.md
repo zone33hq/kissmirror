@@ -36,8 +36,8 @@ around the same build:
 - **Support.** A person and a deadline: a response-time SLA, a named contact,
   help with upgrades, sizing and security questionnaires.
 - **Assurance.** Long-term-support releases with backported security fixes,
-  signed images, an SBOM, a hardening guide — the evidence a regulated
-  buyer's auditor asks for.
+  a hardening guide and the compliance paperwork a regulated buyer's auditor
+  asks for. Every release here is already signed and ships an SBOM.
 - **Hosting.** Someone else runs it, keeps it upgraded and picks up the phone.
 
 If you would rather run it yourself, run it — that path is not a trial.
