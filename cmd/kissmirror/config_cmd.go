@@ -22,6 +22,10 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 	}
 	fs := flag.NewFlagSet("config "+args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, usage)
+		fs.PrintDefaults()
+	}
 	data := fs.String("data", "", "data directory; overrides `data` in the file")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
