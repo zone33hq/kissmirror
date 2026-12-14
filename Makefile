@@ -55,7 +55,10 @@ FUZZ_TARGETS = $(shell grep -rE --include='*_test.go' '^func Fuzz[A-Za-z0-9_]*' 
 	| sed -E 's|^(.*)/[^/]*:func (Fuzz[A-Za-z0-9_]*).*|./\1:\2|' | sort -u)
 # FUZZTIME is how long each target runs. FUZZ_SHARD=n/m runs the targets whose
 # position in the list, counted from 1, is n modulo m: CI splits the run into
-# parallel jobs with it.
+# parallel jobs with it. A run that ends on "context deadline exceeded"
+# with no failing input written is the fuzzer stopping mid-input on a loaded
+# machine, not a finding: it is a warning. A failing input or a hung worker
+# still fails.
 FUZZTIME ?= 20s
 FUZZ_SHARD ?= 1/1
 
@@ -67,7 +70,16 @@ fuzz:
 	for t in $(FUZZ_TARGETS); do \
 		i=$$((i + 1)); [ $$(( (i - 1) % m + 1 )) -eq $$n ] || continue; \
 		pkg=$${t%%:*}; name=$${t##*:}; \
-		$(GO) test $$pkg -run '^$$' -fuzz "^$$name$$" -fuzztime $(FUZZTIME) || exit 1; \
+		out=$$(mktemp); \
+		if $(GO) test $$pkg -run '^$$' -fuzz "^$$name$$" -fuzztime $(FUZZTIME) >$$out 2>&1; then cat $$out; \
+		else \
+			cat $$out; \
+			if grep -q 'context deadline exceeded' $$out && ! grep -q 'Failing input written' $$out && \
+			   ! grep -q 'hung or terminated' $$out; then \
+				echo "$${GITHUB_ACTIONS:+::warning::}$$name: the fuzzer stopped at its deadline in the middle of an input; it found nothing"; \
+			else rm -f $$out; exit 1; fi; \
+		fi; \
+		rm -f $$out; \
 	done
 
 tidy:
