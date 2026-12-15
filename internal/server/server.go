@@ -370,6 +370,10 @@ func (s *Server) router(rt routes) http.Handler {
 			s.serveRoot(w, r)
 		case p == "/v2" || strings.HasPrefix(p, "/v2/"):
 			s.routeOCI(w, r, rt)
+		case p == "/robots.txt":
+			// Before any credential, like /_health: a crawler has none.
+			// Repo names have no '.', so no repo can be called this.
+			serveRobots(w, r)
 		case strings.HasPrefix(p, "/_"):
 			switch {
 			case p == "/_health":
