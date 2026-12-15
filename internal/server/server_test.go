@@ -101,6 +101,20 @@ func TestHealth(t *testing.T) {
 	}
 }
 
+// A mirror has nothing for a search index, and crawlers that reach a public
+// instance otherwise probe its repos, /_status and /_mcp and collect 401s
+// (spec §8.1).
+func TestRobotsTxtDisallowsEverything(t *testing.T) {
+	g := newRig(t)
+	resp, body := g.get("/robots.txt")
+	if resp.StatusCode != http.StatusOK || body != "User-agent: *\nDisallow: /\n" {
+		t.Fatalf("status %d, body %q", resp.StatusCode, body)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Errorf("Content-Type %q, want text/plain", ct)
+	}
+}
+
 func TestMetricsAreTheTextFormat(t *testing.T) {
 	g := newRig(t)
 	g.serveFile("/a.txt", "x")

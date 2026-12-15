@@ -336,7 +336,7 @@ Per upstream. Five consecutive failures (transport error, timeout, 5xx) open the
 
 ### 8.1 Routing
 
-`/<repo>/…` is handled by the repo's format. Paths that begin with `_` are reserved: `/_health`, `/_metrics`, `/_status`. `/` is the dashboard. Repo names cannot begin with `_`, so nothing collides. An unknown or disabled repo answers 404.
+`/<repo>/…` is handled by the repo's format. Paths that begin with `_` are reserved: `/_health`, `/_metrics`, `/_status`. `/` is the dashboard. `/robots.txt` answers `Disallow: /` to everyone, without credentials: a mirror holds nothing a search index wants (repo names have no `.`, so it collides with nothing). Repo names cannot begin with `_`, so nothing collides. An unknown or disabled repo answers 404.
 
 A format implements: the HTTP handler for its repos, the package name of a key (for the index), and the client settings shown on the dashboard.
 

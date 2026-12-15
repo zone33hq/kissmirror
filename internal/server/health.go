@@ -30,5 +30,18 @@ func (s *Server) serveHealth(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// serveRobots answers a disallow-all (spec §8.1): a mirror holds nothing a
+// search index wants, and a crawler on a public instance otherwise walks its
+// repos, /_status and /_mcp collecting 401s.
+func serveRobots(w http.ResponseWriter, r *http.Request) {
+	if !allowGetHead(w, r) {
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if r.Method != http.MethodHead {
+		io.WriteString(w, "User-agent: *\nDisallow: /\n")
+	}
+}
+
 // Draining reports whether the shutdown drain has begun.
 func (s *Server) Draining() bool { return s.draining.Load() }
