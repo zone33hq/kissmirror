@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -198,7 +197,7 @@ func series(m map[string]float64, name string, labels ...string) float64 {
 // answers /v2/ with 401 to an anonymous client, which is an answer.
 func requireDockerHub(t *testing.T) {
 	t.Helper()
-	c := &http.Client{Timeout: 15 * time.Second}
+	c := probeClient()
 	resp, err := c.Get("https://registry-1.docker.io/v2/")
 	if err != nil {
 		skipOrFail(t, fmt.Sprintf("Docker Hub is not reachable: %v", err))
@@ -264,7 +263,7 @@ func TestLiveNVCR(t *testing.T) {
 // registry answers /v2/ with 401 to an anonymous client, which is an answer.
 func requireRegistry(t *testing.T, v2 string) {
 	t.Helper()
-	c := &http.Client{Timeout: 15 * time.Second}
+	c := probeClient()
 	resp, err := c.Get(v2)
 	if err != nil {
 		skipOrFail(t, fmt.Sprintf("%s is not reachable: %v", v2, err))

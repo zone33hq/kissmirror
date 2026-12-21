@@ -6,11 +6,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"net/http"
 	"os/exec"
 	"strings"
 	"testing"
-	"time"
 )
 
 // The npm case of the live suite (npm spec §10): the binary with no
@@ -136,7 +134,7 @@ func printed(t *testing.T, out, prefix string) string {
 // reached.
 func requireNPMRegistry(t *testing.T) {
 	t.Helper()
-	c := &http.Client{Timeout: 15 * time.Second}
+	c := probeClient()
 	resp, err := c.Get("https://registry.npmjs.org/-/ping")
 	if err != nil {
 		skipOrFail(t, fmt.Sprintf("registry.npmjs.org is not reachable: %v", err))

@@ -371,7 +371,7 @@ func ppaFingerprint(t *testing.T, ppa string) string {
 // requireAPTHosts skips the case when the archives cannot be reached.
 func requireAPTHosts(t *testing.T) {
 	t.Helper()
-	c := &http.Client{Timeout: 15 * time.Second}
+	c := probeClient()
 	for _, u := range []string{"https://deb.debian.org/debian/dists/stable/InRelease", "http://archive.ubuntu.com/ubuntu/dists/noble/InRelease"} {
 		req, err := http.NewRequest(http.MethodHead, u, nil)
 		if err != nil {

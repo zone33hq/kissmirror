@@ -384,7 +384,7 @@ func (in *instance) assertRPMRepo(t *testing.T, repo *config.Repo, needPackage b
 // requireRPMHosts skips the case when the repositories cannot be reached.
 func requireRPMHosts(t *testing.T) {
 	t.Helper()
-	c := &http.Client{Timeout: 15 * time.Second}
+	c := probeClient()
 	for _, u := range []string{
 		"https://dl.rockylinux.org/pub/rocky/9/BaseOS/x86_64/os/repodata/repomd.xml",
 		"https://dl.fedoraproject.org/pub/fedora/linux/releases/44/Everything/x86_64/os/repodata/repomd.xml",

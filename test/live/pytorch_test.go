@@ -245,7 +245,7 @@ func (in *instance) assertPyPIRepo(t *testing.T, repo string, projects, withMeta
 // requirePyTorchHosts skips the case when the indexes cannot be reached.
 func requirePyTorchHosts(t *testing.T) {
 	t.Helper()
-	c := &http.Client{Timeout: 15 * time.Second}
+	c := probeClient()
 	for _, u := range []string{"https://download.pytorch.org/whl/cpu/torchvision/", "https://pypi.nvidia.com/nvidia-nvtx-cu12/"} {
 		resp, err := c.Get(u)
 		if err != nil {

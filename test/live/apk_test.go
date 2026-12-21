@@ -253,7 +253,7 @@ func redactQuery(u string) string {
 // requireAPKHosts skips the case when the repositories cannot be reached.
 func requireAPKHosts(t *testing.T) {
 	t.Helper()
-	c := &http.Client{Timeout: 15 * time.Second}
+	c := probeClient()
 	for _, u := range []string{
 		"https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/APKINDEX.tar.gz",
 		"https://packages.wolfi.dev/os/x86_64/APKINDEX.tar.gz",

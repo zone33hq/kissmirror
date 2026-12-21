@@ -593,7 +593,7 @@ func requireDocker(t *testing.T) {
 
 func requireNetwork(t *testing.T) {
 	t.Helper()
-	c := &http.Client{Timeout: 15 * time.Second}
+	c := probeClient()
 	req, err := http.NewRequest(http.MethodHead, "https://pypi.org/simple/", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -607,6 +607,62 @@ func requireNetwork(t *testing.T) {
 	if resp.StatusCode >= 400 {
 		skipOrFail(t, fmt.Sprintf("pypi.org answered %d", resp.StatusCode))
 	}
+}
+
+// probeClient is the client of the require* reachability checks. A host
+// that answers 429 or 503 is asked again a few times, after its Retry-After
+// or a growing pause: a CI runner shares its address with many others, and
+// Maven Central rate-limited one for a moment on 2026-12-16, which failed a
+// nightly that said nothing about kissmirror. An answer that stays refused
+// is returned as it is, so that a host refusing for good still fails the
+// check under KISSMIRROR_E2E_REQUIRE=1.
+func probeClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = 15 * time.Second
+	return &http.Client{
+		Timeout:   probeAttempts * (15*time.Second + probeMaxPause),
+		Transport: &probeTransport{next: tr, pause: func(i int) time.Duration { return 5 * time.Second << i }},
+	}
+}
+
+const (
+	probeAttempts = 4
+	probeMaxPause = 30 * time.Second
+)
+
+type probeTransport struct {
+	next  http.RoundTripper
+	pause func(attempt int) time.Duration // the wait after the attempt-th refusal, 0-based
+}
+
+// RoundTrip retries a request the checks send without a body, which can
+// therefore be sent again as it is.
+func (p *probeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	for i := 0; ; i++ {
+		resp, err := p.next.RoundTrip(req)
+		if err != nil || i == probeAttempts-1 ||
+			(resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable) {
+			return resp, err
+		}
+		wait := retryAfter(resp.Header, p.pause(i))
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		select {
+		case <-time.After(wait):
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+	}
+}
+
+// retryAfter is a Retry-After given in seconds, capped at probeMaxPause, or
+// fallback when there is none; the HTTP-date form is read as none.
+func retryAfter(h http.Header, fallback time.Duration) time.Duration {
+	n, err := strconv.Atoi(h.Get("Retry-After"))
+	if err != nil || n < 0 {
+		return min(fallback, probeMaxPause)
+	}
+	return min(time.Duration(n)*time.Second, probeMaxPause)
 }
 
 func skipOrFail(t *testing.T, why string) {

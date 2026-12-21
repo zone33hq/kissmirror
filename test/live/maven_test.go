@@ -259,7 +259,7 @@ func (in *instance) assertMavenRepo(t *testing.T, repo *config.Repo) {
 // requireMavenHosts skips the case when the upstreams cannot be reached.
 func requireMavenHosts(t *testing.T) {
 	t.Helper()
-	c := &http.Client{Timeout: 15 * time.Second}
+	c := probeClient()
 	for _, u := range []string{
 		"https://repo1.maven.org/maven2/org/apache/commons/commons-lang3/3.17.0/commons-lang3-3.17.0.pom",
 		"https://dl.google.com/dl/android/maven2/androidx/annotation/annotation/1.3.0/annotation-1.3.0.pom",

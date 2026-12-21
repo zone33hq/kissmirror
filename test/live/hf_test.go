@@ -385,7 +385,7 @@ func liveHFLegacy(h *hfClient) {
 // requireHF skips the case when huggingface.co cannot be reached.
 func requireHF(t *testing.T) {
 	t.Helper()
-	c := &http.Client{Timeout: 15 * time.Second}
+	c := probeClient()
 	resp, err := c.Head("https://huggingface.co/api/models/" + hfModel + "/revision/main?expand%5B%5D=sha")
 	if err != nil {
 		skipOrFail(t, fmt.Sprintf("huggingface.co is not reachable: %v", err))
