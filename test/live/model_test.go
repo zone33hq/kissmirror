@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -98,15 +99,16 @@ func (in *instance) modelPull(t *testing.T) {
 			t.Logf("docker rm %s: %v\n%s", name, err, out)
 		}
 	}()
-	port, err := exec.CommandContext(ctx, "docker", "port", name, "12434/tcp").Output()
-	if err != nil {
-		t.Fatalf("docker port: %v", err)
-	}
 	// With --network host (Linux), -p is ignored and the runner listens on
-	// the host's own port.
-	base := "http://" + strings.TrimSpace(strings.SplitN(string(port), "\n", 2)[0])
-	if strings.TrimSpace(string(port)) == "" {
-		base = "http://127.0.0.1:12434"
+	// the host's own port; docker port then has nothing to report and
+	// exits 1 saying so (Docker 28.0 and 29.10 both do), so it is not asked.
+	base := "http://127.0.0.1:12434"
+	if !slices.Contains(in.netArgs, "host") {
+		port, err := exec.CommandContext(ctx, "docker", "port", name, "12434/tcp").Output()
+		if err != nil {
+			t.Fatalf("docker port: %v", err)
+		}
+		base = "http://" + strings.TrimSpace(strings.SplitN(string(port), "\n", 2)[0])
 	}
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
