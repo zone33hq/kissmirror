@@ -85,6 +85,8 @@ The mirror never passes the Hub's redirect to a CDN through to a client, and nev
 - `X-Linked-Etag` and `X-Linked-Size` for an LFS or Xet file;
 - `Content-Length`, `Accept-Ranges: bytes`, and the Hub's `Content-Disposition`.
 
+Whether a file is LFS or Xet is read from the info's `lfs` entry, never from the Hub's headers: since December 2026 the Hub sends `X-Linked-Size` on a regular file's 307 too (checked 2026-12-21), so that header no longer tells the two apart.
+
 It never carries `X-Xet-Hash`, `X-Xet-Refresh-Route`, a `Link` with `rel="xet-auth"` or `rel="xet-reconstruction-info"`, or a `Location`. Listings lose `xetHash`. The Xet token route answers 404.
 
 This is enough, per `huggingface_hub` 2.0.0 (read 2026-09-28): the client uses Xet only when a `resolve` answer carries `X-Xet-Hash` with an xet-auth link or refresh route, or when a cached tree entry carries `xetHash`; otherwise it downloads with one plain `GET` of the `resolve` URL, adding a `Range` only to resume an interrupted file. The matrix proves it with `hf_xet` installed (§9.2).
@@ -337,7 +339,7 @@ Plans T and U were drafted code first, run against the live upstreams and the re
 - **§6.5, the blob's name (U21).** A blob's `Meta.Name` is the canonical repo id of the request that filled it; "most downloaded" credits a shared weight to that repo.
 - **§8.3, auth refusals (U19).** A refusal of KissMirror's own auth on an `hf` repo carries `X-Error-Message`, so huggingface_hub prints why.
 - **§7 (U20).** Plan U implements no air-gap code; its keys keep the companions of §7.1 derivable.
-- **Corrections of fact.** §5.1: legacy model ids are served in place on `resolve`, and redirected on the API and on dataset `resolve`. §5.3: a regular file's git sha1 is in `X-Linked-Etag`, and only `X-Linked-Size` marks an LFS file; an LFS file's 302 carries no `ETag`, and the CDN's own `ETag` is the Xet hash.
+- **Corrections of fact.** §5.1: legacy model ids are served in place on `resolve`, and redirected on the API and on dataset `resolve`. §5.3: a regular file's git sha1 is in `X-Linked-Etag`, and only `X-Linked-Size` marks an LFS file (no longer true from December 2026, when the Hub began sending it on regular files too: §5.3 reads the info's `lfs` instead); an LFS file's 302 carries no `ETag`, and the CDN's own `ETag` is the Xet hash.
 
 ### 14.3 Plan U: the reviews
 
