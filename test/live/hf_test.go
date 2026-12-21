@@ -198,7 +198,9 @@ func (h *hfClient) regular(prefix, rev, sha string, f hfSibling) {
 	h.want(what, resp, "X-Linked-Etag", `"`+f.BlobID+`"`)
 	h.want(what, resp, "X-Repo-Commit", sha)
 	h.want(what, resp, "ETag", "")
-	h.want(what, resp, "X-Linked-Size", "")
+	// Absent until December 2026: X-Linked-Size no longer marks an LFS
+	// file, which the mirror tells by the info's lfs (AI spec §5.3).
+	h.want(what, resp, "X-Linked-Size", fmt.Sprint(*f.Size))
 	if loc == "" {
 		return
 	}
@@ -383,7 +385,7 @@ func liveHFLegacy(h *hfClient) {
 // requireHF skips the case when huggingface.co cannot be reached.
 func requireHF(t *testing.T) {
 	t.Helper()
-	c := &http.Client{Timeout: 15 * time.Second}
+	c := probeClient()
 	resp, err := c.Head("https://huggingface.co/api/models/" + hfModel + "/revision/main?expand%5B%5D=sha")
 	if err != nil {
 		skipOrFail(t, fmt.Sprintf("huggingface.co is not reachable: %v", err))

@@ -342,7 +342,7 @@ func TestHubResolveRegularFile(t *testing.T) {
 		wantHeader(t, method, resp, "X-Linked-Etag", `"`+f.BlobID+`"`)
 		wantHeader(t, method, resp, "X-Repo-Commit", sha)
 		wantHeader(t, method, resp, "ETag", "")
-		wantHeader(t, method, resp, "X-Linked-Size", "")
+		wantHeader(t, method, resp, "X-Linked-Size", fmt.Sprint(len(f.Bytes)))
 		if method == "GET" && string(body) != "Temporary Redirect. Redirecting to "+want {
 			t.Errorf("307 body %q", body)
 		}
