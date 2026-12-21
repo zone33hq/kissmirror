@@ -198,7 +198,9 @@ func (h *hfClient) regular(prefix, rev, sha string, f hfSibling) {
 	h.want(what, resp, "X-Linked-Etag", `"`+f.BlobID+`"`)
 	h.want(what, resp, "X-Repo-Commit", sha)
 	h.want(what, resp, "ETag", "")
-	h.want(what, resp, "X-Linked-Size", "")
+	// Absent until December 2026: X-Linked-Size no longer marks an LFS
+	// file, which the mirror tells by the info's lfs (AI spec §5.3).
+	h.want(what, resp, "X-Linked-Size", fmt.Sprint(*f.Size))
 	if loc == "" {
 		return
 	}

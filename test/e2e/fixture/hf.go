@@ -42,7 +42,7 @@ import (
 //     .../discussions (none) and GET .../xet-read-token/<rev>;
 //   - HEAD and GET /[datasets/]<id>/resolve/<rev>/<path>: a relative 307 to
 //     /api/resolve-cache/... for a regular file (X-Linked-Etag the git
-//     sha1), a 302 to the CDN for an LFS file (X-Linked-Etag the sha256,
+//     sha1, X-Linked-Size), a 302 to the CDN for an LFS file (X-Linked-Etag the sha256,
 //     X-Linked-Size, X-Xet-Hash and the xet Link rels);
 //   - the legacy ids and case variants: a relative 307 to the canonical id,
 //     except a legacy model id on resolve, which is served in place;
@@ -1004,7 +1004,10 @@ func (h *Hub) serveResolve(w http.ResponseWriter, r *http.Request, typ string, s
 	if r.Method == http.MethodHead {
 		hdr.Set("Content-Disposition", contentDisposition(file))
 	}
+	// The Hub sends the size on a regular file's 307 too since December
+	// 2026: X-Linked-Size no longer tells an LFS file from another.
 	hdr.Set("X-Linked-Etag", `"`+f.BlobID+`"`)
+	hdr.Set("X-Linked-Size", strconv.Itoa(len(f.Bytes)))
 	redirect(w, r, http.StatusTemporaryRedirect, loc)
 }
 
