@@ -240,13 +240,16 @@ echo KM-OK
 
 	// Poetry itself is installed through the mirror, which is the honest
 	// order: a machine that has no PyPI access has no other way to get it.
+	// The project's Python range starts at the image's own interpreter: a
+	// fixed floor fails the resolve the day the project drops that version,
+	// as jupyterlab 4.7 did with 3.10.
 	poetryScript = `set -e
 export PIP_INDEX_URL={{INDEX}}
 export PIP_TRUSTED_HOST={{HOSTNAME}}
 python3 -m pip install --quiet --no-cache-dir --disable-pip-version-check poetry
 poetry --version
 mkdir -p /tmp/proj && cd /tmp/proj
-poetry init -n --name km-live --python ">=3.10,<4.0"
+poetry init -n --name km-live --python ">=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])'),<4.0"
 poetry source add --priority=primary kissmirror {{INDEX}}
 poetry add {{PROJECT}}
 echo "KM-DEPS=$(/tmp/proj/.venv/bin/python -m pip list --format=freeze | wc -l)"
