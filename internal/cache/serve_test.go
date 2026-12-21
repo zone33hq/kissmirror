@@ -280,9 +280,13 @@ func TestDeleteAndInvalidateAnObject(t *testing.T) {
 // is kept alive: the next response on it looks like the rest of this one.
 func TestAHitThatCouldNotBeDeliveredIsAborted(t *testing.T) {
 	g := newRig(t, upstreamSpec{name: "up"})
-	// Far more than any socket buffer holds, so that the write really fails
-	// once the client is gone.
-	body := strings.Repeat("0123456789abcdef", 4<<16) // 4 MiB
+	// Far more than the socket buffers hold, so that the write really fails
+	// once the client is gone. 4 MiB was not: Linux lets a loopback sender
+	// buffer up to 4 MiB (tcp_wmem) and the receiver 6 MiB (tcp_rmem), so the
+	// whole body could be accepted before the client left. The client's
+	// receive buffer is pinned small below, and the body is four times the
+	// sender's maximum.
+	body := strings.Repeat("0123456789abcdef", 16<<16) // 16 MiB
 	id := rawID("up", "files/pkg/big.whl")
 	g.ups["up"].serve("/files/big.whl", body)
 	path := "/file/up/big.whl?sha256=" + sum(body)
@@ -300,6 +304,9 @@ func TestAHitThatCouldNotBeDeliveredIsAborted(t *testing.T) {
 	u, _ := url.Parse(g.front.URL)
 	conn, err := net.Dial("tcp", u.Host)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.(*net.TCPConn).SetReadBuffer(4096); err != nil {
 		t.Fatal(err)
 	}
 	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", path, u.Host)
