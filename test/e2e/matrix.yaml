@@ -5092,7 +5092,7 @@ rows:
     title: "CentOS Stream 9 — metalink only, $stream in the path"
     image: quay.io/centos/centos
     tag: "stream9"
-    digest: sha256:712c1f756bf584e0cdb32c8455040904dee860b4b06167aa6c8bebabd34a7b39
+    digest: sha256:b33c02027732769fe042ef2c4b9ae7ba3f60bd9c04cc4bc0bae4ab99b25c9da9
     format: rpm
     rpm_preset: mirror.stream.centos.org
     repo: centos-stream
@@ -5122,7 +5122,7 @@ rows:
     title: "CentOS Stream 10"
     image: quay.io/centos/centos
     tag: "stream10"
-    digest: sha256:fa5985a9820c44fa81a329a8c0d5fbe2dcc38b82ae9baeb38e7eeaaee68b14fe
+    digest: sha256:cd6f26541b81c79888f35ef10f0df31add383717774d84f3b73cec3d742f1a01
     format: rpm
     rpm_preset: mirror.stream.centos.org
     guide: centos-stream
@@ -6035,7 +6035,7 @@ rows:
     title: "Fedora Rawhide — the next dnf5"
     image: quay.io/fedora/fedora
     tag: "rawhide"
-    digest: sha256:d298ed1458caaa2c32e1070972e1f4c309359e509799c7fa7a54c1469fd4f771
+    digest: sha256:03c2973093266c631db1e0a0b9da76bf0179124709669c4f521d82c724c373ee
     tier: edge
     format: rpm
     rpm_preset: dl.fedoraproject.org
