@@ -16,9 +16,10 @@ import (
 
 // FuzzHostedPyPIUpload sends a hosted pypi repo any method, path,
 // Content-Type and body, as hostile clients do: it never panics, never
-// fails (500), answers only the statuses of an upload and of the pages,
-// and a 200 to an upload stored exactly the file the form carried, under the
-// file name's project, which its page then lists and its file URL serves.
+// fails (500), answers only the statuses of an upload, of the pages and of a
+// delete, and a 200 to an upload stored exactly the file the form carried,
+// under the file name's project, which its page then lists and its file URL
+// serves.
 func FuzzHostedPyPIUpload(f *testing.F) {
 	wheel, _ := zopeWheel(f, zopeMetadata)
 	src := sdist(f, "demo-1.0", "Name: demo\n")
@@ -49,6 +50,9 @@ func FuzzHostedPyPIUpload(f *testing.F) {
 	f.Add(uint8(1), "files/_hosted/zope-interface/"+zopeWheelName+".metadata", "", []byte(nil))
 	f.Add(uint8(2), "files/_hosted/demo/demo-1.0.tar.gz", "", []byte(nil))
 	f.Add(uint8(3), "", "", []byte("x"))
+	// Last, as it tombstones the sdist the seeds above uploaded: a DELETE of a
+	// stored file is answered 204.
+	f.Add(uint8(3), "files/_hosted/demo/demo-1.0.tar.gz", "", []byte(nil))
 
 	g := newHostedPyPI(f, func(r *config.Repo) { r.MaxUpload = 256 << 10 })
 	methods := []string{http.MethodPost, http.MethodGet, http.MethodHead, http.MethodDelete}
@@ -69,7 +73,8 @@ func FuzzHostedPyPIUpload(f *testing.F) {
 		r = r.WithContext(authz.WithCaller(t.Context(), caller))
 		w := httptest.NewRecorder()
 		g.handler.ServeHTTP(w, r)
-		if !allowed[w.Code] {
+		// 204 is the answer to a DELETE of a stored file, and to nothing else.
+		if !allowed[w.Code] && (method != http.MethodDelete || w.Code != http.StatusNoContent) {
 			t.Fatalf("%s %q: status %d %q\n%s", method, path, w.Code, w.Body.String(), g.log.String())
 		}
 		if method != http.MethodPost || w.Code != http.StatusOK {
