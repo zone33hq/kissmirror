@@ -38,7 +38,7 @@ func ParseHTML(body []byte, base *url.URL) (*Page, error) {
 				p.Meta.APIVersion = tag.attr("content")
 			}
 		case "a":
-			if f, ok := anchorFile(tag, t.text(), ref); ok {
+			if f, ok := anchorFile(tag, t.text(), base, ref); ok {
 				p.Files = append(p.Files, f)
 			}
 		}
@@ -46,8 +46,9 @@ func ParseHTML(body []byte, base *url.URL) (*Page, error) {
 }
 
 // anchorFile turns one anchor into a file. An anchor without a usable href is
-// not a file: it is a link to something else on the page.
-func anchorFile(tag startTag, text string, base *url.URL) (File, bool) {
+// not a file: it is a link to something else on the page. page is the page's
+// own URL, base the one its relative links resolve against.
+func anchorFile(tag startTag, text string, page, base *url.URL) (File, bool) {
 	href := strings.TrimSpace(tag.attr("href"))
 	if href == "" || !tag.has("href") {
 		return File{}, false
@@ -57,8 +58,9 @@ func anchorFile(tag startTag, text string, base *url.URL) (File, bool) {
 		return File{}, false
 	}
 	// An href that is only a fragment ("#sha256=…") or only a query ("?x=1")
-	// names no file: it resolves to the page itself.
-	abs, err := resolveFileURL(base, u)
+	// names no file: it resolves to the page itself. So does one that leads
+	// back to the page through a <base href>.
+	abs, err := resolveFileURL(page, base, u)
 	if err != nil {
 		return File{}, false
 	}

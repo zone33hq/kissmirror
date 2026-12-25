@@ -13,6 +13,13 @@ may break what a major one would, and its "Upgrade notes" say how to move.
 - `/robots.txt` answers `Disallow: /`, without credentials: search engines
   stop crawling a public instance's repos, `/_status` and `/_mcp`.
 
+### Fixed
+
+- A PyPI upstream page whose links lead back to the page itself, through a
+  `<base href>` or with its host written in another case, no longer lists
+  that page as a file: installing it would have downloaded the HTML page
+  under a distribution's name.
+
 ## [0.1.0] - 2026-12-14
 
 The first public release. Everything below is new.
