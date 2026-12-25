@@ -162,6 +162,28 @@ func TestAnchorsWithoutAFileURLAreDropped(t *testing.T) {
 	}
 }
 
+// A <base href> moves where relative links resolve, not which URL is the page:
+// an anchor that leads back to the page through the base, or names the page
+// by its absolute URL, is still the page and not a file.
+func TestAnchorsBackToThePageThroughABaseHrefAreDropped(t *testing.T) {
+	base := mustURL(t, "https://nexus.example/repository/pypi/simple/requests/")
+	body := `<base href="https://nexus.example/repository/pypi/packages/">
+<a href="../simple/requests/">relative-1.whl</a>
+<a href="https://nexus.example/repository/pypi/simple/requests/#sha256=aa">absolute-1.whl</a>
+<a href="https://NEXUS.example/repository/pypi/simple/requests/">upper-1.whl</a>
+<a href="real-1.whl#sha256=bb">real-1.whl</a>`
+	p, err := ParseHTML([]byte(body), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Files) != 1 || p.Files[0].Filename != "real-1.whl" {
+		for _, f := range p.Files {
+			t.Logf("kept %s -> %s", f.Filename, f.URL)
+		}
+		t.Fatalf("kept %d files, want only the anchor with a URL of its own", len(p.Files))
+	}
+}
+
 // A run of ampersands must not cost a scan to the end of the page for each
 // one: the entity decoder looks only as far as a reference can reach.
 func TestARunOfAmpersandsIsLinear(t *testing.T) {

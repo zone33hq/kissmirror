@@ -89,6 +89,9 @@ func FuzzParseHTML(f *testing.F) {
 	// Regression: an href that names no file of its own — only a fragment,
 	// only a query, or the page's own URL — resolves to the page itself.
 	f.Add(`<a href="#sha256=aa">a-1.whl</a><a href="?x=1">b-1.whl</a><a href="./">c-1.whl</a>`)
+	// Regression: a <base href> moves relative links, not the page, so an
+	// anchor can still lead back to the page through it.
+	f.Add(`<base href="https://pypi.example/other/"><a href="../simple/requests/">a-1.whl</a><a href="https://PYPI.example/simple/requests/">b-1.whl</a>`)
 	f.Add(`<a`)
 	f.Add(``)
 	f.Fuzz(func(t *testing.T, body string) {
@@ -163,7 +166,7 @@ func checkParsed(t *testing.T, p *Page) {
 		}
 		// An entry that resolves to the page itself would be downloaded as a
 		// distribution file on the first miss.
-		if u.Host == fuzzBase.Host && u.Path == fuzzBase.Path {
+		if strings.EqualFold(u.Host, fuzzBase.Host) && u.Path == fuzzBase.Path {
 			t.Fatalf("a file entry points at the page itself: %q", f.URL)
 		}
 	}

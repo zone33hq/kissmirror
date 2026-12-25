@@ -144,15 +144,24 @@ func isJSONContentType(ct string) bool {
 // distribution.
 var errNoFileURL = errors.New("pypi: a file entry points at no file")
 
-// resolveFileURL resolves a file reference against the page's own URL and
-// refuses the two ways an entry can end up naming the page itself.
-func resolveFileURL(base, ref *url.URL) (*url.URL, error) {
+// resolveFileURL resolves a file reference against base and refuses the ways
+// an entry can end up naming the page itself. page is the page's own URL and
+// base is where its relative links resolve: the same URL, unless an HTML page
+// carries a <base href>, which moves the second and never the first.
+func resolveFileURL(page, base, ref *url.URL) (*url.URL, error) {
 	if ref.Path == "" {
 		return nil, errNoFileURL
 	}
 	abs := base.ResolveReference(ref)
-	if base != nil && abs.Host == base.Host && abs.Path == base.Path {
+	if sameDocument(abs, page) || sameDocument(abs, base) {
 		return nil, errNoFileURL
 	}
 	return abs, nil
+}
+
+// sameDocument reports whether u names the document at page. Host names are
+// case-insensitive, so an upper-cased host is still the page — and still
+// passes Filter, which compares hosts the same way.
+func sameDocument(u, page *url.URL) bool {
+	return page != nil && strings.EqualFold(u.Host, page.Host) && u.Path == page.Path
 }

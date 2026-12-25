@@ -78,7 +78,7 @@ func parseJSONFile(raw json.RawMessage, base *url.URL) (File, error) {
 	if err != nil {
 		return File{}, err
 	}
-	abs, err := resolveFileURL(base, u)
+	abs, err := resolveFileURL(base, base, u)
 	if err != nil {
 		return File{}, err
 	}
